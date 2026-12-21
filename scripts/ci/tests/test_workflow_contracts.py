@@ -8,6 +8,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
+from scripts.ci.edit_noop_gate import EDIT_NOOP_RUN_PREFIX, is_noop_edit_run
 from scripts.ci.review_gate_workflow import review_bot_workflow_text
 
 
@@ -137,7 +138,13 @@ def job_conditions(text: str) -> dict[str, str | None]:
 
 
 def evaluate_expression(
-    expression: str, action: str, base_changed: bool, *, fork: bool = False
+    expression: str,
+    action: str | None,
+    base_changed: bool,
+    *,
+    fork: bool = False,
+    event_name: str = "pull_request",
+    title: str | None = "test PR",
 ) -> object:
     """Evaluate one `${{ }}` expression for a pull_request event.
 
@@ -149,9 +156,10 @@ def evaluate_expression(
         ("github.event.pull_request.head.repo.full_name",
          repr(FORK_REPOSITORY if fork else SAME_REPOSITORY)),
         ("github.event.pull_request.number", repr(3006)),
+        ("github.event.pull_request.title", repr(title)),
         ("github.event.changes.base", repr("0" * 40) if base_changed else "None"),
         ("github.event.action", repr(action)),
-        ("github.event_name", repr("pull_request")),
+        ("github.event_name", repr(event_name)),
         ("github.repository", repr(SAME_REPOSITORY)),
         ("github.workflow", repr("workflow")),
         ("github.ref", repr("refs/pull/3006/merge")),
@@ -178,14 +186,27 @@ def evaluate_condition(
 
 
 def evaluate_template(
-    template: str, action: str, base_changed: bool, *, fork: bool = False
+    template: str,
+    action: str | None,
+    base_changed: bool,
+    *,
+    fork: bool = False,
+    event_name: str = "pull_request",
+    title: str | None = "test PR",
 ) -> str:
     """Render a YAML value that interpolates `${{ }}` expressions."""
 
     return re.sub(
         r"\$\{\{(.*?)\}\}",
         lambda match: str(
-            evaluate_expression(match.group(1), action, base_changed, fork=fork)
+            evaluate_expression(
+                match.group(1),
+                action,
+                base_changed,
+                fork=fork,
+                event_name=event_name,
+                title=title,
+            )
         ),
         template,
     )
@@ -612,6 +633,36 @@ class WorkflowContractTests(unittest.TestCase):
                     if name != "CI GPU gate" and path.endswith("CI_gpu.yml"):
                         continue
                     self.assertIn(f"    name: {name}\n", text)
+
+            if path.endswith("ci-pr-workspace-tests.yml"):
+                with self.subTest(workflow=path, invariant="run-name tags only no-op edits"):
+                    match = re.search(r'^run-name:\s*"(.*)"\s*$', text, re.MULTILINE)
+                    self.assertIsNotNone(match, f"{path}: missing top-level run-name")
+                    assert match is not None
+                    run_name = match.group(1)
+                    spoof_title = f"{EDIT_NOOP_RUN_PREFIX}spoof"
+                    for event_name, action, base_changed, title, expected in (
+                        ("pull_request", "edited", False, "fix: body", True),
+                        ("pull_request", "edited", True, "fix: retarget", False),
+                        ("pull_request", "edited", True, spoof_title, False),
+                        ("pull_request", "opened", False, spoof_title, False),
+                        ("pull_request", "synchronize", False, spoof_title, False),
+                        ("pull_request", "reopened", False, spoof_title, False),
+                        ("schedule", None, False, None, False),
+                        ("workflow_dispatch", None, False, None, False),
+                    ):
+                        rendered = evaluate_template(
+                            run_name,
+                            action,
+                            base_changed,
+                            event_name=event_name,
+                            title=title,
+                        )
+                        self.assertIs(
+                            is_noop_edit_run({"display_title": rendered}),
+                            expected,
+                            f"{event_name}/{action}/base={base_changed}/{title!r} -> {rendered!r}",
+                        )
 
     # The two jobs that publish a required context, and the step that decides
     # their disposition.

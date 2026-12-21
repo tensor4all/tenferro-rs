@@ -11,6 +11,7 @@ from typing import Iterable
 
 from . import full_pivot_lu
 from . import encoding
+from . import solve_axis_coverage
 from .fd import FD_POLICY_VERSION, compute_step
 from .probes import make_probe_record, normalize_tensor_map
 from .runtime import (
@@ -467,6 +468,7 @@ def make_success_case(
     comparison: dict,
     probes: list[dict],
     provenance: dict,
+    coverage: dict | None = None,
 ) -> dict:
     """Assemble one success-case record from materialized payloads."""
     case = {
@@ -486,6 +488,8 @@ def make_success_case(
         case["op_args"] = op_args
     if op_kwargs:
         case["op_kwargs"] = op_kwargs
+    if coverage is not None:
+        case["coverage"] = coverage
     return case
 
 
@@ -536,6 +540,7 @@ def materialize_success_case(
     raw_fd_jvp: dict[str, object],
     raw_fd_hvp: dict[str, object] | None = None,
     provenance: dict,
+    coverage: dict | None = None,
 ) -> dict:
     """Encode raw tensor payloads into one success-case record."""
     probe = make_probe_record(
@@ -561,6 +566,7 @@ def materialize_success_case(
         comparison=comparison,
         probes=[probe],
         provenance=provenance,
+        coverage=coverage,
     )
 
 
@@ -934,6 +940,159 @@ def _generate_success_records(
                     provenance=provenance,
                 )
             )
+
+    if limit is None and spec.op in solve_axis_coverage.SUPPORTED_OPS and spec.family == "identity":
+        records.extend(generate_solve_axis_coverage_records(spec.op))
+
+    return records
+
+
+def generate_solve_axis_coverage_records(op: str) -> list[dict]:
+    """Materialize the four deterministic float64 size/conditioning records for `op`."""
+    if op not in solve_axis_coverage.SUPPORTED_OPS:
+        raise ValueError(f"unsupported solve axis coverage op: {op!r}")
+    ensure_runtime_dependencies()
+    torch, _ = import_generation_runtime()
+    spec = build_case_spec_index()[(op, "identity")]
+    records: list[dict] = []
+
+    for profile in solve_axis_coverage.PROFILES:
+        sample = solve_axis_coverage.build_sample(
+            torch,
+            op=op,
+            profile_name=profile.profile,
+        )
+        inputs = sample.inputs
+        direction = sample.direction
+        cotangent = sample.cotangent
+        op_kwargs = sample.op_kwargs
+        input_names = tuple(inputs.keys())
+        output = solve_axis_coverage.apply_observable(
+            torch,
+            op=op,
+            inputs=inputs,
+            op_kwargs=op_kwargs,
+        )
+        output_names = tuple(output.keys())
+
+        def observable_fn(*args, _op=op, _input_names=input_names, _op_kwargs=op_kwargs):
+            return solve_axis_coverage.observable_tuple(
+                torch,
+                op=_op,
+                input_names=_input_names,
+                input_values=args,
+                op_kwargs=_op_kwargs,
+            )
+
+        _, jvp_tuple = torch.func.jvp(
+            observable_fn,
+            tensor_map_to_tuple(inputs),
+            tensor_map_to_tuple(direction),
+        )
+        pytorch_jvp = tuple_to_tensor_map(output_names, jvp_tuple)
+        grads = torch.autograd.grad(
+            tensor_map_to_tuple(output),
+            tensor_map_to_tuple(inputs),
+            grad_outputs=tensor_map_to_tuple(cotangent),
+            allow_unused=True,
+        )
+        pytorch_vjp = zeros_like_input_map(torch, inputs, grads)
+
+        fd_step = compute_step(
+            "float64",
+            input_norm=combined_input_norm(torch, inputs),
+        )
+        plus_inputs = {
+            name: tensor + fd_step * direction[name] for name, tensor in inputs.items()
+        }
+        minus_inputs = {
+            name: tensor - fd_step * direction[name] for name, tensor in inputs.items()
+        }
+        plus_output = solve_axis_coverage.apply_observable(
+            torch,
+            op=op,
+            inputs=plus_inputs,
+            op_kwargs=op_kwargs,
+        )
+        minus_output = solve_axis_coverage.apply_observable(
+            torch,
+            op=op,
+            inputs=minus_inputs,
+            op_kwargs=op_kwargs,
+        )
+        fd_jvp = {
+            name: (plus_output[name] - minus_output[name]) / (2.0 * fd_step)
+            for name in output_names
+        }
+
+        scalarized_fn = build_scalarized_observable_function(
+            torch,
+            observable_fn,
+            output_names=output_names,
+            cotangent=cotangent,
+        )
+        pytorch_hvp = compute_pytorch_hvp(
+            torch,
+            scalarized_fn,
+            inputs=inputs,
+            direction=direction,
+        )
+        fd_hvp = compute_fd_hvp(
+            torch,
+            scalarized_fn,
+            inputs=inputs,
+            direction=direction,
+            step=fd_step,
+        )
+
+        _validate_success_probe(
+            torch,
+            comparison=sample.comparison,
+            direction=direction,
+            cotangent=cotangent,
+            pytorch_jvp=pytorch_jvp,
+            pytorch_vjp=pytorch_vjp,
+            fd_jvp=fd_jvp,
+            pytorch_hvp=pytorch_hvp,
+            fd_hvp=fd_hvp,
+        )
+
+        provenance = {
+            "source_repo": "tensor-ad-oracles",
+            "source_file": solve_axis_coverage.SOURCE_FILE,
+            "source_function": solve_axis_coverage.SOURCE_FUNCTION,
+            "source_commit": solve_axis_coverage.SOURCE_COMMIT,
+            "generator": "python-pytorch-v1",
+            "seed": sample.seed,
+            "torch_version": normalize_torch_version(torch.__version__),
+            "fd_policy_version": FD_POLICY_VERSION,
+            "comment": (
+                f"deterministic {op} axis coverage profile {profile.profile}; "
+                "upstream f64 solve cross-oracle tolerance"
+            ),
+        }
+        records.append(
+            materialize_success_case(
+                spec,
+                case_id=sample.case_id,
+                dtype="float64",
+                raw_inputs=inputs,
+                op_args=sample.op_args,
+                op_kwargs=op_kwargs,
+                comparison=sample.comparison,
+                probe_id="p0",
+                raw_direction=direction,
+                raw_cotangent=cotangent,
+                raw_pytorch_jvp=pytorch_jvp,
+                raw_pytorch_vjp=pytorch_vjp,
+                raw_pytorch_hvp=pytorch_hvp,
+                fd_step=fd_step,
+                raw_fd_jvp=fd_jvp,
+                raw_fd_hvp=fd_hvp,
+                provenance=provenance,
+                coverage=sample.coverage,
+            )
+        )
 
     return records
 

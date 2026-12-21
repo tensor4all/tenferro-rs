@@ -37,6 +37,11 @@ from typing import Any
 
 ENTRY_JOB = "Select validation matrix"
 WORKFLOW = "ci-pr-workspace-tests.yml"
+# Prefix emitted by `ci-pr-workspace-tests.yml`'s `run-name` exclusively for
+# pull_request `edited` events without `changes.base` (title/body edits).
+# Every real run starts with `CI PR workspace tests | `, so an untrusted PR
+# title cannot spoof this marker.
+EDIT_NOOP_RUN_PREFIX = "CI PR workspace tests (edit no-op) | "
 
 # The gate job carries `timeout-minutes: 100`, twenty minutes above this budget,
 # so the wait always ends with this script's message rather than a cancelled job.
@@ -58,6 +63,11 @@ Verdict = tuple[str, str]
 def _started(run: Run) -> str:
     # A re-run attempt moves `run_started_at`; `created_at` stays at the first attempt.
     return str(run.get("run_started_at") or run.get("created_at") or "")
+
+
+def is_noop_edit_run(run: Run) -> bool:
+    """Whether `run` is positively tagged by the workflow `run-name` as a no-op edit."""
+    return str(run.get("display_title") or "").startswith(EDIT_NOOP_RUN_PREFIX)
 
 
 def decide(
@@ -84,9 +94,16 @@ def decide(
         entry = next((job for job in jobs if job.get("name") == entry_job), None)
         if entry is None or entry.get("conclusion") == "skipped":
             if entry is None and run.get("status") != "completed":
-                # The run that validates this head has not created its `needs`
-                # jobs yet (`Select validation matrix` has no dependencies, but a
-                # run's job records appear with it). Not a verdict: wait.
+                if not jobs and is_noop_edit_run(run):
+                    # A queued no-op edit run (such as another title/body edit
+                    # waiting on this run's `-edit` concurrency group) has no
+                    # jobs yet and will never validate this head. Skip it so an
+                    # older real run on the same head can decide (tenferro-rs#3292).
+                    continue
+                # A newer run whose entry job has not appeared yet and that is
+                # not positively identified as a no-op edit (including a
+                # base-retarget edit or fresh push on the same head) is
+                # unresolved: wait rather than publishing an older verdict.
                 return PENDING, (
                     f"run {run['id']} on this head has not created its jobs yet"
                 )

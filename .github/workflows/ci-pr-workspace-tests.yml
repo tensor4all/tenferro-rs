@@ -1,6 +1,12 @@
 # Change-aware workspace and extension tests. Required gate names remain stable;
 # intentionally unnecessary lanes execute explicit successful no-ops.
 name: CI PR workspace tests
+# Tag title/body edits (without a base change) at workflow creation time so
+# `scripts/ci/edit_noop_gate.py` can identify a queued no-op edit run before
+# its jobs exist (tenferro-rs#3292). Every other run keeps a distinct prefix so
+# an untrusted PR title cannot spoof the no-op marker, and any untagged run
+# stays pending until its jobs decide.
+run-name: "CI PR workspace tests${{ github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base == null && ' (edit no-op)' || '' }} | ${{ github.event.pull_request.title || github.event_name }}"
 
 on:
   pull_request:
