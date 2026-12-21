@@ -73,22 +73,21 @@ fn gpu_backend_features_are_explicit_and_additive() {
 
 #[test]
 fn downstream_gpu_features_are_explicit_and_additive() {
-    for manifest_path in ["crates/tenferro-ad/Cargo.toml"] {
-        let manifest = repo_file(manifest_path);
-        let default_feature = optional_feature_block(&manifest, "default");
-        assert!(
-            !default_feature.contains("cuda"),
-            "{manifest_path} must not enable GPU providers by default"
-        );
-        assert!(
-            !manifest.contains("\ngpu = ["),
-            "{manifest_path} should expose concrete backend features, not a vague gpu alias"
-        );
-        assert!(
-            feature_block(&manifest, "cuda").contains("cuda"),
-            "{manifest_path} should keep an explicit cuda feature"
-        );
-    }
+    let manifest_path = "crates/tenferro-ad/Cargo.toml";
+    let manifest = repo_file(manifest_path);
+    let default_feature = optional_feature_block(&manifest, "default");
+    assert!(
+        !default_feature.contains("cuda"),
+        "{manifest_path} must not enable GPU providers by default"
+    );
+    assert!(
+        !manifest.contains("\ngpu = ["),
+        "{manifest_path} should expose concrete backend features, not a vague gpu alias"
+    );
+    assert!(
+        feature_block(&manifest, "cuda").contains("cuda"),
+        "{manifest_path} should keep an explicit cuda feature"
+    );
 }
 
 #[test]
