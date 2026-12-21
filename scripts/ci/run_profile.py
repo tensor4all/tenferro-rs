@@ -45,9 +45,11 @@ PROFILE_COMMANDS: dict[str, tuple[str, ...]] = {
         f"cargo clippy --workspace --all-targets -- {_WORKSPACE_CLIPPY_FLAGS}",
         "cargo clippy --no-deps -p tenferro-ad -p tenferro-gpu --lib -- -D warnings -D let_underscore_drop",
         "cargo clippy --no-deps -p tenferro-gpu --features cuda --lib -- -D warnings -D let_underscore_drop",
-        # #2489 M3: the `rocm` feature of tenferro-linalg
+        # #2489 M3 / #3013 slice 1: the `rocm` features of tenferro-gpu and tenferro-linalg
         # and the linalg `cuda,rocm` composition are built by no other lane (runtime-loaded,
         # so neither ROCm nor the CUDA toolkit is needed).
+        f"cargo clippy -p tenferro-gpu --features rocm --all-targets -- {_CLIPPY_FLAGS}",
+        f"cargo clippy -p tenferro-gpu --features cuda,rocm --all-targets -- {_CLIPPY_FLAGS}",
         f"cargo clippy -p tenferro-linalg --features rocm --all-targets -- {_CLIPPY_FLAGS}",
         f"cargo clippy -p tenferro-linalg --features cuda,rocm --all-targets -- {_CLIPPY_FLAGS}",
         "cargo clippy --manifest-path ext/tropical/Cargo.toml --all-targets -- "
@@ -62,6 +64,14 @@ PROFILE_COMMANDS: dict[str, tuple[str, ...]] = {
         # default workspace pass neither runs nor protects it.
         f"cargo nextest run -p tenferro-fft --features autodiff {_NEXTEST_PROFILE} --no-fail-fast",
         f"cargo test --doc --workspace {_CARGO_TEST_PROFILE}",
+        # #3013 slice 1: the GPU-less `tenferro-gpu` rocm skeleton and its `rocm_engine`
+        # contract tests; the device tests in that target are #[ignore]d here and run by the
+        # `rocm-device` profile.
+        f"cargo test -p tenferro-gpu --features rocm {_CARGO_TEST_PROFILE} --lib",
+        f"cargo test -p tenferro-gpu --features rocm {_CARGO_TEST_PROFILE} --test rocm_engine",
+        f"cargo test -p tenferro-gpu --features rocm {_CARGO_TEST_PROFILE} --doc",
+        f"cargo test -p tenferro-gpu --features cuda,rocm {_CARGO_TEST_PROFILE} --lib",
+        f"cargo test -p tenferro-gpu --features cuda,rocm {_CARGO_TEST_PROFILE} --doc",
         # #2489 M3: vendor selection on a GPU-less host, for each feature composition. `rocm` and
         # `cuda,rocm` are built by no other test lane; the real-device tests are #[ignore]d.
         f"cargo test -p tenferro-linalg --features rocm {_CARGO_TEST_PROFILE} --lib gpu_provider",
@@ -95,12 +105,12 @@ PROFILE_COMMANDS: dict[str, tuple[str, ...]] = {
     # build is a separate step so the recorder's loader trace covers the test run, not rustc;
     # the recorder writes the opened ROCm libraries and the nextest summary to the record.
     "rocm-device": (
-        f"cargo nextest run -p tenferro-linalg --features rocm {_NEXTEST_PROFILE} "
-        "--test rocm_fft --test rocm_contract --no-run",
+        f"cargo nextest run -p tenferro-gpu -p tenferro-linalg --features rocm {_NEXTEST_PROFILE} "
+        "--test rocm_engine --test rocm_fft --test rocm_contract --no-run",
         "TENFERRO_REQUIRE_ROCM=1 python3 scripts/ci/rocm_device_record.py "
         "--output target/rocm-device/record.json -- "
-        f"cargo nextest run -p tenferro-linalg --features rocm {_NEXTEST_PROFILE} "
-        "--test rocm_fft --test rocm_contract --run-ignored all "
+        f"cargo nextest run -p tenferro-gpu -p tenferro-linalg --features rocm {_NEXTEST_PROFILE} "
+        "--test rocm_engine --test rocm_fft --test rocm_contract --run-ignored all "
         "--no-fail-fast -j 1",
     ),
     "macos": (

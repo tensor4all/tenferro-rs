@@ -1704,6 +1704,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "t4a-caching-core"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c96a84dab309e83b716ae081eced003cf2c8185eec7c3184424ba3f0b23036f"
+
+[[package]]
 name = "t4a-cost"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1848,6 +1854,27 @@ dependencies = [
  "raw-cpuid",
  "seq-macro",
  "t4a-gemm-common",
+]
+
+[[package]]
+name = "t4a-hip-runtime"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "58bdb131eafa0e039b1d111638f9e837835f363eae4567a102fd7692d6c1649b"
+dependencies = [
+ "t4a-caching-core",
+ "t4a-hip-sys",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "t4a-hip-sys"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bcbfeb5b05bf46567ccaa4b09777e6ad2b0039fd7226bc197836c91658caf10c"
+dependencies = [
+ "libc",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2132,6 +2159,7 @@ dependencies = [
  "strided-perm",
  "t4a-cuda-kernels",
  "t4a-cuda-runtime",
+ "t4a-hip-runtime",
  "t4a-metal-runtime",
  "tenferro-core-ops",
  "tenferro-cpu",

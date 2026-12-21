@@ -12,9 +12,10 @@ CUDA support targets NVIDIA CUDA. Metal execution is a first slice behind the
 `tensor4all-meta`): it serves f32 and Complex32 elementwise work and refuses
 everything else with a typed error naming the slice that serves it. WebGPU is
 not provided: `tenferro-gpu` has no `webgpu` feature or WebGPU upload API.
-The `tenferro-gpu` `rocm` feature is removed from the publishable graph. The
-engine skeleton from issue #3013 slice 1 is parked because its HIP runtime is
-not on crates.io. The separate `tenferro-linalg` ROCm paths remain available.
+AMD/ROCm is not a supported execution path either: `tenferro-gpu` has the `rocm`
+engine skeleton of issue #3013 slice 1 (device discovery and selection, storage,
+explicit transfers and synchronisation over the crates.io HIP runtime), but no
+tensor operation executes on an AMD device yet.
 `tenferro-linalg` has a `rocm` feature (issue #2489, M3) that loads the ROCm
 solver and BLAS libraries at run time through `tlinalg-gpu` and adds
 `tenferro_linalg::gpu_provider`, a run-time vendor query: it reports, for the
@@ -131,7 +132,7 @@ opens with it set.
 | CUDA | Supported | `cuda` | Native NVIDIA CUDA through the `t4a-cuda-kernels` catalogue plus CUDA libraries |
 | Metal | First slice (f32, Complex32; elementwise) | `metal` | `tenferro_gpu::metal`, one shared CPU/Metal allocation domain per context |
 | WebGPU | Not provided | None | No backend or transfer quickstart |
-| ROCm | `tenferro-linalg` host-slice routes only; no tensor backend | `rocm` on `tenferro-linalg` | Run-time-loaded ROCm libraries and `gpu_provider` availability query |
+| ROCm | Not supported for execution (storage, transfers and a capability query only) | `rocm` on `tenferro-gpu` and `tenferro-linalg` | `tenferro-gpu`'s engine skeleton enumerates devices, owns a HIP runtime and moves tensors explicitly; run-time-loaded rocBLAS/rocSOLVER through `tlinalg-gpu`; `gpu_provider` reports availability; no tensor op dispatches to it |
 
 ## Metal
 
@@ -565,7 +566,7 @@ operation families are not modeled by the backend capability descriptor.
 | `cholesky`, `triangular_solve`, `lu`, `svd`, `qr`, `eigh`, `solve` | `F32`, `F64`, `C32`, `C64` | cuSOLVER/cuBLAS-backed; integer and `Bool` dtypes are not implemented |
 | `full_piv_lu`, `full_piv_lu_solve`, `full_piv_lu_truncated` | No CUDA implementation | Returns an error |
 | General `eig` | No CUDA implementation | cuSOLVER does not provide LAPACK `dgeev`-style general eigendecomposition; download to CPU explicitly |
-| AMD/ROCm | No tensor backend | The `tenferro-linalg` ROCm paths remain; `gpu_provider` reports availability |
+| AMD/ROCm | No supported execution backend | No tensor operation runs on an AMD device; `tenferro-gpu`'s `rocm` feature serves device discovery, storage and explicit transfers only, and `tenferro-linalg`'s `rocm` feature loads rocBLAS/rocSOLVER and reports availability through `gpu_provider` |
 
 If cuTENSOR, cuSOLVER, or cuBLAS are installed outside normal dynamic-linker
 paths, set `TENFERRO_CUTENSOR_PATH`, `TENFERRO_CUSOLVER_PATH`, or
