@@ -99,7 +99,31 @@ pub(crate) struct PairStep {
     /// Optional CPU eager schedule for repeated matrix rows. Only indices
     /// survive preparation. Each run packs its own vectors on the current tape.
     #[cfg(feature = "autodiff")]
-    pub(super) packed: Option<PackedRows>,
+    pub(super) packed: Option<EagerPacking>,
+}
+
+#[cfg(feature = "autodiff")]
+#[derive(Clone, Debug)]
+pub(super) enum EagerPacking {
+    Uniform(PackedRows),
+    Bucketed(packing::BucketedRows),
+}
+
+#[cfg(feature = "autodiff")]
+impl EagerPacking {
+    pub(super) fn fits_peak(&self, live: usize, l: usize, lr: usize, r: usize) -> Option<bool> {
+        match self {
+            Self::Uniform(rows) => rows.fits_peak(live, l, lr, r),
+            Self::Bucketed(rows) => {
+                let held = rows.held(l, lr, r)?;
+                let generic = l
+                    .checked_add(lr)?
+                    .checked_add(r)?
+                    .checked_mul(rows.restore.len())?;
+                Some(live.checked_add(held)? <= live.checked_add(generic)?)
+            }
+        }
+    }
 }
 
 #[cfg(feature = "autodiff")]
@@ -892,18 +916,23 @@ pub(crate) fn plan(
                             ) =>
                         {
                             let max_slots = opts.max_chunk_elements / l.max(r);
-                            packing::maps(&left_rows, &right_rows, groups, max_slots, vectors)
-                                .and_then(|(order, restore)| {
-                                    let padded_elements = if order.len() > restore.len() {
-                                        l.checked_mul(vectors.checked_add(1)?)?
-                                    } else {
-                                        0
-                                    };
-                                    Some(PackedRows {
-                                        order,
-                                        restore,
-                                        padded_elements,
-                                    })
+                            packing::choose(&left_rows, &right_rows, vectors, groups, max_slots)
+                                .and_then(|maps| match maps {
+                                    packing::Packing::Uniform { order, restore } => {
+                                        let padded_elements = if order.len() > restore.len() {
+                                            l.checked_mul(vectors.checked_add(1)?)?
+                                        } else {
+                                            0
+                                        };
+                                        Some(EagerPacking::Uniform(PackedRows {
+                                            order,
+                                            restore,
+                                            padded_elements,
+                                        }))
+                                    }
+                                    packing::Packing::Bucketed(rows) => {
+                                        Some(EagerPacking::Bucketed(rows))
+                                    }
                                 })
                         }
                         _ => None,

@@ -547,6 +547,80 @@ fn packed_pair(
     Ok(value)
 }
 
+#[cfg(feature = "autodiff")]
+fn bucketed_pair(
+    session: &mut EagerSession<'_>,
+    x: &EagerTensor,
+    a: &EagerTensor,
+    left_rows: &[usize],
+    rows: &super::packing::BucketedRows,
+    live: usize,
+    stats: &mut ExecStats,
+) -> tenferro_ad::Result<EagerTensor> {
+    let (l, r) = (x.shape()[0], a.shape()[1]);
+    // INVARIANT: run_eager validates the planned operand shapes, and the
+    // nonempty matrix axis makes l * r fit within the validated matrix slot.
+    let held = rows.held(l, l * r, r).ok_or_else(|| {
+        crate::api::traced::runtime_err(
+            Error::planning("bucketed temporary size overflow".to_owned()),
+            super::OP,
+        )
+    })?;
+    // INVARIANT: plan::peaks checked this sum for the validated slot shapes.
+    stats.peak_elements = stats.peak_elements.max(live + held);
+    // Gather once in the generic pair order. Bucket selects address distinct
+    // real pairs, so only the transpose of this gather sums into shared vectors.
+    let pair_vectors = session.index_select(x, 1, left_rows)?;
+    stats.gathered_rows += left_rows.len();
+    let pair_vectors = if rows.padded_pair_count.is_some() {
+        let padded = session.pad(
+            &pair_vectors,
+            tenferro_tensor::PadConfig {
+                edge_padding_low: vec![0, 0],
+                edge_padding_high: vec![0, 1],
+                interior_padding: vec![0, 0],
+            },
+        )?;
+        drop(pair_vectors);
+        padded
+    } else {
+        pair_vectors
+    };
+    let mut pieces = Vec::with_capacity(rows.buckets.len());
+    for bucket in &rows.buckets {
+        let groups = bucket.matrices.len();
+        let matrices = session.index_select(a, 2, &bucket.matrices)?;
+        let vectors = session.index_select(&pair_vectors, 1, &bucket.order)?;
+        stats.gathered_rows += groups + bucket.order.len();
+        stats.chunks += 1;
+        #[cfg(test)]
+        {
+            stats.grouped_calls += 1;
+            stats.matrix_rows += groups;
+        }
+        let batch = session.reshape(&vectors, [l, bucket.width, groups])?;
+        drop(vectors);
+        let product = session.dot_general(
+            &matrices,
+            &batch,
+            tenferro_tensor::DotGeneralConfig {
+                lhs_contracting_dims: [0].as_slice().into(),
+                rhs_contracting_dims: [0].as_slice().into(),
+                lhs_batch_dims: [2].as_slice().into(),
+                rhs_batch_dims: [2].as_slice().into(),
+            },
+        )?;
+        drop(matrices);
+        drop(batch);
+        pieces.push(session.reshape(&product, [r, bucket.order.len()])?);
+    }
+    drop(pair_vectors);
+    let packed = session.concatenate(&pieces.iter().collect::<Vec<_>>(), 1)?;
+    drop(pieces);
+    stats.gathered_rows += rows.restore.len();
+    session.index_select(&packed, 1, &rows.restore)
+}
+
 /// Run `program` on eager tensors: every operation is recorded on the tape.
 #[cfg(feature = "autodiff")]
 pub(super) fn execute_eager(
@@ -611,18 +685,20 @@ pub(super) fn execute_eager(
                 (*out, session.reshape(t, shape.clone())?)
             }
             Instr::Pairs(step) => {
-                if let Some(rows) = step.packed.as_ref().filter(|_| {
+                if let Some(packing) = step.packed.as_ref().filter(|_| {
                     schedule == EagerSchedule::Automatic
                         && tenferro_cpu::with_cpu_engine(session.engine(), |_| ()).is_some()
                 }) {
-                    let value = packed_pair(
-                        session,
-                        get!(step.left),
-                        get!(step.right),
-                        rows,
-                        live,
-                        &mut stats,
-                    )?;
+                    let x = get!(step.left);
+                    let a = get!(step.right);
+                    let value = match packing {
+                        super::plan::EagerPacking::Uniform(rows) => {
+                            packed_pair(session, x, a, rows, live, &mut stats)?
+                        }
+                        super::plan::EagerPacking::Bucketed(rows) => {
+                            bucketed_pair(session, x, a, &step.left_rows, rows, live, &mut stats)?
+                        }
+                    };
                     live += numel(value.shape());
                     temps[step.out] = Some(value);
                     continue;

@@ -82,6 +82,235 @@ fn packed_eager() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(feature = "autodiff")]
 #[test]
+fn skewed_pairs_use_cpu_buckets() -> Result<(), Box<dyn std::error::Error>> {
+    let x = Tensor::from_vec_col_major([24, 8], vec![1.0_f64; 24 * 8])?;
+    let a = Tensor::from_vec_col_major([24, 16, 4], vec![2.0_f64; 24 * 16 * 4])?;
+    let samples = Samples::new(
+        [u32::from(b'b'), u32::from(b'g')],
+        9,
+        vec![7, 0, 1, 2, 3, 4, 5, 6, 7, 2, 0, 0, 0, 0, 0, 0, 1, 2],
+    );
+    let plan = SampledEinsumPlan::prepare(
+        &[&x, &a],
+        "lb,lrg->rbg",
+        &samples,
+        &SampleOptions::default(),
+    )?;
+    let runtime = tenferro_ad::EagerRuntime::new()?;
+    runtime.with_eager_session(&mut CpuEngine::serial(), |session| {
+        let x = session.constant_from(x)?;
+        let a = session.constant_from(a)?;
+        let (value, actual) =
+            plan.run_eager(session, &[&x, &a], super::EagerSchedule::Automatic)?;
+        let (_, reported) = plan.execute_eager_with_stats(session, &[&x, &a])?;
+        assert_eq!(
+            (actual.grouped_calls, actual.matrix_rows, actual.chunks),
+            (2, 3, 2)
+        );
+        assert!(actual.peak_elements <= reported.peak_elements);
+        assert_eq!(reported.peak_elements, plan.report().eager_peak_elements);
+        assert_eq!(value.value()?.as_slice::<f64>()?, &[48.0; 16 * 9]);
+        Ok::<_, tenferro_ad::Error>(())
+    })?;
+    Ok(())
+}
+
+#[cfg(feature = "autodiff")]
+#[test]
+fn low_matrix_reuse_uses_generic_eager_pairs() -> Result<(), Box<dyn std::error::Error>> {
+    // This is the matrix-selection histogram of the 64-sample regression.
+    let counts = [
+        3, 4, 2, 3, 2, 0, 1, 1, 2, 2, 2, 1, 1, 1, 1, 2, 3, 2, 1, 1, 3, 3, 2, 2, 2, 2, 2, 3, 5, 2,
+        2, 1,
+    ];
+    let x = Tensor::from_vec_col_major([24, 64], vec![1.0_f64; 24 * 64])?;
+    let a = Tensor::from_vec_col_major([24, 16, 32], vec![2.0_f64; 24 * 16 * 32])?;
+    let matrices = counts
+        .into_iter()
+        .enumerate()
+        .flat_map(|(matrix, count)| std::iter::repeat_n(matrix, count));
+    let samples = Samples::new(
+        [u32::from(b'b'), u32::from(b'g')],
+        64,
+        (0..64).chain(matrices).collect(),
+    );
+    let plan = SampledEinsumPlan::prepare(
+        &[&x, &a],
+        "lb,lrg->rbg",
+        &samples,
+        &SampleOptions::default(),
+    )?;
+    let runtime = tenferro_ad::EagerRuntime::new()?;
+    runtime.with_eager_session(&mut CpuEngine::serial(), |session| {
+        let x = session.constant_from(x)?;
+        let a = session.constant_from(a)?;
+        let (value, stats) = plan.run_eager(session, &[&x, &a], super::EagerSchedule::Automatic)?;
+        assert_eq!(
+            (stats.grouped_calls, stats.matrix_rows, stats.chunks),
+            (0, 64, 1)
+        );
+        assert_eq!(value.value()?.as_slice::<f64>()?, &[48.0; 16 * 64]);
+        Ok::<_, tenferro_ad::Error>(())
+    })?;
+    Ok(())
+}
+
+#[cfg(feature = "autodiff")]
+#[test]
+fn bucketed_vector_gradient_keeps_generic_pair_order() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::EagerEinsumOps;
+
+    let ad = tenferro_ad::AdContext::builder()
+        .with_semantic_extension_rules(crate::semantic_ad_rules()?)?
+        .build()?;
+    let runtime = tenferro_ad::EagerRuntime::with_ad_context(&ad)?;
+    let mut cpu = CpuEngine::serial();
+    let spec = "lb,lrg->rbg";
+    for (counts, terms) in [
+        ([1_usize, 6, 1], [1e308_f64, -1e308, 1e308]),
+        ([6, 1, 1], [-1e308, 1e308, 1e308]),
+    ] {
+        let rows = counts.iter().sum::<usize>();
+        let mut vectors = Vec::with_capacity(rows);
+        let mut matrices = Vec::with_capacity(rows);
+        for (matrix, count) in counts.into_iter().enumerate() {
+            vectors.extend(0..count);
+            matrices.extend(std::iter::repeat_n(matrix, count));
+        }
+        vectors.extend(matrices);
+        let samples = Samples::new([u32::from(b'b'), u32::from(b'g')], rows, vectors);
+        let x = Tensor::from_vec_col_major([2, 6], vec![0.0_f64; 12])?;
+        let mut matrix_data = vec![0.0_f64; 12];
+        for (g, term) in terms.into_iter().enumerate() {
+            matrix_data[4 * g] = term;
+        }
+        let a = Tensor::from_vec_col_major([2, 2, 3], matrix_data)?;
+        let plan =
+            SampledEinsumPlan::prepare(&[&x, &a], spec, &samples, &SampleOptions::default())?;
+        runtime.with_eager_session(&mut cpu, |s| -> Result<(), Box<dyn std::error::Error>> {
+            let x = s.variable_from(x)?;
+            let a = s.constant_from(a)?;
+            let seed = s.constant_from(Tensor::from_vec_col_major(
+                [2, rows],
+                vec![1.0_f64; 2 * rows],
+            )?)?;
+            let (_, stats) = plan.run_eager(s, &[&x, &a], super::EagerSchedule::Automatic)?;
+            assert_eq!((stats.grouped_calls, stats.matrix_rows), (2, 3));
+            let (generic, _) = plan.execute_eager_with_stats(s, &[&x, &a])?;
+            let expect = s
+                .vjp_optional(&generic, &x, &seed)?
+                .expect("generic vector gradient");
+            let expect_value = expect.value()?;
+            let expected = expect_value.as_slice::<f64>()?;
+            assert_eq!(expected[0], 1e308);
+            let auto = plan.execute_eager(s, &[&x, &a])?;
+            let one_shot = s.einsum_at(&[&x, &a], spec, &samples)?;
+            for (name, output) in [("prepared", auto), ("one-shot", one_shot)] {
+                let got = s
+                    .vjp_optional(&output, &x, &seed)?
+                    .expect("automatic vector gradient");
+                let got_value = got.value()?;
+                assert_eq!(
+                    got_value.as_slice::<f64>()?,
+                    expected,
+                    "{name} with {counts:?}"
+                );
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "autodiff")]
+fn check_nonfinite_bucketed_vjp(infinite_operand: usize) -> Result<(), Box<dyn std::error::Error>> {
+    let vectors = [7, 2, 0, 5, 1, 0, 4, 6, 3, 4, 5, 2, 3, 0, 2, 6, 1, 2];
+    let matrices = [0, 2, 3, 0, 1, 0, 2, 0, 1, 0, 4, 1, 0, 1, 0, 2, 0, 2];
+    let samples = Samples::new(
+        [u32::from(b'b'), u32::from(b'g')],
+        vectors.len(),
+        vectors.into_iter().chain(matrices).collect::<Vec<_>>(),
+    );
+    let ad = tenferro_ad::AdContext::builder()
+        .with_semantic_extension_rules(crate::semantic_ad_rules()?)?
+        .build()?;
+    let mut vector_data = vec![1.0_f64; 24 * 8];
+    let mut matrix_data = vec![2.0_f64; 24 * 16 * 6];
+    // Matrix 2 shares a width-four bucket and selects vectors 2, 4, and 6.
+    // Its fourth lane exercises both directions of the padding transpose.
+    if infinite_operand == 0 {
+        vector_data[24 * 2] = f64::INFINITY;
+    } else {
+        matrix_data[24 * 16 * 2] = f64::INFINITY;
+    }
+    let x = Tensor::from_vec_col_major([24, 8], vector_data)?;
+    let a = Tensor::from_vec_col_major([24, 16, 6], matrix_data)?;
+    let plan = SampledEinsumPlan::prepare(
+        &[&x, &a],
+        "lb,lrg->rbg",
+        &samples,
+        &SampleOptions::default(),
+    )?;
+    let runtime = tenferro_ad::EagerRuntime::with_ad_context(&ad)?;
+    let x = runtime.variable_from(x)?;
+    let a = runtime.variable_from(a)?;
+    runtime.with_eager_session(&mut CpuEngine::serial(), |session| {
+        let weights = session.constant_from(Tensor::from_vec_col_major(
+            [16, 18],
+            vec![1.0_f64; 16 * 18],
+        )?)?;
+        let (bucketed, stats) =
+            plan.run_eager(session, &[&x, &a], super::EagerSchedule::Automatic)?;
+        assert_eq!(
+            (stats.grouped_calls, stats.matrix_rows, stats.chunks),
+            (3, 5, 3)
+        );
+        let (generic, reported) = plan.execute_eager_with_stats(session, &[&x, &a])?;
+        assert_eq!(reported.peak_elements, plan.report().eager_peak_elements);
+        assert!(stats.peak_elements <= reported.peak_elements);
+        assert!(
+            bucketed.value()?.as_slice::<f64>()? == generic.value()?.as_slice::<f64>()?,
+            "forward values with infinite operand {infinite_operand}"
+        );
+        for (operand, target) in [&x, &a].into_iter().enumerate() {
+            let got = session
+                .vjp_optional(&bucketed, target, &weights)?
+                .expect("bucketed route produced a gradient");
+            let want = session
+                .vjp_optional(&generic, target, &weights)?
+                .expect("reported route produced a gradient");
+            let got = got.value()?.as_slice::<f64>()?;
+            let want = want.value()?.as_slice::<f64>()?;
+            assert_eq!(got.len(), want.len());
+            if operand != infinite_operand {
+                assert!(want.contains(&f64::INFINITY));
+            }
+            for (i, (&got, &want)) in got.iter().zip(want).enumerate() {
+                assert_eq!(
+                    got, want,
+                    "infinite operand {infinite_operand}, VJP {operand} at {i}"
+                );
+            }
+        }
+        Ok::<_, tenferro_ad::Error>(())
+    })?;
+    Ok(())
+}
+
+#[cfg(feature = "autodiff")]
+#[test]
+fn bucketed_padding_preserves_nonfinite_matrix_vjp() -> Result<(), Box<dyn std::error::Error>> {
+    check_nonfinite_bucketed_vjp(0)
+}
+
+#[cfg(feature = "autodiff")]
+#[test]
+fn bucketed_padding_preserves_nonfinite_vector_vjp() -> Result<(), Box<dyn std::error::Error>> {
+    check_nonfinite_bucketed_vjp(1)
+}
+
+#[cfg(feature = "autodiff")]
+#[test]
 fn packed_eager_nonfinite_vjp() -> Result<(), Box<dyn std::error::Error>> {
     let samples = Samples::new(
         [u32::from(b'b'), u32::from(b'g')],
@@ -159,11 +388,6 @@ fn packed_eager_fallbacks() -> Result<(), Box<dyn std::error::Error>> {
         .outer_select_ratio(0.0);
     let repeated = repeated_matrices();
     let distinct = Samples::new(labels, 3, vec![0, 1, 2, 2, 0, 1]);
-    let skewed = Samples::new(
-        labels,
-        8,
-        vec![0, 1, 2, 3, 4, 5, 6, 7, 0, 0, 0, 0, 0, 0, 1, 2],
-    );
     // For L=R=1 these 15 packed slots fit the padding limit but holding
     // two adjacent temporaries would exceed the generic peak of 3*8.
     let over_peak = Samples::new(
@@ -181,7 +405,6 @@ fn packed_eager_fallbacks() -> Result<(), Box<dyn std::error::Error>> {
         ([&x, &a], spec, &repeated, &tiny, 8, 8),
         ([&xf, &af], spec, &repeated, &default, 8, 1),
         ([&x, &a], spec, &distinct, &default, 3, 1),
-        ([&x, &a], spec, &skewed, &default, 8, 1),
         ([&x, &a], "lb,lrg->lrbg", &repeated, &default, 8, 1),
         ([&xs, &asmall], spec, &over_peak, &default, 8, 1),
     ] {
@@ -208,6 +431,65 @@ fn packed_eager_fallbacks() -> Result<(), Box<dyn std::error::Error>> {
             Ok::<_, tenferro_ad::Error>(())
         })?;
     }
+    Ok(())
+}
+
+#[cfg(feature = "autodiff")]
+#[test]
+fn bucketed_eager_falls_back_above_generic_peak() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::sampled::packing::{choose, Packing};
+
+    let x = Tensor::from_vec_col_major([2, 32], vec![1.0_f64; 64])?;
+    let a = Tensor::from_vec_col_major([2, 1, 4], vec![2.0_f64; 8])?;
+    let samples = Samples::new(
+        [u32::from(b'b'), u32::from(b'g')],
+        32,
+        (0..32)
+            .chain([0, 1, 1, 1, 2, 2, 2, 2])
+            .chain(std::iter::repeat_n(3, 24))
+            .collect::<Vec<_>>(),
+    );
+    let options = SampleOptions::default();
+    let plan = SampledEinsumPlan::prepare(&[&x, &a], "lb,lrg->rbg", &samples, &options)?;
+    let step = plan
+        .program
+        .instrs
+        .iter()
+        .find_map(|instr| match instr {
+            Instr::Pairs(step) => Some(step),
+            _ => None,
+        })
+        .expect("the skewed input has a pairs step");
+    assert_eq!(step.chunks(), 1);
+    let Some(Packing::Bucketed(rows)) = choose(
+        &step.left_rows,
+        &step.right_rows,
+        32,
+        4,
+        options.max_chunk_elements / 2,
+    ) else {
+        panic!("the packed slots fit the cap before the peak check");
+    };
+    // The initial pair gather and pad can coexist. The governing peak of 173
+    // elements is in the bucket loop with padded pairs and retained pieces.
+    // The generic step holds 32 pairs of two vector, two matrix, and one
+    // output element (160 elements).
+    assert_eq!(rows.held(2, 2, 1), Some(173));
+    assert!(step.packed.is_none());
+
+    let runtime = tenferro_ad::EagerRuntime::new()?;
+    runtime.with_eager_session(&mut CpuEngine::serial(), |session| {
+        let x = session.constant_from(x)?;
+        let a = session.constant_from(a)?;
+        let (value, stats) = plan.run_eager(session, &[&x, &a], super::EagerSchedule::Automatic)?;
+        assert_eq!(
+            (stats.grouped_calls, stats.matrix_rows, stats.chunks),
+            (0, 32, 1)
+        );
+        assert_eq!(stats.peak_elements, plan.report().eager_peak_elements);
+        assert_eq!(value.value()?.as_slice::<f64>()?, &[4.0; 32]);
+        Ok::<_, tenferro_ad::Error>(())
+    })?;
     Ok(())
 }
 
