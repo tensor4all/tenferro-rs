@@ -486,7 +486,8 @@ fn the_vocabulary_outside_the_emitter_declines() {
     }
 }
 
-/// A `BroadcastInDim` input view, a non-topological operand, and an over-long region decline.
+/// A `BroadcastInDim` input view, a non-topological operand, a wrong operand count, and an
+/// over-long region decline.
 #[test]
 fn a_region_the_entry_cannot_address_declines() {
     let broadcast = ElementwiseFusionPlan::with_input_views(
@@ -513,6 +514,28 @@ fn a_region_the_entry_cannot_address_declines() {
     assert!(
         fusion_plan(&dangling).is_none(),
         "an operand has to be produced before it is read"
+    );
+
+    // One operand too many and one too few for the op's instruction.
+    let too_many = ElementwiseFusionPlan::new(
+        DType::F64,
+        1,
+        vec![1],
+        vec![inst(ElementwiseFusionOp::Negate, vec![0, 0])],
+    );
+    assert!(
+        fusion_plan(&too_many).is_none(),
+        "an op with more operands than its instruction takes has to decline, not error"
+    );
+    let too_few = ElementwiseFusionPlan::new(
+        DType::F64,
+        2,
+        vec![2],
+        vec![inst(ElementwiseFusionOp::Add, vec![0])],
+    );
+    assert!(
+        fusion_plan(&too_few).is_none(),
+        "an op with fewer operands than its instruction takes has to decline, not error"
     );
 
     // One instruction above the catalogue's budget.

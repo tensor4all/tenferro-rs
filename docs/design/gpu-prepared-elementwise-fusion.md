@@ -1,7 +1,8 @@
 # Execution path parity and prepared-path elementwise fusion
 
 Status: agreed design for the elementwise region work. Stage 0 is implemented as
-tests; the production change (Stage 1) is not started. Reviewed by a multi-model
+tests and Stage 1 is implemented for the production path, with CUDA serving the
+prepared elementwise region since #2972 (#3012). Reviewed by a multi-model
 council; the review changed the shape of the plan (Stage 2 is a non-goal for
 now, dependency handling is not a union, multi-output regions stay supported).
 

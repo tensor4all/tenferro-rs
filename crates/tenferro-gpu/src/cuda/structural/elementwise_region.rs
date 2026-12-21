@@ -198,8 +198,14 @@ fn fusion_plan(plan: &ElementwiseFusionPlan) -> Option<FusionPlan> {
                 operands: vec![lhs, FusionOperand::Value(negated)],
             });
         } else {
+            let op = fusion_op(inst.op())?;
+            // A plan with the wrong operand count for its op is not one the emitter can
+            // write; decline it before any destination exists, like every other refusal.
+            if inputs.len() != op.arity() {
+                return None;
+            }
             instructions.push(FusionInstruction {
-                op: fusion_op(inst.op())?,
+                op,
                 operands: inputs,
             });
         }
