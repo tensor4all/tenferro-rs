@@ -47,8 +47,8 @@
 //!   take. The same goes for an input that is not one flat compact span of its allocation, or
 //!   that does not share the region's shape (with identity views, every input has it),
 //! - a region with several outputs where one is a mask, an op without an instruction, an
-//!   instruction operand that is not yet produced, and a region above the emitter's instruction
-//!   or parameter budget.
+//!   instruction operand that is not yet produced, an instruction whose operand count is not its
+//!   op's arity, and a region above the emitter's instruction or parameter budget.
 //!
 //! # Prepared regions
 //!
@@ -199,8 +199,6 @@ fn fusion_plan(plan: &ElementwiseFusionPlan) -> Option<FusionPlan> {
             });
         } else {
             let op = fusion_op(inst.op())?;
-            // A plan with the wrong operand count for its op is not one the emitter can
-            // write; decline it before any destination exists, like every other refusal.
             if inputs.len() != op.arity() {
                 return None;
             }

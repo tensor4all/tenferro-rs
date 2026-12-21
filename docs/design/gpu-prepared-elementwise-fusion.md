@@ -55,7 +55,7 @@ Submission counts are not asserted yet; the harness for counting real
 submissions per path is a follow-up (the council asked to keep results, plan
 census, and submissions distinct).
 
-## Stage 1 (to implement): prepared executes regions
+## Stage 1 (implemented): prepared executes regions
 
 Grouping is decided at prepare time, after placement and dependency resolution,
 and the outer schedule topology and boundary contract do not change at run time.
@@ -132,8 +132,9 @@ paths bit-identical for `F32` and `F64`: without that option NVRTC may contract 
 cannot do. It is a translation and not a second elementwise dispatch table: the covered
 set is the vocabulary the catalogue's emitter already writes, and every region outside it
 — a non-real dtype, a `BroadcastInDim` or otherwise non-flat input view, `Remainder`,
-`Conj`, an operand that is not yet produced, or a plan above the emitter's instruction or
-parameter budget — returns `Ok(None)` before any output is allocated, so the
+`Conj`, an operand that is not yet produced, an instruction whose operand count is not its
+op's arity, or a plan above the emitter's instruction or parameter budget — returns
+`Ok(None)` before any output is allocated, so the
 per-instruction fallback runs with the inputs and slots untouched.
 
 Re-divergence is guarded from two sides. The plan census
