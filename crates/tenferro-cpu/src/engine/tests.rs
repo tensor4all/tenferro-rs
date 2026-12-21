@@ -1168,3 +1168,180 @@ fn reclaim_buffer_retains_global_spare_capacity_for_empty_and_scalar_tensors() {
     let stats = engine.buffer_pool_cache_stats();
     assert_eq!((stats.entries, stats.retained_bytes), (0, 0));
 }
+
+#[test]
+fn cpu_engine_new_warns_and_falls_back_to_usable_serial_engine_on_team_refusal() {
+    use crate::contraction::TeamReservationTestGuard;
+    use std::time::Duration;
+
+    let guard = TeamReservationTestGuard::install(
+        Duration::from_millis(15),
+        Duration::from_millis(1),
+        None,
+        threadteam::Refused::Unavailable,
+    );
+    let test_pool = pool(4);
+    let expected_costs = test_pool.dispatch_costs();
+    let mut engine = CpuEngine::new(test_pool);
+
+    assert!(!engine.has_team());
+    assert_eq!(engine.num_threads(), 1);
+    assert_eq!(*engine.dispatch_costs(), expected_costs);
+
+    // Best-effort fallback still produces a usable serial engine.
+    let a = vector(&[1.0, 2.0, 3.0]);
+    let b = vector(&[4.0, 5.0, 6.0]);
+    let sum = engine
+        .add_read(TensorRead::from_tensor(&a), TensorRead::from_tensor(&b))
+        .expect("serial fallback engine runs operations");
+    assert_eq!(sum.as_slice::<f64>().unwrap(), &[5.0, 7.0, 9.0]);
+
+    // The refusal must not be silent: one diagnostic naming requested width,
+    // retry duration, refusal reason, and has_team() == false.
+    let warnings = guard.warnings();
+    assert_eq!(
+        warnings.len(),
+        1,
+        "expected one fallback warning, got: {warnings:?}"
+    );
+    let warning = &warnings[0];
+    assert!(
+        warning.contains("4"),
+        "warning missing requested width: {warning}"
+    );
+    assert!(
+        warning.contains("has_team() == false"),
+        "warning missing has_team() == false: {warning}"
+    );
+    assert!(
+        warning.contains("num_threads() == 1"),
+        "warning missing num_threads() == 1: {warning}"
+    );
+    assert!(
+        warning.contains(&threadteam::Refused::Unavailable.to_string()),
+        "warning missing refusal reason: {warning}"
+    );
+}
+
+#[test]
+fn cpu_engine_new_warns_on_every_fallback_and_never_for_single_worker_pool() {
+    use crate::contraction::TeamReservationTestGuard;
+    use std::time::Duration;
+
+    let guard = TeamReservationTestGuard::install(
+        Duration::from_millis(10),
+        Duration::from_millis(1),
+        None,
+        threadteam::Refused::Unavailable,
+    );
+
+    // A one-worker pool never reserves a team and emits no warning.
+    let one = CpuEngine::new(pool(1));
+    assert!(!one.has_team());
+    assert_eq!(one.num_threads(), 1);
+    assert!(guard.warnings().is_empty());
+
+    // Every failed multi-worker fallback emits its own diagnostic.
+    let first = CpuEngine::new(pool(2));
+    let second = CpuEngine::new(pool(3));
+    assert!(!first.has_team());
+    assert!(!second.has_team());
+
+    let warnings = guard.warnings();
+    assert_eq!(
+        warnings.len(),
+        2,
+        "expected one warning per fallback: {warnings:?}"
+    );
+    assert!(
+        warnings[0].contains("2 workers"),
+        "first warning: {}",
+        warnings[0]
+    );
+    assert!(
+        warnings[1].contains("3 workers"),
+        "second warning: {}",
+        warnings[1]
+    );
+}
+
+#[test]
+fn cpu_engine_new_transient_refusal_recovers_without_warning() {
+    use crate::contraction::TeamReservationTestGuard;
+    use std::time::Duration;
+
+    let guard = TeamReservationTestGuard::install(
+        Duration::from_secs(10),
+        Duration::from_millis(1),
+        Some(2),
+        threadteam::Refused::Unavailable,
+    );
+
+    let engine = CpuEngine::new(pool(2));
+    assert!(engine.has_team());
+    assert_eq!(engine.num_threads(), 2);
+    assert!(
+        guard.warnings().is_empty(),
+        "transient refusal that recovers must not warn: {:?}",
+        guard.warnings()
+    );
+}
+
+#[test]
+fn cpu_engine_try_new_returns_typed_error_with_pool_and_no_warning_on_refusal() {
+    use crate::contraction::TeamReservationTestGuard;
+    use std::error::Error as _;
+    use std::time::Duration;
+
+    let budget = Duration::from_millis(15);
+    let guard = TeamReservationTestGuard::install(
+        budget,
+        Duration::from_millis(1),
+        None,
+        threadteam::Refused::Unavailable,
+    );
+
+    let err = CpuEngine::try_new(pool(4)).expect_err("persistent refusal returns Err");
+    assert_eq!(err.requested_width(), 4);
+    assert!(err.elapsed() >= budget);
+    assert_eq!(err.reason(), threadteam::Refused::Unavailable);
+    assert_eq!(
+        err.source()
+            .and_then(|s| s.downcast_ref::<threadteam::Refused>()),
+        Some(&threadteam::Refused::Unavailable)
+    );
+    let display = err.to_string();
+    assert!(
+        display.contains("4 workers"),
+        "display missing width: {display}"
+    );
+    assert!(
+        display.contains(&threadteam::Refused::Unavailable.to_string()),
+        "display missing reason: {display}"
+    );
+    assert!(
+        guard.warnings().is_empty(),
+        "try_new must not emit stderr warnings: {:?}",
+        guard.warnings()
+    );
+
+    // Recovering the pool hands it back usable once reservation is allowed.
+    let recovered = err.into_pool();
+    assert_eq!(recovered.width().get(), 4);
+    drop(guard);
+
+    let engine = CpuEngine::try_new(recovered).expect("recovered pool reserves cleanly");
+    assert!(engine.has_team());
+    assert_eq!(engine.num_threads(), 4);
+}
+
+#[test]
+fn cpu_engine_try_new_succeeds_for_multi_worker_and_single_worker_pools() {
+    let pooled = CpuEngine::try_new(pool(2)).expect("2-worker pool");
+    assert!(pooled.has_team());
+    assert_eq!(pooled.num_threads(), 2);
+
+    let one = CpuEngine::try_new(pool(1)).expect("1-worker pool needs no team");
+    assert!(!one.has_team());
+    assert_eq!(one.num_threads(), 1);
+}

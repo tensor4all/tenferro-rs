@@ -41,6 +41,138 @@ pub enum CpuEngineError {
     Broken,
 }
 
+/// Failure returned by [`CpuEngine::try_new`] when a multi-worker [`crate::Pool`]
+/// could not be reserved as a [`threadteam::Team`] within the ten-second retry
+/// budget.
+///
+/// The error carries the pool back intact through [`Self::into_pool`] so the
+/// caller can retry, reuse the pool directly, or fall back explicitly.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_cpu::{CpuEngine, Pool, TeamReservationError};
+///
+/// fn build_engine(pool: Pool) -> Result<CpuEngine, TeamReservationError> {
+///     CpuEngine::try_new(pool)
+/// }
+///
+/// let pool = Pool::builder().threads(2).build()?;
+/// let engine = build_engine(pool)?;
+/// assert!(engine.has_team());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub struct TeamReservationError {
+    pool: crate::Pool,
+    requested_width: usize,
+    elapsed: std::time::Duration,
+    reason: threadteam::Refused,
+}
+
+impl TeamReservationError {
+    pub(crate) fn new(
+        pool: crate::Pool,
+        requested_width: usize,
+        elapsed: std::time::Duration,
+        reason: threadteam::Refused,
+    ) -> Self {
+        Self {
+            pool,
+            requested_width,
+            elapsed,
+            reason,
+        }
+    }
+
+    pub(crate) fn pool_dispatch_costs(&self) -> threadteam::DispatchCosts {
+        self.pool.dispatch_costs()
+    }
+
+    /// Worker count of the pool that [`CpuEngine::try_new`] attempted to reserve.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// fn inspect(err: &tenferro_cpu::TeamReservationError) -> usize {
+    ///     err.requested_width()
+    /// }
+    /// ```
+    #[must_use]
+    pub fn requested_width(&self) -> usize {
+        self.requested_width
+    }
+
+    /// Time spent retrying team reservation before giving up (about ten seconds
+    /// in production).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// fn inspect(err: &tenferro_cpu::TeamReservationError) -> std::time::Duration {
+    ///     err.elapsed()
+    /// }
+    /// ```
+    #[must_use]
+    pub fn elapsed(&self) -> std::time::Duration {
+        self.elapsed
+    }
+
+    /// Underlying [`threadteam::Refused`] reason reported by the final
+    /// `Pool::into_team` attempt.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// fn inspect(err: &tenferro_cpu::TeamReservationError) -> tenferro_cpu::threadteam::Refused {
+    ///     err.reason()
+    /// }
+    /// ```
+    #[must_use]
+    pub fn reason(&self) -> threadteam::Refused {
+        self.reason
+    }
+
+    /// Recover the [`crate::Pool`] unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// fn recover(err: tenferro_cpu::TeamReservationError) -> tenferro_cpu::Pool {
+    ///     err.into_pool()
+    /// }
+    /// ```
+    #[must_use]
+    pub fn into_pool(self) -> crate::Pool {
+        self.pool
+    }
+}
+
+impl std::fmt::Debug for TeamReservationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TeamReservationError")
+            .field("requested_width", &self.requested_width)
+            .field("elapsed", &self.elapsed)
+            .field("reason", &self.reason)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Display for TeamReservationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "failed to reserve a team of {} workers within {:.2?}: {}",
+            self.requested_width, self.elapsed, self.reason
+        )
+    }
+}
+
+impl std::error::Error for TeamReservationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.reason)
+    }
+}
+
 /// The serial context [`CpuEngine::with_guard`] lends: the engine's workspace
 /// and batch policy, without a placement token.
 ///
@@ -221,11 +353,29 @@ impl CpuEngine {
         }
     }
 
-    /// An engine that computes on `pool`, which it takes over.
+    /// An engine that computes on `pool`, which it takes over (best-effort).
     ///
     /// Every operation may use all workers of the pool; a caller that wants
     /// fewer threads builds a smaller pool. [`Pool::builder`](crate::Pool::builder)
     /// reserves the worker stack the providers need by default.
+    ///
+    /// A pool of two or more workers is moved into a reserved
+    /// [`threadteam::Team`]. Because a pool's default per-attempt acquisition
+    /// timeout is 2 ms, construction retries `Pool::into_team` every 5 ms for
+    /// up to **10 seconds** (matching the acquisition timeout used by the
+    /// provider test suites) to absorb worker startup and transient host load.
+    ///
+    /// If the workers still cannot be reserved when the 10-second retry budget
+    /// expires, `CpuEngine::new` emits one diagnostic warning to `stderr` on
+    /// every fallback (naming the requested width, the elapsed retry duration,
+    /// the refusal reason, `has_team() == false`, and `num_threads() == 1`),
+    /// drops the pool, and returns a usable serial engine (never running on
+    /// Rayon). Callers that want a typed error and pool recovery instead of a
+    /// serial fallback should use [`CpuEngine::try_new`].
+    ///
+    /// A one-worker pool needs no team; it is dropped immediately and the engine
+    /// runs serially (`has_team() == false`, `num_threads() == 1`) with no
+    /// warning.
     ///
     /// # Examples
     ///
@@ -237,6 +387,41 @@ impl CpuEngine {
     /// ```
     pub fn new(pool: crate::Pool) -> Self {
         Self::with_resources(ExecutionResources::new(Some(pool)))
+    }
+
+    /// An engine that computes on `pool`, returning an error instead of falling
+    /// back to serial execution if a multi-worker pool cannot be reserved.
+    ///
+    /// For a pool of two or more workers, this retries reserving all workers as
+    /// a [`threadteam::Team`] every 5 ms for up to **10 seconds** (to absorb
+    /// worker startup and transient host load around the pool's 2 ms
+    /// acquisition timeout). Unlike [`CpuEngine::new`], if reservation still
+    /// fails when the retry budget expires, `try_new` writes nothing to
+    /// `stderr` and returns `Err(TeamReservationError)` with the pool intact
+    /// ([`TeamReservationError::into_pool`]).
+    ///
+    /// A one-worker pool needs no team and succeeds immediately as a serial
+    /// engine (`has_team() == false`, `num_threads() == 1`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TeamReservationError`] when a pool of two or more workers
+    /// could not be reserved as a [`threadteam::Team`] within the ten-second
+    /// retry budget; the error hands the pool back via
+    /// [`TeamReservationError::into_pool`] and carries the final
+    /// [`threadteam::Refused`] reason.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let pool = tenferro_cpu::Pool::builder().threads(2).build()?;
+    /// let engine = tenferro_cpu::CpuEngine::try_new(pool)?;
+    /// assert!(engine.has_team());
+    /// assert_eq!(engine.num_threads(), 2);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn try_new(pool: crate::Pool) -> std::result::Result<Self, TeamReservationError> {
+        ExecutionResources::try_new(Some(pool)).map(Self::with_resources)
     }
 
     /// An engine with no pool: every operation runs on the calling thread.
@@ -387,7 +572,13 @@ impl CpuEngine {
         self.batch_policy
     }
 
-    /// The number of workers operations may use: the pool size, or one.
+    /// The number of workers operations may use: the reserved team's size, or
+    /// one.
+    ///
+    /// Returns `1` for [`CpuEngine::serial`], for a one-worker pool, and for an
+    /// engine built with [`CpuEngine::new`] whose pool could not be reserved
+    /// within the ten-second retry budget (which also emits a `stderr` warning
+    /// and sets [`CpuEngine::has_team`] to `false`).
     ///
     /// # Examples
     ///
@@ -403,10 +594,13 @@ impl CpuEngine {
     ///
     /// `true` for an engine built from a pool of two or more workers whose
     /// members were reserved. `false` for [`CpuEngine::serial`], for a
-    /// one-worker pool, and for a pool whose members could not be reserved
-    /// within about ten seconds of construction (the engine then runs serially
-    /// and [`CpuEngine::num_threads`] reports one). Benchmarks should assert
-    /// this after construction.
+    /// one-worker pool, and for an engine built with [`CpuEngine::new`] whose
+    /// pool members could not be reserved within the ten-second retry budget
+    /// (in that fallback case `CpuEngine::new` emits a warning to `stderr`,
+    /// drops the pool, runs serially, and [`CpuEngine::num_threads`] reports
+    /// one). Benchmarks and strict callers can either assert `has_team()` or
+    /// construct the engine with [`CpuEngine::try_new`] to receive a
+    /// [`TeamReservationError`] instead of falling back.
     ///
     /// # Examples
     ///

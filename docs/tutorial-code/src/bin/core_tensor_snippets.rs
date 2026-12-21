@@ -788,6 +788,23 @@ println!("workers={}", engine.num_threads());
         Ok(())
     }
 
+    snippet_cpu_execution_try_new()?;
+
+    // snippet source: docs/guides/cpu-execution.md (try_new)
+    fn snippet_cpu_execution_try_new() -> Result<(), Box<dyn std::error::Error>> {
+        // snippet-start:cpu_execution_try_new
+use tenferro_cpu::{CpuEngine, Pool};
+
+// Fail fast instead of falling back to serial execution if the pool's workers
+// cannot be reserved within the 10-second retry budget.
+let pool = Pool::builder().threads(4).build()?;
+let engine = CpuEngine::try_new(pool)?;
+assert!(engine.has_team());
+assert_eq!(engine.num_threads(), 4);
+        // snippet-end:cpu_execution_try_new
+        Ok(())
+    }
+
     snippet_cpu_execution_29()?;
 
     // snippet source: docs/guides/cpu-execution.md:55

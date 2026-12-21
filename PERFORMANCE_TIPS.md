@@ -537,10 +537,12 @@ thread count, nothing across thread counts — is owned by `docs/spec/reproducib
   caller-built `threadteam::Pool`s own no pool (a 1-worker pool is released at
   construction because budget-1 tokens never dispatch). Larger pools try to
   reserve all workers as a `threadteam::Team` for the engine's lifetime,
-  retrying for a bounded interval (currently 10 s); on refusal, the pool is
-  dropped and the engine becomes `Serial` (never Rayon). `num_threads()` reports
-  the effective budget (1 after refusal) and `has_team()` whether reservation
-  succeeded. Callers build pools with the re-exported `Pool::builder()`;
+  retrying for a bounded interval (currently 10 s); on refusal, `CpuEngine::new`
+  emits a `stderr` diagnostic warning, drops the pool, and becomes `Serial`
+  (never Rayon), while `CpuEngine::try_new` returns `Err(TeamReservationError)`
+  handing the pool back. `num_threads()` reports the effective budget (1 after
+  refusal) and `has_team()` whether reservation succeeded. Callers build pools
+  with the re-exported `Pool::builder()`;
   tenferro starts no hidden/global pool and keeps no process-wide registry or
   arbiter. `&mut engine` enforces exclusivity; concurrent computations use
   separate engines and pools on separate calling threads.
