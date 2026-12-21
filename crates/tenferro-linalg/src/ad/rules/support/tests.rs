@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 
 use computegraph::graph::{Graph, GraphBuilder};
 use computegraph::types::ValueRef;
-use tenferro_ops::dim_expr::DimExpr;
-use tenferro_ops::input_key::TensorInputKey;
-use tenferro_ops::std_tensor_op::StdTensorOp;
+use tenferro_runtime::DimExpr;
+use tenferro_runtime::StdTensorOp;
+use tenferro_runtime::TensorInputKey;
 use tenferro_tensor::DType;
 
 use super::{
@@ -129,8 +129,8 @@ fn scale_constant_helpers_reject_integer_and_bool_without_emitting_any_op() {
         assert!(
             matches!(
                 err,
-                tenferro_ops::ad::ADRuleError::InvalidInput {
-                    rule: tenferro_ops::ad::ADRuleKind::Jvp,
+                tenferro_ad::extension::ADRuleError::InvalidInput {
+                    rule: tenferro_ad::extension::ADRuleKind::Jvp,
                     ..
                 }
             ),

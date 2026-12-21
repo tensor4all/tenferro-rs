@@ -266,24 +266,6 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-tensor/src/storage/group.rs::from_backend_allocation"
-right = "crates/tenferro-tensor/src/storage/group.rs::from_backend_buffer"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-tensor/src/storage/group.rs::from_backend_allocation"
-right = "crates/tenferro-tensor/src/storage/group.rs::from_host_vec"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-tensor/src/storage/group.rs::from_backend_buffer"
-right = "crates/tenferro-tensor/src/storage/group.rs::from_host_vec"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
 left = "crates/tenferro-linalg/src/gpu/mod.rs::cholesky_read"
 right = "crates/tenferro-linalg/src/gpu/mod.rs::eig_read"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
@@ -1853,4 +1835,51 @@ Two outputs of the same catalog macro, not two hand-written copies: one maps
 `PrimitiveOpKind`. Both arm lists are expanded from the one catalog row per
 primitive, so they cannot drift apart. The similarity crossed the threshold when
 the five activation ops (#3138) added the same rows to both enums.
+"""
+
+# #3013: design §7 / Q3 require the ROCm path to carry its own storage and
+# transfer code rather than sharing CUDA helpers, so these vendor pairs repeat
+# the same small bodies over different runtime allocation types. The public
+# entry points must stay per vendor because the runtime argument type makes a
+# CUDA call on a ROCm engine a compile error.
+[[allow]]
+kind = "body"
+left = "crates/tenferro-gpu/src/cuda/transfer.rs::upload_tensor"
+right = "crates/tenferro-gpu/src/rocm/transfer.rs::upload_tensor"
+issue = "#3013"
+reason = """
+Per-vendor upload entry points (design §7/Q3): both dispatch the same served
+dtype table over their own runtime type. The argument type is what makes a CUDA
+upload on a ROCm runtime a compile error rather than a run-time refusal.
+"""
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-gpu/src/cuda/storage.rs::fresh_storage"
+right = "crates/tenferro-gpu/src/rocm/storage.rs::fresh_storage"
+issue = "#3013"
+reason = """
+Per-vendor storage constructors (design §7/Q3): each wraps its own runtime's
+allocation handle in the seam buffer with the runtime's domain and device
+identity. A shared constructor is the extraction the design forbids.
+"""
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-gpu/src/cuda/transfer.rs::typed"
+right = "crates/tenferro-gpu/src/rocm/transfer.rs::typed"
+issue = "#3013"
+reason = """
+Per-vendor transfer helpers (design §7/Q3): one typed-view cast with the
+vendor's own error operation name for the refusal message.
+"""
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-gpu/src/cuda/storage.rs::len"
+right = "crates/tenferro-gpu/src/rocm/storage.rs::len"
+issue = "#3013"
+reason = """
+Per-vendor storage trait implementation (design §7/Q3): `BackendStorage::len`
+converts this vendor's allocation byte count to elements.
 """

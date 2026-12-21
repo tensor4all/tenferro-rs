@@ -5,6 +5,7 @@ pub(super) fn maps(
     right: &[usize],
     groups: usize,
     max_slots: usize,
+    zero_column: usize,
 ) -> Option<(Vec<usize>, Vec<usize>)> {
     let pairs = left.len();
     if groups == 0 || groups > pairs / 2 || right.len() != pairs || !right.is_sorted() {
@@ -34,7 +35,7 @@ pub(super) fn maps(
         let packed_start = order.len();
         restore.extend(packed_start..packed_start + count);
         order.extend_from_slice(&left[start..end]);
-        order.resize(packed_start + width, left[start]);
+        order.resize(packed_start + width, zero_column);
         start = end;
     }
     Some((order, restore))

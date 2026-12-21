@@ -6,7 +6,7 @@
 //! metadata constants; the bodies are the hand-written functions of
 //! `crate::api::{concrete, traced, eager}`.
 
-use tenferro_extension_macros::api_ops;
+use tenferro_runtime::extension::api_ops;
 
 use crate::EinsumOptions;
 

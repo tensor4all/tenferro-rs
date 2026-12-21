@@ -117,6 +117,7 @@ fn checked_request_accessors_cover_declared_metadata_and_errors() {
     let active = [true];
     let residuals = [output];
     let mask = ResidualSpec::all_inputs().with_all_outputs();
+    let rules = SemanticExtensionRuleSet::new();
 
     let transpose = SemanticLinearTransposeRequest {
         op,
@@ -129,8 +130,10 @@ fn checked_request_accessors_cover_declared_metadata_and_errors() {
         residuals: &residuals,
         residual_mask: mask,
         provenance: operation.provenance(),
+        rules: &rules,
     };
     assert_eq!(transpose.op().family_id(), FAMILY);
+    assert!(std::ptr::eq(transpose.rule_set(), &rules));
     assert_eq!(transpose.primal_input_value(0).unwrap(), input);
     assert_eq!(transpose.primal_output_value(0).unwrap(), output);
     assert_eq!(transpose.primal_input_meta(0).unwrap().dtype(), DType::F64);
@@ -171,7 +174,9 @@ fn checked_request_accessors_cover_declared_metadata_and_errors() {
         active_inputs: &active,
         residual_mask: mask,
         provenance: operation.provenance(),
+        rules: &rules,
     };
+    assert!(std::ptr::eq(direct.rule_set(), &rules));
     assert_eq!(direct.op().family_id(), FAMILY);
     assert_eq!(direct.primal_input_value(0).unwrap(), input);
     assert_eq!(direct.primal_output_value(0).unwrap(), output);

@@ -533,39 +533,40 @@ Audit hints:
 The bitwise-reproducibility promise this contract supports — identical bits at a fixed
 thread count, nothing across thread counts — is owned by `docs/spec/reproducibility.md`.
 
-- CPU placement is `Serial` or `Team`. `CpuEngine::serial()` owns no pool, and
-  neither does an engine built from a caller-built one-worker `threadteam::Pool`:
-  such a pool is released at construction, because its tokens would have a
-  budget of one and never dispatch. For a larger pool, construction attempts to
-  reserve all workers as
-  a `threadteam::Team` for the engine's lifetime. Reservation retries for a
-  bounded interval (currently ten seconds); if it is still refused, the pool
-  is dropped and the engine becomes `Serial`, not a Rayon execution path.
-  `CpuEngine::num_threads()` reports the effective budget (one after refusal),
-  and `has_team()` reports whether reservation succeeded. The caller builds
-  the pool with the re-exported `Pool::builder()`; tenferro starts no hidden or
-  global pool and keeps no process-wide registry or resource arbiter.
-  `&mut engine` is the exclusivity mechanism. Concurrent computations use
-  separate engines and pools, each on its own calling thread.
+- CPU placement is `Serial` or `Team`. `CpuEngine::serial()` and one-worker
+  caller-built `threadteam::Pool`s own no pool (a 1-worker pool is released at
+  construction because budget-1 tokens never dispatch). Larger pools try to
+  reserve all workers as a `threadteam::Team` for the engine's lifetime,
+  retrying for a bounded interval (currently 10 s); on refusal, the pool is
+  dropped and the engine becomes `Serial` (never Rayon). `num_threads()` reports
+  the effective budget (1 after refusal) and `has_team()` whether reservation
+  succeeded. Callers build pools with the re-exported `Pool::builder()`;
+  tenferro starts no hidden/global pool and keeps no process-wide registry or
+  arbiter. `&mut engine` enforces exclusivity; concurrent computations use
+  separate engines and pools on separate calling threads.
 - Only `threadteam` starts tasks. Where CPU work runs and how many tasks run at
-  once is decided by one borrowed token, `threadteam::Exec`: the engine's
-  placement plus a budget. It is neither `Clone` nor `Copy`, every parallel
-  entry consumes it, and a split (`fork`, `for_ranges`) gives each child a share of
-  the budget, so the tasks running at once under one operation never exceed its
-  budget at any nesting depth. tenferro has no raw Rayon call, no thread-local
-  placement state and no second scheduler: a Team token is bounded by the
-  reserved team, and a `Serial` token has a budget of one.
+  once is decided by one borrowed token, `threadteam::Exec` (placement plus
+  budget). It is neither `Clone` nor `Copy`, every parallel entry consumes it,
+  and splits (`fork`, `for_ranges`) partition the budget so live tasks never
+  exceed it at any nesting depth. tenferro has no raw Rayon call, thread-local
+  placement state, or second scheduler.
 - The caller chooses the pool width before construction; the engine's effective
-  budget is fixed after the reservation attempt. Do not derive it from an
-  ambient pool, build a second pool inside an operation, or install or restore
-  an execution context per operation.
+  budget is fixed after reservation. Do not derive it from an ambient pool,
+  build a second pool inside an operation, or install/restore a per-op context.
 - Every operation starts on the calling thread and mints one token from the
-  engine's placement. Kernels take it by value as their **last** parameter; a
-  kernel that runs several parallel phases takes `reborrow()` for each of them, and
-  one that runs independent parts forks it. Plans never store a token; replay
-  takes it per call. A serial engine mints a serial token: no pool is started
-  or entered. A small operation never enters the pool because a serial token, a
-  budget of one and a single task run inline.
+  engine's placement. On a reserved team that token is an exclusive root from
+  `threadteam::Team::exec_mut`: `&mut engine` excludes other roots at compile
+  time (no leader gate, thread id, or Condvar). Kernels take the token by value
+  as their **last** parameter, using `reborrow()` across phases and `fork` for
+  independent parts; plans never store a token. Serial engines mint a serial
+  token without starting or entering a pool.
+- Token creation and team activation are distinct: an exclusive root defers team
+  setup (leader pin, oversubscription probe, spin budget) until its first
+  multi-participant entry (`fork`, `for_ranges`, `broadcast`, wide `team`, or
+  wide `external`). Width-1 ops run inline with
+  `threadteam::ledger::team_activations(root) == 0`; large ops activate once.
+  The engine has no per-entry width gates or second cost model: `may_pay` /
+  `width_for` decides, and budget-1 or single-task work runs inline.
 - cpueinsum/tcontract and tlinalg receive the engine's provider bundle
   (`CpuEngine::exec`, a `tcontract_exec::Exec`: token, workspace, batch
   policy) by `&mut` and fork the token for their lanes. They never call back
@@ -583,18 +584,17 @@ thread count, nothing across thread counts — is owned by `docs/spec/reproducib
   asks `Exec::can_broadcast` and takes a barrier-free path when it is refused.
 - threadteam places the team; tenferro makes no `sched_setaffinity` call and
   has no affinity setting of its own. Placement is on by default on Linux
-  (threadteam 0.6): member `k` gets the `k`-th CPU of the calling thread's set
+  (threadteam 0.7): member `k` gets the `k`-th CPU of the calling thread's set
   `S` in the pool's `PinStrategy` order. The default `Spread` deals `S`
   round-robin over its NUMA nodes; `Pack` keeps ascending order (`S[k]`).
   Creating the engine does not narrow its creator's mask. The thread that
-  leads an operation is pinned to `{S[0]}` for a team scope or parallel section
-  (threadteam 0.6.0), or from the token's first one until the token is dropped
-  (0.6.1). A provider that starts its own threads is called through `external`,
-  from that leader or from a member, so it sees `S`. Two teams built in one
-  mask get the same CPUs: engines that run concurrently need disjoint masks
-  from the caller. Nothing wraps: when `S` has fewer CPUs than participants
-  nobody is placed and `Pool::pin_skips()` counts those scopes; opt out with
-  `Pool::builder().pin_participants(false)`.
+  leads an operation is pinned to `{S[0]}` from the token's first parallel
+  entry until the token is dropped. A provider that starts its own threads is
+  called through `external`, from that leader or from a member, so it sees `S`.
+  Two teams built in one mask get the same CPUs: engines that run concurrently
+  need disjoint masks from the caller. Nothing wraps: when `S` has fewer CPUs
+  than participants nobody is placed and `Pool::pin_skips()` counts those
+  scopes; opt out with `Pool::builder().pin_participants(false)`.
 - `PoolBuilder` reserves 16 MiB per worker by default rather than the
   `std::thread` default of 2 MiB, because provider kernels recurse with large
   private frames, which overflowed a 2 MiB worker at moderate matrix sizes.
@@ -609,8 +609,9 @@ thread count, nothing across thread counts — is owned by `docs/spec/reproducib
   `scripts/check-no-public-rayon.sh` (`cargo public-api`) fails when a `rayon::`
   path appears in `tenferro-cpu`'s public API; tests read the
   `threadteam::ledger` through `CpuEngine::take_ledger_*` (feature `ledger`)
-  for `max_live <= budget` and for zero pool installs on small operations, and
-  a test binary of its own asserts `ledger::global_pool_unstarted()`.
+  for `max_live <= budget`, zero team activations and zero pool installs on
+  small operations, and one activation on large ones; a test binary of its own
+  asserts `ledger::global_pool_unstarted()`.
 
 Audit hints:
 

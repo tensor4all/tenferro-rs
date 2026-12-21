@@ -31,11 +31,12 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(creusot)'] }
 default = []
 
 [dependencies]
-tenferro-tensor-core = { path = "../tenferro-tensor-core", version = "0.14.0" }
+tenferro-tensor-core = { path = "../tenferro-tensor-core", version = "0.16.0" }
+hostbuf.workspace = true
 num-traits.workspace = true
 num-complex.workspace = true
 tinyvec.workspace = true
-tenferro-core-ops = { path = "../tenferro-core-ops", version = "0.14.0" }
+tenferro-core-ops = { path = "../tenferro-core-ops", version = "0.16.0" }
 thiserror.workspace = true
 
 [dev-dependencies]

@@ -88,6 +88,20 @@ pub(crate) enum SemanticInputs {
 }
 
 impl SemanticInputs {
+    #[inline]
+    pub(crate) fn from_vec(mut inputs: Vec<SemanticValue>) -> Self {
+        match inputs.len() {
+            0 => Self::Empty,
+            1 => Self::One([inputs.pop().expect("len 1")]),
+            2 => {
+                let second = inputs.pop().expect("len 2");
+                let first = inputs.pop().expect("len 2");
+                Self::Two([first, second])
+            }
+            _ => Self::Many(inputs.into_boxed_slice()),
+        }
+    }
+
     #[cfg(test)]
     #[inline]
     pub(crate) fn from_boxed_slice(inputs: Box<[SemanticValue]>) -> Self {

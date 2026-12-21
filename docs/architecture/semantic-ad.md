@@ -95,6 +95,12 @@ transpose interpreter can walk that fragment backward. That residual recording
 is a local transpose-construction detail, not an active external AD-engine
 dependency or documentation source of truth.
 
+Extension crates outside linalg derive a reverse rule from a linearization
+through the sub-program route (F4 of #2691, #3231): every rule request exposes
+the active `SemanticExtensionRuleSet` through `rule_set()`, and a rule runs
+`semantic_vjp` or `semantic_jvp` on a sub-program it builds, then imports the
+result. The linalg linear fragment stays private to tenferro-linalg.
+
 ## Invariants
 
 - `linearize` is the primitive-local derivative-producing rule.

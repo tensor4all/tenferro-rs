@@ -143,8 +143,9 @@ class Allowances(unittest.TestCase):
         self.assertTrue(any("tenferro-cpu-basic" in v for v in found), found)
 
     def test_repository_allowance_file_is_well_formed(self):
+        # Empty is the goal state (#3199): every extension crate uses public paths only.
         allowances = gate.load_allowances()
-        self.assertTrue(allowances)
+        self.assertIsInstance(allowances, dict)
         for (file, item), reason in allowances.items():
             self.assertTrue((gate.ROOT / file).is_file(), file)
             self.assertRegex(reason, r"^(#2694 step [1-3]|unassigned): ")

@@ -6,6 +6,93 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-21
+
+### Breaking changes
+
+- **Host tensor storage uses `hostbuf::Buffer`** (#3204, #3253):
+  `tenferro_tensor::StorageBuffer::Host` now carries
+  `tenferro_tensor::HostBuffer<T>` (re-export of `hostbuf::Buffer<T>`).
+  `HostBufferRecycler`, weak recycler slots, and
+  `TypedTensor::from_vec_col_major_with_recycler` are removed, and the CPU
+  `BufferPool` is backed by one `hostbuf` pool per owner.
+- **Eager derivatives inside `no_grad` are value-only** (#3235, #3262, #3270):
+  every present result of `grad`, `vjp`, `jvp`, and their `*_optional` forms
+  inside `EagerRuntime::no_grad` now returns `tracks_grad() == false` across
+  every route; `backward`/`backward_with` still accumulate into leaf gradient
+  slots.
+- **Writes into read-only storage now fail with `ReadOnlyStorage`**
+  (#3199, #3272): writing into a destination backed by read-only storage now
+  fails with `tenferro_tensor::Error::ReadOnlyStorage` or
+  `tenferro_tensor::HostAccessError::ReadOnlyStorage` instead of proceeding.
+
+### Added
+
+- **Active `SemanticExtensionRuleSet` on extension AD rule requests**
+  (#3231, #3199, #3263): `SemanticLinearizeRequest::rule_set`,
+  `SemanticLinearTransposeRequest::rule_set`, and
+  `SemanticPrimalVjpRequest::rule_set` expose the surrounding transform's
+  active rule set for sub-program differentiation and transposition.
+- **Shared read-only write admission and zero-copy eager CUDA retention**
+  (#3199, #3272, #3277): `BackendStorage::is_read_only`,
+  `Error::read_only_storage`, `TensorWrite::is_read_only`, and
+  `TensorWrite::ensure_writable` gate writes into read-only storage; eager AD
+  retains compact same-runtime CUDA leaves and residuals as pooled descriptor
+  views without copying.
+- **Fused CUDA `AbsSum` reduction on `t4a-cuda-kernels` 0.7.0** (#3158, #3258):
+  the workspace pins `t4a-cuda-kernels = "=0.7.0"` (ABI 19) and routes
+  `TensorReduction::reduce_abs_sum_read` to the fused `ReduceOp::AbsSum`
+  kernel.
+
+### Changed
+
+- **Per-variant recorded eager `grad`/`vjp`/`jvp`** (#3235, #3262, #3271,
+  #3273): outside `no_grad`, functional eager derivatives share per-variant
+  planning with `backward`/`no_grad` JVP and record derived semantic operations
+  as ordinary eager nodes.
+- **Per-runtime-epoch caching of prepared immediate extension executors**
+  (#3182, #3265) in `tenferro-ad`.
+- **Exclusive `threadteam` tokens on `CpuEngine` and `threadteam` 0.7.4**
+  (#3267, #3260).
+
+### Fixed
+
+- **A one-instruction fusible body runs per instruction when standalone**
+  (#3182, D4 of #3181, #3256): `tenferro_runtime::extension::execute_fusible_body`
+  no longer hands a one-op body to the fused executor, which (strided-fused
+  0.18) replays a lone `exp`/`log`/`sin`/`cos`/`tanh`/`expm1` with a scalar
+  kernel 1 ulp away from the `elem-simd-math` kernel the same op uses inside
+  a spliced region. The standalone kernel is now bit-identical to the splice
+  for these ops, as a one-instruction planned region already was.
+- **Known residual: one-instruction `Log1p` body** (#3182): a standalone
+  one-op `Log1p` body uses the core `elem-simd-math` per-op `log1p` kernel,
+  whereas a `Log1p` spliced into a fused plan (`>= 2` ops) uses the fused
+  scalar `f64::ln_1p` path and may differ by 1 ulp. This is an upstream
+  strided-fused residual, outside the bit-identity guarantee, which covers
+  `exp`/`log`/`sin`/`cos`/`tanh`/`expm1`.
+- **Extension op payload matching in residual audit** (#3274) in `tenferro-ad`.
+
+## [0.15.1]
+
+- ROCm/HIP support is not in the published crates (it was never in a crates.io
+  release) and will return in a minor release once the HIP runtime is published
+  on crates.io.
+
+## [0.15.0] - 2026-12-18
+
+### Breaking changes
+
+- **`TensorRandom` joins the `TensorBackendOps` supertraits** (#2714, #3205). A
+  backend that implements `TensorBackendOps` must also implement
+  `tenferro_tensor::TensorRandom`; every method has a default that reports the
+  operation unsupported, so a backend without counter-based random number
+  generation only adds an empty `impl`. `tenferro-core-ops` re-exports
+  `RngAlgorithm` (`Philox4x32_10`, `Threefry2x32_20`).
+- **Activations are core semantic ops** (#3138 Step 2, #3144): `Engine::fused_activation_read`
+  is removed (use `TensorAnalytic::activation_read`), and an activation on a
+  dtype other than `F32`/`F64` is refused with `UnsupportedDType` at the
+  backend instead of falling back to the composite.
+
 ### Changed
 
 - **`norm` over no axes returns the elementwise modulus** (#2636 item 2):
@@ -13,6 +100,137 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   negative and a complex input came back complex. It now returns `|x|` with the
   shape unchanged and a real dtype for a complex input; `ord = 0` over no axes
   returns `|x|` too, and the operand stays on its device.
+- **1- and infinity-order matrix norms fold `|x|` into the axis sum** (#3158,
+  #2636 item 3): `norm_with` with two leading matrix axes and `NormOrd::P(1.0)` /
+  `NormOrd::P(-1.0)` / `NormOrd::Inf` / `NormOrd::NegInf` now calls the new
+  `TensorReduction::reduce_abs_sum_read` hook on the direct path. The CPU
+  backend computes the axis absolute sum in one pass without an `n²`
+  absolute-value temporary; `C32`/`C64` produce real `F32`/`F64`. Backends
+  without the hook keep the `abs_read` + `reduce_sum` fallback; the CUDA fused
+  route on the pinned `t4a-cuda-kernels` 0.5.1 is a follow-up (#3158), and the
+  eager and traced composites are unchanged.
+- **CUDA compact-Householder QR projection** (#3110): forward
+  `HouseholderQr::q_columns` now applies only the leading `min(k, end)`
+  Householder reflectors (sizing explicit `V`, `Xlarft`, and the three cuBLAS
+  GEMMs to `min(k, end)` while keeping all `k` reflectors on the adjoint/append
+  path and skipping throwaway `R` extraction for `PositiveDiagonal` on empty or
+  complement-only column ranges), and `HouseholderQr::r` extracts `R` directly
+  from the packed state via `linalg_extract_r` instead of slicing into a
+  temporary matrix before `triu`.
+- **CUDA: an ignored `TENFERRO_CUDA_POOL_RELEASE_MIB` now warns** (#3030): the
+  variable sets only the `CUmemoryPool` allocator's idle-memory budget, so under
+  the default `vmm` caching allocator it does nothing. Opening a CUDA runtime
+  under `vmm` with it set now prints one warning per process on stderr, naming
+  `TENFERRO_CUDA_ALLOCATOR=pool` as the allocator that honours it. The [CUDA
+  memory-sharing guide](docs/guides/devices-and-gpu.md#sharing-a-device-or-alternating-with-torch)
+  gains a section on taking turns with torch: `trim_pool(0)` after tenferro's
+  work and `torch.cuda.empty_cache()` after torch's, what the trim costs, and
+  why `pool` alone is no substitute on a 32 GB card.
+- **Tracked eager op and capability dispatch overhead cut** (#3145, #3146,
+  #3147, #3156): O(1) capability lookup and width-1 team bypass, tracked eager
+  op allocations reduced to 2, O(1) registry prune, and External dtypes keep
+  their capability scan. CUDA gather/axpby kernels are specialized for the
+  single-axis and by-value cases (#3153).
+- **The CPU stack lock pins refresh** (#3207): `tcontract-kernel` 0.18.1 and
+  `t4a-private-gemm-x86` 0.1.33; `scripts/stack-version-exceptions.toml` and the
+  extension-authoring fixture lock are refreshed.
+- **ROCm engine skeleton** (#3013 slice 1, #3224): `tenferro-gpu` gains the
+  additive `rocm` feature and `src/rocm/` with device discovery and selection,
+  placement and storage over `t4a-hip-runtime`'s allocation pool, explicit host
+  transfers, synchronise, and error classification with OOM mapping. No
+  contraction, linalg or FFT dispatch yet; the feature is off by default and no
+  ROCm library is linked at build time.
+
+### Added
+
+- **`ExtensionOp::fusible_elementwise_body` and row-executor stages** (#3181
+  D4, #3185): an extension can expose its elementwise composition as a core
+  `ElementwiseFusionPlan`, which the native planner may splice into an adjacent
+  elementwise region instead of dispatching the extension as its own command.
+  `tenferro_runtime::extension::execute_fusible_body` runs the standalone body
+  through the same constructor, and the native planner selects elementwise
+  prologue/epilogue stages for row instructions (`select_row_stages`). The
+  default `None` keeps existing extensions as single-instruction boundaries.
+- **Core counter-based random primitives** (#2714 step 3, #3205): `rng_split`,
+  `rng_fold_in`, `rng_uniform`, `rng_normal` and `rng_integer` are available
+  through the core op catalog and `tenferro-cpu` with Philox4x32-10 by default
+  and Threefry2x32-20 by attribute. A key is a read-only `I32[2]` tensor, so
+  the same key and counter range regenerate the same samples regardless of
+  thread count or chunking. The CUDA capability table refuses them until device
+  kernels land.
+- **Activations are core semantic ops** (#3138 Step 2, #3144): `sigmoid`, `silu`,
+  `softplus`, `gelu` and `gelu_tanh` are each one `PrimitiveOpKind` with a
+  `ResidualSpec` and analytic JVP/VJP rules. The direct API, eager (tracked
+  and untracked) and traced programs all reach the new backend method
+  `TensorAnalytic::activation_read(op, input)`. On CPU it runs the
+  `elem-simd-math` kernels, which is no longer an optional dependency of
+  `tenferro-cpu`; on CUDA the activation rows stay in the surrounding
+  elementwise region. StableHLO lowers `sigmoid`, `silu` and `gelu_tanh` and
+  refuses `softplus` and `gelu`; traced activations accept symbolic shapes.
+- **CUDA in-place C2C FFT** (#3025): `FftExecutor::{fftn,ifftn,fft,ifft}_in_place`
+  accept a `CudaEngine` and a compact C32/C64 buffer of its runtime, an owned
+  `Tensor` or a borrowed `TensorWrite` view (only its
+  `offset..offset + n_elements` span is touched). Every selected axis runs as
+  strided cuFFT calls on the caller's buffer, so no grid-sized tensor is
+  allocated. Batched transforms are split to keep the cuFFT work area within
+  256 MiB, and one line that alone exceeds it is refused before anything is
+  written; a single transform that covers the whole buffer is exempt. In-place
+  plans are charged to the engine's extension cache with an estimate of the
+  tables cuFFT keeps on the device, and a plan that alone exceeds the cache's
+  byte limit is not retained. Host and foreign-runtime buffers are refused,
+  never transferred. R2R and DHT stay CPU-only. Adds
+  `cuda::raw::Session::tensor_write` (exception E34).
+- **`CudaRuntime::memory_info()` reports device and runtime memory** (#3125): it
+  returns a `#[non_exhaustive]` `CudaMemoryInfo` with device-wide
+  `device_free_bytes` and `device_total_bytes` from `cuMemGetInfo`, and this
+  runtime's `live_bytes`, `pool_used_bytes` and `pool_reserved_bytes`. The
+  figures are a snapshot: the free figure covers the whole device, including
+  other processes and runtimes, and is not "available memory".
+  `CudaRuntime::stats()` is unchanged.
+- **Typed out-of-memory error** (#3126): `ErrorKind::OutOfMemory` is new, and so
+  are `tenferro_tensor::Error::OutOfMemory { op, bytes, source }`,
+  `Error::out_of_memory` and `Error::requested_bytes()`. `tenferro-gpu` maps a
+  `t4a_cuda_runtime::Error::OutOfMemory` to it wherever it wraps a t4a failure,
+  with the requested size and the t4a error kept as the source.
+  `tenferro_runtime::Error::kind()` forwards it through `TensorRuntime`.
+- **`tenferro-hdf5` reads and writes hyperslabs** (#2654):
+  `create_dataset` / `create_dataset_dtype` create a schema-tagged dataset of a
+  given shape and dtype without data (optional chunking, deflate and shuffle
+  through `CreateOptions`); `write_hyperslab` / `write_hyperslab_tensor` write a
+  tensor into the box at a column-major `offset`; `read_hyperslab` /
+  `read_hyperslab_tensor` read a box into a new tensor with one payload
+  allocation, and `read_hyperslab_into` reads into a caller's compact host view
+  without allocating. Offsets and counts are reversed for HDF5 like the
+  extents. New errors `HyperslabOutOfBounds` and `HyperslabRankMismatch`.
+- **Public extension-authoring APIs** (#3208): targeted extension execution and
+  in-place admission through `tenferro_ad` / `tenferro_runtime`, the `api_ops!`
+  registry surface through the runtime extension API, and a closed
+  `EagerExtensionBackendKind` with error mapping kept off the coverage floor.
+
+### Fixed
+
+- **`full_piv_lu_read` returns a real `parity` tensor for `C32`/`C64` host
+  views** (#3175): the borrowed-view route now converts `parity` through the same
+  `f32`/`f64` conversion as the owned route, as `LinalgBackend::full_piv_lu`
+  requires. Typed `Complex32`/`Complex64` `full_piv_lu` calls now succeed
+  instead of returning `Unsupported`.
+- **`EighOptions::batch_policy(RequireBatched)` now returns a typed
+  `IntegerOverflow` error** (#3196) when the operand's trailing batch extents
+  multiply past `usize`. `reject_required_batched` used an unchecked `product`,
+  so a legal zero-extent tensor with large trailing extents panicked in debug
+  builds and wrapped to a zero batch in release; it now uses checked
+  multiplication and returns `Error::Validation` with
+  `ValidationError::IntegerOverflow` before the provider's rank validation.
+- **Warmed length-one CPU FFT calls no longer allocate** (#3120). Lane scratch
+  of exactly one element was dropped by the engine's buffer pool on release and
+  allocated again on every call. This affected C2C, R2C, C2R and DCT/DST
+  `_into` calls and strided C2C in-place calls with FFTW, and, with RustFFT, R2C
+  and C2R `_into` calls plus the C2C calls for which the host's RustFFT planner
+  needs one element. Results are unchanged.
+- **Eager softmax validates its runtime before the fast path** (#3141), and
+  **sampled einsum lanes use a zero column for padded lanes** (#3229). Zero-dim
+  validation and the pool planner tracking overhead are corrected (#3132,
+  #3136).
 
 ## [0.14.0] - 2026-12-14
 
@@ -80,7 +298,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sharing a process with PyTorch, drop unused buffers and call
   `engine.runtime().trim_pool(0)?` or opt out with
   `TENFERRO_CUDA_ALLOCATOR=pool`.
-  - Recorded A100 acceptance (not re-measured) at `f586b9efa` (`n30m14` `complex64`): peak 27,073 MiB (14 MiB idle; gate 29,184 MiB), steady runs 2/3 0.719/0.715 s (gate 0.92 s), 0.81× torch native, fidelity within 1e-12.
+  - Recorded on the A100 acceptance run at `f586b9efa` (`n30m14` `complex64`), not re-measured since: peak 27,073 MiB (14 MiB idle; gate 29,184 MiB), steady runs 2/3 0.719/0.715 s (gate 0.92 s), 0.81× torch native, fidelity within 1e-12.
 - **Largest-first cuTENSOR workspace/output allocation order** (#3085, #3096,
   #3030; `968134436`): `workspace::run_with_workspace_and_output` allocates
   largest-first — output first when `workspace_bytes <= output_bytes`, workspace

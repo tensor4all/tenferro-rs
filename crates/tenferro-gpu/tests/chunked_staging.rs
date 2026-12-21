@@ -36,7 +36,7 @@ fn vector(data: &[f64]) -> Tensor {
 fn host_values(tensor: &Tensor) -> Vec<f64> {
     let typed = tensor.as_typed::<f64>().expect("f64 tensor");
     match typed.buffer() {
-        StorageBuffer::Host(data) => data.clone(),
+        StorageBuffer::Host(data) => data.as_slice().to_vec(),
         StorageBuffer::Backend(_) => panic!("expected host storage after a download"),
     }
 }

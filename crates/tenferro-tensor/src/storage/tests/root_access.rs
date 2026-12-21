@@ -3,7 +3,7 @@
 use std::any::Any;
 use std::fmt::Debug;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use num_complex::{Complex32, Complex64};
 
@@ -16,10 +16,7 @@ use super::super::root::{
     import_backend_buffer, import_host_vec, HostAllocation, OwnedStorage, RootImportError,
     RootResourcePin,
 };
-use super::super::{
-    AccessError, BackendAllocation, ByteRange, HostBufferRecycler, ProviderCapabilities,
-    ProviderKind,
-};
+use super::super::{AccessError, BackendAllocation, ByteRange, ProviderCapabilities, ProviderKind};
 
 #[test]
 fn provider_capabilities_distinguish_host_access() {
@@ -45,7 +42,9 @@ where
     assert!(owner.backend_buffer::<T>().is_none());
     assert!(owner.backend_buffer_mut::<T>().is_none());
     assert_eq!(owner.root_identity().extent().byte_len(), byte_len);
-    assert!(matches!(owner.host_buffer::<T>(), Some(StorageBuffer::Host(host)) if host == &data));
+    assert!(
+        matches!(owner.host_buffer::<T>(), Some(StorageBuffer::Host(host)) if host.as_slice() == data.as_slice())
+    );
 
     {
         let read = owner.as_ref();
@@ -360,7 +359,7 @@ fn missing_identity(buffer: StorageBuffer<f64>) -> (&'static str, &'static str) 
 #[test]
 fn backend_import_requires_a_provider_buffer_with_full_identity() {
     assert_eq!(
-        missing_identity(StorageBuffer::Host(vec![1.0])),
+        missing_identity(StorageBuffer::Host(vec![1.0].into())),
         ("host", "backend buffer")
     );
 
@@ -483,7 +482,7 @@ fn backend_roots_expose_the_provider_buffer_and_delegate_device_access() {
 #[test]
 fn backend_roots_refuse_host_export_and_return_the_owner_unchanged() {
     let owner = import_provider(ProviderBuffer::identified("test-provider", 5));
-    let (mut owner, error) = match owner.into_host_vec::<f64>() {
+    let (owner, error) = match owner.into_host_vec::<f64>() {
         Ok(_) => panic!("a provider root has no host vector"),
         Err(rejected) => rejected,
     };
@@ -494,14 +493,6 @@ fn backend_roots_refuse_host_export_and_return_the_owner_unchanged() {
         }
     ));
     assert_eq!(owner.provider_kind(), ProviderKind::Other("test-provider"));
-
-    let recycler: Arc<dyn HostBufferRecycler<f64>> = Arc::new(RecordingRecycler::default());
-    assert!(matches!(
-        owner.set_host_recycler(Arc::downgrade(&recycler)),
-        Err(AccessError::Unsupported {
-            backend: "non-host"
-        })
-    ));
 
     let pin = owner.into_root_pin();
     assert!(matches!(pin, RootResourcePin::Backend(_)));
@@ -524,62 +515,4 @@ fn host_root_pin_reports_host_provider_metadata() {
     let debug = format!("{allocation:?}");
     assert!(debug.contains("HostAllocation"), "{debug}");
     assert!(debug.contains("element_count: 3"), "{debug}");
-}
-
-#[derive(Debug, Default)]
-struct RecordingRecycler(Mutex<Vec<Vec<f64>>>);
-
-impl HostBufferRecycler<f64> for RecordingRecycler {
-    fn recycle(&self, data: Vec<f64>) {
-        self.0.lock().unwrap().push(data);
-    }
-}
-
-#[test]
-fn host_recycler_receives_the_vector_only_when_the_owner_is_destroyed() {
-    let recycler = Arc::new(RecordingRecycler::default());
-    let as_dyn: Arc<dyn HostBufferRecycler<f64>> = recycler.clone();
-
-    let mut owner = import_host_vec(vec![1.0_f64, 2.0]).unwrap();
-    assert!(matches!(
-        owner.set_host_recycler::<f32>(Arc::downgrade(
-            &(Arc::new(NoopRecycler) as Arc<dyn HostBufferRecycler<f32>>)
-        )),
-        Err(AccessError::Unsupported {
-            backend: "non-host"
-        })
-    ));
-    owner.set_host_recycler(Arc::downgrade(&as_dyn)).unwrap();
-    assert!(recycler.0.lock().unwrap().is_empty());
-    drop(owner);
-    assert_eq!(*recycler.0.lock().unwrap(), vec![vec![1.0, 2.0]]);
-
-    // Exporting the vector detaches the recycler, so nothing is recycled.
-    let mut owner = import_host_vec(vec![3.0_f64]).unwrap();
-    owner.set_host_recycler(Arc::downgrade(&as_dyn)).unwrap();
-    assert_eq!(
-        owner
-            .into_host_vec::<f64>()
-            .map_err(|(_, error)| error)
-            .unwrap(),
-        vec![3.0]
-    );
-    assert_eq!(recycler.0.lock().unwrap().len(), 1);
-
-    // A recycler that is already gone is skipped on destruction.
-    let short_lived: Arc<dyn HostBufferRecycler<f64>> = Arc::new(RecordingRecycler::default());
-    let mut owner = import_host_vec(vec![4.0_f64]).unwrap();
-    owner
-        .set_host_recycler(Arc::downgrade(&short_lived))
-        .unwrap();
-    drop(short_lived);
-    drop(owner);
-    assert_eq!(recycler.0.lock().unwrap().len(), 1);
-}
-
-#[derive(Debug)]
-struct NoopRecycler;
-
-impl HostBufferRecycler<f32> for NoopRecycler {
-    fn recycle(&self, _data: Vec<f32>) {}
 }

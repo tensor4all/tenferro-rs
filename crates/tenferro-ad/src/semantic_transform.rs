@@ -160,7 +160,26 @@ pub fn semantic_jvp(
     active_inputs: &[bool],
     rules: &SemanticExtensionRuleSet,
 ) -> Result<SemanticAdProgram, SemanticAdTransformError> {
-    semantic_jvp_inner(input, active_inputs, rules, None, false).map(|(program, _)| program)
+    semantic_jvp_inner(input, active_inputs, rules, None, &[], false).map(|(program, _, _)| program)
+}
+
+/// Forward-mode derivative program that binds declared saved primal outputs as
+/// extra inputs, pruning the imported primal operation when nothing else reads
+/// it.
+///
+/// Mirrors [`semantic_vjp_with_saved_outputs`]: `saved_outputs` lists source
+/// output indices whose concrete values are already retained by the eager
+/// trace. Returns the pruned derivative program and the derivative-program
+/// input index of each saved output (in `saved_outputs` order).
+pub(crate) fn semantic_jvp_with_saved_outputs(
+    input: &FrozenProgram,
+    active_inputs: &[bool],
+    rules: &SemanticExtensionRuleSet,
+    saved_outputs: &[usize],
+) -> Result<(SemanticAdProgram, Vec<usize>), SemanticAdTransformError> {
+    let (program, saved_input_indices, _) =
+        semantic_jvp_inner(input, active_inputs, rules, None, saved_outputs, false)?;
+    Ok((program, saved_input_indices))
 }
 
 /// Forward-mode derivative program that also returns the requested primal outputs,
@@ -174,14 +193,15 @@ pub fn semantic_jvp(
 /// primal values from node to node without a stored residual. The unpruned
 /// program lets the residual audit identify the imported primal operation among
 /// all matching operations, which pruning would hide.
+#[cfg(test)]
 pub(crate) fn semantic_jvp_with_primal_outputs_and_unpruned(
     input: &FrozenProgram,
     active_inputs: &[bool],
     primal_outputs: &[bool],
     rules: &SemanticExtensionRuleSet,
 ) -> Result<(SemanticAdProgram, FrozenProgram), SemanticAdTransformError> {
-    let (program, unpruned) =
-        semantic_jvp_inner(input, active_inputs, rules, Some(primal_outputs), true)?;
+    let (program, _, unpruned) =
+        semantic_jvp_inner(input, active_inputs, rules, Some(primal_outputs), &[], true)?;
     Ok((program, unpruned.expect("unpruned derivative requested")))
 }
 
@@ -190,18 +210,31 @@ fn semantic_jvp_inner(
     active_inputs: &[bool],
     rules: &SemanticExtensionRuleSet,
     primal_mask: Option<&[bool]>,
+    saved_outputs: &[usize],
     keep_unpruned: bool,
-) -> Result<(SemanticAdProgram, Option<FrozenProgram>), SemanticAdTransformError> {
+) -> Result<(SemanticAdProgram, Vec<usize>, Option<FrozenProgram>), SemanticAdTransformError> {
     validate_activity(
         SemanticTransformRole::Jvp,
         "active_inputs",
         input.program.inputs().len(),
         active_inputs.len(),
     )?;
-    let builder = RefCell::new(SemanticProgramBuilder::new());
-    let values = import_source(input, &mut builder.borrow_mut())?;
-    let mut derivative_input_indices = vec![None; input.program.inputs().len()];
+    let mut builder = SemanticProgramBuilder::new();
+    let mut values = import_source(input, &mut builder)?;
     let mut next_input = input.program.inputs().len();
+    let mut saved_input_indices = Vec::with_capacity(saved_outputs.len());
+    for &output_index in saved_outputs {
+        let source = input.program.outputs()[output_index];
+        let imported = values[&source];
+        let saved = builder.input(ProgramInputSpec::from_metadata(
+            builder.value_metadata(imported)?.clone(),
+        ))?;
+        saved_input_indices.push(next_input);
+        next_input += 1;
+        values.insert(source, saved);
+    }
+    let builder = RefCell::new(builder);
+    let mut derivative_input_indices = vec![None; input.program.inputs().len()];
     let operations: Vec<_> = input.program.operations().collect();
     let graph = WalkGraph {
         inputs: input.program.inputs(),
@@ -279,12 +312,13 @@ fn semantic_jvp_inner(
                 }),
         );
     }
-    finish_derivative_with_unpruned(
+    let (program, unpruned) = finish_derivative_with_unpruned(
         builder.into_inner(),
         derivative_input_indices,
         outputs,
         keep_unpruned,
-    )
+    )?;
+    Ok((program, saved_input_indices, unpruned))
 }
 
 /// Build a reverse-mode derivative program using extension semantic rules.

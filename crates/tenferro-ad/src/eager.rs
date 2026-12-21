@@ -33,9 +33,9 @@ use tenferro_tensor::Engine;
 #[cfg(test)]
 use tenferro_tensor::TypedTensor;
 use tenferro_tensor::{
-    CacheStats, CompareDir, DType, DotGeneralConfig, DynRank, GatherConfig, GroupError,
-    IntoShapeVec, MemoryKind, PadConfig, ScatterConfig, SliceConfig, Tensor, TensorLayout,
-    TensorRead, TensorScalar, TensorValue, TensorView,
+    AllocationDomainId, CacheStats, CompareDir, DType, DotGeneralConfig, DynRank, GatherConfig,
+    GroupError, IntoShapeVec, MemoryKind, PadConfig, ScatterConfig, SliceConfig, Tensor,
+    TensorLayout, TensorRead, TensorScalar, TensorValue, TensorView,
 };
 
 use crate::eager_backend::{
@@ -97,10 +97,55 @@ pub(crate) fn eager_capture_active() -> bool {
     EAGER_CAPTURE_DEPTH.with(|depth| depth.get() > 0)
 }
 
-/// Scope guard that temporarily disables eager operation recording.
+/// Scope guard that temporarily disables eager operation and derivative recording.
 ///
-/// Values computed while this guard is alive are concrete eager tensors, but
-/// they do not participate in reverse-mode gradient tracking.
+/// Values computed while this guard is alive are concrete eager tensors with
+/// `tracks_grad() == false` and no recorded derivative history. Differentiating
+/// a graph built before entering `no_grad` is still permitted: `grad`, `vjp`,
+/// `jvp` and their `*_optional` forms return value-only tensors, while
+/// `backward` and `backward_with` still accumulate into leaf gradient slots.
+/// `no_grad` takes precedence over [`EagerRuntime::capture_trace`] in either
+/// nesting order. To differentiate a derivative further, compute the
+/// intermediate derivative outside `no_grad` and run only the final pass inside
+/// the guard.
+///
+/// The guard is read from the calling thread at each derivative call, including
+/// calls made inside [`EagerRuntime::with_eager_session`] callbacks; a guard on
+/// another thread has no effect. Nested guards restore the previous mode only
+/// when the outermost guard drops, including on an early error return.
+///
+/// # Migration from 0.15.0
+///
+/// In 0.15.0 several derivative calls inside the guard still returned
+/// gradient-tracking results (for example `grad(y, x)`, `vjp(y, x, v)`,
+/// `jvp(dy, x, v)` on a recorded derivative `dy`, and the identity
+/// `jvp(x, x, v)`), so a caller could differentiate them again after leaving
+/// the guard. Every present result is now value-only on every route,
+/// including identity, tracked seeds, higher-order inputs, cache hits and the
+/// whole-journal fallback. Code that differentiated a guarded derivative
+/// should compute that intermediate derivative outside `no_grad`:
+///
+/// ```
+/// use tenferro_ad::{EagerRuntime, Tensor};
+///
+/// let ctx = EagerRuntime::new()?;
+/// let x = ctx.variable_from(Tensor::from_vec_col_major(vec![], vec![3.0_f64]).unwrap())?;
+/// let v = ctx.constant_from(Tensor::from_vec_col_major(vec![], vec![2.0_f64]).unwrap())?;
+/// let mut engine = tenferro_cpu::CpuEngine::serial();
+/// // Record the intermediate derivative outside the guard ...
+/// let dy = ctx.with_eager_session(&mut engine, |s| {
+///     let y = s.mul(&x, &x)?;
+///     s.grad(&y, &x)
+/// })?;
+/// // ... and run only the final pass inside it.
+/// let hvp = {
+///     let _guard = ctx.no_grad();
+///     ctx.with_eager_session(&mut engine, |s| s.jvp(&dy, &x, &v))?
+/// };
+/// assert_eq!(hvp.value()?.as_slice::<f64>()?, &[4.0]);
+/// assert!(!hvp.tracks_grad());
+/// # Ok::<(), tenferro_ad::Error>(())
+/// ```
 ///
 /// # Examples
 ///
@@ -109,13 +154,25 @@ pub(crate) fn eager_capture_active() -> bool {
 ///
 /// let ctx = EagerRuntime::new()?;
 /// let x = ctx.variable_from(Tensor::from_vec_col_major(vec![1], vec![2.0_f64]).unwrap())?;
-/// let y = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-///     let _guard = ctx.no_grad();
-///     s.mul(&x, &x)
+/// let (untracked, tracked) = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+///     let untracked = {
+///         let _guard = ctx.no_grad();
+///         s.mul(&x, &x)?
+///     };
+///     Ok::<_, tenferro_ad::Error>((untracked, s.mul(&x, &x)?))
 /// })?;
-/// assert!(!y.tracks_grad());
+/// assert!(!untracked.tracks_grad());
+/// // After the block the guard has been dropped and gradient recording is restored.
+/// assert!(tracked.tracks_grad());
 /// # Ok::<(), tenferro_ad::Error>(())
 /// ```
+///
+/// Bind the guard to a named variable, `let _guard = ctx.no_grad();`, for the
+/// whole scope that should not record gradients. A bare `ctx.no_grad();` drops
+/// the temporary at the semicolon and restores the previous depth immediately;
+/// `let _ = ctx.no_grad();` does the same and also suppresses the
+/// `unused_must_use` diagnostic, so prefer a named binding or `drop(expr)`.
+#[must_use = "dropping the guard restores gradient recording immediately; bind it with `let _guard = ctx.no_grad();` to keep gradient recording disabled"]
 #[derive(Debug)]
 pub struct EagerNoGradGuard {
     active: bool,
@@ -152,15 +209,24 @@ impl Drop for EagerNoGradGuard {
 ///
 /// let ctx = EagerRuntime::new()?;
 /// let x = ctx.constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap())?;
-/// let y = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+/// let y = {
 ///     let _capture = ctx.capture_trace();
-///     s.mul(&x, &x)
-/// })?;
+///     ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.mul(&x, &x))?
+/// };
+/// // After the block the guard has been dropped and trace capture is restored.
 /// let seed = ctx.constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 1.0]).unwrap())?;
 /// let dx = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.vjp(&y, &x, &seed))?;
 /// assert_eq!(dx.value()?.as_slice::<f64>().unwrap(), &[2.0, 4.0]);
 /// # Ok::<(), tenferro_ad::Error>(())
 /// ```
+///
+/// Bind the guard to a named variable, `let _capture = ctx.capture_trace();`,
+/// for the whole scope whose untracked intermediates must be recorded. A bare
+/// `ctx.capture_trace();` drops the temporary at the semicolon and restores the
+/// previous depth immediately; `let _ = ctx.capture_trace();` does the same and
+/// also suppresses the `unused_must_use` diagnostic, so prefer a named binding
+/// or `drop(expr)`.
+#[must_use = "dropping the guard stops trace capture immediately; bind it with `let _capture = ctx.capture_trace();` to keep trace capture active"]
 #[derive(Debug)]
 pub struct EagerTraceCaptureGuard {
     active: bool,
@@ -568,7 +634,7 @@ fn retained_record_from_tensor(tensor: Tensor) -> Arc<AdValueRecord> {
     Arc::new(RetainedValue::from_tensor(tensor))
 }
 
-/// Retain the engine-session value of a leaf that could not move whole.
+/// Retain the engine-session value of a leaf.
 ///
 /// A device or non-compact tensor keeps its descriptor in a pooled allocation
 /// group, so an eager read of it is a descriptor view and an in-place or
@@ -770,6 +836,10 @@ pub struct EagerRuntime {
     /// and concrete bound input metadata. Avoids re-running freeze+AD
     /// transform+compile_frozen on warm structure hits.
     prepared_derivative_cache: Mutex<PreparedDerivativeCache>,
+    /// Prepared immediate extension executors keyed by runtime epoch, engine
+    /// identity, op payload, and input signature. Cleared by `clear_caches`
+    /// and automatically bypassed when `runtime.epoch()` advances.
+    immediate_extension_cache: Mutex<crate::extension::ImmediateExtensionCache>,
     variant_table: variants::VariantTable,
     /// Test-only count of semantic replays performed for this runtime.
     #[cfg(test)]
@@ -2100,9 +2170,15 @@ impl EagerSession<'_> {
     /// Gradient of a scalar eager output with respect to an eager tensor.
     ///
     /// Functional eager gradients return ordinary eager tensors and do not
-    /// write into `grad()` slots. The returned tensor keeps a trace when the
-    /// derivative computation depends on tracked eager values, so it can be
-    /// differentiated again (higher-order derivatives).
+    /// write into `grad()` slots. Outside [`EagerRuntime::no_grad`], the
+    /// derivative is recorded as ordinary eager operations so higher-order
+    /// `grad`, `vjp`, `jvp` and `backward` calls compose directly. Inside
+    /// `no_grad`, the returned tensor is value-only (`tracks_grad() == false`,
+    /// no derivative history).
+    /// This holds on every route, including identity, tracked seeds,
+    /// higher-order inputs, cache hits and whole-journal fallback; it corrects
+    /// 0.15.0, where some guarded results still tracked gradients. See
+    /// [`EagerNoGradGuard`] for the migration.
     ///
     /// # Examples
     ///
@@ -2134,6 +2210,14 @@ impl EagerSession<'_> {
     }
 
     /// Gradient that returns `None` when `wrt` is inactive.
+    ///
+    /// Outside [`EagerRuntime::no_grad`], a present result is recorded for
+    /// higher-order AD; inside `no_grad`, it is value-only
+    /// (`tracks_grad() == false`, no derivative history).
+    /// This holds on every route, including identity, tracked seeds,
+    /// higher-order inputs, cache hits and whole-journal fallback; it corrects
+    /// 0.15.0, where some guarded results still tracked gradients. See
+    /// [`EagerNoGradGuard`] for the migration.
     ///
     /// # Examples
     ///
@@ -2172,6 +2256,15 @@ impl EagerSession<'_> {
 
     /// Reverse-mode vector-Jacobian product for eager tensors.
     ///
+    /// Outside [`EagerRuntime::no_grad`], the derivative is recorded as ordinary
+    /// eager operations (treating `cotangent` as an independent seed) so
+    /// higher-order AD composes directly. Inside `no_grad`, the returned tensor
+    /// is value-only (`tracks_grad() == false`, no derivative history).
+    /// This holds on every route, including identity, tracked seeds,
+    /// higher-order inputs, cache hits and whole-journal fallback; it corrects
+    /// 0.15.0, where some guarded results still tracked gradients. See
+    /// [`EagerNoGradGuard`] for the migration.
+    ///
     /// # Examples
     ///
     /// ```rust
@@ -2207,6 +2300,15 @@ impl EagerSession<'_> {
     }
 
     /// Reverse-mode vector-Jacobian product that returns `None` for inactive inputs.
+    ///
+    /// Outside [`EagerRuntime::no_grad`], a present result is recorded as
+    /// ordinary eager operations with `cotangent` treated as an independent
+    /// seed; inside `no_grad`, it is value-only (`tracks_grad() == false`, no
+    /// derivative history).
+    /// This holds on every route, including identity, tracked seeds,
+    /// higher-order inputs, cache hits and whole-journal fallback; it corrects
+    /// 0.15.0, where some guarded results still tracked gradients. See
+    /// [`EagerNoGradGuard`] for the migration.
     ///
     /// `None` means the input is disconnected, its eager computation was not
     /// recorded, or the semantic derivative has no cotangent flow (for example,
@@ -2247,6 +2349,39 @@ impl EagerSession<'_> {
         self.ensure_runtime(wrt)?;
         self.ensure_runtime(cotangent)?;
         validate_seed_tensor("vjp", output, cotangent)?;
+        if !eager_grad_recording_enabled() {
+            match variants::vjp_value_by_variants(
+                self.runtime,
+                &mut *self.engine,
+                output,
+                wrt,
+                cotangent,
+            )? {
+                variants::VariantResult::Value(tensor) => {
+                    return Ok(Some(EagerTensor::new_result(
+                        Arc::clone(self.runtime),
+                        eager_val_key(),
+                        tensor,
+                        false,
+                        None,
+                    )?));
+                }
+                variants::VariantResult::Inactive => return Ok(None),
+                variants::VariantResult::Unsupported => {}
+            }
+        } else {
+            match variants::vjp_recorded_by_variants(
+                self.runtime,
+                &mut *self.engine,
+                output,
+                wrt,
+                cotangent,
+            )? {
+                variants::VariantResult::Value(tensor) => return Ok(Some(tensor)),
+                variants::VariantResult::Inactive => return Ok(None),
+                variants::VariantResult::Unsupported => {}
+            }
+        }
         Ok(
             semantic_eager_vjp_many(self.runtime, &mut *self.engine, output, &[wrt], cotangent)?
                 .pop()
@@ -2255,6 +2390,15 @@ impl EagerSession<'_> {
     }
 
     /// Forward-mode Jacobian-vector product for eager tensors.
+    ///
+    /// Outside [`EagerRuntime::no_grad`], the derivative is recorded as ordinary
+    /// eager operations (treating `tangent` as an independent seed) so
+    /// higher-order AD composes directly. Inside `no_grad`, the returned tensor
+    /// is value-only (`tracks_grad() == false`, no derivative history).
+    /// This holds on every route, including identity, tracked seeds,
+    /// higher-order inputs, cache hits and whole-journal fallback; it corrects
+    /// 0.15.0, where some guarded results still tracked gradients. See
+    /// [`EagerNoGradGuard`] for the migration.
     ///
     /// # Examples
     ///
@@ -2291,6 +2435,15 @@ impl EagerSession<'_> {
     }
 
     /// Forward-mode Jacobian-vector product that returns `None` for inactive outputs.
+    ///
+    /// Outside [`EagerRuntime::no_grad`], a present result is recorded as
+    /// ordinary eager operations with `tangent` treated as an independent seed;
+    /// inside `no_grad`, it is value-only (`tracks_grad() == false`, no
+    /// derivative history).
+    /// This holds on every route, including identity, tracked seeds,
+    /// higher-order inputs, cache hits and whole-journal fallback; it corrects
+    /// 0.15.0, where some guarded results still tracked gradients. See
+    /// [`EagerNoGradGuard`] for the migration.
     ///
     /// `None` means `wrt` is disconnected, its eager computation was not
     /// recorded, or the semantic derivative has no tangent flow (for example,
@@ -3476,6 +3629,14 @@ impl fmt::Debug for EagerRuntime {
                 debug.field("prepared_derivative_cache_stats", &"<locked>");
             }
         }
+        match self.immediate_extension_cache.try_lock() {
+            Ok(cache) => {
+                debug.field("immediate_extension_cache_len", &cache.len());
+            }
+            Err(_) => {
+                debug.field("immediate_extension_cache_len", &"<locked>");
+            }
+        }
         debug.finish_non_exhaustive()
     }
 }
@@ -3499,6 +3660,34 @@ impl EagerRuntime {
                 "lock poisoned",
             )
         })
+    }
+
+    fn lock_immediate_extension_cache(
+        &self,
+    ) -> Result<MutexGuard<'_, crate::extension::ImmediateExtensionCache>> {
+        self.immediate_extension_cache.lock().map_err(|_| {
+            Error::runtime_state(
+                "immediate_extension_cache",
+                ErrorPhase::Execution,
+                "lock poisoned",
+            )
+        })
+    }
+
+    pub(crate) fn lookup_immediate_extension_executor(
+        &self,
+        key: &crate::extension::ImmediateExtensionCacheKey,
+    ) -> Result<Option<tenferro_runtime::PreparedOperationExecutorHandle>> {
+        Ok(self.lock_immediate_extension_cache()?.get(key))
+    }
+
+    pub(crate) fn insert_immediate_extension_executor(
+        &self,
+        key: crate::extension::ImmediateExtensionCacheKey,
+        executor: tenferro_runtime::PreparedOperationExecutorHandle,
+    ) -> Result<()> {
+        self.lock_immediate_extension_cache()?.insert(key, executor);
+        Ok(())
     }
 
     /// Take the one AD registry lock.
@@ -3533,6 +3722,9 @@ impl EagerRuntime {
             values: Mutex::new(ValueRegistry::default()),
             ad_transform_cache,
             prepared_derivative_cache: Mutex::new(PreparedDerivativeCache::default()),
+            immediate_extension_cache: Mutex::new(
+                crate::extension::ImmediateExtensionCache::default(),
+            ),
             variant_table: variants::VariantTable::default(),
             #[cfg(test)]
             semantic_replays: AtomicUsize::new(0),
@@ -3658,13 +3850,23 @@ impl EagerRuntime {
     ///
     /// let ctx = EagerRuntime::new()?;
     /// let x = ctx.variable_from(Tensor::from_vec_col_major(vec![1], vec![3.0_f64]).unwrap())?;
-    /// let y = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-    ///     let _guard = ctx.no_grad();
-    ///     s.mul(&x, &x)
+    /// let (untracked, tracked) = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+    ///     let untracked = {
+    ///         let _guard = ctx.no_grad();
+    ///         s.mul(&x, &x)?
+    ///     };
+    ///     Ok::<_, tenferro_ad::Error>((untracked, s.mul(&x, &x)?))
     /// })?;
-    /// assert!(!y.tracks_grad());
+    /// assert!(!untracked.tracks_grad());
+    /// // After the block the guard has been dropped and gradient recording is restored.
+    /// assert!(tracked.tracks_grad());
     /// # Ok::<(), tenferro_ad::Error>(())
     /// ```
+    ///
+    /// Bind the guard to a named variable so it lives for the whole scope. A
+    /// bare `ctx.no_grad();` or `let _ = ctx.no_grad();` drops it immediately
+    /// and restores gradient recording; the latter also suppresses
+    /// `unused_must_use`.
     pub fn no_grad(&self) -> EagerNoGradGuard {
         EAGER_NO_GRAD_DEPTH.with(|depth| {
             depth.set(depth.get().saturating_add(1));
@@ -3678,6 +3880,10 @@ impl EagerRuntime {
     /// Keep semantic-trace recording active for untracked intermediates.
     ///
     /// See [`EagerTraceCaptureGuard`] for the full contract and an example.
+    /// Bind the returned guard to a named variable for the whole scope:
+    /// `let _capture = ctx.capture_trace();`. A bare call or `let _ =` drops it
+    /// immediately and restores the previous capture depth; `let _ =` also
+    /// suppresses `unused_must_use`.
     pub fn capture_trace(&self) -> EagerTraceCaptureGuard {
         EAGER_CAPTURE_DEPTH.with(|depth| {
             depth.set(depth.get().saturating_add(1));
@@ -3792,6 +3998,7 @@ impl EagerRuntime {
     pub fn clear_caches(&self) -> Result<()> {
         self.clear_ad_transform_caches()?;
         self.clear_prepared_derivative_cache()?;
+        self.lock_immediate_extension_cache()?.clear();
         self.variant_table.clear()?;
         Ok(())
     }
@@ -3990,6 +4197,16 @@ impl EagerRuntime {
         f: impl FnOnce(&mut EagerSession<'_>) -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E> {
         self.ensure_engine(engine).map_err(E::from)?;
+        self.with_validated_eager_session(engine, f)
+    }
+
+    /// Run `f` inside an [`EagerSession`] when `engine` has already been
+    /// validated against this runtime at its current epoch.
+    pub(crate) fn with_validated_eager_session<T, E: From<Error>>(
+        self: &Arc<Self>,
+        engine: &mut dyn ExecutionEngine,
+        f: impl FnOnce(&mut EagerSession<'_>) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
         f(&mut EagerSession {
             runtime: self,
             engine,
@@ -4648,7 +4865,7 @@ fn semantic_eager_vjp_many(
     let mut staged = StagedInputs::new(
         "semantic eager VJP",
         execution_program.input_count(),
-        &*engine,
+        engine.target().allocation_domain(),
     );
     // Residuals, primal bindings and the seed are bound on the caller's engine,
     // borrowed when they already have the layout and placement it needs.
@@ -4696,13 +4913,16 @@ fn semantic_eager_vjp_many(
         .into_iter()
         .map(Some)
         .collect::<Vec<_>>();
-    let cotangent_semantic = SemanticValue::leaf(
-        next_input_key(),
-        cotangent_tensor.dtype(),
-        cotangent_tensor.shape().len(),
-        Arc::clone(&cotangent_tensor),
-    );
-    let derivative_frozen = Arc::new(derivative_program.frozen_program().clone());
+    let record = eager_grad_recording_enabled();
+    let cotangent_semantic = record.then(|| {
+        SemanticValue::leaf(
+            next_input_key(),
+            cotangent_tensor.dtype(),
+            cotangent_tensor.shape().len(),
+            Arc::clone(&cotangent_tensor),
+        )
+    });
+    let derivative_frozen = record.then(|| Arc::new(derivative_program.frozen_program().clone()));
 
     #[cfg(test)]
     EAGER_SEMANTIC_VJP_EXECUTIONS.fetch_add(1, Ordering::Relaxed);
@@ -4723,10 +4943,27 @@ fn semantic_eager_vjp_many(
                 "semantic eager VJP derivative output {derivative_output_index} unavailable"
             ))
                 })?;
+            if !record {
+                return Ok(Some(EagerTensor::new_result(
+                    Arc::clone(ctx),
+                    eager_val_key(),
+                    result,
+                    false,
+                    None,
+                )?));
+            }
             let semantic = derivative_semantic(
-                &derivative_frozen,
+                derivative_frozen
+                    .as_ref()
+                    .expect("recorded VJP built derivative_frozen"),
                 &source,
-                &[(seed_input_index, cotangent_semantic.clone())],
+                &[(
+                    seed_input_index,
+                    cotangent_semantic
+                        .as_ref()
+                        .expect("recorded VJP built cotangent_semantic")
+                        .clone(),
+                )],
                 derivative_output_index,
                 output.trace.clone(),
                 "semantic_eager_vjp",
@@ -4760,22 +4997,42 @@ fn semantic_eager_jvp_optional(
     }
 
     // Without grad recording the result is a plain value, so the per-variant
-    // forward walk applies (tenferro-rs#2786). With recording on, the result must
-    // stay composable (`jvp` of a `jvp`, forward-over-reverse), which needs the
-    // recorded derivative program, so the whole-journal path below runs.
+    // optimized forward walk applies (tenferro-rs#2786). With recording on,
+    // each variant's derived semantic ops execute and record as ordinary eager
+    // nodes so higher-order forward/reverse passes reuse the per-variant path
+    // (tenferro-rs#3235). Uncovered cases fall back to the whole-journal path.
     if !eager_grad_recording_enabled() {
-        let fast = variants::jvp_by_variants(ctx, engine, output, wrt, tangent)?;
-        if let Some(tensor) = fast {
-            return Ok(Some(EagerTensor::new_result(
-                Arc::clone(ctx),
-                eager_val_key(),
-                tensor,
-                false,
-                None,
-            )?));
+        match variants::jvp_by_variants(ctx, engine, output, wrt, tangent)? {
+            variants::VariantResult::Value(tensor) => {
+                return Ok(Some(EagerTensor::new_result(
+                    Arc::clone(ctx),
+                    eager_val_key(),
+                    tensor,
+                    false,
+                    None,
+                )?));
+            }
+            variants::VariantResult::Inactive => return Ok(None),
+            variants::VariantResult::Unsupported => {}
+        }
+    } else {
+        match variants::jvp_recorded_by_variants(ctx, engine, output, wrt, tangent)? {
+            variants::VariantResult::Value(tensor) => return Ok(Some(tensor)),
+            variants::VariantResult::Inactive => return Ok(None),
+            variants::VariantResult::Unsupported => {}
         }
     }
 
+    semantic_eager_jvp_whole_journal(ctx, engine, output_semantic, wrt_semantic, tangent)
+}
+
+fn semantic_eager_jvp_whole_journal(
+    ctx: &Arc<EagerRuntime>,
+    engine: &mut dyn ExecutionEngine,
+    output_semantic: &SemanticValue,
+    wrt_semantic: &SemanticValue,
+    tangent: &EagerTensor,
+) -> Result<Option<EagerTensor>> {
     // One replay for this forward-mode pass; it also answers whether `wrt` is an
     // input of the output's program.
     let source = replay(std::slice::from_ref(output_semantic))?;
@@ -4838,7 +5095,7 @@ fn semantic_eager_jvp_optional(
     let mut staged = StagedInputs::new(
         "semantic eager JVP",
         derivative_program.input_count(),
-        &*engine,
+        engine.target().allocation_domain(),
     );
     // Primal bindings and the seed are bound on the caller's engine, borrowed
     // when they already have the layout and placement it needs.
@@ -4864,6 +5121,15 @@ fn semantic_eager_jvp_optional(
             output_count
         )));
     };
+    if !eager_grad_recording_enabled() {
+        return Ok(Some(EagerTensor::new_result(
+            Arc::clone(ctx),
+            eager_val_key(),
+            result,
+            false,
+            None,
+        )?));
+    }
     let tangent_semantic = SemanticValue::leaf(
         next_input_key(),
         tangent_tensor.dtype(),
@@ -4949,22 +5215,33 @@ fn derivative_semantic(
     ))
 }
 
-/// Whether `read` can be bound to a program on `engine` as it is.
+/// Whether `read` can be bound to a program on an engine with `engine_domain`
+/// as it is.
 ///
-/// A compact, host-resident read on an engine without its own allocation
-/// domain is exactly what the engine's contiguous copy would produce, so it is
-/// borrowed instead of copied (tenferro-rs#2774). Views, backend-family
-/// buffers, device placements, caller-owned payloads and device engines keep
-/// the engine path, which validates and materializes them.
-fn read_is_engine_ready(read: &TensorRead<'_>, engine: Option<&dyn ExecutionEngine>) -> bool {
-    matches!(read.is_col_major_contiguous(), Ok(true))
-        && !matches!(read.dtype(), DType::External(_))
-        && read.backend_family().is_none()
-        && matches!(
-            read.placement().memory_kind,
-            MemoryKind::PinnedHost | MemoryKind::UnpinnedHost
-        )
-        && engine.is_none_or(|engine| engine.target().allocation_domain().is_none())
+/// A compact column-major preset-dtype read is exactly what the engine's
+/// contiguous copy would produce, so it is borrowed instead of copied. On a
+/// host engine (`engine_domain == None`) that is a host-resident,
+/// backend-family-free read (tenferro-rs#2774). On a device engine
+/// (`Some(domain)`) it is any compact read whose storage belongs to that
+/// engine's allocation domain, including a foreign borrowed allocation or a
+/// compact view of one (tenferro-rs#2815 phase 0). Everything else keeps the
+/// engine path, which validates and materializes it.
+fn read_is_engine_ready(read: &TensorRead<'_>, engine_domain: Option<AllocationDomainId>) -> bool {
+    if !matches!(read.is_col_major_contiguous(), Ok(true))
+        || matches!(read.dtype(), DType::External(_))
+    {
+        return false;
+    }
+    match engine_domain {
+        None => {
+            read.backend_family().is_none()
+                && matches!(
+                    read.placement().memory_kind,
+                    MemoryKind::PinnedHost | MemoryKind::UnpinnedHost
+                )
+        }
+        Some(domain) => read.allocation_domain() == Some(domain),
+    }
 }
 
 /// Program inputs of a whole-journal derivative run.
@@ -4977,16 +5254,16 @@ struct StagedInputs<'v> {
     label: &'static str,
     borrowed: Vec<Option<TensorRead<'v>>>,
     owned: Vec<Option<Tensor>>,
-    can_borrow: bool,
+    engine_domain: Option<AllocationDomainId>,
 }
 
 impl<'v> StagedInputs<'v> {
-    fn new(label: &'static str, count: usize, engine: &dyn ExecutionEngine) -> Self {
+    fn new(label: &'static str, count: usize, engine_domain: Option<AllocationDomainId>) -> Self {
         Self {
             label,
             borrowed: (0..count).map(|_| None).collect(),
             owned: (0..count).map(|_| None).collect(),
-            can_borrow: engine.target().allocation_domain().is_none(),
+            engine_domain,
         }
     }
 
@@ -5005,7 +5282,7 @@ impl<'v> StagedInputs<'v> {
                 self.label
             )));
         }
-        if self.can_borrow && read_is_engine_ready(&read, None) {
+        if read_is_engine_ready(&read, self.engine_domain) {
             self.borrowed[index] = Some(read);
             self.owned[index] = None;
         } else {
@@ -5192,10 +5469,12 @@ impl fmt::Debug for EagerTensor {
 
 /// Whether leaf construction can retain `tensor` without materializing a copy.
 ///
-/// The owned path moves a compact host tensor into the one retained allocation
-/// shared by the leaf value and its semantic input. Views, backend-family
-/// buffers, device tensors and caller-owned payloads keep the existing engine
-/// path, which validates and materializes them.
+/// The owned path moves a compact host tensor (on a host engine) or a compact
+/// same-domain device tensor (on a device engine) into the one retained
+/// allocation shared by the leaf value and its semantic input. Non-compact
+/// views, host backend-family buffers, device tensors outside the session's
+/// allocation domain, and caller-owned payloads keep the existing engine path,
+/// which validates and materializes them.
 ///
 /// The test is layout-only: compact strides say nothing about which allocation
 /// the descriptor covers, so a tensor that starts at a non-zero offset of a
@@ -5210,8 +5489,8 @@ impl fmt::Debug for EagerTensor {
 /// adding that copy, so a sub-slice leaf retains no more than before. A gate on
 /// offset zero plus full backing length would therefore save no memory; it would
 /// only bring the extra copy back.
-fn leaf_can_move_owned_tensor(tensor: &Tensor, session: Option<&dyn ExecutionEngine>) -> bool {
-    read_is_engine_ready(&TensorRead::from_tensor(tensor), session)
+fn leaf_can_move_owned_tensor(tensor: &Tensor, engine_domain: Option<AllocationDomainId>) -> bool {
+    read_is_engine_ready(&TensorRead::from_tensor(tensor), engine_domain)
 }
 
 impl EagerTensor {
@@ -5242,15 +5521,28 @@ impl EagerTensor {
         // A host-placement tensor needs no backend session: the CPU backend only
         // copies the host buffer for it, so entering a session would add
         // admission, provider exclusion, and session construction without doing
-        // any provider work (#1704). Views and backend-family reads keep the
-        // session path, and device runtimes keep it for every read.
+        // any provider work (#1704). Non-compact views, host backend-family
+        // reads, and device reads outside the session's allocation domain keep
+        // the session path, while compact same-domain device tensors can be
+        // retained or borrowed directly without materializing a copy.
         //
-        // A compact host tensor already has the layout and placement the engine
-        // would produce, so retain it directly instead of copying it for the
-        // semantic leaf (#2771).
+        // A compact host tensor (on a host engine) or a compact same-domain
+        // device tensor already has the layout and placement the engine would
+        // produce, so retain it directly instead of copying it for the semantic
+        // leaf (#2771, #2815).
         let session_borrow = session.as_deref();
-        if leaf_can_move_owned_tensor(&tensor, session_borrow) {
-            let semantic_value = Arc::new(RetainedValue::from_tensor(tensor));
+        let engine_domain = session_borrow.and_then(|session| session.target().allocation_domain());
+        if leaf_can_move_owned_tensor(&tensor, engine_domain) {
+            // A host leaf keeps the owned tensor without building a group
+            // (#2780 item 1). A device leaf already holds an allocation group,
+            // so moving it into a pooled `RetainedValue` keeps its descriptor
+            // view (`TensorRead::View`) without allocating or copying (#2779,
+            // #2815).
+            let semantic_value = if engine_domain.is_some() {
+                retained_record_for_session_value(tensor)
+            } else {
+                Arc::new(RetainedValue::from_tensor(tensor))
+            };
             let semantic = SemanticValue::leaf_for_value(
                 next_input_key(),
                 semantic_value.dtype(),
@@ -5502,9 +5794,11 @@ impl EagerTensor {
     fn from_rebuilt_record(record: Arc<EagerTensorRecord>) -> Self {
         // A poisoned lock leaves `backward` unable to run anyway; the refusal
         // must still hand the value back, so the error is not propagated.
-        let _ = record
-            .ctx
-            .register_tracked_value(&record.key, None, Some(&record));
+        drop(
+            record
+                .ctx
+                .register_tracked_value(&record.key, None, Some(&record)),
+        );
         Self::from_record(record)
     }
 
@@ -5866,7 +6160,7 @@ impl EagerTensor {
                             }
                             _ => semantic::NodeSavedValues::Many(restored.into_boxed_slice()),
                         };
-                        let _ = saved.set(restored_vals);
+                        drop(saved.set(restored_vals));
                     }
                     let sem = SemanticValue::from_node(Arc::new(*node), output_idx, concrete);
                     let trace = if trace_shares_semantic {
@@ -6262,7 +6556,7 @@ impl EagerTensor {
                 BackwardSeed::Unit(tensor) => TensorRead::from_tensor(tensor),
                 BackwardSeed::Given(cotangent) => {
                     let read = cotangent.retained_record().tensor_read()?;
-                    if read_is_engine_ready(&read, Some(&*engine)) {
+                    if read_is_engine_ready(&read, engine.target().allocation_domain()) {
                         read
                     } else {
                         owned_seed = cotangent.duplicate_value_in_session(&mut *engine)?;

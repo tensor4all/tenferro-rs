@@ -13,6 +13,23 @@ struct Entry {
 
 /// Retained workspaces borrowed from an already-admitted CPU resource owner.
 ///
+/// The store keeps at most one initialized `cpueinsum` scratch per scalar
+/// type, separate from the [`crate::BufferPool`] and from any plan cache: it
+/// holds no tensor, executor or numerical plan. [`Self::with_scratch`] grows
+/// the scratch to the requested length when it is shorter and lends it to the
+/// callback, so repeated calls of the same size reuse storage instead of
+/// allocating.
+///
+/// # Scratch and cost
+///
+/// A request can allocate or grow scratch even when the retention limit is
+/// zero; `max_retained_bytes` is applied after the callback and drops the whole
+/// store when it retains more, so it bounds what stays alive between calls, not
+/// peak memory. The store is borrowed with a non-blocking lock: a recursive or
+/// concurrent borrow of the same store fails with an error instead of waiting,
+/// so a callback must not reenter it. Keep one store per resource owner (an
+/// engine or an extension state) whose calls are already serialized.
+///
 /// # Examples
 /// ```
 /// use tenferro_cpu::ContractionWorkspaces;
@@ -21,7 +38,6 @@ struct Entry {
 /// assert_eq!(len, 4);
 /// # Ok::<(), tenferro_tensor::Error>(())
 /// ```
-#[doc(hidden)]
 #[derive(Default)]
 pub struct ContractionWorkspaces {
     entries: Mutex<HashMap<TypeId, Entry>>,

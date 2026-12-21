@@ -8,13 +8,18 @@ import collections
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
+import sys
 import tempfile
 
 KINDS = ("cuda", "pjrt")
 LANES = {"host", "gpu", "two-gpu", "compile-only", "benchmark", "external-tool"}
 EXCEPTION_LANES = LANES - {"host", "two-gpu"}
 EXCEPTIONS = Path(__file__).with_name("gpu_partition_exceptions.tsv")
+FAILURE_TAIL_LINES = 200
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+FAILED_TEST = re.compile(r"^\s*FAIL\s+\[[^\]]*\]\s+(.+?)\s*$")
 
 
 def read_exceptions(path: Path, kind: str) -> dict[tuple[str, str], str]:
@@ -138,6 +143,62 @@ def report(partition: dict[tuple[str, str], str], lane: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def failure_names(output: str) -> list[str]:
+    """The nextest `FAIL [...]` lines of a run, in order, without duplicates."""
+    names = []
+    for line in ANSI_ESCAPE.sub("", output).splitlines():
+        match = FAILED_TEST.match(line)
+        if match:
+            name = match.group(1).strip()
+            if name not in names:
+                names.append(name)
+    return names
+
+
+def failure_report(
+    kind: str,
+    lane: str,
+    source: str,
+    failing: list[str],
+    tail: str,
+) -> str:
+    """The names of the failing tests and the tail of the failing test output."""
+    names = "\n".join(f"- {name}" for name in failing) or "- (no FAIL line in test output)"
+    return (
+        f"GPU test failure: {kind} {lane} lane ({source})\n\n"
+        f"Failing tests ({len(failing)}):\n{names}\n\n"
+        f"Last {FAILURE_TAIL_LINES} lines of the failing test output:\n"
+        f"```text\n{tail.rstrip()}\n```\n"
+    )
+
+
+def run_tests(command: list[str], env: dict[str, str]) -> tuple[int, list[str], str]:
+    """Run the test command, streaming its output while keeping its failure tail."""
+    failing: list[str] = []
+    tail: collections.deque[str] = collections.deque(maxlen=FAILURE_TAIL_LINES)
+    with subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+        env=env,
+    ) as process:
+        assert process.stdout is not None
+        for line in process.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            plain = ANSI_ESCAPE.sub("", line)
+            match = FAILED_TEST.match(plain)
+            if match:
+                name = match.group(1).strip()
+                if name not in failing:
+                    failing.append(name)
+            tail.append(plain.rstrip("\n"))
+        code = process.wait()
+    return code, failing, "\n".join(tail)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kind", required=True, choices=KINDS)
@@ -212,10 +273,17 @@ def main() -> int:
                 "--config-file", str(Path(__file__).with_name("gpu_nextest.toml")),
                 "--profile", "gpu-ci",
             ]
-        subprocess.run([
+        code, failing, tail = run_tests([
             "cargo", "nextest", "run", *timeout_profile, *reuse, "--run-ignored", "all",
             "--no-fail-fast", "-j", "1", "-E", filter_expression(partition, args.lane),
-        ], check=True, env=env)
+        ], env)
+        if code != 0:
+            block = failure_report(args.kind, args.lane, source, failing, tail)
+            print(block, flush=True)
+            if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
+                with open(summary_path, "a") as stream:
+                    stream.write(block)
+            return code
     return 0
 
 

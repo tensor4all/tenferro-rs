@@ -1,10 +1,13 @@
 mod availability;
+mod higher_order;
+mod higher_order_entry_counts;
 mod jvp_variants;
 mod leaf_session;
 pub(crate) mod lock_counters;
 mod multi_input;
 mod residual_audit;
 mod residuals;
+mod saved_value_provenance;
 mod variants;
 
 use std::any::Any;
@@ -952,13 +955,18 @@ fn eager_runtime_ad_transform_cache_reuses_recorded_graph_linearization() {
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.mul(&x, &x))
         .unwrap();
 
+    let whole_vjp = |y: &EagerTensor, x: &EagerTensor, seed: &EagerTensor| {
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        super::semantic_eager_vjp_many(&ctx, &mut engine, y, &[x], seed)
+            .unwrap()
+            .pop()
+            .flatten()
+            .unwrap()
+    };
+
     assert_eq!(ctx.cache_stats().unwrap().ad_transforms.entries, 0);
 
-    let first = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.vjp(&y, &x, &seed)
-        })
-        .unwrap();
+    let first = whole_vjp(&y, &x, &seed);
     assert_eq!(
         first.value().unwrap().as_slice::<f64>().unwrap(),
         &[4.0, 6.0]
@@ -966,11 +974,7 @@ fn eager_runtime_ad_transform_cache_reuses_recorded_graph_linearization() {
     let after_first = ctx.cache_stats().unwrap().ad_transforms;
     assert!(after_first.entries > 0);
 
-    let second = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.vjp(&y, &x, &seed)
-        })
-        .unwrap();
+    let second = whole_vjp(&y, &x, &seed);
     assert_eq!(
         second.value().unwrap().as_slice::<f64>().unwrap(),
         &[4.0, 6.0]
@@ -985,11 +989,18 @@ fn eager_runtime_ad_transform_cache_reuses_recorded_graph_linearization() {
     let tangent = ctx
         .constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 1.0]).unwrap())
         .unwrap();
-    let dy = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.jvp(&y, &x, &tangent)
-        })
-        .unwrap();
+    let dy = {
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        super::semantic_eager_jvp_whole_journal(
+            &ctx,
+            &mut engine,
+            y.semantic.as_ref().unwrap(),
+            x.semantic.as_ref().unwrap(),
+            &tangent,
+        )
+        .unwrap()
+        .unwrap()
+    };
     assert_eq!(dy.value().unwrap().as_slice::<f64>().unwrap(), &[4.0, 6.0]);
     assert!(ctx.cache_stats().unwrap().ad_transforms.entries > 0);
 }
@@ -1006,14 +1017,18 @@ fn eager_prepared_derivative_cache_reuses_runtime_preparation() {
     let y = ctx
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.mul(&x, &x))
         .unwrap();
+    let whole_vjp = || {
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        super::semantic_eager_vjp_many(&ctx, &mut engine, &y, &[&x], &seed)
+            .unwrap()
+            .pop()
+            .flatten()
+            .unwrap()
+    };
 
     assert_eq!(ctx.runtime.cache_stats().unwrap().prepared_plans.entries, 0);
 
-    let first = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.vjp(&y, &x, &seed)
-        })
-        .unwrap();
+    let first = whole_vjp();
     assert_eq!(
         first.value().unwrap().as_slice::<f64>().unwrap(),
         &[4.0, 6.0]
@@ -1021,11 +1036,7 @@ fn eager_prepared_derivative_cache_reuses_runtime_preparation() {
     let after_first = ctx.runtime.cache_stats().unwrap().prepared_plans;
     assert!(after_first.entries > 0);
 
-    let second = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.vjp(&y, &x, &seed)
-        })
-        .unwrap();
+    let second = whole_vjp();
     assert_eq!(
         second.value().unwrap().as_slice::<f64>().unwrap(),
         &[4.0, 6.0]
@@ -1062,10 +1073,12 @@ fn eager_prepared_derivative_cache_fingerprint_hit_requires_exact_equality() {
         })
         .unwrap();
     let vjp = |ctx: &Arc<EagerRuntime>| {
-        ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.vjp(&y, &x, &seed)
-        })
-        .unwrap()
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        super::semantic_eager_vjp_many(ctx, &mut engine, &y, &[&x], &seed)
+            .unwrap()
+            .pop()
+            .flatten()
+            .unwrap()
     };
     let grad = |t: &EagerTensor| t.value().unwrap().as_slice::<f64>().unwrap().to_vec();
 
@@ -1129,11 +1142,14 @@ fn eager_prepared_derivative_cache_is_visible_and_clearable() {
 
     assert_eq!(ctx.cache_stats().unwrap().prepared_derivatives.entries, 0);
 
-    let first = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.vjp(&y, &x, &seed)
-        })
-        .unwrap();
+    let first = {
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        super::semantic_eager_vjp_many(&ctx, &mut engine, &y, &[&x], &seed)
+            .unwrap()
+            .pop()
+            .flatten()
+            .unwrap()
+    };
     assert_eq!(
         first.value().unwrap().as_slice::<f64>().unwrap(),
         &[4.0, 6.0]
@@ -1173,21 +1189,27 @@ fn eager_prepared_derivative_cache_limit_evicts_lru_entries() {
     let seed = ctx
         .constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 1.0]).unwrap())
         .unwrap();
-    let _ = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.vjp(&y, &x, &seed)
-        })
-        .unwrap();
+    let _ = {
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        super::semantic_eager_vjp_many(&ctx, &mut engine, &y, &[&x], &seed)
+            .unwrap()
+            .pop()
+            .flatten()
+            .unwrap()
+    };
     assert_eq!(ctx.cache_stats().unwrap().prepared_derivatives.entries, 1);
 
     let z = ctx
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.add(&x, &x))
         .unwrap();
-    let _ = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.vjp(&z, &x, &seed)
-        })
-        .unwrap();
+    let _ = {
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        super::semantic_eager_vjp_many(&ctx, &mut engine, &z, &[&x], &seed)
+            .unwrap()
+            .pop()
+            .flatten()
+            .unwrap()
+    };
     let stats = ctx.cache_stats().unwrap().prepared_derivatives;
     assert_eq!(stats.entries, 1);
     assert_eq!(stats.evictions, 1);
@@ -1574,4 +1596,138 @@ fn backward_replays_no_journal() {
         w.grad().unwrap().unwrap().as_slice::<f64>().unwrap(),
         &[2.0, 3.0]
     );
+}
+
+#[test]
+fn compact_same_domain_device_reads_are_staged_without_materialization() {
+    use tenferro_tensor::{
+        AllocationDomainId, BackendStorageHandle, DeviceId, DeviceKind, GpuBackendKind, MemoryKind,
+        Placement, StorageBuffer, TensorRead, TensorView, TypedTensor,
+    };
+
+    let placement = Placement {
+        memory_kind: MemoryKind::Device,
+        device: Some(DeviceId {
+            kind: DeviceKind::Gpu(GpuBackendKind::Cuda),
+            ordinal: 0,
+        }),
+        cpu_affinity: None,
+    };
+    let typed = TypedTensor::<f64>::from_buffer_col_major(
+        vec![6],
+        StorageBuffer::Backend(Box::new(BackendStorageHandle::<f64>::new_with_len(11, 6))),
+        placement,
+    )
+    .expect("backend tensor");
+    let tensor = Tensor::from_typed(typed);
+    let read = TensorRead::from_tensor(&tensor);
+    let domain = read
+        .allocation_domain()
+        .expect("a backend handle carries its allocation domain");
+    let other = AllocationDomainId::fresh();
+
+    assert!(super::read_is_engine_ready(&read, Some(domain)));
+    assert!(!super::read_is_engine_ready(&read, Some(other)));
+    assert!(!super::read_is_engine_ready(&read, None));
+    assert!(super::leaf_can_move_owned_tensor(&tensor, Some(domain)));
+    assert!(!super::leaf_can_move_owned_tensor(&tensor, None));
+
+    // A compact same-domain view with a non-zero element offset is borrowed too.
+    let view = tensor
+        .as_typed::<f64>()
+        .expect("f64 backend tensor")
+        .backend_region_view(vec![2, 2], vec![1, 2], 2)
+        .expect("compact offset view");
+    let view_read = TensorRead::from_view(TensorView::F64(view));
+    assert_eq!(view_read.offset(), 2);
+    assert!(super::read_is_engine_ready(&view_read, Some(domain)));
+    assert!(!super::read_is_engine_ready(&view_read, Some(other)));
+
+    let before = crate::eager_materialization_counts();
+    let mut staged = super::StagedInputs::new("phase 0 staging test", 1, Some(domain));
+    let mut cpu = tenferro_cpu::CpuEngine::serial();
+    staged
+        .stage(&mut cpu, 0, "residual", view_read)
+        .expect("same-domain compact residual is borrowed");
+    let reads = staged.reads().expect("staged reads");
+    assert_eq!(reads.len(), 1);
+    assert_eq!(reads[0].offset(), 2);
+    assert_eq!(reads[0].allocation_domain(), Some(domain));
+    assert_eq!(
+        crate::eager_materialization_counts().since(before),
+        crate::EagerMaterializationCounts::zero()
+    );
+}
+
+#[test]
+fn compact_same_domain_device_leaf_retains_descriptor_view_without_materialization() {
+    use tenferro_runtime::EngineId;
+    use tenferro_tensor::{
+        BackendStorageHandle, DeviceId, DeviceKind, GpuBackendKind, MemoryKind, Placement,
+        StorageBuffer, TensorRead, TypedTensor,
+    };
+
+    let ctx = EagerRuntime::new().expect("eager runtime");
+    let placement = Placement {
+        memory_kind: MemoryKind::Device,
+        device: Some(DeviceId {
+            kind: DeviceKind::Gpu(GpuBackendKind::Cuda),
+            ordinal: 0,
+        }),
+        cpu_affinity: None,
+    };
+
+    for requires_grad in [false, true] {
+        let typed = TypedTensor::<f64>::from_buffer_col_major(
+            vec![6],
+            StorageBuffer::Backend(Box::new(BackendStorageHandle::<f64>::new_with_len(17, 6))),
+            placement.clone(),
+        )
+        .expect("backend tensor");
+        let tensor = Tensor::from_typed(typed);
+        let domain = TensorRead::from_tensor(&tensor)
+            .allocation_domain()
+            .expect("a backend handle carries its allocation domain");
+        let mut engine = crate::eager_backend::tests::ForeignEngine::with_allocation_domain(
+            EngineId::new("tenferro.test.ad.device-domain.v1").expect("engine id"),
+            Some(domain),
+        );
+
+        let before = crate::eager_materialization_counts();
+        let leaf =
+            EagerTensor::new_leaf_in_session(Arc::clone(&ctx), tensor, requires_grad, &mut engine)
+                .expect("compact same-domain device leaf");
+        assert_eq!(
+            crate::eager_materialization_counts().since(before),
+            crate::EagerMaterializationCounts::zero(),
+            "compact same-domain device leaf must not materialize through the engine"
+        );
+
+        let read = leaf.tensor_read();
+        assert!(
+            matches!(read, TensorRead::View(_)),
+            "a device eager leaf must read as a descriptor view"
+        );
+        assert_eq!(read.allocation_domain(), Some(domain));
+        assert!(super::read_is_engine_ready(&read, Some(domain)));
+
+        let stage_before = crate::eager_materialization_counts();
+        let mut staged = super::StagedInputs::new("phase 0 leaf view staging", 1, Some(domain));
+        staged
+            .stage(
+                &mut engine,
+                0,
+                "residual",
+                leaf.retained_record().tensor_read().expect("retained read"),
+            )
+            .expect("descriptor view of compact same-domain leaf is borrowed");
+        let reads = staged.reads().expect("staged reads");
+        assert_eq!(reads.len(), 1);
+        assert!(matches!(reads[0], TensorRead::View(_)));
+        assert_eq!(reads[0].allocation_domain(), Some(domain));
+        assert_eq!(
+            crate::eager_materialization_counts().since(stage_before),
+            crate::EagerMaterializationCounts::zero()
+        );
+    }
 }

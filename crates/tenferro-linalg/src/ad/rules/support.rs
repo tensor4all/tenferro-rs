@@ -1,10 +1,9 @@
 use computegraph::types::{LocalValueId, OperationRole, ValueRef};
 use num_complex::{Complex32, Complex64};
-use tenferro_ops::ad::{
-    support as ad_support, ADRuleError, ADRuleKind, ADRuleResult, PrimitiveRuleBuilder,
-};
-use tenferro_ops::dim_expr::DimExpr;
-use tenferro_ops::std_tensor_op::StdTensorOp;
+use tenferro_ad::extension::rule_support as ad_support;
+use tenferro_ad::extension::{ADRuleError, ADRuleKind, ADRuleResult, PrimitiveRuleBuilder};
+use tenferro_runtime::DimExpr;
+use tenferro_runtime::StdTensorOp;
 use tenferro_tensor::{DType, DotGeneralConfig, PadConfig};
 
 use crate::extension::LinalgOp;

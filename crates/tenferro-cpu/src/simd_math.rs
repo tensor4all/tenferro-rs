@@ -14,6 +14,38 @@
 //! `pow` is deliberately absent. SLEEF's `pow` — the source of `elem-simd-math` — is slower than the
 //! platform `libm`, and glibc's is also correctly rounded, so `pow` keeps the scalar path. The
 //! measurements are in that crate's `docs/findings-pow.md`.
+//!
+//! # Sampled `log1p`/`expm1` boundary contract
+//!
+//! The `log1p` and `expm1` boundary regression tables live in
+//! `tests/simd_math_cases/table.rs` (generated offline with MPFR, round-to-nearest
+//! ties-to-even; see `scripts/generate_simd_math_bounds.py`) and are shared by
+//! the SIMD kernels and the CPU scalar path. They pin exact input bits and
+//! correctly rounded reference bits for `±0`, subnormals, normal boundaries,
+//! `±epsilon/4`, `±epsilon`, `±1`, infinities, NaN, the neighbours of `-1` and
+//! maximum finite for `log1p`, and the overflow transition and large negative
+//! inputs for `expm1`.
+//!
+//! A finite nonzero reference allows at most two representable steps in the
+//! target dtype under monotonic integer ordering, and requires a finite,
+//! nonzero result of the right sign (even at the smallest subnormal). Zero must
+//! match its exact sign, infinity its exact sign, and NaN only its
+//! classification. This is a sampled integration tolerance for those tables,
+//! separate from the provider's own accuracy claim (1.0 ULP for these kernels).
+//!
+//! The SIMD kernel tests live in `simd_math/tests.rs`; the routed operator and
+//! adapter accept/decline tests live in `tests/cpu_tests/simd_math_bounds.rs`
+//! and run both with and without the `simd-math` feature.
+//!
+//! Known provider exception: `elem-simd-math` 0.1.3 `log1p` returns `+0` for
+//! both signs of the minimum subnormal, violating the nonzero/sign clause
+//! above. The enabled SIMD and routed cycle tests therefore omit those two
+//! rows; the ignored reproducers
+//! `simd_math::tests::{f64,f32}_log1p_min_subnormal_simd_provider_reproducer`
+//! and
+//! `tests::simd_math_bounds::{f64,f32}_log1p_min_subnormal_cpu_operator_provider_reproducer`
+//! cycle the full table and pin the violation for the separate provider fix.
+//! The non-SIMD scalar path passes all rows, including both subnormals.
 
 use core::any::TypeId;
 use core::mem::MaybeUninit;

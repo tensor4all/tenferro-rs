@@ -26,6 +26,7 @@ migration notes live under [Plans](../plans/), not this active design index.
 | [algebra.md](./algebra.md) | Algebra boundary, external numeric extensions, tropical paths |
 | [einsum.md](./einsum.md) | Einsum public API, N-ary contraction tree, algebra dispatch |
 | [eager-extension-placement-dispatch.md](./eager-extension-placement-dispatch.md) | Runtime-targeted eager einsum/linalg extension registration with no backend fallback or transfer |
+| [eager-extension-recording.md](./eager-extension-recording.md) | Recording an eager extension op from caller-computed outputs for data-dependent extents (#3232): choice as an untracked input, caller contract, validation order |
 | [fft-backend-execution.md](./fft-backend-execution.md) | FFT backend capability, validated plan descriptors, no-fallback placement semantics, and backend-neutral cache ownership |
 | [contraction-pipeline.md](./contraction-pipeline.md) | Binary contraction pipeline, copy elision |
 | [dot-general-overhead.md](./dot-general-overhead.md) | Fixed-cost analysis for many small `dot_general` contractions |
@@ -38,6 +39,7 @@ migration notes live under [Plans](../plans/), not this active design index.
 | [eager-variant-table-hot-path.md](./eager-variant-table-hot-path.md) | Proposed (#2826): the eager variant table publishes an immutable snapshot that each backward borrows from, so no shared write per node, one private probe per node; FIFO eviction with a re-derivation bound; measured which concurrency #2820 was (b) and the per-node floor against the 3 µs goal |
 | [node-buffers-on-the-engine-2834.md](./node-buffers-on-the-engine-2834.md) | Step A in #2840 (#2834; allocation target met, D3 MLP t1 criterion not met, see its summary): which of the 17.6 per-node allocations are engine scratch, redundant copies or caller-owned values; step A removes four, with one public type losing `Copy`, step B (engine run scratch) is a signature only; acceptance fixed before implementation |
 | [gpu-backend-design.md](./gpu-backend-design.md) | GPU backend architecture |
+| [rocm-engine-3013.md](./rocm-engine-3013.md) | Proposed (#3013, not implemented): the ROCm engine in `tenferro-gpu/src/rocm/` — module layout mirroring `src/cuda/`, rocBLAS+device-permute einsum, rocSOLVER linalg and direct rocFFT on device buffers, shared versus per-vendor parts, additive `rocm` feature and GPU-less CI, behaviour when ROCm is absent, open questions |
 | [cuda-surface.md](./cuda-surface.md) | Which `tenferro_gpu::cuda` items are public surface, which stay hidden and workspace-internal, and which lose `pub` (#2298); the generated per-item table is [the CUDA surface inventory](../internals/cuda-surface-inventory.md) |
 | [1945-release-capability-matrix.md](./1945-release-capability-matrix.md) | What #1945 has released, deferred or left unmeasured at the pinned revisions, the guidance naming each capability, and the downstream adoption gates |
 | [cubecl-fork-exit-1945.md](./cubecl-fork-exit-1945.md) | What the pinned cubecl fork carries for #1945, why the checked-launch write-authority hole stays upstream, and the priced own-backend contingency |
@@ -45,6 +47,7 @@ migration notes live under [Plans](../plans/), not this active design index.
 | [xla-backend.md](./xla-backend.md) | Experimental StableHLO lowering and PJRT plugin-loading peer executor over static `CompiledGraph` values |
 | [mpi-transport.md](./mpi-transport.md) | `tenferro-mpi` point-to-point transport contract: wire format v1, failure protocol, backend features |
 | [mpi-native-abi.md](./mpi-native-abi.md) | Design and decision record (#2735, implemented; the contract is in mpi-transport.md): native MPI handles from MPI.jl/mpi4py through a C entry, standard-ABI/MPICH/Open MPI detection, and removal of the MPItrampoline path |
+| [hdf5-hyperslab-io.md](./hdf5-hyperslab-io.md) | `tenferro-hdf5` hyperslab (partial) I/O contract and parallel-transfer (MPI-IO) decision (#2654): shipped serial contiguous-box API, dataspace/selection mapping, MPI-free DXPL pass-through recommendation, Phase 2 plan and open questions |
 | [inplace-indexing.md](./inplace-indexing.md) | Partial in-place updates design |
 | [linalg.md](./linalg.md) | Linalg public/composite layer |
 | [linalg-prims.md](./linalg-prims.md) | Backend-facing factorization and solve contracts |

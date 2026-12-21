@@ -59,6 +59,8 @@ mod empty_fold_ad;
 mod engine_eval;
 #[path = "integration/erfc_xlogy.rs"]
 mod erfc_xlogy;
+#[path = "integration/extension_fusible_body_ad.rs"]
+mod extension_fusible_body_ad;
 #[path = "integration/fallible_api.rs"]
 mod fallible_api;
 #[path = "integration/gpu_ad_tests.rs"]
@@ -69,6 +71,8 @@ mod gpu_composite_setup_hoisted;
 mod gpu_eager_borrowed_read_and_add_into;
 #[path = "integration/gpu_eager_chain_no_stream_drain.rs"]
 mod gpu_eager_chain_no_stream_drain;
+#[path = "integration/gpu_eager_leaf_residual_retention.rs"]
+mod gpu_eager_leaf_residual_retention;
 #[path = "integration/gpu_f32_fusion.rs"]
 mod gpu_f32_fusion;
 #[path = "integration/gpu_nn_composites.rs"]
@@ -99,10 +103,14 @@ mod prepare_lowering_counts;
 mod primitive_ops;
 #[path = "integration/read_entry_parity.rs"]
 mod read_entry_parity;
+#[path = "integration/record_eager_extension.rs"]
+mod record_eager_extension;
 #[path = "integration/runtime_execution.rs"]
 mod runtime_execution;
 #[path = "integration/semantic_extension.rs"]
 mod semantic_extension;
+#[path = "integration/semantic_rule_set_subprogram.rs"]
+mod semantic_rule_set_subprogram;
 #[path = "integration/semantic_transform.rs"]
 mod semantic_transform;
 #[path = "integration/shape_inference.rs"]

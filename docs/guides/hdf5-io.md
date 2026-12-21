@@ -7,15 +7,17 @@ while still host-resident, and the dtype-erased `Tensor`.
 It is an **optional adapter crate**. No tenferro compute crate depends on it, and
 it adds no HDF5 edge to `tenferro-tensor`. It is a workspace member with
 `default = []`, so the root `cargo test --workspace` graph contains no HDF5 edge;
-the adapter is behind the `hdf5` feature. Add it by path or git revision:
+the adapter is behind the `hdf5` feature. Until it is released, add it by path or
+git revision:
 
 ```toml
 [dependencies]
 tenferro-hdf5 = { features = ["hdf5"], git = "https://github.com/tensor4all/tenferro-rs", rev = "<rev>" }
 ```
 
-The crate is `publish = false` until `hdf5-rt` is on crates.io: `hdf5-rt` is a git
-dependency, so it cannot be published as it stands.
+The crate is publishable (`publish = true`) and declares its one adapter
+dependency, `hdf5-rt`, by version (`0.1`, published on crates.io), as crates.io
+requires: a path or git dependency would block publishing.
 
 ## Backend
 
@@ -96,11 +98,13 @@ with h5py.File("tensors.h5", "r") as handle:
 ```
 
 Rank 0 becomes a scalar dataspace, and a zero-sized axis becomes a zero extent
-with no payload write. The layout is contiguous and v1 writes no filters or
-compression. A non-empty tensor is stored in one contiguous chunk; a tensor with
-zero elements has nothing to store, so `hdf5-rt` gives it a one-element chunk
-shape instead. Readers do not care either way, but a tool that inspects the
-layout will see chunking on empty tensors only.
+with no payload write. A whole-tensor write (`write_typed`, `write_tensor`) is
+contiguous and unfiltered. A non-empty tensor is stored in one contiguous chunk;
+a tensor with zero elements has nothing to store, so `hdf5-rt` gives it a
+one-element chunk shape instead. Readers do not care either way, but a tool that
+inspects the layout will see chunking on empty tensors only. Chunking, the
+shuffle filter and deflate are available through
+[`create_dataset`](#partial-io-hyperslabs).
 
 | dtype | HDF5 datatype | h5py reads it as |
 |---|---|---|
@@ -129,6 +133,97 @@ silently mis-read:
 - `DType::External` payloads are rejected (`Error::UnsupportedDType`); a Rust
   `TypeId` is never persisted, so an external scalar set needs an explicit codec
   that v1 does not have.
+
+## Partial I/O (hyperslabs)
+
+A whole-dataset call transfers everything. A **hyperslab** call addresses a box of
+an existing dataset instead, so a caller can reserve a dataset and fill it block
+by block — the pattern a distributed array library uses when each rank writes its
+own range.
+
+| call | what it does |
+|---|---|
+| `create_dataset::<T>(group, name, shape, &CreateOptions)`, `create_dataset_dtype(..)` | reserve a dataset of that logical shape and dtype without writing a payload |
+| `write_hyperslab(group, name, offset, view)`, `write_hyperslab_tensor(..)` | write `view` into the box that starts at `offset`; `count` is the view's shape |
+| `read_hyperslab::<T, R>(group, name, offset, count, &ReadOptions)`, `read_hyperslab_tensor(..)` | read the box into a new tensor; exactly one payload allocation |
+| `read_hyperslab_into(group, name, offset, &mut view)` | read into the caller's destination; `count` is the destination's shape and nothing is allocated for the payload |
+
+`CreateOptions` is `chunk: Option<Vec<usize>>` (column-major like `shape`),
+`deflate: Option<u8>` (0 to 9) and `shuffle: bool`; only libhdf5's built-in
+filters are offered, applied as shuffle then deflate. `create_dataset` writes the
+three schema attributes at once, so `read_info`, `read_typed` and `read_tensor`
+work on the whole dataset immediately afterwards; a taken link name still fails
+with `Error::AlreadyExists`.
+
+```rust,no_run
+use tenferro_hdf5::{
+    create_dataset, hdf5, read_hyperslab_into, read_typed, write_hyperslab, CreateOptions,
+};
+use tenferro_tensor::{DynRank, Host, TypedTensor};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let file = hdf5::File::create("tensors.h5")?;
+let group = file.create_group("tensors")?;
+
+// Reserve a 4 x 3 dataset; the file stores the extents reversed.
+create_dataset::<f64>(&group, "a", &[4, 3], &CreateOptions::default())?;
+
+// Two 2 x 3 column-major blocks, each written by its own offset.
+let blocks = [
+    ([0, 0], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]),
+    ([2, 0], [7.0, 8.0, 9.0, 10.0, 11.0, 12.0]),
+];
+for (offset, values) in blocks {
+    let block = TypedTensor::<f64, DynRank, Host>::from_host_vec_col_major(vec![2, 3], values.to_vec())?;
+    write_hyperslab(&group, "a", &offset, block.as_view())?;
+}
+
+// One row back into a caller-owned buffer: no payload allocation.
+// A box keeps the dataset's rank, so a row is a 1 x 3 box, not a 3-element one.
+let mut row = TypedTensor::<f64, DynRank, Host>::from_host_vec_col_major(vec![1, 3], vec![0.0; 3])?;
+read_hyperslab_into(&group, "a", &[2, 0], &mut row.as_view_mut())?;
+assert_eq!(row.as_slice(), &[7.0, 9.0, 11.0]);
+
+// The whole dataset reads as the assembled tensor, column-major: (i, j) is at i + 4 * j.
+let whole: TypedTensor<f64, DynRank, Host> = read_typed(&group, "a")?;
+assert_eq!(whole.shape(), &[4, 3]);
+assert_eq!(whole.as_slice()[1 + 4], 4.0);
+assert_eq!(whole.as_slice()[2 + 8], 11.0);
+# Ok(())
+# }
+```
+
+**Dimension mapping.** `offset` and `count` are column-major like every tenferro
+shape, and both are stored **reversed**, exactly as the extents are (§Schema). A
+column-major box `[o_0..o_0+c_0, ..., o_n-1..o_n-1+c_n-1]` is therefore the C-order
+box `[o_n-1..o_n-1+c_n-1, ..., o_0..o_0+c_0]` of the file dataspace, so the compact
+host buffer goes to HDF5 with no transposition and no staging copy. In a generic
+reader, a transposed slice in the same order is the box: for the example above,
+`offset = [2, 0]` and `count = [1, 3]` become the file slice `[0:3, 2:3]`.
+
+```python
+with h5py.File("tensors.h5", "r") as handle:
+    dataset = handle["tensors/a"]          # file dataspace: 3 x 4, extents reversed
+    logical = np.asarray(dataset).T        # 4 x 3, the tenferro tensor
+    # offset [2, 0], count [1, 3]: reverse both lists to get the file slice.
+    box = np.asarray(dataset[0:3, 2:3]).T  # 1 x 3: [[7.0, 9.0, 11.0]]
+```
+
+**Boundaries and errors.** `offset` and `count` must have the dataset's rank — a
+read never drops an axis — and every axis must satisfy checked
+`offset[i] + count[i] <= shape[i]`, otherwise `Error::HyperslabRankMismatch` or
+`Error::HyperslabOutOfBounds` (overflow included). An empty `count` (any extent
+0) is validated and returns without touching the file, and elements that no write
+reached read as the fill value, zero (`false` for `bool`). The source view and
+the destination must be compact and host-resident (`Error::NotCompact`,
+`Error::NotHostResident`). All of these checks run before any payload HDF5 call,
+so a rejected call leaves the dataset unchanged; a `bool` payload with a byte
+other than 0 or 1 fails with `Error::InvalidBool`, and `read_hyperslab_into`
+zeroes that destination before returning it. `ReadOptions::max_elements` caps the
+selected box, not the dataset. Only contiguous boxes are expressed today
+(`step = 1`, `block = 1`); file-side strides are deferred in the design note
+[`design/hdf5-hyperslab-io.md`](../design/hdf5-hyperslab-io.md), and parallel
+(MPI-IO) transfer is out of scope for this crate.
 
 ## Validation before allocation
 
@@ -164,8 +259,9 @@ Failures are typed: `Error::DTypeMismatch`, `RankMismatch`, `NotCompact`,
 `NotHostResident`, `UnsupportedDType`, `RankTooLarge`, `InvalidName`,
 `AlreadyExists`, `UnsupportedVersion`, `ElementLimit`, `ShapeOverflow`,
 `Schema { violation }` (missing/foreign/unknown attributes, datatype
-disagreement, null dataspace), `InvalidBool`, `InvalidAttributeValue`, `Hdf5`
-(any underlying HDF5 call) and `Tensor` (a tensor constructor rejection).
+disagreement, null dataspace), `HyperslabRankMismatch`, `HyperslabOutOfBounds`,
+`InvalidBool`, `InvalidAttributeValue`, `Hdf5` (any underlying HDF5 call) and
+`Tensor` (a tensor constructor rejection).
 
 ## Testing this adapter
 

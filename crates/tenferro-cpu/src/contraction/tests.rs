@@ -98,7 +98,7 @@ mod plan_slot_reuse {
         rhs: &[T],
         out: &mut [T],
     ) -> crate::Result<()> {
-        let resources = ExecutionResources::new(None);
+        let mut resources = ExecutionResources::new(None);
         let mut exec = resources.exec(Default::default());
         let mut buffers = BufferPool::new();
         let _ = &mut buffers;

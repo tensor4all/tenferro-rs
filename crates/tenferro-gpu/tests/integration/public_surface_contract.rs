@@ -51,10 +51,8 @@ fn gpu_backend_features_are_explicit_and_additive() {
         "GPU backend providers must not be enabled by default"
     );
     assert!(
-        !manifest
-            .lines()
-            .any(|line| line.trim_start().starts_with("rocm")),
-        "tenferro-gpu must not declare a rocm feature while HIP/ROCm has no implementation"
+        !default_feature.contains("rocm"),
+        "the ROCm engine must not be enabled by default"
     );
     assert!(
         !manifest.contains("\ngpu = ["),

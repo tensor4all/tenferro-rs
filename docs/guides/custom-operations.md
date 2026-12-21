@@ -133,6 +133,39 @@ provenance; rules emit validated values through `SemanticProgramBuilder`.
 The extension crate should expose a small `semantic_ad_rules()` helper that
 constructs the fresh rule set its operations need.
 
+### Deriving A Pullback From The Linearization
+
+Every rule request also exposes `rule_set()`, the
+`SemanticExtensionRuleSet` of the transform that dispatched it. This is the
+supported way to derive a family's reverse rule from its tangent map instead
+of writing the transpose by hand:
+
+1. In `SemanticLinearTransposeRule::linear_transpose`, build the tangent map
+   as a sub-program with a fresh `SemanticProgramBuilder`: one input per
+   primal value it reads (metadata from `primal_input_meta`), one input per
+   active tangent, and the tangent output. Share the emitting function with
+   the family's `linearize` rule so the two cannot drift apart.
+2. Transpose it with
+   `tenferro_ad::semantic_transform::semantic_vjp(&sub, active, &[true], request.rule_set())`,
+   marking only the tangent inputs active. Core operations are transposed by
+   `tenferro-ad`; an extension operation inside the sub-program is transposed
+   through its own family's registered rules, and a missing rule fails with
+   `SemanticAdError::MissingRule` naming that family.
+3. Import the derivative into the destination with
+   `SemanticProgramBuilder::import`, mapping the sub-program's primal inputs
+   to `primal_input_value(i)` and its cotangent seed to the request's
+   cotangent. Return `AdValue::Absent` for every inactive input.
+
+`linearize` requests expose the same handle, so a rule can also run
+`semantic_jvp` on a sub-program. The emitted operations are ordinary semantic
+operations: the result is differentiable again, and residual masks and eager
+per-variant caching apply unchanged. This route is a convenience. The
+transposed pushforward is not always the cheapest pullback (operation order,
+intermediate sizes), so a hand-written `SemanticLinearTransposeRule` or
+`SemanticPrimalVjpRule` stays the choice when it is cheaper. The test
+`crates/tenferro-ad/tests/integration/semantic_rule_set_subprogram.rs` is a
+complete worked example, checked against a hand-written transpose.
+
 When porting Julia `frule` / `rrule` code:
 
 - map `NoTangent` / `ZeroTangent` to `None` when the tangent slot is inactive,

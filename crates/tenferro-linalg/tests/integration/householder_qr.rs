@@ -4,6 +4,17 @@ use num_complex::{Complex32, Complex64};
 use tenferro_linalg::{HouseholderQr, LinalgOps, QrGauge, QrOptions};
 use tenferro_tensor::{Tensor, TensorScalar};
 
+/// The provider id the public CPU runtime registration reports.
+fn cpu_provider_id() -> String {
+    let engine = tenferro_cpu::CpuEngine::serial();
+    tenferro_cpu::runtime_engine_registration(&engine)
+        .expect("CPU runtime registration")
+        .provider_device_identity()
+        .provider_id()
+        .as_str()
+        .to_owned()
+}
+
 fn product(a: &[f64], rows: usize, inner: usize, b: &[f64], cols: usize) -> Vec<f64> {
     let mut output = vec![0.0; rows * cols];
     for col in 0..cols {
@@ -463,7 +474,7 @@ fn tall_sample(m: usize, n: usize) -> Vec<f64> {
 fn full_q_columns_are_orthonormal_and_complete_the_thin_factor() {
     let (m, n) = (5_usize, 3_usize);
     let data = tall_sample(m, n);
-    let provider = tenferro_cpu::cpu_provider_id();
+    let provider = cpu_provider_id();
     let mut host = tenferro_cpu::CpuEngine::serial();
     let input = Tensor::from_vec_col_major(vec![m, n], data.clone()).unwrap();
     {
@@ -527,7 +538,7 @@ fn full_q_positive_diagonal_gauge_fixes_only_the_thin_columns() {
     // complement: the gauged and ungauged complement columns must be identical
     // while the leading columns may be re-phased.
     let (m, n) = (4_usize, 2_usize);
-    let provider = tenferro_cpu::cpu_provider_id();
+    let provider = cpu_provider_id();
     let mut host = tenferro_cpu::CpuEngine::serial();
     let input = Tensor::from_vec_col_major(vec![m, n], tall_sample(m, n)).unwrap();
     {
@@ -562,7 +573,7 @@ fn full_q_positive_diagonal_gauge_fixes_only_the_thin_columns() {
 
 #[test]
 fn square_and_empty_full_q_ranges_stay_consistent() {
-    let provider = tenferro_cpu::cpu_provider_id();
+    let provider = cpu_provider_id();
     let mut host = tenferro_cpu::CpuEngine::serial();
     // Square input: full Q and thin Q coincide (k == m).
     let square = Tensor::from_vec_col_major(vec![3, 3], tall_sample(3, 3)).unwrap();
@@ -594,7 +605,7 @@ fn square_and_empty_full_q_ranges_stay_consistent() {
 #[test]
 fn q_column_ranges_past_the_full_q_width_are_rejected() {
     let (m, n) = (4_usize, 2_usize);
-    let provider = tenferro_cpu::cpu_provider_id();
+    let provider = cpu_provider_id();
     let mut host = tenferro_cpu::CpuEngine::serial();
     let input = Tensor::from_vec_col_major(vec![m, n], tall_sample(m, n)).unwrap();
     {

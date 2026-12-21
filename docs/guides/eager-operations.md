@@ -499,7 +499,37 @@ Ok(())
 <!-- end-snippet-source -->
 
 Wrap updates, metric computations, and other non-differentiated eager work in
-`no_grad` when they should not be recorded:
+`no_grad` when they should not be recorded. Bind the guard to a named variable
+inside the block that needs it, such as `let _guard = ctx.no_grad();`; after the
+block ends the guard is dropped and the previous gradient-recording state is
+restored. A bare `ctx.no_grad();` drops the guard at the first semicolon and
+restores the previous state before the next statement, and `let _ =
+ctx.no_grad();` does the same while suppressing the `unused_must_use`
+diagnostic. The same rule applies to `let _capture = ctx.capture_trace();`:
+dropping the guard restores the previous capture depth immediately.
+
+`no_grad` suppresses new recording while still allowing differentiation of a
+graph built before entering the guard. Inside `no_grad`, `grad`, `vjp`, `jvp`
+and their `*_optional` forms return value-only tensors (`tracks_grad() ==
+false` with no derivative history back to the inputs or seed), while
+`backward` and `backward_with` still accumulate into leaf gradient slots.
+`no_grad` takes precedence over `capture_trace()` in either nesting order. To
+differentiate a derivative further (for example `jvp(grad(f, x), x, v)` or
+`grad(grad(f, x), x)`), compute the intermediate derivative outside `no_grad`
+and run only the final pass inside the guard when its result needs no further
+differentiation.
+
+The guard is read from the calling thread at each derivative call, including
+calls inside `with_eager_session` callbacks; nested guards restore recording
+only when the outermost guard drops, including on an early error return.
+
+**Migration from 0.15.0.** In 0.15.0 some derivative calls inside `no_grad`
+still returned gradient-tracking results (for example `grad(y, x)`,
+`vjp(y, x, v)`, `jvp(dy, x, v)` on a recorded derivative `dy`, and the identity
+`jvp(x, x, v)`). They are now value-only on every route, including cache hits
+and the whole-journal fallback. Code that differentiated such a result after
+leaving the guard must move that intermediate derivative outside `no_grad`;
+there is no switch to restore the old behavior and no signature changed.
 
 <!-- snippet-source: docs/tutorial-code/src/bin/core_tensor_snippets.rs#eager_operations_12 -->
 ```rust

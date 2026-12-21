@@ -42,6 +42,15 @@ impl CudaStorage {
     pub(crate) fn allocation_id(&self) -> AllocationId {
         self.buffer.identity().allocation
     }
+
+    /// Whether this allocation is read-only inside tenferro.
+    ///
+    /// Pool allocations are writable; borrowed (foreign) allocations and pool
+    /// allocations with an active read-only export are read-only once the
+    /// DLPack import/export path lands (tenferro-rs#2815).
+    pub(crate) fn is_read_only(&self) -> bool {
+        false
+    }
 }
 
 impl std::fmt::Debug for CudaStorage {
@@ -68,6 +77,10 @@ impl<T: Send + Sync + 'static> BackendStorage<T> for CudaStorage {
 
     fn allocation_id(&self) -> Option<AllocationId> {
         Some(CudaStorage::allocation_id(self))
+    }
+
+    fn is_read_only(&self) -> bool {
+        CudaStorage::is_read_only(self)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

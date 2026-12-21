@@ -354,42 +354,17 @@ fn a_multi_thread_engine_mints_team_tokens_and_smaller_engines_do_not() {
 }
 
 #[test]
-fn a_reentrant_token_request_runs_serially_instead_of_panicking() {
-    let resources = crate::contraction::ExecutionResources::new(Some(pool(3)));
+fn exclusive_team_tokens_reuse_the_team_sequentially() {
+    let mut resources = crate::contraction::ExecutionResources::new(Some(pool(3)));
     let policy = crate::CpuBatchPolicy::default();
-    let mut outer = resources.exec(policy);
-    assert!(outer.token().carries_team());
-    assert_eq!(outer.budget(), 3);
-    // Same thread, token alive: serial token, no panic, no wait.
-    let mut inner = resources.exec(policy);
-    assert!(!inner.token().carries_team());
-    assert_eq!(inner.budget(), 1);
-    drop(inner);
-    drop(outer);
-    // The team is free again.
-    assert!(resources.exec(policy).token().carries_team());
-}
-
-#[test]
-fn a_second_thread_waits_for_the_leader_instead_of_taking_a_second_team() {
-    let resources = crate::contraction::ExecutionResources::new(Some(pool(3)));
-    let policy = crate::CpuBatchPolicy::default();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::scope(|scope| {
-        let mut leader = resources.exec(policy);
-        assert!(leader.token().carries_team());
-        scope.spawn(|| {
-            let mut exec = resources.exec(policy);
-            tx.send(exec.token().carries_team()).unwrap();
-        });
-        // The second caller blocks while this thread leads.
-        assert!(rx
-            .recv_timeout(std::time::Duration::from_millis(200))
-            .is_err());
-        drop(leader);
-        // Once the leader is gone it gets the team, not a fallback.
-        assert!(rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap());
-    });
+    for _ in 0..2 {
+        let mut exec = resources.exec(policy);
+        assert!(exec.token().carries_team());
+        assert_eq!(exec.budget(), 3);
+    }
+    let mut exec = resources.exec(policy);
+    exec.token()
+        .for_ranges(4096, std::num::NonZeroUsize::new(64).unwrap(), |_| {});
 }
 
 #[test]
@@ -569,126 +544,627 @@ fn with_guard_bounds_the_workspace_it_lends_on_return_and_unwind() {
 }
 
 #[cfg(feature = "ledger")]
-#[test]
-fn width_one_ops_bypass_team_coordination_while_large_ops_mint_tokens() {
-    use tenferro_tensor::{TensorAnalytic, TensorReduction, TensorStructural};
+fn assert_inert_roots(op: &str, pass: &str, roots: &[u64]) {
+    assert!(
+        !roots.is_empty(),
+        "{op} ({pass}): a pooled engine mints one exclusive token root"
+    );
+    for &root in roots {
+        assert_eq!(
+            threadteam::ledger::team_activations(root),
+            0,
+            "{op} ({pass}): width-1 op must not activate the team"
+        );
+        assert_eq!(
+            threadteam::ledger::installs(root),
+            0,
+            "{op} ({pass}): width-1 op must not enter the pool"
+        );
+        assert_eq!(
+            threadteam::ledger::max_live(root),
+            0,
+            "{op} ({pass}): width-1 op must run inline"
+        );
+    }
+}
 
-    let mut pooled = CpuEngine::new(pool(4));
+#[cfg(feature = "ledger")]
+#[test]
+fn width_one_ops_do_not_activate_the_team_on_a_pooled_engine() {
+    use tenferro_tensor::{
+        ContractionScalar, DotGeneralAccumulation, DotGeneralConfig, Engine, GatherConfig,
+        PadConfig, ScatterConfig, SessionCachedDot, SliceConfig, TensorAnalytic, TensorDot,
+        TensorFusion, TensorIndexing, TensorReduction, TensorStructural, TensorView, TensorWrite,
+        TypedTensorView,
+    };
+
+    let mut pooled = CpuEngine::new(pool(8));
     assert!(pooled.has_team());
     let mut serial = CpuEngine::serial();
-    let _ = pooled.take_ledger_roots();
 
-    let small = Tensor::from_vec_col_major(vec![2, 2], vec![0.1_f32, 0.2, 0.3, 0.4]).unwrap();
-    let small_exp = pooled.exp_read(TensorRead::from_tensor(&small)).unwrap();
-    let small_add = pooled
-        .add_read(
-            TensorRead::from_tensor(&small),
-            TensorRead::from_tensor(&small),
-        )
-        .unwrap();
-    let small_sum = pooled
-        .reduce_sum_read(TensorRead::from_tensor(&small), &[0, 1])
-        .unwrap();
-    let small_t = pooled
-        .transpose_read(TensorRead::from_tensor(&small), &[1, 0])
-        .unwrap();
-    assert!(
-        pooled.take_ledger_roots().is_empty(),
-        "width-1 ops on f32 [2,2] must not mint any threadteam token"
-    );
+    let a = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f32, 2.0, 3.0, 4.0]).unwrap();
+    let b = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f32, 0.0, 0.0, 1.0]).unwrap();
+    let c32a = Tensor::from_vec_col_major(
+        vec![2, 2],
+        vec![
+            tenferro_tensor::Complex32::new(1.0, 0.0),
+            tenferro_tensor::Complex32::new(2.0, 0.0),
+            tenferro_tensor::Complex32::new(3.0, 0.0),
+            tenferro_tensor::Complex32::new(4.0, 0.0),
+        ],
+    )
+    .unwrap();
+    let c32b = Tensor::from_vec_col_major(
+        vec![2, 2],
+        vec![
+            tenferro_tensor::Complex32::new(1.0, 0.0),
+            tenferro_tensor::Complex32::new(0.0, 0.0),
+            tenferro_tensor::Complex32::new(0.0, 0.0),
+            tenferro_tensor::Complex32::new(1.0, 0.0),
+        ],
+    )
+    .unwrap();
+    let dot = DotGeneralConfig {
+        lhs_contracting_dims: [1].as_slice().into(),
+        rhs_contracting_dims: [0].as_slice().into(),
+        lhs_batch_dims: [].as_slice().into(),
+        rhs_batch_dims: [].as_slice().into(),
+    };
+    let indices = Tensor::from_vec_col_major(vec![1, 1], vec![1_i64]).unwrap();
+    let starts = Tensor::from_vec_col_major(vec![2], vec![1_i64, 0]).unwrap();
+    let update = Tensor::from_vec_col_major(vec![1, 2], vec![8.0_f32, 9.0]).unwrap();
+    let upd_starts = Tensor::from_vec_col_major(vec![2], vec![1_i64, 0]).unwrap();
+    let gather_cfg = GatherConfig {
+        offset_dims: vec![1],
+        collapsed_slice_dims: vec![0],
+        start_index_map: vec![0],
+        index_vector_dim: 1,
+        slice_sizes: vec![1, 2],
+    };
+    let scatter_cfg = ScatterConfig {
+        update_window_dims: vec![1],
+        inserted_window_dims: vec![0],
+        scatter_dims_to_operand_dims: vec![0],
+        index_vector_dim: 1,
+    };
+    let slice_cfg = SliceConfig {
+        starts: vec![0, 0],
+        limits: vec![1, 2],
+        strides: vec![1, 1],
+    };
+    let pad_cfg = PadConfig {
+        edge_padding_low: vec![0, 0],
+        edge_padding_high: vec![1, 1],
+        interior_padding: vec![0, 0],
+    };
 
-    assert_eq!(
-        small_exp.as_slice::<f32>().unwrap(),
-        serial
-            .exp_read(TensorRead::from_tensor(&small))
-            .unwrap()
-            .as_slice::<f32>()
-            .unwrap()
-    );
-    assert_eq!(
-        small_add.as_slice::<f32>().unwrap(),
-        serial
-            .add_read(
-                TensorRead::from_tensor(&small),
-                TensorRead::from_tensor(&small)
+    // Every small operation runs twice on the same pooled engine, with the
+    // ledger roots drained between calls. The token is minted each time (the
+    // exclusive root) but the team is never activated.
+    macro_rules! check_inline {
+        ($name:literal, $op:expr) => {{
+            let mut op: Box<dyn FnMut(&mut CpuEngine) -> crate::Result<()>> = Box::new($op);
+            for pass in ["first", "second"] {
+                let _ = pooled.take_ledger_roots();
+                op(&mut pooled).expect($name);
+                let roots = pooled.take_ledger_roots();
+                assert_inert_roots($name, pass, &roots);
+            }
+            let _ = pooled.take_ledger_roots();
+            op(&mut serial).expect($name);
+        }};
+    }
+
+    check_inline!("exp", |e: &mut CpuEngine| {
+        let _ = e.exp_read(TensorRead::from_tensor(&a))?;
+        Ok(())
+    });
+    check_inline!("add", |e: &mut CpuEngine| {
+        let _ = e.add_read(TensorRead::from_tensor(&a), TensorRead::from_tensor(&a))?;
+        Ok(())
+    });
+    check_inline!("reduce_sum", |e: &mut CpuEngine| {
+        let _ = e.reduce_sum_read(TensorRead::from_tensor(&a), &[0, 1])?;
+        Ok(())
+    });
+    check_inline!("transpose", |e: &mut CpuEngine| {
+        let _ = e.transpose_read(TensorRead::from_tensor(&a), &[1, 0])?;
+        Ok(())
+    });
+    check_inline!("allocating_dot", |e: &mut CpuEngine| {
+        let _ = e.dot_general_read(
+            TensorRead::from_tensor(&a),
+            TensorRead::from_tensor(&b),
+            &dot,
+        )?;
+        Ok(())
+    });
+    check_inline!("c32_conjugated_dot", |e: &mut CpuEngine| {
+        let _ = e.dot_general_with_conj_read(
+            TensorRead::from_tensor(&c32a),
+            TensorRead::from_tensor(&c32b),
+            &dot,
+            true,
+            false,
+        )?;
+        Ok(())
+    });
+    check_inline!("cached_dot", |e: &mut CpuEngine| {
+        let _ = e.dot_general_read_cached(
+            Some(0),
+            TensorRead::from_tensor(&a),
+            TensorRead::from_tensor(&b),
+            &dot,
+        )?;
+        Ok(())
+    });
+    check_inline!("cached_conj_dot", |e: &mut CpuEngine| {
+        let _ = e.dot_general_with_conj_read_cached(
+            Some(1),
+            TensorRead::from_tensor(&c32a),
+            TensorRead::from_tensor(&c32b),
+            &dot,
+            true,
+            false,
+        )?;
+        Ok(())
+    });
+    check_inline!("cached_accum", |e: &mut CpuEngine| {
+        let mut out = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f32; 4]).unwrap();
+        e.dot_general_read_into_accum_cached(
+            Some(2),
+            TensorRead::from_tensor(&a),
+            TensorRead::from_tensor(&b),
+            &dot,
+            DotGeneralAccumulation::overwrite(a.dtype()).unwrap(),
+            TensorWrite::from_tensor(&mut out),
+        )?;
+        Ok(())
+    });
+
+    // The compact rank-2 overwrite fills the L1 table on its first call and
+    // replays the plan directly (no token at all) on its second.
+    {
+        let mut out = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f32; 4]).unwrap();
+        let _ = pooled.take_ledger_roots();
+        pooled
+            .dot_general_read_into(
+                TensorRead::from_tensor(&a),
+                TensorRead::from_tensor(&b),
+                &dot,
+                TensorWrite::from_tensor(&mut out),
             )
-            .unwrap()
-            .as_slice::<f32>()
-            .unwrap()
-    );
-    assert_eq!(
-        small_sum.as_slice::<f32>().unwrap(),
-        serial
-            .reduce_sum_read(TensorRead::from_tensor(&small), &[0, 1])
-            .unwrap()
-            .as_slice::<f32>()
-            .unwrap()
-    );
-    assert_eq!(
-        small_t.as_slice::<f32>().unwrap(),
-        serial
-            .transpose_read(TensorRead::from_tensor(&small), &[1, 0])
-            .unwrap()
-            .as_slice::<f32>()
-            .unwrap()
-    );
+            .expect("first dot_into overwrite");
+        let first = pooled.take_ledger_roots();
+        assert_eq!(first.len(), 1, "first dot_into overwrite mints one token");
+        assert_inert_roots("dot_into_overwrite", "first", &first);
 
-    // Negative control: a large tensor must still acquire the team token.
-    let big = Tensor::from_vec_col_major(vec![512, 512], vec![0.25_f32; 512 * 512]).unwrap();
-    let _ = pooled.exp_read(TensorRead::from_tensor(&big)).unwrap();
-    assert!(
-        !pooled.take_ledger_roots().is_empty(),
-        "large f32 [512,512] exp_read must still mint a threadteam token"
+        pooled
+            .dot_general_read_into(
+                TensorRead::from_tensor(&a),
+                TensorRead::from_tensor(&b),
+                &dot,
+                TensorWrite::from_tensor(&mut out),
+            )
+            .expect("second dot_into overwrite");
+        let second = pooled.take_ledger_roots();
+        assert!(
+            second.is_empty(),
+            "warm direct L1 replay of dot_into overwrite mints no token"
+        );
+    }
+
+    check_inline!("beta_one_accum", |e: &mut CpuEngine| {
+        let mut out = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f32; 4]).unwrap();
+        e.dot_general_read_into_accum(
+            TensorRead::from_tensor(&a),
+            TensorRead::from_tensor(&b),
+            &dot,
+            DotGeneralAccumulation {
+                lhs_conj: false,
+                rhs_conj: false,
+                alpha: ContractionScalar::F32(1.0),
+                beta: ContractionScalar::F32(1.0),
+            },
+            TensorWrite::from_tensor(&mut out),
+        )?;
+        Ok(())
+    });
+    check_inline!("vdot", |e: &mut CpuEngine| {
+        let _ = e.vdot_read(TensorRead::from_tensor(&a), TensorRead::from_tensor(&b))?;
+        Ok(())
+    });
+    check_inline!("gather", |e: &mut CpuEngine| {
+        let _ = e.gather_read(
+            TensorRead::from_tensor(&a),
+            TensorRead::from_tensor(&indices),
+            &gather_cfg,
+        )?;
+        Ok(())
+    });
+    check_inline!("scatter", |e: &mut CpuEngine| {
+        let _ = e.scatter_read(
+            TensorRead::from_tensor(&a),
+            TensorRead::from_tensor(&indices),
+            TensorRead::from_tensor(&update),
+            &scatter_cfg,
+        )?;
+        Ok(())
+    });
+    check_inline!("dynamic_slice", |e: &mut CpuEngine| {
+        let _ = e.dynamic_slice_read(
+            TensorRead::from_tensor(&a),
+            TensorRead::from_tensor(&starts),
+            &[1, 2],
+        )?;
+        Ok(())
+    });
+    check_inline!("dynamic_update_slice", |e: &mut CpuEngine| {
+        let _ = e.dynamic_update_slice_read(
+            TensorRead::from_tensor(&a),
+            TensorRead::from_tensor(&update),
+            TensorRead::from_tensor(&upd_starts),
+        )?;
+        Ok(())
+    });
+    check_inline!("slice", |e: &mut CpuEngine| {
+        let _ = e.slice_read(TensorRead::from_tensor(&a), &slice_cfg)?;
+        Ok(())
+    });
+    check_inline!("pad", |e: &mut CpuEngine| {
+        let _ = e.pad_read(TensorRead::from_tensor(&a), &pad_cfg)?;
+        Ok(())
+    });
+    check_inline!("concatenate", |e: &mut CpuEngine| {
+        let _ = e.concatenate_read(
+            &[TensorRead::from_tensor(&a), TensorRead::from_tensor(&b)],
+            0,
+        )?;
+        Ok(())
+    });
+    check_inline!("reverse", |e: &mut CpuEngine| {
+        let _ = e.reverse_read(TensorRead::from_tensor(&a), &[0])?;
+        Ok(())
+    });
+    check_inline!("softmax", |e: &mut CpuEngine| {
+        let _ = e.softmax_read(TensorRead::from_tensor(&a), 0)?;
+        Ok(())
+    });
+    check_inline!("view_exp", |e: &mut CpuEngine| {
+        let data = [1.0_f32, 2.0, 3.0, 4.0];
+        let view = TypedTensorView::from_col_major(&[2, 2], &data).unwrap();
+        let read = TensorRead::from_view(TensorView::F32(view));
+        let _ = e.exp_read(read)?;
+        Ok(())
+    });
+    check_inline!("typed_copy", |e: &mut CpuEngine| {
+        let mut out = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f32; 4]).unwrap();
+        e.copy_read_into(
+            TensorRead::from_tensor(&a),
+            TensorWrite::from_tensor(&mut out),
+        )?;
+        Ok(())
+    });
+    {
+        let a3 = Tensor::from_vec_col_major(vec![2, 2, 2], vec![1.0_f32; 8]).unwrap();
+        let b2 = Tensor::from_vec_col_major(vec![2, 2], vec![2.0_f32; 4]).unwrap();
+        let dot3 = DotGeneralConfig {
+            lhs_contracting_dims: [2].as_slice().into(),
+            rhs_contracting_dims: [0].as_slice().into(),
+            lhs_batch_dims: [].as_slice().into(),
+            rhs_batch_dims: [].as_slice().into(),
+        };
+        check_inline!("non_rank2_dot", |e: &mut CpuEngine| {
+            let _ = e.dot_general_read(
+                TensorRead::from_tensor(&a3),
+                TensorRead::from_tensor(&b2),
+                &dot3,
+            )?;
+            Ok(())
+        });
+    }
+    #[cfg(feature = "fused")]
+    {
+        let lhs = Tensor::from_vec_col_major(vec![4], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap();
+        let rhs = Tensor::from_vec_col_major(vec![4], vec![10.0_f64, 20.0, 30.0, 40.0]).unwrap();
+        let plan = tenferro_tensor::backend::ElementwiseFusionPlan::new(
+            tenferro_tensor::DType::F64,
+            2,
+            vec![3],
+            vec![
+                tenferro_tensor::backend::ElementwiseFusionInst::new(
+                    tenferro_tensor::backend::ElementwiseFusionOp::Add,
+                    vec![0, 1],
+                ),
+                tenferro_tensor::backend::ElementwiseFusionInst::new(
+                    tenferro_tensor::backend::ElementwiseFusionOp::Multiply,
+                    vec![2, 0],
+                ),
+            ],
+        );
+        check_inline!("fusion", |e: &mut CpuEngine| {
+            // Below the fused executor's floor this declines with `Ok(None)`;
+            // either way the entry minted its token without activating the team.
+            let _ = e.execute_elementwise_fusion(&[&lhs, &rhs], &plan)?;
+            Ok(())
+        });
+    }
+    {
+        let _ = pooled.take_ledger_roots();
+        pooled
+            .with_exec(|exec| assert_eq!(exec.budget(), 8))
+            .unwrap();
+        let roots = pooled.take_ledger_roots();
+        assert_inert_roots("provider_with_exec", "call", &roots);
+    }
+
+    // The four-op regression values still match the serial engine.
+    assert_eq!(
+        pooled
+            .exp_read(TensorRead::from_tensor(&a))
+            .unwrap()
+            .as_slice::<f32>()
+            .unwrap(),
+        serial
+            .exp_read(TensorRead::from_tensor(&a))
+            .unwrap()
+            .as_slice::<f32>()
+            .unwrap()
+    );
+    assert_eq!(
+        pooled
+            .add_read(TensorRead::from_tensor(&a), TensorRead::from_tensor(&a))
+            .unwrap()
+            .as_slice::<f32>()
+            .unwrap(),
+        serial
+            .add_read(TensorRead::from_tensor(&a), TensorRead::from_tensor(&a))
+            .unwrap()
+            .as_slice::<f32>()
+            .unwrap()
+    );
+    assert_eq!(
+        pooled
+            .reduce_sum_read(TensorRead::from_tensor(&a), &[0, 1])
+            .unwrap()
+            .as_slice::<f32>()
+            .unwrap(),
+        serial
+            .reduce_sum_read(TensorRead::from_tensor(&a), &[0, 1])
+            .unwrap()
+            .as_slice::<f32>()
+            .unwrap()
+    );
+    assert_eq!(
+        pooled
+            .transpose_read(TensorRead::from_tensor(&a), &[1, 0])
+            .unwrap()
+            .as_slice::<f32>()
+            .unwrap(),
+        serial
+            .transpose_read(TensorRead::from_tensor(&a), &[1, 0])
+            .unwrap()
+            .as_slice::<f32>()
+            .unwrap()
     );
 }
 
+#[cfg(feature = "ledger")]
 #[test]
-fn may_parallelize_never_skips_a_paying_width_for_any_kernel_class() {
-    use std::num::NonZeroUsize;
-    use strided_basic::execution::KernelClass;
-    use threadteam::{width_for_by, DispatchKind};
+fn large_ops_activate_the_team_once_within_budget() {
+    use tenferro_tensor::{
+        DotGeneralConfig, TensorAnalytic, TensorDot, TensorIndexing, TensorReduction,
+        TensorStructural,
+    };
 
-    let engine = CpuEngine::new(pool(4));
-    assert!(engine.has_team());
-    let costs = *engine.dispatch_costs();
-    let budget = NonZeroUsize::new(engine.num_threads()).unwrap();
-    let cost = |w| costs.cost(DispatchKind::Team, w);
+    const N: usize = 512;
+    let big = Tensor::from_vec_col_major(vec![N, N], vec![0.25_f32; N * N]).unwrap();
+    let other = Tensor::from_vec_col_major(vec![N, N], vec![0.5_f32; N * N]).unwrap();
+    let dot = DotGeneralConfig {
+        lhs_contracting_dims: [1].as_slice().into(),
+        rhs_contracting_dims: [0].as_slice().into(),
+        lhs_batch_dims: [].as_slice().into(),
+        rhs_batch_dims: [].as_slice().into(),
+    };
 
-    for class in [
-        KernelClass::Copy,
-        KernelClass::Map,
-        KernelClass::Transcendental,
-        KernelClass::Reduce,
-    ] {
-        // Small sizes must be rejected without touching the team.
-        assert!(!engine.resources.may_parallelize(class, 4));
-        // Find the transition point by probing powers of two and binary search.
-        let mut hi = 1usize;
-        while !engine.resources.may_parallelize(class, hi) && hi < (1 << 24) {
+    let mut engine = CpuEngine::new(pool(4));
+    macro_rules! check_parallel {
+        ($name:literal, $op:expr) => {{
+            let _ = engine.take_ledger_roots();
+            $op(&mut engine);
+            let roots = engine.take_ledger_roots();
+            let activations: usize = roots
+                .iter()
+                .map(|&root| threadteam::ledger::team_activations(root))
+                .sum();
             assert_eq!(
-                width_for_by(class.estimate(hi), 1, budget, cost).get(),
-                1,
-                "{class:?} at n={hi} was skipped by may_parallelize but width_for_by > 1"
+                activations, 1,
+                "{}: a large op activates the team exactly once",
+                $name
             );
-            hi *= 2;
-        }
-        let mut lo = hi / 2;
-        while lo + 1 < hi {
-            let mid = lo + (hi - lo) / 2;
-            if engine.resources.may_parallelize(class, mid) {
-                hi = mid;
-            } else {
-                lo = mid;
+            for root in roots {
+                assert!(
+                    threadteam::ledger::max_live(root) <= 4,
+                    "{}: live tasks must stay within the engine budget",
+                    $name
+                );
             }
-        }
-        // Right below the threshold, width_for_by must be 1.
-        assert!(!engine.resources.may_parallelize(class, lo));
-        assert_eq!(
-            width_for_by(class.estimate(lo), 1, budget, cost).get(),
-            1,
-            "{class:?} right below threshold (n={lo}) must have width 1"
-        );
-        // At the threshold, may_parallelize lets the team token decide.
-        assert!(engine.resources.may_parallelize(class, hi));
+        }};
     }
+
+    check_parallel!("exp", |e: &mut CpuEngine| {
+        let _ = e.exp_read(TensorRead::from_tensor(&big)).unwrap();
+    });
+    check_parallel!("reduce_sum", |e: &mut CpuEngine| {
+        let _ = e
+            .reduce_sum_read(TensorRead::from_tensor(&big), &[0, 1])
+            .unwrap();
+    });
+    check_parallel!("transpose", |e: &mut CpuEngine| {
+        let _ = e
+            .transpose_read(TensorRead::from_tensor(&big), &[1, 0])
+            .unwrap();
+    });
+    check_parallel!("reverse", |e: &mut CpuEngine| {
+        let _ = e.reverse_read(TensorRead::from_tensor(&big), &[0]).unwrap();
+    });
+    check_parallel!("dot", |e: &mut CpuEngine| {
+        let _ = e
+            .dot_general_read(
+                TensorRead::from_tensor(&big),
+                TensorRead::from_tensor(&other),
+                &dot,
+            )
+            .unwrap();
+    });
+}
+
+#[cfg(feature = "ledger")]
+#[test]
+fn multi_phase_token_reborrow_activates_once() {
+    let mut engine = CpuEngine::new(pool(4));
+    let _ = engine.take_ledger_roots();
+    engine
+        .with_exec(|exec| {
+            let grain = std::num::NonZeroUsize::new(64).unwrap();
+            exec.token().for_ranges(100_000, grain, |_| {});
+            exec.token().for_ranges(100_000, grain, |_| {});
+        })
+        .expect("two phases");
+    let roots = engine.take_ledger_roots();
+    assert_eq!(roots.len(), 1, "one root for the whole entry");
+    let activations: usize = roots
+        .iter()
+        .map(|&root| threadteam::ledger::team_activations(root))
+        .sum();
+    assert_eq!(activations, 1, "two phases share one activation");
+    assert!(threadteam::ledger::max_live(roots[0]) <= 4);
+}
+
+#[test]
+fn reclaim_compact_subrange_returns_only_the_original_block() {
+    use tenferro_tensor::{SliceConfig, TensorBuffer, TensorValue};
+
+    let mut engine = CpuEngine::serial();
+    engine.set_buffer_pool_limit_bytes(1024);
+    let mut output = engine.uninit_output::<f64>(vec![4]).unwrap();
+    let pointer = output.as_uninit_slice_mut().as_ptr();
+    output
+        .as_uninit_slice_mut()
+        .fill(std::mem::MaybeUninit::new(1.0));
+    // SAFETY: every element was initialized above.
+    let tensor = unsafe { output.assume_init() }.unwrap();
+    let value = TensorValue::from_tensor(Tensor::from_typed(tensor))
+        .slice_view(&SliceConfig {
+            starts: vec![1],
+            limits: vec![3],
+            strides: vec![1],
+        })
+        .unwrap();
+    let (group, slot, _, _) = value.try_into_group_parts().unwrap();
+    let subrange = Tensor::from_group(group, slot).unwrap();
+    assert_eq!(subrange.shape(), &[2]);
+    assert_eq!(engine.buffer_pool_cache_stats().entries, 0);
+
+    engine.reclaim_buffer(subrange);
+    let stats = engine.buffer_pool_cache_stats();
+    assert_eq!((stats.entries, stats.retained_bytes), (1, 32));
+    let mut reused = engine.uninit_output::<f64>(vec![4]).unwrap();
+    assert_eq!(reused.as_uninit_slice_mut().as_ptr(), pointer);
+    assert_eq!(engine.buffer_pool_cache_stats().hits, 1);
+}
+
+#[test]
+fn buffer_pool_cache_stats_forwards_hits_misses_evictions_and_clears() {
+    let mut engine = CpuEngine::serial();
+    let initial = engine.buffer_pool_cache_stats();
+    assert_eq!(
+        (
+            initial.entries,
+            initial.hits,
+            initial.misses,
+            initial.clears
+        ),
+        (0, 0, 0, 0)
+    );
+
+    let tensor =
+        tenferro_tensor::TypedTensor::<f64>::from_vec_col_major(vec![4], vec![9.0; 4]).unwrap();
+    tenferro_tensor::TensorBuffer::reclaim_buffer(&mut engine, Tensor::from_typed(tensor));
+    let stored = engine.buffer_pool_cache_stats();
+    assert_eq!(stored.entries, 1);
+    assert_eq!(stored.hits, 0);
+
+    let output = engine.uninit_output::<f64>(vec![4]).unwrap();
+    let hit = engine.buffer_pool_cache_stats();
+    assert_eq!(hit.entries, 0);
+    assert_eq!(hit.hits, 1);
+    drop(output);
+
+    let _larger = engine.uninit_output::<f64>(vec![8]).unwrap();
+    let miss = engine.buffer_pool_cache_stats();
+    assert_eq!(miss.misses, 1);
+    drop(_larger);
+
+    engine.reset_buffer_pool();
+    let cleared = engine.buffer_pool_cache_stats();
+    assert_eq!(cleared.entries, 0);
+    assert_eq!((cleared.hits, cleared.misses, cleared.clears), (1, 1, 1));
+
+    let tensor =
+        tenferro_tensor::TypedTensor::<f64>::from_vec_col_major(vec![8], vec![1.0; 8]).unwrap();
+    tenferro_tensor::TensorBuffer::reclaim_buffer(&mut engine, Tensor::from_typed(tensor));
+    engine.set_buffer_pool_limit_bytes(0);
+    let evicted = engine.buffer_pool_cache_stats();
+    assert_eq!(evicted.entries, 0);
+    assert_eq!(evicted.evictions, 1);
+}
+
+#[test]
+fn reclaim_buffer_retains_global_spare_capacity_for_empty_and_scalar_tensors() {
+    use std::mem::size_of;
+    use tenferro_tensor::{TensorBuffer, TypedTensor};
+
+    let mut engine = CpuEngine::serial();
+
+    let empty_with_spare = Vec::<f64>::with_capacity(8);
+    assert_eq!(empty_with_spare.capacity(), 8);
+    let empty_ptr = empty_with_spare.as_ptr();
+    let empty_tensor = TypedTensor::<f64>::from_vec_col_major(vec![0], empty_with_spare).unwrap();
+    engine.reclaim_buffer(Tensor::from_typed(empty_tensor));
+    let stats = engine.buffer_pool_cache_stats();
+    assert_eq!(
+        (stats.entries, stats.retained_bytes),
+        (1, 8 * size_of::<f64>())
+    );
+    let mut reused = engine.uninit_output::<f64>(vec![8]).unwrap();
+    assert_eq!(
+        reused.as_uninit_slice_mut().as_ptr().cast::<f64>(),
+        empty_ptr
+    );
+    drop(reused);
+    engine.reset_buffer_pool();
+
+    let mut one_with_spare = Vec::<f64>::with_capacity(8);
+    one_with_spare.push(2.5);
+    assert_eq!(one_with_spare.capacity(), 8);
+    let one_ptr = one_with_spare.as_ptr();
+    let scalar_tensor = TypedTensor::<f64>::from_vec_col_major(vec![1], one_with_spare).unwrap();
+    engine.reclaim_buffer(Tensor::from_typed(scalar_tensor));
+    let stats = engine.buffer_pool_cache_stats();
+    assert_eq!(
+        (stats.entries, stats.retained_bytes),
+        (1, 8 * size_of::<f64>())
+    );
+    let mut reused = engine.uninit_output::<f64>(vec![8]).unwrap();
+    assert_eq!(reused.as_uninit_slice_mut().as_ptr().cast::<f64>(), one_ptr);
+    drop(reused);
+    engine.reset_buffer_pool();
+
+    let cap1 = vec![2.5_f64];
+    assert_eq!(cap1.capacity(), 1);
+    let cap1_tensor = TypedTensor::<f64>::from_vec_col_major(vec![1], cap1).unwrap();
+    engine.reclaim_buffer(Tensor::from_typed(cap1_tensor));
+    let stats = engine.buffer_pool_cache_stats();
+    assert_eq!((stats.entries, stats.retained_bytes), (0, 0));
 }

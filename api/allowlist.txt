@@ -43,6 +43,31 @@ tenferro_cpu::cpu_activation_kernel_count
 # default refuses with Unsupported so backends without the kernel keep the generic route.
 # See docs/design/api-and-convention-freeze.md.
 tenferro_tensor::backend::TensorReduction::reduce_abs_sum_read
+# Owner: tenferro-tensor, tenferro-cpu. #3138 M2 increment 1 `SoftmaxRow` forward/VJP engine
+# hooks and thread-local reachability counter consumed by tenferro-runtime and tenferro-ad.
+# See docs/design/nn-ops-speed.md.
+tenferro_tensor::backend::Engine::softmax_row_read
+tenferro_tensor::backend::Engine::softmax_row_vjp_read
+tenferro_cpu::cpu_softmax_row_kernel_count
+# Owner: tenferro-tensor, tenferro-cpu. #3138 M2 `NormRow` (layer_norm / rms_norm) forward,
+# input-VJP and parameter-VJP engine hooks with their argument/result carriers, and the
+# thread-local reachability counter consumed by tenferro-runtime and tenferro-ad.
+# See docs/design/nn-ops-speed.md and docs/design/m2-trace-arm-row-families-3138.md.
+tenferro_tensor::backend::Engine::norm_row_read
+tenferro_tensor::backend::Engine::norm_row_vjp_input_read
+tenferro_tensor::backend::Engine::norm_row_vjp_params_read
+tenferro_tensor::backend::NormRowForward
+tenferro_tensor::backend::NormRowParamGrads
+tenferro_tensor::backend::NormRowParams
+tenferro_tensor::backend::NormRowStats
+tenferro_cpu::cpu_norm_row_kernel_count
+# Owner: tenferro-runtime. #3235 thread-local test counters for frozen-program compiles at the
+# GraphCompiler entry and Runtime::prepare calls at the prepare entry, read by tenferro-ad warm
+# higher-order eager AD tests (zero compiles and zero prepares on warm calls) and pinned by
+# tests/integration/prepare_lowering_counts.rs.
+# See docs/design/api-and-convention-freeze.md.
+tenferro_runtime::frozen_program_compile_count
+tenferro_runtime::runtime_prepare_count
 # Owner: tenferro-linalg. Compact Householder `Q * B` hook of the CPU provider (tensor4all/tensor4all-rs#1830,
 # slice 1): `HouseholderQr::apply_q_left` forwards to it. See docs/design/api-and-convention-freeze.md.
 tenferro_linalg::provider::LinalgBackend::householder_qr_apply_q_left

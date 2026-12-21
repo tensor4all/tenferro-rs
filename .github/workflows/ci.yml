@@ -147,7 +147,13 @@ jobs:
           python3 scripts/check-public-error-docs.py --changed-from "${base_sha}"
       - name: Run workspace clippy
         if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
-        run: cargo clippy --workspace --all-targets -- -D warnings -D clippy::missing_errors_doc -D clippy::missing_panics_doc
+        run: cargo clippy --workspace --all-targets -- -D warnings -D unused_must_use -D clippy::missing_errors_doc -D clippy::missing_panics_doc
+      - name: Run must-use guard clippy on AD and GPU libraries
+        if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
+        run: cargo clippy --no-deps -p tenferro-ad -p tenferro-gpu --lib -- -D warnings -D let_underscore_drop
+      - name: Test must-use guard lint policy
+        if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
+        run: python3 -m unittest discover -s scripts/ci/tests -p test_must_use_lint_policy.py -v
       - name: Run tropical extension clippy
         if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
         run: cargo clippy --manifest-path ext/tropical/Cargo.toml --all-targets -- -D warnings -D clippy::missing_errors_doc -D clippy::missing_panics_doc
@@ -186,7 +192,7 @@ jobs:
       # `cargo check` lane can see. Too slow for PR lanes (a release cdylib build, twice).
       - name: No f32 instantiations in the f64/c64-only probe (nightly)
         if: github.event_name == 'schedule' && needs.policy.result == 'success'
-        run: python3 scripts/ci/check_dtype_symbols.py --control
+        run: python3 scripts/ci/check_dtype_symbols.py --control --strided
       - name: Report clippy disposition
         if: always()
         env:

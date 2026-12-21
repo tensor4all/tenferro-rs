@@ -196,6 +196,7 @@ ALWAYS_SECTIONS = frozenset(
     {
         "Public Surface Discipline",
         "Public Boundary Safety Audits",
+        "Must-Use And Scoped Lint Policy",
         "Invariant Markers",
         "Work Logs And Design Records",
         "No Ad Hoc Fixes",

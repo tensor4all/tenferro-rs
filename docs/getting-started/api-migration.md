@@ -5,6 +5,25 @@ This page is the first stop when an older tenferro-rs example fails with
 The current public API uses one call grammar per operation family (0.12),
 fallible constructors, and caller-held engines. Historical worklogs are not API documentation.
 
+## Current: hostbuf host storage (#3204)
+
+`tenferro_tensor::StorageBuffer::Host` now carries `HostBuffer<T>`, the public
+re-export of `hostbuf::Buffer<T>`. This is an intentional source break:
+
+| Before | Current |
+| --- | --- |
+| `StorageBuffer::Host(vec![1.0, 2.0])` | `StorageBuffer::Host(vec![1.0, 2.0].into())` |
+| `StorageBuffer::Host(buffer).as_slice()`-style direct `Vec` operations | open the host buffer as a slice (`buffer.as_slice()` / `buffer.as_mut_slice()`), or match `StorageBuffer::Host(buffer)` and use those slice accessors |
+| `HostBufferRecycler<T>` and `TypedTensor::from_vec_col_major_with_recycler` | removed; a pooled `HostBuffer` carries its return target itself, and a plain `Vec<T>` is still adopted with `from_vec_col_major` |
+| extraction through `Vec` during promotion | promotion and whole compact `into_parts` move the original `HostBuffer` unchanged |
+
+`into_host_vec` still returns a `Vec<T>`: whole Global extraction preserves its
+pointer and capacity, Pool extraction transfers only an exact-layout block and
+otherwise copies the initialized prefix before returning the block, and Foreign
+extraction copies and runs its release action once. `HostBuffer` is part of the
+public contract: a breaking `hostbuf` release (0.1 to 0.2) requires a tenferro
+minor version bump.
+
 ## 0.12: one call grammar (#2552)
 
 Version 0.12 replaces the per-receiver extension traits with one call grammar

@@ -352,6 +352,7 @@ pub(in crate::runtime) fn prepare(
     targets: &[EngineTarget],
 ) -> Result<Prepared> {
     const CALLER: &str = "Runtime::prepare";
+    crate::prepare_counters::count_runtime_prepare();
     if targets.is_empty() {
         return Err(Error::invalid_argument(
             CALLER,

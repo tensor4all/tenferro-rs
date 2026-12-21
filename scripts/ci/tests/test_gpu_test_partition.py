@@ -10,6 +10,8 @@ import unittest
 from unittest.mock import patch
 
 from scripts.ci.gpu_test_partition import (
+    FAILURE_TAIL_LINES,
+    failure_names,
     filter_expression,
     main,
     read_partition,
@@ -21,6 +23,21 @@ from scripts.ci.gpu_test_partition import (
 
 ROOT = Path(__file__).resolve().parents[3]
 UNKNOWN = " (archive key unknown, checkout revision unknown)"
+
+
+class FakeProcess:
+    def __init__(self, output="", code=0):
+        self.stdout = io.StringIO(output)
+        self._code = code
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def wait(self):
+        return self._code
 
 
 class GpuTestPartitionTests(unittest.TestCase):
@@ -182,16 +199,18 @@ class GpuTestPartitionTests(unittest.TestCase):
                                         "--lane", lane, "--archive-file", "tests.tar.zst"]), \
                      patch.dict(os.environ, {}, clear=True), \
                      patch("scripts.ci.gpu_test_partition.read_partition", return_value=self.partition), \
-                     patch("scripts.ci.gpu_test_partition.subprocess.run") as run:
+                     patch("scripts.ci.gpu_test_partition.subprocess.run") as run, \
+                     patch("scripts.ci.gpu_test_partition.subprocess.Popen",
+                           return_value=FakeProcess()) as popen:
                     run.return_value = subprocess.CompletedProcess([], 0, json.dumps(self.inventory))
                     self.assertEqual(main(), 0)
-                    command = run.call_args.args[0]
+                    command = popen.call_args.args[0]
                     self.assertEqual(command[:3], ["cargo", "nextest", "run"])
                     if lane == "gpu":
                         self.assertEqual(command[command.index("--profile") + 1], "gpu-ci")
                         config_path = Path(command[command.index("--config-file") + 1])
                         self.assertEqual(config_path.resolve(), ROOT / "scripts/ci/gpu_nextest.toml")
-                        self.assertEqual(run.call_args.kwargs["env"]["TENFERRO_REQUIRE_GPU"], "1")
+                        self.assertEqual(popen.call_args.kwargs["env"]["TENFERRO_REQUIRE_GPU"], "1")
                     else:
                         self.assertNotIn("--profile", command)
                         self.assertNotIn("--config-file", command)
@@ -202,13 +221,15 @@ class GpuTestPartitionTests(unittest.TestCase):
                                 "--archive-file", "tests.tar.zst", "--record-dir", tmp]), \
              patch.dict(os.environ, {}, clear=True), \
              patch("scripts.ci.gpu_test_partition.read_partition", return_value=self.partition), \
-             patch("scripts.ci.gpu_test_partition.subprocess.run") as run:
+             patch("scripts.ci.gpu_test_partition.subprocess.run") as run, \
+             patch("scripts.ci.gpu_test_partition.subprocess.Popen",
+                   return_value=FakeProcess()) as popen:
             run.return_value = subprocess.CompletedProcess([], 0, json.dumps(self.inventory))
             self.assertEqual(main(), 0)
             inventory_path, opens_path = record_paths(Path(tmp), "cuda", "gpu")
             self.assertEqual(json.loads(inventory_path.read_text()), self.inventory)
             self.assertEqual(opens_path.read_text(), "")
-            env = run.call_args.kwargs["env"]
+            env = popen.call_args.kwargs["env"]
             self.assertEqual(env["TENFERRO_DEVICE_OPEN_RECORD"], str(opens_path.resolve()))
             # The mocked `git rev-parse` answers with the inventory, not a tree id.
             self.assertEqual((Path(tmp) / "source-tree.txt").read_text(), "unknown\n")
@@ -232,18 +253,21 @@ class GpuTestPartitionTests(unittest.TestCase):
             self.assertIn(f"name: gpu-device-record-{lane}-${{{{ github.run_id }}}}", text)
 
 
-    def run_main(self, inventory, partition, environ=None, pins=Path(os.devnull)):
+    def run_main(self, inventory, partition, environ=None, pins=Path(os.devnull),
+                 process=None):
         stdout = io.StringIO()
         with patch("sys.argv", ["gpu_test_partition.py", "--kind", "cuda",
                                 "--lane", "gpu", "--archive-file", "tests.tar.zst"]), \
              patch.dict(os.environ, environ or {}, clear=True), \
              patch("scripts.ci.gpu_test_partition.read_partition", return_value=partition), \
              patch("scripts.ci.gpu_test_partition.subprocess.run") as run, \
+             patch("scripts.ci.gpu_test_partition.subprocess.Popen",
+                   return_value=process or FakeProcess()) as popen, \
              patch("scripts.ci.gpu_test_partition.EXCEPTIONS", pins), \
              contextlib.redirect_stdout(stdout):
             run.return_value = subprocess.CompletedProcess([], 0, json.dumps(inventory))
             code = main()
-        command = run.call_args.args[0]
+        command = popen.call_args.args[0]
         return code, stdout.getvalue(), command[command.index("-E") + 1]
 
     def test_new_exception_pins_override_a_stale_table_before_selection(self):
@@ -297,6 +321,45 @@ class GpuTestPartitionTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertNotIn("WARNING", output)
         self.assertEqual(expression, filter_expression(self.partition, "gpu"))
+
+    def test_failure_names_are_read_from_coloured_nextest_output(self):
+        output = (
+            "    Starting 2 tests\n"
+            "\x1b[31;1m        FAIL\x1b[0m [   0.123s] crate::binary failing_case\n"
+            "        PASS [   0.010s] crate::binary passing_case\n"
+            "        FAIL [   0.456s] crate::binary second_failure\n"
+        )
+        self.assertEqual(
+            failure_names(output),
+            ["crate::binary failing_case", "crate::binary second_failure"],
+        )
+
+    def test_failing_run_prints_and_summarizes_failing_tests_and_tail(self):
+        lines = [f"noise line {index}" for index in range(FAILURE_TAIL_LINES + 20)]
+        lines[5] = "        FAIL [   0.123s] crate::binary failing_case"
+        lines[6] = "        FAIL [   0.456s] crate::binary second_failure"
+        lines.append("     Summary [   0.789s] 2 tests run: 2 failed, 0 passed")
+        process = FakeProcess("\n".join(lines) + "\n", code=101)
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary.md"
+            code, output, expression = self.run_main(
+                self.inventory, self.partition,
+                {"GITHUB_STEP_SUMMARY": str(summary)}, process=process,
+            )
+            summary_text = summary.read_text()
+        self.assertEqual(code, 101)
+        self.assertEqual(expression, filter_expression(self.partition, "gpu"))
+        report = output[output.index("GPU test failure:"):]
+        for text in (report, summary_text):
+            self.assertIn("Failing tests (2):", text)
+            self.assertIn("- crate::binary failing_case", text)
+            self.assertIn("- crate::binary second_failure", text)
+            self.assertIn(f"Last {FAILURE_TAIL_LINES} lines of the failing test output:", text)
+            self.assertIn("Summary [   0.789s] 2 tests run: 2 failed, 0 passed", text)
+            self.assertNotIn("noise line 0\n", text)
+            self.assertNotIn("noise line 19\n", text)
+            self.assertNotIn("noise line 20\n", text)
+            self.assertIn("noise line 21\n", text)
 
 
 if __name__ == "__main__":

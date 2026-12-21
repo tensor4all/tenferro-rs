@@ -176,7 +176,9 @@ fn pooled_uninit_output_public_contract_covers_zero_length_handoff() {
     let pool = BufferPool::new();
     let mut output = PooledUninitOutput::<i32>::new(&pool, vec![0]).unwrap();
     assert!(output.as_uninit_slice_mut().is_empty());
-    assert!(output.as_uninit_bytes_mut().is_empty());
+    let bytes = output.as_uninit_bytes_mut();
+    assert!(bytes.is_empty());
+    assert_eq!(bytes.as_ptr().align_offset(std::mem::align_of::<i32>()), 0);
     assert_eq!(output.as_uninit_view_mut().unwrap().dims(), &[0]);
 
     let tensor = unsafe { output.assume_init_recycled() }.unwrap();

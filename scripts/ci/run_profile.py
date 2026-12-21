@@ -25,6 +25,10 @@ _CARGO_TEST_PROFILE = f"--profile {_CARGO_PROFILE}"
 _CLIPPY_FLAGS = (
     "-D warnings -D clippy::missing_errors_doc -D clippy::missing_panics_doc"
 )
+_WORKSPACE_CLIPPY_FLAGS = (
+    "-D warnings -D unused_must_use -D clippy::missing_errors_doc "
+    "-D clippy::missing_panics_doc"
+)
 _STORAGE_OWNERSHIP_CHECKER = (
     "python3 scripts/check-storage-ownership-contracts.py"
 )
@@ -38,9 +42,12 @@ PROFILE_COMMANDS: dict[str, tuple[str, ...]] = {
         # `cargo fmt --all` above covers them.
     ),
     "clippy": (
-        f"cargo clippy --workspace --all-targets -- {_CLIPPY_FLAGS}",
-        # #2489 M3: the `rocm` feature of tenferro-linalg and its composition with `cuda` are built
-        # by no other lane (runtime-loaded, so neither ROCm nor the CUDA toolkit is needed).
+        f"cargo clippy --workspace --all-targets -- {_WORKSPACE_CLIPPY_FLAGS}",
+        "cargo clippy --no-deps -p tenferro-ad -p tenferro-gpu --lib -- -D warnings -D let_underscore_drop",
+        "cargo clippy --no-deps -p tenferro-gpu --features cuda --lib -- -D warnings -D let_underscore_drop",
+        # #2489 M3: the `rocm` feature of tenferro-linalg
+        # and the linalg `cuda,rocm` composition are built by no other lane (runtime-loaded,
+        # so neither ROCm nor the CUDA toolkit is needed).
         f"cargo clippy -p tenferro-linalg --features rocm --all-targets -- {_CLIPPY_FLAGS}",
         f"cargo clippy -p tenferro-linalg --features cuda,rocm --all-targets -- {_CLIPPY_FLAGS}",
         "cargo clippy --manifest-path ext/tropical/Cargo.toml --all-targets -- "
@@ -90,9 +97,11 @@ PROFILE_COMMANDS: dict[str, tuple[str, ...]] = {
     "rocm-device": (
         f"cargo nextest run -p tenferro-linalg --features rocm {_NEXTEST_PROFILE} "
         "--test rocm_fft --test rocm_contract --no-run",
-        "python3 scripts/ci/rocm_device_record.py --output target/rocm-device/record.json -- "
+        "TENFERRO_REQUIRE_ROCM=1 python3 scripts/ci/rocm_device_record.py "
+        "--output target/rocm-device/record.json -- "
         f"cargo nextest run -p tenferro-linalg --features rocm {_NEXTEST_PROFILE} "
-        "--test rocm_fft --test rocm_contract --run-ignored all --no-fail-fast -j 1",
+        "--test rocm_fft --test rocm_contract --run-ignored all "
+        "--no-fail-fast -j 1",
     ),
     "macos": (
         # The WebGPU/Metal lane retired with the CUDA cutover (#2208); macOS still runs these

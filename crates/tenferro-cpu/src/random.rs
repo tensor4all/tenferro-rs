@@ -181,12 +181,14 @@ fn fill<R: CounterRng>(
 ) -> Result<Tensor> {
     let elements = shape.iter().product::<usize>();
     let tensor = match (transform, dtype) {
+        #[cfg(feature = "dtype-f32")]
         (Transform::Uniform, DType::F32) => {
             Tensor::from_typed::<f32>(vec_tensor(shape, fill_uniform::<R, f32>(key, 0, elements))?)
         }
         (Transform::Uniform, DType::F64) => {
             Tensor::from_typed::<f64>(vec_tensor(shape, fill_uniform::<R, f64>(key, 0, elements))?)
         }
+        #[cfg(feature = "dtype-c32")]
         (Transform::Uniform, DType::C32) => {
             let data = fill_uniform_complex::<R, f32>(key, 0, elements);
             Tensor::from_typed::<Complex32>(vec_tensor(
@@ -205,12 +207,14 @@ fn fill<R: CounterRng>(
                     .collect(),
             )?)
         }
+        #[cfg(feature = "dtype-f32")]
         (Transform::Normal, DType::F32) => {
             Tensor::from_typed::<f32>(vec_tensor(shape, fill_normal::<R, f32>(key, 0, elements))?)
         }
         (Transform::Normal, DType::F64) => {
             Tensor::from_typed::<f64>(vec_tensor(shape, fill_normal::<R, f64>(key, 0, elements))?)
         }
+        #[cfg(feature = "dtype-c32")]
         (Transform::Normal, DType::C32) => {
             let data = fill_normal_complex::<R, f32>(key, 0, elements);
             Tensor::from_typed::<Complex32>(vec_tensor(
@@ -229,6 +233,9 @@ fn fill<R: CounterRng>(
                     .collect(),
             )?)
         }
+        // A compiled-out dtype reaches this arm instead of its own: the transform has no kernel
+        // for it in this build (the front door in `uniform_read` already named the feature).
+        #[allow(unreachable_patterns)]
         (Transform::Uniform | Transform::Normal, other) => {
             return Err(Error::unsupported_dtype(
                 match transform {
@@ -256,6 +263,7 @@ pub(crate) fn uniform_read<B: TensorStructural + ?Sized>(
     dtype: DType,
     shape: &[usize],
 ) -> Result<Tensor> {
+    tenferro_cpu_basic::check_dtype_enabled("rng_uniform", dtype)?;
     let key = read_key(backend, "rng_uniform", key)?;
     with_algorithm(algorithm, key, dtype, shape, Transform::Uniform)
 }
@@ -273,6 +281,7 @@ pub(crate) fn normal_read<B: TensorStructural + ?Sized>(
     dtype: DType,
     shape: &[usize],
 ) -> Result<Tensor> {
+    tenferro_cpu_basic::check_dtype_enabled("rng_normal", dtype)?;
     let key = read_key(backend, "rng_normal", key)?;
     with_algorithm(algorithm, key, dtype, shape, Transform::Normal)
 }

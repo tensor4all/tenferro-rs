@@ -178,14 +178,11 @@ tenferro-ad               -> tenferro-runtime, tenferro-internal-ops,
                               tenferro-internal-extension-macros
 
 tenferro-einsum           -> tenferro-runtime,
-                              tenferro-tensor, tenferro-cpu,
-                              tenferro-internal-extension-macros
-tenferro-linalg           -> tenferro-runtime, tenferro-internal-ops,
-                              tenferro-tensor, tenferro-cpu,
-                              tenferro-internal-extension-macros
+                              tenferro-tensor, tenferro-cpu
+tenferro-linalg           -> tenferro-runtime,
+                              tenferro-tensor, tenferro-cpu
 tenferro-fft              -> tenferro-runtime,
-                              tenferro-tensor, tenferro-cpu,
-                              tenferro-internal-extension-macros
+                              tenferro-tensor, tenferro-cpu
 tenferro-mpi              -> tenferro-tensor
 ```
 
@@ -200,14 +197,18 @@ Additional internal dependencies:
   `tenferro-runtime`; any CPU dependency in the opposite direction remains
   dev/test-only and is not a production edge.
 - `tenferro-runtime` depends on `tenferro-internal-extension-macros` only to
-  re-export the supported out-of-tree authoring macro; the proc-macro crate
+  re-export the supported out-of-tree authoring macros
+  (`tenferro_runtime::extension::define_extension_runtime!` and
+  `tenferro_runtime::extension::api_ops!`); the proc-macro crate
   emits runtime paths and does not depend back on `tenferro-runtime`.
 - `tenferro-ad` depends on `tenferro-internal-extension-macros` only for the
   `api_ops!` registry of its eager AD, value and leaf entry points (#2602); the
   registry describes inherent `EagerSession` methods and generates no code
   beyond metadata.
 - `tenferro-einsum`, `tenferro-linalg`, and `tenferro-fft` depend on
-  `tenferro-runtime` for extension application and runtime registration.
+  `tenferro-runtime` for extension application and runtime registration, and
+  take `api_ops!` from its public `extension` path rather than from the
+  proc-macro crate.
 - `tenferro-xla` depends on `tenferro-runtime` to read compiled programs and
   owns its own runtime-loaded PJRT boundary. It must not make XLA/PJRT a
   compile-time dependency of `tenferro-runtime`.

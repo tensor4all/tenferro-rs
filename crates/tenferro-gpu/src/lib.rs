@@ -47,6 +47,10 @@ pub mod cuda;
 #[cfg(feature = "metal")]
 pub mod metal;
 
+// Parked until the HIP runtime can be used as a registry dependency.
+#[cfg(any())]
+pub mod rocm;
+
 #[cfg(any(feature = "cuda", feature = "metal"))]
 #[allow(unused_imports)]
 use tenferro_tensor::*;

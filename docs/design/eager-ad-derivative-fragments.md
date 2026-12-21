@@ -4,8 +4,8 @@
 
 Accepted by the maintainer on 2026-11-29 and revised the same day after review. D3 was replaced the same day:
 the two-tier design (a structural-hash whole-backward cache and fused per-op fragments) gave way to per-node
-execution of derivative graphs that are derived and optimized once per rule variant, after the measurements in D3. **Not implemented yet.** The
-code at `cca34f7c` still does what the "Current behaviour" paragraphs say.
+execution of derivative graphs that are derived and optimized once per rule variant. The "Current behaviour"
+paragraphs describe the baseline at `cca34f7c`; see D3 for the implemented path and remaining performance gates.
 
 - Tracking issue: [#2793](https://github.com/tensor4all/tenferro-rs/issues/2793). Each work item is a separate
   issue, listed in [Delivery](#delivery).
@@ -227,8 +227,37 @@ elementwise chain below is therefore expected to be slower than the current warm
 - Composable derivatives are the functional `grad` / `vjp` / `jvp`. While grad mode is enabled they return
   tracked results: they execute the variant's derived **semantic** graph op by op and record each op, so the
   result is differentiable with the ordinary rules. The optimized program is used only when nothing records.
+- The recorded derivative is wired into the primal graph, not copied from it (#3235 item 3):
+  - A saved primal value, such as the output of `exp(x)`, is bound to its **producer's** semantic value: the
+    same node and the same output index. For a multi-output producer such as `eigh`, the values output and
+    the vectors output stay distinct. No new constant leaf stands in for a saved value.
+  - A subgraph that several primal consumers share stays **one node** in the derivative. Node identity is the
+    shared `Arc` of the semantic node; the recorded walk never clones a primal node.
+  - Leaves other than `wrt` stay dependencies of the result, so `grad(grad(x*z, x), z) = 1`.
+  - Each reverse **fan-in** is an ordinary recorded `Add` of the earlier sum and the new contribution, in walk
+    order. Two contributions (as in `x*x`) give one `Add`, three give two.
+  - Functional calls never write leaf gradient slots. Only `backward` / `backward_with` accumulate, also when
+    their output is a recorded derivative.
+  - `eager/tests/saved_value_provenance.rs` and the `eigh` second-order case in `tenferro-linalg`'s eager tests
+    pin these properties on the per-node route and fail if any derivative call falls back to the whole
+    journal. The graph structure is asserted directly; the output index of a multi-output producer is
+    checked only numerically (the `eigh` case against central differences), because `output_index` is
+    crate-private.
 - `backward()` never records (D1).
 - There is no `create_graph` option.
+
+**Implemented mapping (#3262).** Functional derivatives share variant planning with the value-only paths.
+Recorded fragments bind saved values to their original producers and output indices, and record fan-in
+additions as ordinary eager nodes. `no_grad` suppresses recording, not differentiation; it does not disable
+leaf accumulation by `backward` or `backward_with`.
+
+**Remaining replay fallback.** The variant walk rejects program nodes. Planning also declines nodes with
+missing metadata or required residuals, signatures outside the mask limits, or unsupported fragments.
+Execution can decline an unrepresentable recorded op or a missing derivative value (for example, a missing
+JVP tangent). Shape-only operands need not be saved. The whole-journal path remains available; functional
+calls do not write leaf slots, and backward commits leaf gradients only after obtaining a complete result.
+The missing-residual and program-node regressions exercise this fallback. Full fallback coverage, device
+verification, and the performance comparisons remain tracked in #3235.
 
 **Gate for retiring the replay path.** Measure against the **current warm VJP**: same inputs, 1 thread and the pool
 size. The cases:

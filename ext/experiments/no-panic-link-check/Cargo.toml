@@ -1,0 +1,27 @@
+[package]
+name = "tenferro-no-panic-link-check"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Isolated link-time no-panic experiment for tensor metadata arithmetic (#3243)."
+
+[workspace]
+
+[dependencies]
+no-panic = "0.1.34"
+
+[features]
+default = ["safe-product"]
+safe-product = []
+safe-count = []
+control-product = []
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(creusot)'] }
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

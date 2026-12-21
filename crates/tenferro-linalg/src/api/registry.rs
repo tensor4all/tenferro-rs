@@ -7,7 +7,7 @@
 
 #![allow(clippy::type_complexity)]
 
-use tenferro_extension_macros::api_ops;
+use tenferro_runtime::extension::api_ops;
 
 use crate::{
     CholeskyOptions, Eig, Eigh, EighOptions, EigvalshOptions, FullPivLu, FullPivLuTruncated,
