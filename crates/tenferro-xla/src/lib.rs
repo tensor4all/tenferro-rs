@@ -22,6 +22,7 @@
 
 mod error;
 mod executor;
+pub mod kernel_count;
 mod layout;
 mod lowering;
 mod stablehlo;
