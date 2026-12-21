@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from generators import full_pivot_lu
+from generators import full_pivot_lu, solve_axis_coverage
 from generators.pytorch_v1 import build_case_spec_index
 from generators.runtime import (
     apply_spec_observable,
@@ -565,6 +565,175 @@ def _replay_full_pivot_lu_success_case(
     )
 
 
+def _replay_solve_axis_coverage_success_case(
+    torch,
+    *,
+    record: dict,
+    inputs: dict[str, object],
+    direction: dict[str, object],
+    cotangent: dict[str, object],
+    stored_pytorch_jvp: dict[str, object],
+    stored_pytorch_vjp: dict[str, object],
+    stored_pytorch_hvp: dict[str, object] | None,
+    stored_fd_jvp: dict[str, object],
+    fd_step: float,
+    stored_fd_hvp: dict[str, object] | None,
+    op_args: list[object],
+    op_kwargs: dict[str, object],
+) -> None:
+    profile = solve_axis_coverage.validate_coverage_metadata(torch, record, inputs)
+    sample = solve_axis_coverage.build_sample(
+        torch,
+        op=record["op"],
+        profile_name=profile.profile,
+    )
+    comparison = record["comparison"]
+    first_order = _first_order_comparison(comparison)
+    second_order = _second_order_comparison(comparison)
+
+    if op_args != sample.op_args or op_kwargs != sample.op_kwargs:
+        raise ValueError(
+            f"solve axis coverage call metadata mismatch: "
+            f"args={op_args!r} vs {sample.op_args!r}, kwargs={op_kwargs!r} vs {sample.op_kwargs!r}"
+        )
+    if not _map_close(torch, inputs, sample.inputs, comparison=comparison):
+        raise ValueError("stored solve axis coverage inputs disagree with shared sample builder")
+
+    input_names = tuple(inputs.keys())
+    observable = solve_axis_coverage.apply_observable(
+        torch,
+        op=record["op"],
+        inputs=inputs,
+        op_kwargs=op_kwargs,
+    )
+    output_names = tuple(observable.keys())
+
+    def observable_fn(*args):
+        return solve_axis_coverage.observable_tuple(
+            torch,
+            op=record["op"],
+            input_names=input_names,
+            input_values=args,
+            op_kwargs=op_kwargs,
+        )
+
+    _, jvp_tuple = torch.func.jvp(
+        observable_fn,
+        tensor_map_to_tuple(inputs),
+        tensor_map_to_tuple(direction),
+    )
+    pytorch_jvp = tuple_to_tensor_map(output_names, jvp_tuple)
+    grads = torch.autograd.grad(
+        tensor_map_to_tuple(observable),
+        tensor_map_to_tuple(inputs),
+        grad_outputs=tuple(cotangent[name] for name in output_names),
+        allow_unused=True,
+    )
+    pytorch_vjp = zeros_like_input_map(torch, inputs, grads)
+
+    plus_inputs = {
+        name: tensor + fd_step * direction[name] for name, tensor in inputs.items()
+    }
+    minus_inputs = {
+        name: tensor - fd_step * direction[name] for name, tensor in inputs.items()
+    }
+    plus_output = solve_axis_coverage.apply_observable(
+        torch,
+        op=record["op"],
+        inputs=plus_inputs,
+        op_kwargs=op_kwargs,
+    )
+    minus_output = solve_axis_coverage.apply_observable(
+        torch,
+        op=record["op"],
+        inputs=minus_inputs,
+        op_kwargs=op_kwargs,
+    )
+    fd_jvp = {
+        name: (plus_output[name] - minus_output[name]) / (2.0 * fd_step)
+        for name in output_names
+    }
+
+    pytorch_hvp = None
+    fd_hvp = None
+    if stored_pytorch_hvp is not None or stored_fd_hvp is not None:
+        scalarized_fn = build_scalarized_observable_function(
+            torch,
+            observable_fn,
+            output_names=output_names,
+            cotangent=cotangent,
+        )
+        pytorch_hvp = compute_pytorch_hvp(
+            torch,
+            scalarized_fn,
+            inputs=inputs,
+            direction=direction,
+        )
+        fd_hvp = compute_fd_hvp(
+            torch,
+            scalarized_fn,
+            inputs=inputs,
+            direction=direction,
+            step=fd_step,
+        )
+
+    if not map_allclose(
+        torch,
+        stored_pytorch_jvp,
+        pytorch_jvp,
+        rtol=first_order["rtol"],
+        atol=first_order["atol"],
+    ):
+        raise ValueError("stored and replayed PyTorch JVP disagree")
+    if not map_allclose(
+        torch,
+        stored_pytorch_vjp,
+        pytorch_vjp,
+        rtol=first_order["rtol"],
+        atol=first_order["atol"],
+    ):
+        raise ValueError("stored and replayed PyTorch VJP disagree")
+    if not map_allclose(
+        torch,
+        stored_fd_jvp,
+        fd_jvp,
+        rtol=first_order["rtol"],
+        atol=first_order["atol"],
+    ):
+        raise ValueError("stored and replayed FD-JVP disagree")
+    if stored_pytorch_hvp is not None and stored_fd_hvp is not None:
+        if second_order is None:
+            raise ValueError("missing second-order comparison block")
+        if not map_allclose(
+            torch,
+            stored_pytorch_hvp,
+            pytorch_hvp,
+            rtol=second_order["rtol"],
+            atol=second_order["atol"],
+        ):
+            raise ValueError("stored and replayed PyTorch HVP disagree")
+        if not map_allclose(
+            torch,
+            stored_fd_hvp,
+            fd_hvp,
+            rtol=second_order["rtol"],
+            atol=second_order["atol"],
+        ):
+            raise ValueError("stored and replayed FD-HVP disagree")
+
+    validate_live_success_probe(
+        torch,
+        comparison=comparison,
+        direction=direction,
+        cotangent=cotangent,
+        pytorch_jvp=pytorch_jvp,
+        pytorch_vjp=pytorch_vjp,
+        fd_jvp=fd_jvp,
+        pytorch_hvp=pytorch_hvp,
+        fd_hvp=fd_hvp,
+    )
+
+
 def _replay_success_case(
     record: dict,
     *,
@@ -586,6 +755,23 @@ def _replay_success_case(
         stored_fd_hvp,
     ) = _decode_success_probe(record)
     stored_fd_jvp = decode_tensor_map(record["probes"][0]["fd_ref"]["jvp"])
+    if solve_axis_coverage.is_solve_axis_coverage_record(record):
+        _replay_solve_axis_coverage_success_case(
+            torch,
+            record=record,
+            inputs=inputs,
+            direction=direction,
+            cotangent=cotangent,
+            stored_pytorch_jvp=stored_pytorch_jvp,
+            stored_pytorch_vjp=stored_pytorch_vjp,
+            stored_pytorch_hvp=stored_pytorch_hvp,
+            stored_fd_jvp=stored_fd_jvp,
+            fd_step=fd_step,
+            stored_fd_hvp=stored_fd_hvp,
+            op_args=op_args,
+            op_kwargs=op_kwargs,
+        )
+        return
     if getattr(spec, "inventory_kind", "linalg") == "local_full_pivot_lu":
         _replay_full_pivot_lu_success_case(
             torch,

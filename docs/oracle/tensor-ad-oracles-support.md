@@ -8,9 +8,9 @@ or nightly execution rather than default PR CI.
 
 ## Summary
 
-- Total published records: 9645
-- Supported success records: 2150
-- Supported success records with HVP payloads: 1339
+- Total published records: 9653
+- Supported success records: 2158
+- Supported success records with HVP payloads: 1347
 - Expected error records: 2
 - Unsupported success records: 7493
 
@@ -126,9 +126,9 @@ finite-difference tests because the public oracle family is not yet replayable.
 | pinv | identity | identity | 72 |
 | qr | identity | identity | 36 |
 | slogdet | identity | identity | 36 |
-| solve | identity | identity | 24 |
+| solve | identity | identity | 28 |
 | solve_ex | identity | identity | 24 |
-| solve_triangular | identity | identity | 432 |
+| solve_triangular | identity | identity | 436 |
 | svd | s | svd_s | 216 |
 | svd | u_abs | svd_u_abs | 216 |
 | svd | uvh_product | svd_uvh_product | 216 |
