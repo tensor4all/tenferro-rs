@@ -13,7 +13,9 @@ use tenferro_ops::std_tensor_op::StdTensorOp;
 use tenferro_runtime::extension::{
     ExtensionAliasDeclaration, ExtensionEffectDeclaration, ExtensionShapeContext,
 };
-use tenferro_runtime::program::{CoreSemanticOp, SemanticOpRef, SemanticProgramBuilder};
+use tenferro_runtime::program::{
+    CoreSemanticOp, ProgramInputSpec, SemanticOpRef, SemanticProgramBuilder,
+};
 use tenferro_tensor::DType;
 
 use crate::eager::residual_audit::ResidualAudit;
@@ -21,7 +23,8 @@ use crate::eager::variants::{derive_jvp, derive_vjp};
 use crate::extension::ExtensionOp;
 use crate::semantic_extension::{
     AdValue, ResidualSpec, SemanticAdError, SemanticAdRuleRole, SemanticExtensionRuleSet,
-    SemanticPrimalVjpRequest, SemanticPrimalVjpRule,
+    SemanticLinearTransposeRequest, SemanticLinearTransposeRule, SemanticPrimalVjpRequest,
+    SemanticPrimalVjpRule,
 };
 use crate::EagerRuntime;
 
@@ -750,6 +753,11 @@ impl SemanticPrimalVjpRule for MaskedVjpRule {
                 role: SemanticAdRuleRole::PrimalVjp,
                 message: "unexpected masked payload".into(),
             })?;
+        let expected_mask = match op {
+            MaskedOp::ReemitsOutput => ResidualSpec::output(0),
+            MaskedOp::InputOnly => ResidualSpec::input(0),
+        };
+        assert_eq!(request.residual_mask(), expected_mask, "{op:?}");
         if !request.active_inputs()[0] {
             return Ok(vec![AdValue::Absent].into_boxed_slice());
         }
@@ -762,6 +770,113 @@ impl SemanticPrimalVjpRule for MaskedVjpRule {
         };
         let dx = builder.add_op(CoreSemanticOp::Mul, &[primal, cotangent])?[0];
         Ok(vec![AdValue::Value(dx)].into_boxed_slice())
+    }
+}
+
+#[derive(Debug)]
+struct MaskedTransposeRule;
+
+impl SemanticLinearTransposeRule for MaskedTransposeRule {
+    fn family_id(&self) -> &'static str {
+        MASKED_FAMILY
+    }
+
+    fn residual_mask(&self) -> ResidualSpec {
+        ResidualSpec::input(0)
+    }
+
+    fn residual_mask_for_op(&self, op: &dyn ExtensionOp) -> ResidualSpec {
+        match op.as_any().downcast_ref::<MaskedOp>() {
+            Some(MaskedOp::ReemitsOutput) => ResidualSpec::output(0),
+            _ => self.residual_mask(),
+        }
+    }
+
+    fn linear_transpose(
+        &self,
+        request: SemanticLinearTransposeRequest<'_>,
+        builder: &mut SemanticProgramBuilder,
+    ) -> Result<Box<[AdValue]>, SemanticAdError> {
+        let op = request
+            .op()
+            .as_any()
+            .downcast_ref::<MaskedOp>()
+            .copied()
+            .ok_or_else(|| SemanticAdError::Unsupported {
+                family_id: MASKED_FAMILY,
+                role: SemanticAdRuleRole::LinearTranspose,
+                message: "unexpected masked payload".into(),
+            })?;
+        let expected_mask = match op {
+            MaskedOp::ReemitsOutput => ResidualSpec::output(0),
+            MaskedOp::InputOnly => ResidualSpec::input(0),
+        };
+        assert_eq!(request.residual_mask(), expected_mask, "{op:?}");
+        if !request.active_inputs()[0] {
+            return Ok(vec![AdValue::Absent].into_boxed_slice());
+        }
+        let AdValue::Value(cotangent) = request.cotangent_outputs()[0] else {
+            return Ok(vec![AdValue::Absent].into_boxed_slice());
+        };
+        let primal = match op {
+            MaskedOp::ReemitsOutput => request.primal_output_value(0)?,
+            MaskedOp::InputOnly => request.primal_input_value(0)?,
+        };
+        let dx = builder.add_op(CoreSemanticOp::Mul, &[primal, cotangent])?[0];
+        Ok(vec![AdValue::Value(dx)].into_boxed_slice())
+    }
+}
+
+/// Linear-transpose dispatch also passes the payload-specific mask into the
+/// request for each payload of the family.
+#[test]
+fn extension_residual_mask_for_op_applies_to_linear_transpose_dispatch() {
+    for (payload, declares_output) in [
+        (MaskedOp::ReemitsOutput, true),
+        (MaskedOp::InputOnly, false),
+    ] {
+        let mut source = SemanticProgramBuilder::new();
+        let source_input = source
+            .input(ProgramInputSpec::new(DType::F64, [DimExpr::Const(3)]))
+            .unwrap();
+        let source_output = source
+            .add_extension(Arc::new(payload), &[source_input])
+            .unwrap()[0];
+        let source = source.finish(&[source_output]).unwrap();
+        let operation = source.program.operations().next().unwrap();
+
+        let mut builder = SemanticProgramBuilder::new();
+        let primal_input = builder
+            .input(ProgramInputSpec::new(DType::F64, [DimExpr::Const(3)]))
+            .unwrap();
+        let primal_output = builder
+            .add_op(CoreSemanticOp::Neg, &[primal_input])
+            .unwrap()[0];
+        let cotangent = builder
+            .add_op(CoreSemanticOp::Neg, &[primal_output])
+            .unwrap()[0];
+        let rules = SemanticExtensionRuleSet::new()
+            .with_linear_transpose(Arc::new(MaskedTransposeRule))
+            .unwrap();
+        let transposed = rules
+            .linear_transpose_operation(
+                operation,
+                &[primal_input],
+                &[primal_output],
+                &[AdValue::Value(cotangent)],
+                &[true],
+                &[],
+                &mut builder,
+            )
+            .unwrap_or_else(|e| panic!("{payload:?} linear transpose failed: {e}"));
+        assert_eq!(transposed.len(), 1);
+        assert_eq!(
+            MaskedTransposeRule
+                .residual_mask_for_op(&payload)
+                .declares_output(0),
+            declares_output,
+            "{payload:?}"
+        );
     }
 }
 
