@@ -85,4 +85,3 @@ reason = """
 Source-contract tests read a repository file and assert on its text. The path differs per crate
 and per contract, so only the read is shared; each helper resolves its own crate root.
 """
-
