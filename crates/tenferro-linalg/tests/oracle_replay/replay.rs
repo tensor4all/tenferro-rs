@@ -19,7 +19,8 @@ use tenferro_runtime::{
     DType, DotGeneralConfig, GraphCompiler, Runtime, Tensor, TraceContext, TracedTensor,
 };
 
-use super::db::{self, CaseRecord, ComparisonTolerance, DbTensor};
+use super::db::{self, CaseRecord, DbTensor};
+use super::support::ReplayTolerance;
 use super::support::{self, RecordSupport};
 
 #[derive(Clone)]
@@ -121,9 +122,14 @@ fn json_number(value: f64) -> Value {
 
 /// Appends one machine-readable result for `case` to the report buffer.
 fn record_report_entry(case: &CaseRecord, outcome: &Result<(), String>, errors: [f64; 3]) {
-    let first = case.comparison.first_order();
-    let second = case.comparison.second_order();
-    let tolerance = |t: Option<&ComparisonTolerance>| {
+    let first = support::replay_tolerance(case, false).ok();
+    let second = case
+        .probes
+        .iter()
+        .any(|p| p.pytorch_ref.hvp.is_some())
+        .then(|| support::replay_tolerance(case, true).ok())
+        .flatten();
+    let tolerance = |t: Option<ReplayTolerance>| {
         t.map_or(
             Value::Null,
             |t| serde_json::json!({"rtol": t.rtol, "atol": t.atol}),
@@ -416,8 +422,9 @@ fn replay_case_with_config(case: &CaseRecord, config: ReplayConfig) -> Result<()
     let runtime = cpu_runtime_with_linalg()?;
     let ad = ad_context_with_linalg()?;
 
+    let first_order = support::replay_tolerance(case, false)?;
+    let second_order = support::replay_tolerance(case, true)?;
     for probe in &case.probes {
-        let first_order = required_tolerance(case.comparison.first_order(), "first_order", case)?;
         let directions = decode_named_tensors(&trace, &probe.direction)?;
         let cotangents = decode_named_tensors(&trace, &probe.cotangent)?;
 
@@ -469,8 +476,6 @@ fn replay_case_with_config(case: &CaseRecord, config: ReplayConfig) -> Result<()
             let Some(expected_hvp) = &probe.pytorch_ref.hvp else {
                 continue;
             };
-            let second_order =
-                required_tolerance(case.comparison.second_order(), "second_order", case)?;
             let hvp_outputs = build_hvp_outputs(
                 &trace,
                 &ad,
@@ -1382,7 +1387,7 @@ fn compare_named_results(
     actual: &[Tensor],
     outputs: &[NamedTensor],
     expected: &BTreeMap<String, DbTensor>,
-    tolerance: &ComparisonTolerance,
+    tolerance: ReplayTolerance,
     context: &str,
 ) -> Result<(), String> {
     let actual_names = outputs
@@ -1507,7 +1512,10 @@ fn compare_real_slice<T: CompareReal + Copy>(
     {
         let actual_value = actual_value.to_f64();
         let expected_value = expected_value.to_f64();
-        if actual_value == expected_value || (actual_value.is_nan() && expected_value.is_nan()) {
+        if !actual_value.is_finite() || !expected_value.is_finite() {
+            return Err(format!("non-finite at flat index {index}: actual={actual_value}, expected={expected_value}"));
+        }
+        if actual_value == expected_value {
             continue;
         }
         let diff = (actual_value - expected_value).abs();
@@ -1566,10 +1574,13 @@ fn compare_complex_slice<T: CompareComplex + Copy>(
         let actual_im = actual_value.im_f64();
         let expected_re = expected_value.re_f64();
         let expected_im = expected_value.im_f64();
-        if (actual_re == expected_re && actual_im == expected_im)
-            || ((actual_re.is_nan() || actual_im.is_nan())
-                && (expected_re.is_nan() || expected_im.is_nan()))
+        if ![actual_re, actual_im, expected_re, expected_im]
+            .into_iter()
+            .all(f64::is_finite)
         {
+            return Err(format!("non-finite at flat index {index}: actual=({actual_re}, {actual_im}), expected=({expected_re}, {expected_im})"));
+        }
+        if actual_re == expected_re && actual_im == expected_im {
             continue;
         }
         let diff = ((actual_re - expected_re).powi(2) + (actual_im - expected_im).powi(2)).sqrt();
@@ -1583,22 +1594,6 @@ fn compare_complex_slice<T: CompareComplex + Copy>(
         }
     }
     Ok(())
-}
-
-fn required_tolerance<'a>(
-    tolerance: Option<&'a ComparisonTolerance>,
-    label: &str,
-    case: &CaseRecord,
-) -> Result<&'a ComparisonTolerance, String> {
-    let tolerance =
-        tolerance.ok_or_else(|| format!("{}: missing {label} tolerance", case.case_id))?;
-    if tolerance.kind != "allclose" {
-        return Err(format!(
-            "{}: unsupported {label} comparison kind {}",
-            case.case_id, tolerance.kind
-        ));
-    }
-    Ok(tolerance)
 }
 
 fn required_input<'a>(
