@@ -38,7 +38,7 @@ oracle replay harness and a scan of the test suite. It is regenerated per releas
 
 | item | value |
 | --- | --- |
-| commit | `a73df49db9a920e9afa5548cdb21bfdea3d33611` (uncommitted tracked changes: yes) |
+| commit | `a2d36015e1f77048084fe4761ba13458c3fba793` (uncommitted tracked changes: no) |
 | CPU | AMD Ryzen AI 9 HX 470 w/ Radeon 890M (12 threads) |
 | OS | Linux 7.0.0-44-generic |
 | GPU / driver | none detected (the replay harness does not use a GPU) |
@@ -46,7 +46,7 @@ oracle replay harness and a scan of the test suite. It is regenerated per releas
 | rustc | rustc 1.99.0 (b940084d7 2026-09-28) |
 | cargo | cargo 1.99.0 (5f94df478 2026-08-27) |
 | oracle reference | PyTorch 2.10.0; record seeds 17..310011 |
-| generated | 2026-12-21 |
+| generated | 2026-12-22 |
 
 The hardware row is that of the machine that produced the results, not of the machine
 that rendered the page; regenerate on the target machine.
