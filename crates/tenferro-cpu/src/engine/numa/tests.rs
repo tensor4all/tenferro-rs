@@ -266,48 +266,48 @@ fn linux_default_mask_unclassified_cpus_are_reported_when_topology_omits_them() 
 }
 
 #[test]
-fn one_node_host_matches_default_engine() {
-    let host = Topology::detect();
-    let default_pool = Pool::builder().build().expect("default host pool builds");
-    let mut default_engine = CpuEngine::new(default_pool);
-
-    let mut per_node = CpuEngine::per_numa_node(PerNumaNodeOptions::default())
-        .expect("default host per_numa_node succeeds");
-
-    if host.node_count() == 1 {
-        assert_eq!(per_node.len(), 1);
-        let (node_key, engine) = &mut per_node[0];
-        assert!(!node_key.is_unknown());
-        assert_eq!(engine.num_threads(), default_engine.num_threads());
-        assert_eq!(engine.has_team(), default_engine.has_team());
-
-        let a = [1.5, -2.0, 3.25, 4.0];
-        let b = [0.5, 1.25, -3.0, 2.0];
-        assert_eq!(
-            matmul_2x2(engine, &a, &b),
-            matmul_2x2(&mut default_engine, &a, &b)
-        );
-    }
-
-    // Also verify an injected single-node topology explicitly (covers multi-node hosts too).
+fn single_node_topology_matches_ordinary_engine_on_same_cpus() {
+    // Both construction paths see the same injected one-node topology and CPU
+    // set, so every assertion runs whatever the host's real NUMA layout is.
     let avail = usable_test_cpus();
     let single = topology_from_nodes(&[&avail]);
-    let mut injected = CpuEngine::per_numa_node(
+
+    let ordinary_pool = Pool::builder()
+        .topology(single.clone())
+        .cpus(&avail)
+        .threads(avail.len())
+        .build()
+        .expect("ordinary pool on the injected single-node topology builds");
+    let mut ordinary = CpuEngine::new(ordinary_pool);
+
+    let mut per_node = CpuEngine::per_numa_node(
         PerNumaNodeOptions::new()
             .with_topology(single)
             .with_cpus(&avail),
     )
     .expect("injected single-node topology builds one engine");
-    assert_eq!(injected.len(), 1);
-    assert_eq!(injected[0].1.num_threads(), avail.len());
-    assert_eq!(injected[0].1.has_team(), avail.len() > 1);
-    assert_eq!(engine_cpus(&injected[0].1), avail);
-    let a = [2.0, 0.0, 0.0, 3.0];
-    let b = [4.0, 1.0, 2.0, 5.0];
-    assert_eq!(
-        matmul_2x2(&mut injected[0].1, &a, &b),
-        matmul_2x2(&mut default_engine, &a, &b)
-    );
+    assert_eq!(per_node.len(), 1);
+    let (node_key, engine) = &mut per_node[0];
+    assert!(!node_key.is_unknown());
+
+    assert_eq!(engine.num_threads(), ordinary.num_threads());
+    assert_eq!(engine.has_team(), ordinary.has_team());
+    assert_eq!(engine.num_threads(), avail.len());
+    assert_eq!(engine.has_team(), avail.len() > 1);
+    assert_eq!(engine_cpus(engine), avail);
+    if ordinary.has_team() {
+        assert_eq!(engine_cpus(&ordinary), avail);
+    }
+
+    for (a, b) in [
+        ([1.5, -2.0, 3.25, 4.0], [0.5, 1.25, -3.0, 2.0]),
+        ([2.0, 0.0, 0.0, 3.0], [4.0, 1.0, 2.0, 5.0]),
+    ] {
+        assert_eq!(
+            matmul_2x2(engine, &a, &b),
+            matmul_2x2(&mut ordinary, &a, &b)
+        );
+    }
 }
 
 #[test]

@@ -69,6 +69,18 @@ pub enum PerNumaNodeError {
         #[source]
         source: threadteam::Error,
     },
+    /// The pinned pool for one NUMA node could not reserve all of its workers
+    /// as a team within the reservation retry budget.
+    ///
+    /// The engine is not downgraded to unpinned serial execution, because that
+    /// would silently discard the node's CPU set.
+    #[error("CPU pool for NUMA node {node:?} could not reserve its {threads}-worker team")]
+    TeamReservation {
+        /// The NUMA node whose team could not be reserved.
+        node: NodeKey,
+        /// The width of the pool whose team was refused.
+        threads: usize,
+    },
 }
 
 /// Configuration for [`CpuEngine::per_numa_node`].
@@ -331,7 +343,10 @@ impl CpuEngine {
     ///   [`PerNumaNodeOptions::with_max_threads_per_node`] is set to `0`;
     /// - [`PerNumaNodeError::PoolBuild`] when building a node's [`Pool`] fails
     ///   (for example a CPU outside the calling thread's affinity mask on
-    ///   Linux).
+    ///   Linux);
+    /// - [`PerNumaNodeError::TeamReservation`] when a multi-CPU node's pool
+    ///   cannot reserve its team within the retry budget (the engine is never
+    ///   silently downgraded to unpinned serial execution).
     ///
     /// # Examples
     ///
@@ -378,7 +393,12 @@ impl CpuEngine {
                     node: node_key,
                     source,
                 })?;
-            let mut engine = Self::from_pinned_pool(pool);
+            let threads = pool.width().get();
+            let mut engine =
+                Self::from_pinned_pool(pool).ok_or(PerNumaNodeError::TeamReservation {
+                    node: node_key,
+                    threads,
+                })?;
             if let Some(plans) = options.plan_cache.as_ref() {
                 engine = engine.with_plan_cache(plans.clone());
             }

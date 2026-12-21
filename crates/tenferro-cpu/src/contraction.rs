@@ -282,14 +282,19 @@ impl ExecutionResources {
     /// Take over a pool built with explicit CPU pinning (such as a per-NUMA-node
     /// pool), retaining a one-worker pool so its CPU-set pinning and restricted
     /// topology are preserved instead of dropping to unpinned serial execution.
-    pub(crate) fn new_pinned(pool: threadteam::Pool) -> Self {
+    ///
+    /// Returns `None` when a pool of two or more workers cannot reserve its
+    /// team within the retry budget: falling back to unpinned
+    /// [`Placement::Serial`] would discard the CPU set the caller pinned, so the
+    /// refusal is reported instead.
+    pub(crate) fn new_pinned(pool: threadteam::Pool) -> Option<Self> {
         let costs = pool.dispatch_costs();
         let placement = if pool.width().get() > 1 {
-            Self::reserve_team(pool)
+            Placement::Team(Self::try_reserve_team(pool).ok()?)
         } else {
             Placement::PinnedSerial(Box::new(pool))
         };
-        Self {
+        Some(Self {
             costs,
             placement,
             workspace: ArenaProvider::new(),
@@ -297,7 +302,7 @@ impl ExecutionResources {
             read_stagings: AtomicU64::new(0),
             #[cfg(feature = "ledger")]
             ledger_roots: std::sync::Mutex::new(Vec::new()),
-        }
+        })
     }
 
     /// Reserve every member of `pool` for the engine. A pool's default
@@ -307,18 +312,30 @@ impl ExecutionResources {
     /// the provider test suites use) before running serially: a silently serial
     /// engine would ruin a measurement, which `CpuEngine::has_team` makes
     /// visible.
-    fn reserve_team(mut pool: threadteam::Pool) -> Placement {
+    fn reserve_team(pool: threadteam::Pool) -> Placement {
+        match Self::try_reserve_team(pool) {
+            Ok(team) => Placement::Team(team),
+            Err(_) => Placement::Serial,
+        }
+    }
+
+    /// Retry reserving every member of `pool` as a team for up to the
+    /// [`ExecutionResources::reserve_team`] budget, handing the pool back when
+    /// every attempt was refused.
+    fn try_reserve_team(
+        mut pool: threadteam::Pool,
+    ) -> Result<Box<threadteam::Team>, threadteam::Pool> {
         const BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
         const PAUSE: std::time::Duration = std::time::Duration::from_millis(5);
         let width = pool.width().get();
         let deadline = std::time::Instant::now() + BUDGET;
         loop {
             match pool.into_team(width) {
-                Ok(team) => return Placement::Team(Box::new(team)),
+                Ok(team) => return Ok(Box::new(team)),
                 Err(refused) => pool = refused.into_pool(),
             }
             if std::time::Instant::now() >= deadline {
-                return Placement::Serial;
+                return Err(pool);
             }
             std::thread::sleep(PAUSE);
         }

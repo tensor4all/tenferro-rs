@@ -260,6 +260,7 @@ SECTION_TRIGGERS: tuple[tuple[re.Pattern[str], frozenset[str]], ...] = (
                 "Performance Anti-Patterns",
                 "Cache Ownership",
                 "CPU Threading Contract",
+                "NUMA Deployment Recipe",
                 "Structured Error Classification",
                 "Unsafe Code Boundary",
             }
@@ -374,6 +375,10 @@ CONTENT_TRIGGERS: tuple[tuple[re.Pattern[str], frozenset[str]], ...] = (
     (
         re.compile(r"rayon|par_iter|num_threads|thread_pool"),
         frozenset({"CPU Threading Contract"}),
+    ),
+    (
+        re.compile(r"numa|NodeKey|numactl|per_numa_node"),
+        frozenset({"NUMA Deployment Recipe"}),
     ),
     (
         re.compile(r"to_dense\(|materiali[sz]e|\bvec!\[|collect::<Vec"),

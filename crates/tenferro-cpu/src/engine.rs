@@ -242,8 +242,10 @@ impl CpuEngine {
         Self::with_resources(ExecutionResources::new(Some(pool)))
     }
 
-    pub(crate) fn from_pinned_pool(pool: crate::Pool) -> Self {
-        Self::with_resources(ExecutionResources::new_pinned(pool))
+    /// An engine that keeps `pool`'s CPU pinning, or `None` when a multi-worker
+    /// pool could not reserve its team (see `ExecutionResources::new_pinned`).
+    pub(crate) fn from_pinned_pool(pool: crate::Pool) -> Option<Self> {
+        ExecutionResources::new_pinned(pool).map(Self::with_resources)
     }
 
     /// An engine with no pool: every operation runs on the calling thread.
