@@ -19,6 +19,9 @@ use crate::buffer_pool::{BufferPool, BufferPoolStats};
 use crate::contraction::ExecutionResources;
 use crate::{CacheStats, CpuPlanCache, PreparedDot};
 
+mod numa;
+pub use numa::{PerNumaNodeError, PerNumaNodeOptions};
+
 /// Typed refusals reported by a [`CpuEngine`] before an operation runs.
 ///
 /// They reach callers as the source of a [`crate::Error::RuntimeState`].
@@ -424,6 +427,12 @@ impl CpuEngine {
         ExecutionResources::try_new(Some(pool)).map(Self::with_resources)
     }
 
+    /// An engine that keeps `pool`'s CPU pinning, or `None` when a multi-worker
+    /// pool could not reserve its team (see `ExecutionResources::new_pinned`).
+    pub(crate) fn from_pinned_pool(pool: crate::Pool) -> Option<Self> {
+        ExecutionResources::new_pinned(pool).map(Self::with_resources)
+    }
+
     /// An engine with no pool: every operation runs on the calling thread.
     ///
     /// A serial engine never starts or enters a pool, so it is safe to use from
@@ -612,6 +621,26 @@ impl CpuEngine {
     /// ```
     pub fn has_team(&self) -> bool {
         self.resources.has_team()
+    }
+
+    /// The topology of this engine's pool, or `None` when the engine owns no
+    /// pool (for example [`CpuEngine::serial`]).
+    ///
+    /// For an engine built by [`CpuEngine::per_numa_node`], this returns the
+    /// topology restricted to that engine's NUMA node, so `nodes()` reports
+    /// that engine's exact CPU set.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// assert!(tenferro_cpu::CpuEngine::serial().topology().is_none());
+    /// let pool = tenferro_cpu::Pool::builder().threads(2).build()?;
+    /// let engine = tenferro_cpu::CpuEngine::new(pool);
+    /// assert!(engine.topology().is_some());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn topology(&self) -> Option<&threadteam::Topology> {
+        self.resources.topology()
     }
 
     pub(crate) fn thread_budget(&self) -> NonZeroUsize {

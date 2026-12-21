@@ -1915,5 +1915,25 @@ assert_eq!(y.shape(), &[2, 2]);
             exit_condition: "kept";
             status: retained;
         }
+        E39 {
+            symbols: [
+                "tenferro_cpu::CpuEngine::per_numa_node",
+                "tenferro_cpu::CpuEngine::topology",
+                "tenferro_cpu::PerNumaNodeOptions::new",
+                "tenferro_cpu::PerNumaNodeOptions::with_topology",
+                "tenferro_cpu::PerNumaNodeOptions::with_cpus",
+                "tenferro_cpu::PerNumaNodeOptions::with_max_threads_per_node",
+                "tenferro_cpu::PerNumaNodeOptions::with_stack_size",
+                "tenferro_cpu::PerNumaNodeOptions::with_plan_cache",
+                "tenferro_cpu::PerNumaNodeOptions::with_batch_policy"
+            ];
+            scope: "per-NUMA-node CPU engine construction (`CpuEngine::per_numa_node`, `PerNumaNodeOptions` builder setters) and pool topology inspection (`CpuEngine::topology`)";
+            category: "engine construction | placement configuration";
+            owner_module: "tenferro_cpu::engine, tenferro_cpu::engine::numa";
+            reason: "#2900: builds one `CpuEngine` per NUMA node from `threadteam::Topology::nodes()` and `PoolBuilder::cpus` with `ProcBind::Close`, failing as a whole with `PerNumaNodeError::UnclassifiedCpus` if any CPU is unclassified, and exposes each engine's restricted pool topology via `CpuEngine::topology`; these are CPU engine lifecycle and configuration helpers, not tensor operations of the three-layer grammar";
+            verification: "tenferro-cpu `engine::numa::tests` (injected 4-node topology, unequal node widths, unclassified CPUs error, one-node host equivalence) and the doctests of `CpuEngine::per_numa_node`, `CpuEngine::topology`, `PerNumaNodeOptions`, and `PerNumaNodeError`";
+            exit_condition: "kept";
+            status: retained;
+        }
     }
 }

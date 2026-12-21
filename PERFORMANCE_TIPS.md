@@ -626,3 +626,55 @@ Audit hints:
 - Fix: build one `Pool`, hand it to one engine, take `&mut` for the operation,
   pass the minted token down by value, split it with `fork`/`for_ranges`, and
   leave provider-owned threading to the provider variables.
+
+## NUMA Deployment Recipe
+
+This recipe extends the `CPU Threading Contract` to multi-node hosts. Nothing in
+it is automatic: `CpuEngine::new` takes the caller's pool as built and never
+partitions it by node, and `CpuEngine::per_numa_node` is an explicit opt-in
+constructor. The **recommended** deployment on a multi-node host keeps each
+engine's team inside one NUMA node (deployment A; teams inside one node measured
+1.4–2.1× faster than teams spread across nodes on a 4-node Xeon in
+`threadteam-rs#101`). Choose one of three routes depending on whether work is
+partitioned inside one process, across MPI ranks, or inside a single cross-node
+team:
+
+1. **In-process, one engine per NUMA node (recommended route A, opt-in):** call
+   `CpuEngine::per_numa_node(PerNumaNodeOptions::default())`, which returns
+   `Result<Vec<(NodeKey, CpuEngine)>, PerNumaNodeError>` (`NodeKey` is
+   `threadteam::NodeKey`, re-exported from `tenferro_cpu::threadteam` and at
+   `tenferro_cpu::NodeKey`).
+   - Each node's pool is built from `threadteam::Topology::nodes()` and pinned
+     strictly to that node's CPUs via `PoolBuilder::cpus` with
+     `ProcBind::Close` — never use `ProcBind::Spread` across nodes for per-node
+     engines. Engine widths may differ across nodes (for example under a
+     partial `taskset`/cpuset mask or asymmetric nodes).
+   - Any CPU in the allowed set that no node in the topology claims fails the
+     entire call with the named variant `PerNumaNodeError::UnclassifiedCpus`
+     instead of silently dropping CPUs. A multi-CPU node whose pool cannot
+     reserve its team fails with `PerNumaNodeError::TeamReservation` instead of
+     returning an unpinned serial engine.
+   - Work distribution across the returned engines stays the caller's job;
+     `per_numa_node` only constructs the engines.
+   - `BufferPool` stays engine-owned and unchanged (v1): under deployment A its
+     reuse never leaves the node. `per_numa_node` leaves each engine's
+     `BufferPool` and contraction workspaces empty at construction, so the
+     first operation decides where they are first touched.
+   - The calling thread leads every operation and runs width-1 work inline, so
+     a caller that drives an engine directly must bind that driving thread to
+     the engine's node itself (for example with `sched_setaffinity` or
+     `numactl` on the driver). Moving the engine to a thread does not bind that
+     thread, and does not by itself guarantee that its `BufferPool`, working
+     buffers, or caller-allocated operands are first-touched on the node; only
+     a thread already running on the node gives local first touch.
+2. **Per-rank, one process per NUMA node (MPI / multi-process route A):** run
+   one process (or one `tenferro-mpi` rank) per NUMA node bound with
+   `numactl --cpunodebind=N --membind=N <program>`. Inside each rank, a single
+   `CpuEngine::new(Pool::builder().build()?)` — or
+   `CpuEngine::per_numa_node(PerNumaNodeOptions::default())`, which yields one
+   engine for node `N` — inherits the rank's CPU and local-memory binding.
+3. **Cross-node team (route B):** when one computation intentionally runs on a
+   single `CpuEngine` whose team spans multiple NUMA nodes, launch with
+   `numactl --interleave=all <program>` so large shared tensors and operands
+   spread their pages across all nodes rather than concentrating memory traffic
+   on the allocating thread's home node.

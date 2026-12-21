@@ -243,7 +243,10 @@ pub use borrowed_engine::with_borrowed_cpu_engine;
 pub use buffer_pool::{BufferPool, BufferPoolStats};
 pub use capability::cpu_capabilities;
 pub use dot_runtime::{validate_cpu_host_read, validate_cpu_host_write};
-pub use engine::{CpuEngine, CpuEngineError, SerialCtx, TeamReservationError};
+pub use engine::{
+    CpuEngine, CpuEngineError, PerNumaNodeError, PerNumaNodeOptions, SerialCtx,
+    TeamReservationError,
+};
 #[doc(hidden)]
 pub use gemm::GemmAnalysisCache;
 pub use indexed_plan_cache::IndexedPlanCacheLimits;
@@ -261,11 +264,13 @@ pub use tenferro_internal_cpu_kernels::scalar_ops::{
 pub use tenferro_internal_cpu_kernels::{same_variant_pair, same_variant_unary};
 /// The placement types of the CPU stack, re-exported so callers need no separate
 /// dependency: build a [`Pool`] with [`Pool::builder`] and hand it to
-/// [`CpuEngine::new`]. The token every fan-out entry takes is
+/// [`CpuEngine::new`], or build per-node engines with [`CpuEngine::per_numa_node`]
+/// (which returns [`NodeKey`]s, re-exported here and from
+/// `tenferro_cpu::threadteam::NodeKey`). The token every fan-out entry takes is
 /// `tenferro_cpu::threadteam::Exec`; it is not re-exported at the root because
 /// [`CpuEngine::exec`] returns the different `tcontract_exec::Exec` bundle.
 pub use threadteam;
-pub use threadteam::{Pool, PoolBuilder};
+pub use threadteam::{NodeKey, Pool, PoolBuilder};
 pub use uninit_output::UninitOutput;
 
 /// Visit the [`CpuEngine`] behind a type-erased engine, if it is one.
