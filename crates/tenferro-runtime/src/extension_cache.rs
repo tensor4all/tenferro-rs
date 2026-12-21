@@ -109,11 +109,13 @@ impl ExtensionCacheSelector {
 ///
 /// # What the byte bound counts
 ///
-/// `max_retained_bytes` bounds the sum of the host-side logical retained bytes
-/// that entries report to [`ExtensionCacheStore::put`] and
-/// [`ExtensionCacheStore::put_with_retained_bytes`]. The same host-side
-/// estimate is used on the CUDA engine: device allocations and allocator
-/// overhead are not counted.
+/// `max_retained_bytes` bounds the sum of the logical retained bytes that
+/// entries report to [`ExtensionCacheStore::put`] and
+/// [`ExtensionCacheStore::put_with_retained_bytes`]. The same entry-reported
+/// estimate is used on the CUDA engine: the store itself does not inspect
+/// device allocations, allocator overhead, or RSS. An extension entry may
+/// include an explicit logical charge for a device-resident table it keeps
+/// (for example in-place cuFFT plans).
 ///
 /// # Eviction and over-limit insertion
 ///
@@ -388,9 +390,10 @@ impl ExtensionCacheStore {
 
     /// Insert or replace a typed cache entry.
     ///
-    /// `retained_bytes` is the entry's host-side logical payload estimate, the
-    /// same quantity on CPU and CUDA; allocator overhead and device memory are
-    /// not counted.
+    /// `retained_bytes` is the entry's logical payload estimate, the same
+    /// quantity on CPU and CUDA: the store counts what the entry reports, not
+    /// allocator overhead or RSS. On CUDA an entry may include an explicit
+    /// estimate for a device-resident table it keeps.
     ///
     /// Returns `true` when the entry is retained. Returns `false` when the
     /// entry alone exceeds the store's byte limit

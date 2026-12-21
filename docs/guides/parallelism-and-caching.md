@@ -211,10 +211,11 @@ assert_eq!(engine.extension_cache_limits(), limits);
 ```
 <!-- end-snippet-source -->
 
-The extension cache store defaults to 256 entries and 64 MiB of host-side
-logical retained bytes (`DEFAULT_EXTENSION_CACHE_RETAINED_BYTES`), on CPU and
-CUDA engines alike; on CUDA it still counts the bytes entries report on the
-host, not device memory. Set the limit in one call with
+The extension cache store defaults to 256 entries and 64 MiB of logical
+retained bytes (`DEFAULT_EXTENSION_CACHE_RETAINED_BYTES`), on CPU and CUDA
+engines alike; it counts the bytes entries report, not allocator overhead or
+RSS, and a CUDA entry may include an explicit estimate for a device-resident
+vendor table it keeps. Set the limit in one call with
 `set_extension_cache_limits` and read it with `extension_cache_limits`;
 shrinking evicts least-recently-used entries immediately. Taking the store,
 calling `set_limits`, and restoring it still works for standalone stores but is

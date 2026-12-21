@@ -282,6 +282,8 @@ pub struct CpuEngine {
     /// `None` only while the store is lent out, so a take moves it instead of
     /// building a placeholder store (#2587).
     pub(crate) extension_caches: Option<tenferro_runtime::ExtensionCacheStore>,
+    /// Limits set while the extension store is lent out, applied on restore.
+    pub(crate) pending_extension_cache_limits: Option<tenferro_runtime::ExtensionCacheLimits>,
     /// The engine's event-domain driver, built once; a run takes a clone (#2834).
     pub(crate) event_driver: Arc<tenferro_runtime::ImmediateEventDomainDriver>,
 }
@@ -352,6 +354,7 @@ impl CpuEngine {
             broken: false,
             runtime_engine_id: default_runtime_engine_id(),
             extension_caches: Some(tenferro_runtime::ExtensionCacheStore::default()),
+            pending_extension_cache_limits: None,
             event_driver: Arc::new(tenferro_runtime::ImmediateEventDomainDriver::new()),
         }
     }
@@ -1130,17 +1133,19 @@ impl CpuEngine {
     /// assert_eq!(engine.extension_cache_limits(), limits);
     /// ```
     pub fn extension_cache_limits(&self) -> tenferro_runtime::ExtensionCacheLimits {
-        self.extension_caches.as_ref().map_or_else(
-            tenferro_runtime::ExtensionCacheLimits::default,
-            tenferro_runtime::ExtensionCacheStore::limits,
-        )
+        match self.extension_caches.as_ref() {
+            Some(store) => store.limits(),
+            None => self.pending_extension_cache_limits.unwrap_or_default(),
+        }
     }
 
     /// Set the entry-count and retained-byte limits of this engine's extension
     /// cache store.
     ///
     /// Shrinking either limit evicts least-recently-used entries immediately.
-    /// An entry inserted later that alone exceeds the byte limit is dropped at
+    /// If the store is currently lent out, the limit is recorded and applied
+    /// when it is restored. An entry inserted later that alone exceeds the byte
+    /// limit is dropped at
     /// insertion and reported by the store's `put` return value and
     /// `over_limit_insertions` counter. The default is
     /// [`CpuEngine::extension_cache_limits`]'s default (256 entries and 64 MiB);
@@ -1163,6 +1168,8 @@ impl CpuEngine {
     pub fn set_extension_cache_limits(&mut self, limits: tenferro_runtime::ExtensionCacheLimits) {
         if let Some(store) = self.extension_caches.as_mut() {
             store.set_limits(limits);
+        } else {
+            self.pending_extension_cache_limits = Some(limits);
         }
     }
 

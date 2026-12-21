@@ -323,13 +323,21 @@ fn over_limit_insertion_is_reported_and_counted() {
         Some(&1),
         "an over-limit insertion does not evict retained entries"
     );
+
+    assert!(!store.put(kept, 99_u64, 65));
+    assert_eq!(
+        store.get::<u64>(&kept),
+        Some(&1),
+        "an over-limit replacement leaves the existing entry unchanged"
+    );
+    assert_eq!(store.over_limit_insertions(), 2);
     let stats = store.stats(ExtensionCacheSelector::All);
     assert_eq!(stats.entries, 1);
     assert_eq!(stats.retained_bytes, 32);
     assert_eq!(stats.evictions, 0);
 
     assert!(!store.put_with_retained_bytes(dynamic_too_large, vec![0_u8; 65], Vec::len));
-    assert_eq!(store.over_limit_insertions(), 2);
+    assert_eq!(store.over_limit_insertions(), 3);
     assert!(store.get::<Vec<u8>>(&dynamic_too_large).is_none());
 
     let at_limit = key(FAMILY_A, PLANS, 4);
@@ -337,7 +345,7 @@ fn over_limit_insertion_is_reported_and_counted() {
         store.put(at_limit, 4_u64, 64),
         "an entry exactly at the byte limit is retained"
     );
-    assert_eq!(store.over_limit_insertions(), 2);
+    assert_eq!(store.over_limit_insertions(), 3);
     assert_eq!(store.len(), 1);
     assert_eq!(store.get::<u64>(&at_limit), Some(&4));
 }

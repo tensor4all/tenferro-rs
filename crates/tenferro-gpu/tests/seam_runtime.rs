@@ -69,7 +69,6 @@ fn extension_cache_limits_set_read_and_shrink() {
     let mut caches = engine.take_extension_caches();
     assert!(caches.put(first, 1_u64, 48));
     assert!(caches.put(second, 2_u64, 48));
-    engine.restore_extension_caches(caches);
 
     assert_eq!(
         engine.extension_cache_limits(),
@@ -80,6 +79,8 @@ fn extension_cache_limits_set_read_and_shrink() {
     engine.set_extension_cache_limits(limits);
     assert_eq!(engine.extension_cache_limits(), limits);
 
+    engine.restore_extension_caches(caches);
+    assert_eq!(engine.extension_cache_limits(), limits);
     let caches = engine.take_extension_caches();
     let stats = caches.stats(ExtensionCacheSelector::All);
     assert_eq!(stats.entries, 1);
