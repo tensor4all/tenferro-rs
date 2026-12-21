@@ -92,9 +92,7 @@ fn run_case(
     Ok(())
 }
 
-fn cpu_runtime_with_linalg(
-    engine: &CpuEngine,
-) -> Result<Runtime, Box<dyn std::error::Error>> {
+fn cpu_runtime_with_linalg(engine: &CpuEngine) -> Result<Runtime, Box<dyn std::error::Error>> {
     let mut builder = Runtime::builder();
     builder.register_engine(tenferro_cpu::runtime_engine_registration(engine)?)?;
     let engine_id = tenferro_cpu::runtime_engine_id()?;
