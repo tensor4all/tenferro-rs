@@ -1954,6 +1954,65 @@ pub(crate) fn q_columns_2d<T: FaerLinalg>(
     Ok(q)
 }
 
+/// `Q * B` for compact Householder state, where `Q` is the thin factor `rows x k` and `block` is
+/// `k x width`.
+///
+/// The block is copied into the first `k` rows of a zeroed `rows x width` output, which the stored
+/// reflectors then transform in place, so `Q` is never materialized. Under `PositiveDiagonal` the
+/// gauge phase of column `j` of `Q` scales row `j` of `B` before the reflectors, because
+/// `Q_gauge B = Q_raw (D B)` with `D` the diagonal of those phases.
+pub(crate) fn apply_q_left_2d<T: FaerLinalg>(
+    exec: &mut Exec<'_>,
+    buffers: &mut BufferPool,
+    packed: &HostView<'_, T>,
+    coeff: &HostView<'_, T>,
+    block: &HostView<'_, T>,
+    positive_diagonal: bool,
+) -> tenferro_tensor::Result<TypedTensor<T>> {
+    const OP: &str = "apply_q_left_2d";
+    let (rows, _cols, k) = validate_compact_state(packed, coeff, OP)?;
+    let (block_rows, width) = matrix_dims(block, OP)?;
+    if block_rows != k {
+        return Err(tenferro_tensor::Error::shape_mismatch(
+            OP,
+            vec![k, width],
+            vec![block_rows, width],
+        ));
+    }
+    let packed_data = compact_host_data(OP, packed)?;
+    let block_data = compact_host_data(OP, block)?;
+    let mut product = pooled_zeroed::<T>(buffers, OP, "Q * B", &[rows, width])?;
+    {
+        let product_data = product.host_data_mut()?;
+        for row in 0..k {
+            let phase = if positive_diagonal {
+                T::q_phase(packed_data[row + row * rows])
+            } else {
+                T::one()
+            };
+            for col in 0..width {
+                product_data[row + col * rows] = block_data[row + col * k] * phase;
+            }
+        }
+    }
+    if width != 0 {
+        apply_reflectors_data(
+            exec,
+            buffers,
+            packed_data,
+            packed.shape()[1],
+            compact_host_data(OP, coeff)?,
+            product.host_data_mut()?,
+            rows,
+            width,
+            k,
+            false,
+        )?;
+    }
+    product.set_placement(packed.placement().clone())?;
+    Ok(product)
+}
+
 /// Can the provider read this host operand in place, as a strided descriptor?
 ///
 /// This is the provider's eligibility predicate, not part of the public

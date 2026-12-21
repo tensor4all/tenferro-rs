@@ -132,6 +132,48 @@ impl HouseholderQr<Tensor> {
             backend.householder_qr_q_columns(&self.packed, &self.coeff, columns, options)
         })
     }
+
+    /// Multiply the thin orthogonal factor by a block: `Q * B`.
+    ///
+    /// `Q` is the first `min(m, n)` columns of the factor, taken under `options.gauge`, so
+    /// `apply_q_left(&r(options), options)` rebuilds the factored matrix. The stored reflectors act
+    /// on `block` directly, and `Q` is never materialized.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_cpu::CpuEngine;
+    /// use tenferro_linalg::{LinalgOps, QrOptions};
+    /// use tenferro_tensor::Tensor;
+    ///
+    /// let a = Tensor::from_vec_col_major(
+    ///     vec![3, 2],
+    ///     vec![1.0_f64, 0.0, 1.0, 0.0, 1.0, 1.0],
+    /// )?;
+    /// let mut host = CpuEngine::serial();
+    /// let state = a.householder_qr(&mut host)?;
+    /// let r = state.r(QrOptions::default(), &mut host)?;
+    /// let rebuilt = state.apply_q_left(&r, QrOptions::default(), &mut host)?;
+    /// assert_eq!(rebuilt.shape(), &[3, 2]);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns `tenferro_tensor::Error::Validation` when `block` does not have `min(m, n)` rows,
+    /// is not rank two, or does not share the state's dtype, and for a malformed state;
+    /// `tenferro_tensor::Error::Unsupported` when the provider lacks the operation (every provider
+    /// except the CPU one today); or `tenferro_tensor::Error::BackendSource` for provider failures.
+    pub fn apply_q_left(
+        &self,
+        block: &Tensor,
+        options: QrOptions,
+        session: &mut dyn Engine,
+    ) -> tenferro_tensor::Result<Tensor> {
+        with_linalg_backend(session, "householder_qr_apply_q_left", |backend| {
+            backend.householder_qr_apply_q_left(&self.packed, &self.coeff, block, options)
+        })
+    }
 }
 
 #[cfg(feature = "autodiff")]

@@ -102,15 +102,17 @@ Thin QR factorization `a = q r`. `qr_into` overwrites one destination per output
 
 ### householder_qr
 
-Compact Householder QR: an opaque factorization state from which `r` and `q_columns` are extracted.
+Compact Householder QR: an opaque factorization state from which `r`, `q_columns` and `apply_q_left` are extracted.
 
 - Options: none
 - Output: `HouseholderQr<V>`
+- Signature (concrete): `pub fn tenferro_linalg::HouseholderQr<tenferro_tensor::types::Tensor>::apply_q_left(&self, &tenferro_tensor::types::Tensor, tenferro_linalg::QrOptions, &mut dyn tenferro_tensor::backend::Engine) -> tenferro_tensor::error::Result<tenferro_tensor::types::Tensor>`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64.
 - Layout: The compact factorization takes a compact operand: an owned tensor is read in place, any other operand (a view or a typed tensor) is first made compact by the backend (same placement and dtype). Operands stay on their device; nothing is transferred.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
+  - `apply_q_left` (concrete `HouseholderQr<Tensor>` only): no eager or traced form and no automatic differentiation rule; the CPU provider implements it and every other provider returns `Unsupported`
 
 ### rank_revealing_qr
 
