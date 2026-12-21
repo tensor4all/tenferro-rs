@@ -6,6 +6,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **Removed `tenferro-fft`, `tenferro-einsum`, and `ext/tropical` from this
+  workspace** (#3107, #3297): the published `tenferro-fft` and `tenferro-einsum`
+  crates and the standalone `ext/tropical` manifest have been removed from
+  `tenferro-rs` as scientific extension families move out of the core workspace
+  into `tenferro-sci-rs`. Core contractions remain available through
+  `dot_general` and `matmul` in `tenferro-runtime`.
+
 ## [0.16.0] - 2026-12-21
 
 ### Breaking changes

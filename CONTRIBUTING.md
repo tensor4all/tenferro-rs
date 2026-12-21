@@ -110,7 +110,7 @@ commit to run on RunPod (see "GPU validation of a fork pull request" below). See
 
 For code changes, run the non-release local gate with at least one focused test.
 The gate also runs the CI-parity formatting and clippy profiles for the root
-workspace plus the standalone tropical and sparse extension manifests:
+workspace plus the standalone sparse extension manifest:
 
 ```bash
 bash scripts/check-pr-fast.sh \

@@ -756,9 +756,9 @@ inline `#[cfg(test)]` restriction from it.
   bulk traversal. If a generally useful primitive is missing, add it to
   `strided-rs` first. A tenferro-owned traversal is allowed only for semantics
   outside the affine-strided model or for an explicitly approved,
-  benchmark-backed exception. Einsum is the benchmark-backed exception; new
-  exceptions require an accepted issue, comparative benchmark evidence, and a
-  recorded ownership rationale.
+  benchmark-backed exception. Contraction (`dot_general`) is the
+  benchmark-backed exception; new exceptions require an accepted issue,
+  comparative benchmark evidence, and a recorded ownership rationale.
 - Calling a `strided-rs` primitive is necessary but not sufficient. Public
   tensor-sized CPU work enters through a caller-held `CpuEngine`: the caller
   builds the `Pool` with `Pool::builder()` and hands it over, and the
@@ -1007,8 +1007,7 @@ layout handling, errors, omissions and exceptions.
     (`ctx.with_eager_session(engine, |s| s.exp(&x))`). `EagerTensor` is the
     value/trace handle, never an implicit per-operation engine entry: no
     tensor-, slice- or typed-owned eager operation opens a session, engine or
-    hidden pool. Consuming in-place FFT (exception E01) is the only receiver
-    exception. Every eager operation that needs an engine is an `EagerSession`
+    hidden pool. Every eager operation that needs an engine is an `EagerSession`
     method, including AD (`s.grad`, `s.vjp`, `s.jvp`, `s.backward(&loss)`),
     value extraction (`s.duplicate_value`, `s.detach`) and engine-backed leaf
     construction; apart from the entry `EagerRuntime::with_eager_session`, no
@@ -1027,8 +1026,8 @@ layout handling, errors, omissions and exceptions.
   declares it, and takes a `Dest` (`Overwrite`, `Accumulate`, `Scaled`);
   accumulation is a `Dest` value, never a suffix. An undeclared mode is
   `Unsupported` before anything is written. Input kind, parameters, layer and
-  output mode are never spelled as suffixes; `_in_place` (E01) is the one
-  listed exception.
+  output mode are never spelled as suffixes, except where listed in a
+  registry's `exceptions` block (for example `_optional`, exception E11).
 - **Results.** Multi-output operations return named structs with public fields
   (`Svd { u, s, vh }`, `Qr`, `Lu`, `Eig`, ...), destructured by field; no tuple
   aliases.
@@ -1038,14 +1037,14 @@ layout handling, errors, omissions and exceptions.
   `downcast_ref` on every layer.
 - **Traits.** Extension crates cannot add inherent methods to external types,
   so families expose the generated traits re-exported at the crate root:
-  `LinalgOps`, `TracedLinalgOps`, `EagerLinalgOps`; `EinsumOps`,
-  `TensordotOps`, `TracedEinsumOps`, `EagerEinsumOps`; `FftOps`,
-  `TracedFftOps`, `EagerFftOps`; and the core `CoreOps`. Core traced and eager
+  `LinalgOps`, `TracedLinalgOps`, `EagerLinalgOps`, and the core `CoreOps`.
+  Core traced and eager
   operations stay inherent methods of `TracedTensor` and `EagerSession`. Do not
   expose public `traced_tensor` / `eager_tensor` module free functions for
   operation families, and do not add a parallel spelling outside the registry.
 - **Exceptions.** Anything outside the grammar is a row of a registry's
-  `exceptions` block, named by concrete symbol (E01–E10 in the generated page):
+  `exceptions` block, named by concrete symbol (recorded in
+  `docs/spec/generated/api-ops.md`):
   lifecycle (`TraceContext`, compile, prepare, run), descriptor-only and
   metadata operations, cache owners, approved bridges (`api/allowlist.txt`),
   domain parser/planner errors, and backend traits with their
@@ -1063,10 +1062,9 @@ layout handling, errors, omissions and exceptions.
   result; `_into` writes through `Dest` with the declared modes only;
   `Dest::Overwrite` never reads the previous destination and
   `Dest::Scaled { beta: 0, .. }` leaks no NaN or `-0` from it.
-- `_in_place` (exception E01) is a destructive update of a consumed input,
-  distinct from `_into`. Do not implement in-place elementwise variants by
-  passing aliased input/output views into generic write kernels unless the
-  kernel's aliasing contract is proven and tested.
+- Do not implement in-place elementwise variants by passing aliased
+  input/output views into generic write kernels unless the kernel's aliasing
+  contract is proven and tested.
 - Backend hooks (`*_read`, `*_read_into`, `*_read_into_accum` with a
   `DotGeneralAccumulation`) are provider contracts (E10), not public operation
   names; `Dest` maps onto `DotGeneralAccumulation` in one place

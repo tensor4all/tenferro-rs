@@ -49,8 +49,8 @@ traced.op_with(operands…, &opts)             // traced: no exec; run with prep
   semantic options; `solve`, `lstsq`, `householder_qr`, `lu`, `full_piv_lu`,
   `full_piv_lu_solve`, `eig`, `eigvals`, `slogdet`, `det`, `inv` and `add` have
   none, so their `_into` forms take no options (#2552 Q14).
-- The only suffixes are `_with` (explicit options) and `_into` (a caller
-  destination `Dest`); `_in_place` remains only for the consuming eager FFT.
+- The only operation suffixes are `_with` (explicit options) and `_into` (a
+  caller destination `Dest`).
 - Options types are `#[non_exhaustive]`: build them with
   `XxxOptions::default()` and setters named after the fields.
 - Axis arguments are `isize`; a negative axis counts from the end.

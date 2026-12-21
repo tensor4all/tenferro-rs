@@ -233,8 +233,9 @@ These stay as single-instruction boundaries in segmented execution:
 - `Extension`
 
 `DotGeneral` dispatches through the engine. `Extension` dispatch routes
-through the installed `ExtensionModule` for the operation family; linalg,
-einsum, and FFT provide those modules from their owning crates.
+through the installed `ExtensionModule` for the operation family; extension
+crates such as `tenferro-linalg` provide those modules from their owning
+crates.
 
 ---
 

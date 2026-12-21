@@ -15,8 +15,9 @@ Related records:
 
 - [Execution engine ownership](../design/execution-engine-ownership.md): the
   engine/prepare/run model, pool ownership, and the removed mechanisms.
-- [Ordinary and prepared execution](ordinary-and-prepared-execution.md):
-  `Runtime::prepare` and `Runtime::run` with caller-supplied engines.
+- [Execution models](execution-models.md#traced-mode):
+  `Runtime::prepare` and `Runtime::run` in traced mode alongside direct and
+  eager execution.
 - [CPU backend execution](../design/cpu-backend-execution.md): provider routes
   and the engine's parallelism token.
 
@@ -77,7 +78,7 @@ call, a batched driver, or a fused region is the cheaper shape.
 3. **Prepare a traced program once.** `Runtime::prepare` resolves engines,
    plans and buffers for a program; `Runtime::run` replays it. Compile and
    prepare outside the loop, not per iteration
-   ([ordinary and prepared execution](ordinary-and-prepared-execution.md)).
+   ([traced execution](execution-models.md#traced-mode)).
 4. **Choose a serial engine for unavoidable tiny calls.** `CpuEngine::serial()`
    cannot enter a pool at all, so it cannot oversubscribe an outer pool either.
    It does not make validation, allocation or the numerical kernel free, and it

@@ -24,7 +24,6 @@ traced.op_with(operands…, &opts)   // traced: no exec, run through prepare →
 | (none) | Default options; returns a new result. |
 | `_with` | Explicit `XxxOptions`. |
 | `_into` | Writes into a caller-provided `Dest` (`Overwrite`, `Accumulate` or `Scaled`), only where the registry declares it. |
-| `_in_place` | Destructive update in place: consuming eager FFT (exception E01) or a borrowed CPU or CUDA buffer through `FftExecutor` (exception E23, in-place C2C FFT). |
 | `_optional` | Eager AD only: `None` for an inactive input instead of an error; exception E11. |
 
 `backward_with(&output, &seed)` (exception E11) takes its seed as an operand; it is

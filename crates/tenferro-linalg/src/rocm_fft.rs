@@ -14,13 +14,14 @@
 //! `shape` is passed as the rocFFT `lengths` unchanged.
 //!
 //! The entry is tensor-free (shape plus a host slice) because the ROCm tensor engine does not exist
-//! yet (#2489 M1/M2); no `tenferro-fft` entry dispatches to it.
+//! yet (#2489 M1/M2); no tensor-level FFT entry dispatches to it.
 //!
 //! # Not supported
 //!
 //! Real transforms (R2C/C2R), batched transforms (`number_of_transforms` is 1), a transform over a
 //! subset of axes, and plan reuse across calls (a plan is created and destroyed per call).
-//! Normalisation follows `tenferro_fft::FftNorm` and is applied on the host after readback.
+//! Normalisation follows [`Norm`] (`Backward`, `Forward`, `Ortho`) and is applied on the host
+//! after readback.
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -90,7 +91,7 @@ pub enum Direction {
     Inverse,
 }
 
-/// Normalisation, with the meaning of `tenferro_fft::FftNorm`.
+/// FFT normalisation convention (backward `1/N`, forward `1/N`, or symmetric `1/sqrt(N)`).
 ///
 /// # Examples
 ///

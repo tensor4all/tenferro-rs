@@ -70,8 +70,8 @@ Important distinctions:
   entries.
 - `StdTensorOp` is **flat** (no nested operation-kind wrapper). Most variants
   map to core primitive catalog entries. Documented exceptions include
-  composite lowerings and `StdTensorOp::Extension` payloads for operation
-  families such as linalg, einsum, and FFT.
+  composite lowerings and `StdTensorOp::Extension` payloads for extension
+  operation families such as `tenferro-linalg`.
 - Dense runtime tensors use contiguous column-major storage. Layout and device
   placement are backend concerns described by the backend contract, not by the
   core primitive catalog.

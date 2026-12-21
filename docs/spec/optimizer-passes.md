@@ -59,8 +59,8 @@ without reconstructing shapes from scratch downstream.
 
 Structured extension operations no longer travel through string `CustomCall`
 targets, so there is no separate extension passthrough pass in the current
-pipeline. Linalg, einsum, and FFT use `ExecOp::Extension` and are handled as
-single-instruction extension boundaries.
+pipeline. Extension families such as `tenferro-linalg` use `ExecOp::Extension`
+and are handled as single-instruction extension boundaries.
 
 ---
 

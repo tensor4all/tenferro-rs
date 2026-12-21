@@ -37,10 +37,8 @@ Non-AD concrete core operations use the crate-root `CoreOps` trait of
 `TypedTensorView<T>`), because those types are owned by `tenferro-tensor`, not
 `tenferro-runtime`. Extension families likewise use crate-root operation traits
 because Rust does not let extension crates add inherent methods to external
-tensor types: `LinalgOps`, `FftOps` and `TensordotOps` are tensor receiver
-methods, concrete einsum (`EinsumOps`) is an input slice/array method, traced
-einsum (`TracedEinsumOps`) is a `TraceContext` method, and the eager forms
-(`EagerLinalgOps`, `EagerEinsumOps`, `EagerFftOps`) are `EagerSession`
+tensor types: `LinalgOps` exposes tensor receiver methods, `TracedLinalgOps`
+exposes `TracedTensor` methods, and `EagerLinalgOps` exposes `EagerSession`
 methods. Every family follows the call grammar of
 [API conventions](api-conventions.md): `op`, `op_with(&opts)` and, where the
 registry declares it, `op_into(.., dest)`, with the engine last on the
@@ -228,9 +226,9 @@ Shape arguments accept owned or borrowed shape-like values: fixed-rank APIs use
 dimension mappings, and similar collections use `impl AsRef<[T]>`.
 
 Public axis arguments are signed `isize` on the concrete (`CoreOps`,
-`LinalgOps`, `FftOps`, `TensordotOps`), traced and eager surfaces: reductions,
+`LinalgOps`), traced and eager surfaces: reductions,
 `transpose`, `reverse`, `concatenate`, `stack`, `index_select`, `softmax` and
-the other composites, `norm` axes, FFT axes and `TensorDotAxes::Axes`. A
+the other composites, and `norm` axes. A
 negative axis counts from the end (`-1` is the last axis); each axis is
 normalized relative to the input rank, and an out-of-range or repeated axis is
 a validation error. Configuration structs that mirror the IR
