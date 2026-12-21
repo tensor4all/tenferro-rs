@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 
 #[path = "../oracle_replay/db.rs"]
@@ -24,6 +24,7 @@ fn expected_replay_counts() -> ExpectedReplayCounts {
     let root = db::default_oracle_db_root().expect("vendored tensor-ad-oracles root not found");
     let files = db::case_files(&root).expect("case files should load");
     let mut counts = ExpectedReplayCounts::default();
+    let mut exceptions_seen = BTreeSet::new();
 
     for path in files {
         let records = db::load_case_records(&path).expect("case records should parse");
@@ -32,6 +33,7 @@ fn expected_replay_counts() -> ExpectedReplayCounts {
             match support::classify_record(&record) {
                 support::RecordSupport::Supported(_) => {
                     counts.supported_records += 1;
+                    check_replay_tolerances(&record, &mut exceptions_seen);
                     let key = (
                         record.op.clone(),
                         record.family.clone(),
@@ -64,8 +66,72 @@ fn expected_replay_counts() -> ExpectedReplayCounts {
         }
     }
 
+    assert_eq!(support::SVD_EXCEPTIONS.len(), 12);
+    assert_eq!(support::LSTSQ_EXCEPTIONS.len(), 7);
+    let exceptions: BTreeSet<_> = support::SVD_EXCEPTIONS
+        .iter()
+        .chain(support::LSTSQ_EXCEPTIONS)
+        .map(|id| id.to_string())
+        .collect();
+    assert_eq!(exceptions.len(), 19, "duplicate tolerance exceptions");
+    assert_eq!(
+        exceptions_seen, exceptions,
+        "unmatched tolerance exceptions"
+    );
     counts.expected_error_case_ids.sort();
     counts
+}
+
+fn check_replay_tolerances(record: &db::CaseRecord, seen: &mut BTreeSet<String>) {
+    let id = record.case_id.as_str();
+    let default = match record.dtype.as_str() {
+        "float32" | "complex64" => (1e-5, 1e-6),
+        "float64" | "complex128" => (1e-11, 1e-13),
+        dtype => panic!("{id}: unrecognized dtype {dtype}"),
+    };
+    let first = if support::SVD_EXCEPTIONS.contains(&id) {
+        assert_eq!(record.op, "svd", "{id}");
+        assert!(matches!(record.family.as_str(), "u_abs" | "vh_abs"), "{id}");
+        assert_eq!(
+            record.observable.kind,
+            format!("svd_{}", record.family),
+            "{id}"
+        );
+        let dtype_code = match record.dtype.as_str() {
+            "float32" => "f32",
+            "complex64" => "c64",
+            dtype => panic!("{id}: unexpected SVD exception dtype {dtype}"),
+        };
+        assert!(
+            id.starts_with(&format!("svd_{dtype_code}_{}_", record.family)),
+            "{id}"
+        );
+        assert!(
+            seen.insert(id.to_string()),
+            "duplicate supported record {id}"
+        );
+        (3e-5, 3e-6)
+    } else if support::LSTSQ_EXCEPTIONS.contains(&id) {
+        assert_eq!(record.op, "lstsq_grad_oriented", "{id}");
+        assert_eq!(record.family, "identity", "{id}");
+        assert_eq!(record.observable.kind, "identity", "{id}");
+        assert_eq!(record.dtype, "float32", "{id}");
+        assert!(
+            seen.insert(id.to_string()),
+            "duplicate supported record {id}"
+        );
+        (5e-5, 5e-6)
+    } else {
+        default
+    };
+    for (second_order, expected) in [(false, first), (true, default)] {
+        let tolerance = support::replay_tolerance(record, second_order).unwrap();
+        assert_eq!(
+            (tolerance.rtol, tolerance.atol),
+            expected,
+            "{id}: second_order={second_order}"
+        );
+    }
 }
 
 #[test]
