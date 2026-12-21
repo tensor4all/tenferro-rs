@@ -1550,19 +1550,6 @@ assert_eq!(y.shape(), &[2, 2]);
     }
 
     exceptions {
-        E03 {
-            symbols: [
-                "tenferro_einsum::ConcreteEinsumPlan::clear_cpu_cache",
-                "tenferro_einsum::ConcreteEinsumPlan::cpu_cache_stats"
-            ];
-            scope: "plan-cache owner methods of the concrete einsum plan (clearing and inspecting the cache)";
-            category: "cache owner | inherent method";
-            owner_module: "tenferro_einsum::concrete";
-            reason: "the plan owns its CPU numerical descriptor cache; a cache owner exposes its cache, and clearing or inspecting it is not a tensor operation and has no options, inputs or destination";
-            verification: "the einsum registry tests, the cache tests and the doctests of both methods; the plan's execute/execute_into follow the grammar (inputs, exec, dest)";
-            exit_condition: "kept while ConcreteEinsumPlan owns a CPU cache";
-            status: retained;
-        }
         E04 {
             symbols: [
                 "tenferro_runtime::TraceContext",
@@ -1615,21 +1602,13 @@ assert_eq!(y.shape(), &[2, 2]);
         }
         E09 {
             symbols: [
-                "tenferro_einsum::Error",
-                "tenferro_einsum::PlanningError",
-                "tenferro_einsum::parse_einsum_subscripts",
-                "tenferro_einsum::parse_einsum_notation",
-                "tenferro_einsum::ContractionTree::optimize",
-                "tenferro_einsum::ContractionTree::optimize_with_options",
-                "tenferro_einsum::ContractionTree::from_pairs",
-                "tenferro_linalg::Error",
-                "tenferro_fft::EagerFftInPlaceError"
+                "tenferro_linalg::Error"
             ];
-            scope: "domain errors of parsers and planners (einsum parser and contraction planner), and failures that return ownership";
+            scope: "domain errors of parsers and planners, and failures that return ownership";
             category: "error | domain";
             owner_module: "the owning family crates";
-            reason: "parsers and planners report einsum-domain errors; the grammar's operations wrap them (concrete: tenferro_tensor::Error::Extension, traced/eager: tenferro_runtime::Error::Extension) as the `source()` of the layer error";
-            verification: "the error-cause tests of each family; the einsum error-cause tests reach tenferro_einsum::Error::InvalidSubscripts through source() on all three layers";
+            reason: "parsers and planners report domain errors; the grammar's operations wrap them (concrete: tenferro_tensor::Error::Extension, traced/eager: tenferro_runtime::Error::Extension) as the `source()` of the layer error";
+            verification: "the error-cause tests of each family";
             exit_condition: "kept";
             status: retained;
         }
@@ -1641,12 +1620,11 @@ assert_eq!(y.shape(), &[2, 2]);
                 "tenferro_tensor::Engine::axpby_read_into_accum",
                 "tenferro_tensor::Engine::norm_read",
                 "tenferro_tensor::Engine::scale_read_into",
-                "tenferro_linalg::provider::LinalgBackend",
-                "tenferro_fft::provider::FftBackend"
+                "tenferro_linalg::provider::LinalgBackend"
             ];
             scope: "backend and provider traits and their read/accumulate hooks";
             category: "provider contract | trait";
-            owner_module: "tenferro_tensor::backend, tenferro_linalg::provider, tenferro_fft::provider";
+            owner_module: "tenferro_tensor::backend, tenferro_linalg::provider";
             reason: "a provider-facing contract, not the user grammar (#3017 decision (a)): the family provider traits live in a `provider` module and leave the crate root and the prelude, and a new hook name must be `op` + `_read` [`_into` [`_accum`]]; existing hooks outside that grammar (`svd_full`, `*_with_options`, ...) are grandfathered and listed by `--report`";
             verification: "the backend contract tests of each crate; scripts/check-api-added-names.py (hook grammar on added names, no provider trait but `Engine` in a prelude)";
             exit_condition: "kept";
@@ -1763,7 +1741,7 @@ assert_eq!(y.shape(), &[2, 2]);
             scope: "CPU host-admission checks for extension kernels (`validate_cpu_host_read`, `validate_cpu_host_write`)";
             category: "provider helper | free function";
             owner_module: "tenferro_cpu::dot_runtime";
-            reason: "an extension that runs its own CPU kernel on `TensorRead` / `TensorWrite` operands applies the CPU admission rule (the payload must be host memory; no implicit transfer or synchronization) with the same error as the built-in CPU operations; they validate operands and are not tensor operations of the grammar. They were `#[doc(hidden)]` and become documented so `tenferro-einsum` and out-of-tree extensions use only the public API (#2694); no signature changed";
+            reason: "an extension that runs its own CPU kernel on `TensorRead` / `TensorWrite` operands applies the CPU admission rule (the payload must be host memory; no implicit transfer or synchronization) with the same error as the built-in CPU operations; they validate operands and are not tensor operations of the grammar. They were `#[doc(hidden)]` and become documented so out-of-tree extensions use only the public API (#2694); no signature changed";
             verification: "tenferro-cpu `tests/integration/host_admission.rs` and the doctests of both functions";
             exit_condition: "kept while extension crates run CPU kernels on borrowed operands";
             status: retained;
@@ -1780,7 +1758,7 @@ assert_eq!(y.shape(), &[2, 2]);
             scope: "the execution bridge an extension provider attaches to a prepared operation (`PreparedOperationExecutor`, held as `PreparedOperationExecutorHandle`)";
             category: "provider contract | trait";
             owner_module: "tenferro_runtime::runtime::contract::capability";
-            reason: "an extension-implementor contract, not the user grammar: the runtime calls these methods when it runs a prepared plan built with `PreparedOperationPlan::executable`, and the methods are implemented by `define_extension_runtime!` or by hand (`tenferro-ext-tropical`, `tenferro-ext-sparse`); it was `#[doc(hidden)]` and becomes documented so out-of-tree extensions use only the public API (#2694); no signature changed";
+            reason: "an extension-implementor contract, not the user grammar: the runtime calls these methods when it runs a prepared plan built with `PreparedOperationPlan::executable`, and the methods are implemented by `define_extension_runtime!` or by hand (for example `tenferro-ext-sparse`); it was `#[doc(hidden)]` and becomes documented so out-of-tree extensions use only the public API (#2694); no signature changed";
             verification: "tenferro-runtime `src/runtime/tests/capability.rs`, `tests/integration/runtime_preparation_api.rs` and the doctests of `PreparedOperationExecutor` and `PreparedOperationExecutorHandle`";
             exit_condition: "kept while extension providers hand executable plans back to the runtime";
             status: retained;
@@ -1877,7 +1855,7 @@ assert_eq!(y.shape(), &[2, 2]);
             scope: "the `api_ops!` registry macro re-exported from `tenferro_runtime::extension`";
             category: "extension authoring | macro re-export";
             owner_module: "tenferro_runtime::extension";
-            reason: "#3199: an operation-family crate declares its registry through the macro, so the macro is published from the runtime instead of the internal `tenferro-internal-extension-macros` crate that einsum, fft and linalg used to depend on; a macro re-export is not a function of the runtime and has no operation shape of the grammar, and it is the declaration form the grammar check itself reads";
+            reason: "#3199: an operation-family crate declares its registry through the macro, so the macro is published from the runtime instead of the internal `tenferro-internal-extension-macros` crate that the operation-family crates used to depend on; a macro re-export is not a function of the runtime and has no operation shape of the grammar, and it is the declaration form the grammar check itself reads";
             verification: "the registry macro tests of `tenferro-internal-extension-macros` (`tests/api_ops.rs`), the registry tests of each family crate, and `scripts/check-api-added-names.py` reading the registries it expands";
             exit_condition: "kept while the family crates and out-of-tree extensions declare their registries through `tenferro_runtime::extension::api_ops`";
             status: retained;

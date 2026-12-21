@@ -61,10 +61,9 @@
 //! reaches every downstream crate as `tenferro_runtime::SymDim::tensor_axis`
 //! through the re-export below. It builds an axis carrying any id, including one
 //! equal to a live handle's id or to a program input position, and a conversion
-//! that knows a handle with that id accepts it. Its in-tree callers outside the
-//! runtime are `tenferro-einsum`'s extension AD, which uses ids counted down from
-//! `u64::MAX`, and `tenferro-linalg`'s semantic AD (`synthetic_input_shapes`),
-//! which uses program input positions offset by one. Keeping those ids apart from
+//! that knows a handle with that id accepts it. Its in-tree caller outside the
+//! runtime is `tenferro-linalg`'s semantic AD (`synthetic_input_shapes`), which
+//! uses program input positions offset by one. Keeping those ids apart from
 //! handle ids is the callers' responsibility, not the constructor's.
 
 pub use tenferro_ops::sym_dim::*;

@@ -1,6 +1,6 @@
 //! Prepared-program dispatch overhead on one caller-held CPU engine (#2186).
 //!
-//! The tenferro-benchmark `cpu/einsum` `small/grad_sum_*` rows measure a traced
+//! The tenferro-benchmark `small/grad_sum_*` rows measure a traced
 //! program whose cost is flat in matrix size: the time is per-command dispatch
 //! and per-run bookkeeping, not arithmetic. This harness reproduces that shape
 //! locally without the benchmark repository: it builds the same traced graphs,

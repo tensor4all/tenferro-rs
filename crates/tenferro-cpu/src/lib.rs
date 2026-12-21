@@ -24,8 +24,8 @@
 //! not depend on them: creating a `c64` tensor always succeeds. Running a kernel that was
 //! compiled out returns `Error::Unsupported` naming the missing feature; it never casts to
 //! another dtype and never falls back to a slower path. A smaller build is explicit:
-//! `default-features = false, features = ["dtype-f64"]`. `tenferro-linalg`, `tenferro-einsum`
-//! and `tenferro-fft` expose the same names and forward them here. The single-precision and
+//! `default-features = false, features = ["dtype-f64"]`. `tenferro-linalg`
+//! exposes the same names and forwards them here. The single-precision and
 //! complex buffer-pool slots exist in every build (storage, not kernels).
 //!
 //! # Binary size

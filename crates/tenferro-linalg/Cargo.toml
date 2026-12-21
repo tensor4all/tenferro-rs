@@ -83,12 +83,8 @@ thiserror.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
-# The CPU einsum route is the oracle of tests/rocm_contract.rs.
-tenferro-einsum = { path = "../tenferro-einsum", default-features = false }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-# The CPU FFT route is the oracle of tests/rocm_fft.rs.
-tenferro-fft = { path = "../tenferro-fft", default-features = false }
 
 [[example]]
 name = "lstsq_rank_deficient_diag"

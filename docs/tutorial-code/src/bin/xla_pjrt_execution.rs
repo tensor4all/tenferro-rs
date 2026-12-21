@@ -1,5 +1,4 @@
-use tenferro_einsum::TracedEinsumOps;
-use tenferro_runtime::{DType, GraphCompiler, Tensor, TraceContext};
+use tenferro_runtime::{DType, DotGeneralConfig, GraphCompiler, Tensor, TraceContext};
 use tenferro_xla::{XlaExecutor, TENFERRO_PJRT_PLUGIN_ENV};
 
 fn assert_close(actual: &[f32], expected: &[f32]) {
@@ -13,15 +12,24 @@ fn assert_close(actual: &[f32], expected: &[f32]) {
     }
 }
 
+fn dot_config() -> DotGeneralConfig {
+    DotGeneralConfig {
+        lhs_contracting_dims: [1].as_slice().into(),
+        rhs_contracting_dims: [0].as_slice().into(),
+        lhs_batch_dims: [].as_slice().into(),
+        rhs_batch_dims: [].as_slice().into(),
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let trace = TraceContext::new();
     let inputs = [[2, 3], [3, 4], [4, 2]]
         .map(|shape| trace.input_concrete_shape(DType::F32, &shape))
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?;
-    let refs = inputs.iter().collect::<Vec<_>>();
-    let y = trace.einsum(&refs, "ij,jk,kl->il")?;
-    let y = y.abs()?.sqrt()?.log1p()?.exp()?;
+    let first = inputs[0].dot_general(&inputs[1], dot_config())?;
+    let product = first.dot_general(&inputs[2], dot_config())?;
+    let y = product.abs()?.sqrt()?.log1p()?.exp()?;
     let program = GraphCompiler::new().compile(&[&y], &[])?;
 
     let module = XlaExecutor::default().lower_compiled_to_stablehlo(&program)?;

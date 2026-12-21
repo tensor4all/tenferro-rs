@@ -1,11 +1,11 @@
-//! Binary einsum contraction on ROCm through rocBLAS GEMM (tenferro-rs#2489 M4).
+//! Binary contraction on ROCm through rocBLAS GEMM (tenferro-rs#2489 M4).
 //!
 //! # Route
 //!
 //! hipTensor is **not** used. It is installed with ROCm 7.2.1 (library and headers), but on gfx1150
 //! the process exits at library load with `Cannot proceed: unsupported host device detected`, so it
 //! cannot even be probed in-process. Nothing here loads `libhiptensor`. The route is the GEMM
-//! fallback: a two-operand `einsum` spec is lowered to `[batch, free, contracted]` matrices, one
+//! fallback: a two-operand contraction spec is lowered to `[batch, free, contracted]` matrices, one
 //! rocBLAS GEMM runs per batch entry, and the result is permuted to the requested output order.
 //! This keeps one code path for `dot_general` and its correctness; it gives up contraction-tree
 //! plans (only pairwise specs), fused transfers (operands are staged through the host and permuted
@@ -40,7 +40,7 @@ use crate::gpu_provider::{select, Request, SystemProbe, Vendor};
 #[non_exhaustive]
 pub enum RocmContractError {
     /// The spec is not a supported binary contraction. Independent of the machine.
-    #[error("unsupported einsum spec {spec:?}: {reason}")]
+    #[error("unsupported contraction spec {spec:?}: {reason}")]
     Spec {
         /// The spec as given.
         spec: String,
@@ -450,7 +450,7 @@ fn to_i32(v: usize, what: &str) -> Result<i32, RocmContractError> {
     })
 }
 
-/// Contract two column-major host operands with an explicit-output einsum `spec` on the AMD GPU.
+/// Contract two column-major host operands with an explicit-output contraction `spec` on the AMD GPU.
 ///
 /// Validation order: spec, shapes, then the run-time vendor selection (so a bad spec reports the
 /// same on every host), then the device work: upload, one GEMM per batch entry, synchronize, download.

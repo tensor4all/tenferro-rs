@@ -1,7 +1,5 @@
-use tenferro_einsum::TracedEinsumOps;
-use tenferro_ops::dim_expr::DimExpr;
-use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
-use tenferro_runtime::{DType, DotGeneralConfig, GraphCompiler, TraceContext};
+use tenferro_runtime::program::SemanticProgramBuilder;
+use tenferro_runtime::{DType, DotGeneralConfig, GraphCompiler};
 use tenferro_xla::lower_to_stablehlo;
 
 #[test]
@@ -139,50 +137,6 @@ fn lowers_unbatched_dot_general() {
     assert!(text.contains("stablehlo.dot_general %arg0, %arg1"));
     assert!(text.contains("contracting_dims = [1] x [0]"));
     assert!(text.contains("-> tensor<2x4xf64>"));
-}
-
-#[test]
-fn lowers_concrete_nary_einsum_via_standard_ops() {
-    let program = compile_nary_einsum();
-
-    let module = lower_to_stablehlo(program.program()).unwrap();
-    let text = module.as_str();
-
-    assert!(text.contains("stablehlo.dot_general"));
-    assert_eq!(text.matches("stablehlo.dot_general").count(), 2);
-    assert!(!text.contains("tenferro.einsum"));
-    assert!(text.contains("-> tensor<2x2xf64>"));
-}
-
-#[test]
-fn lowers_static_symbolic_nary_einsum_extension_via_standard_ops() {
-    let program = compile_nary_einsum();
-
-    let module = lower_to_stablehlo(program.program()).unwrap();
-    let text = module.as_str();
-
-    assert!(text.contains("stablehlo.dot_general"));
-    assert_eq!(text.matches("stablehlo.dot_general").count(), 2);
-    assert!(!text.contains("tenferro.einsum"));
-    assert!(text.contains("-> tensor<2x2xf64>"));
-}
-
-fn compile_nary_einsum() -> tenferro_runtime::CompiledGraph {
-    let trace = TraceContext::new();
-    let inputs = [[2, 3], [3, 4], [4, 2]].map(|shape| {
-        trace
-            .input(ProgramInputSpec::new(
-                DType::F64,
-                DimExpr::from_concrete(&shape),
-            ))
-            .unwrap()
-    });
-    let inputs = inputs.map(|value| trace.derive_tensor(value).unwrap());
-    let product = trace
-        .einsum(&[&inputs[0], &inputs[1], &inputs[2]], "ij,jk,kl->il")
-        .unwrap();
-    let graph = trace.finish(&[product.trace_value()]).unwrap();
-    GraphCompiler::new().compile_traced_graph(&graph).unwrap()
 }
 
 #[test]

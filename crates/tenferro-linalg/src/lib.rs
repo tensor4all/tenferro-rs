@@ -195,7 +195,7 @@ pub mod prelude;
 pub mod provider;
 mod rank_revealing_qr;
 mod results;
-/// Binary einsum contraction on ROCm through rocBLAS GEMM (#2489 M4).
+/// Binary contraction on ROCm through rocBLAS GEMM (#2489 M4).
 #[cfg(feature = "rocm")]
 pub mod rocm_contract;
 /// Complex FFT on ROCm through rocFFT (#2489 M5).

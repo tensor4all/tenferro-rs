@@ -1,9 +1,9 @@
 //! The order in which an allocating dot-general reserves its cuTENSOR workspace and its output
 //! (#2998, #3030, PR #3096).
 //!
-//! The entry is the one an eager two-operand einsum on CUDA reaches (`artensor`'s `Instr::Einsum`
-//! -> `tenferro-einsum` `einsum_read_subscripts` / `einsum_subscripts` -> the binary shortcut or
-//! the tree's `binary_contract` -> [`tenferro_tensor::TensorDot::dot_general_read`]). Its chain is
+//! The entry is the one an eager two-operand contraction on CUDA reaches (`artensor`'s `Instr::Einsum`
+//! -> the binary shortcut or the tree's `binary_contract` ->
+//! [`tenferro_tensor::TensorDot::dot_general_read`]). Its chain is
 //! `CudaEngine::dot_general_read` -> `dot_general_allocating` -> `submit_dot_allocating` ->
 //! `Cutensor::contract_allocating` -> `workspace::run_with_workspace_and_output` ->
 //! `run_with_workspace`, and `run_with_workspace_and_output` allocates whichever of workspace or
