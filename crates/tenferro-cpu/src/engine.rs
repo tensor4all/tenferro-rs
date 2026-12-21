@@ -1105,6 +1105,67 @@ impl CpuEngine {
         }
     }
 
+    /// Retention limits of this engine's extension cache store.
+    ///
+    /// The default is [`tenferro_runtime::ExtensionCacheLimits::default()`]:
+    /// 256 entries and `DEFAULT_EXTENSION_CACHE_RETAINED_BYTES` (64 MiB) of
+    /// host-side logical retained bytes. The byte bound counts the logical
+    /// bytes entries report to the store, not allocator overhead or RSS.
+    ///
+    /// Set the limit with [`CpuEngine::set_extension_cache_limits`]; taking the
+    /// store with `take_extension_caches`, calling `set_limits`, and restoring
+    /// it is no longer needed to change the limit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::num::NonZeroUsize;
+    /// use tenferro_cpu::CpuEngine;
+    /// use tenferro_runtime::ExtensionCacheLimits;
+    ///
+    /// let mut engine = CpuEngine::serial();
+    /// let limits = ExtensionCacheLimits::default()
+    ///     .with_max_retained_bytes(NonZeroUsize::new(1 << 20).unwrap());
+    /// engine.set_extension_cache_limits(limits);
+    /// assert_eq!(engine.extension_cache_limits(), limits);
+    /// ```
+    pub fn extension_cache_limits(&self) -> tenferro_runtime::ExtensionCacheLimits {
+        self.extension_caches.as_ref().map_or_else(
+            tenferro_runtime::ExtensionCacheLimits::default,
+            tenferro_runtime::ExtensionCacheStore::limits,
+        )
+    }
+
+    /// Set the entry-count and retained-byte limits of this engine's extension
+    /// cache store.
+    ///
+    /// Shrinking either limit evicts least-recently-used entries immediately.
+    /// An entry inserted later that alone exceeds the byte limit is dropped at
+    /// insertion and reported by the store's `put` return value and
+    /// `over_limit_insertions` counter. The default is
+    /// [`CpuEngine::extension_cache_limits`]'s default (256 entries and 64 MiB);
+    /// raise the byte bound when retained extension state above 64 MiB is
+    /// reused across calls.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::num::NonZeroUsize;
+    /// use tenferro_cpu::CpuEngine;
+    /// use tenferro_runtime::ExtensionCacheLimits;
+    ///
+    /// let mut engine = CpuEngine::serial();
+    /// let limits = ExtensionCacheLimits::default()
+    ///     .with_max_retained_bytes(NonZeroUsize::new(256 << 20).unwrap());
+    /// engine.set_extension_cache_limits(limits);
+    /// assert_eq!(engine.extension_cache_limits().max_retained_bytes(), Some(NonZeroUsize::new(256 << 20).unwrap()));
+    /// ```
+    pub fn set_extension_cache_limits(&mut self, limits: tenferro_runtime::ExtensionCacheLimits) {
+        if let Some(store) = self.extension_caches.as_mut() {
+            store.set_limits(limits);
+        }
+    }
+
     /// Drop every retained buffer and contraction scratch.
     ///
     /// This does not release the engine's cached plans, which own their

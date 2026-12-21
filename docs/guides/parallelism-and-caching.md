@@ -197,22 +197,33 @@ configured independently.
 ```rust
 use std::num::NonZeroUsize;
 use tenferro_cpu::CpuEngine;
-use tenferro_runtime::extension::ExtensionCacheLimits;
-use tenferro_runtime::ExecutionEngine;
+use tenferro_runtime::ExtensionCacheLimits;
 
 let mut engine = CpuEngine::serial();
-let mut caches = engine.take_extension_caches();
-caches.set_limits(
-    ExtensionCacheLimits::new(
-        NonZeroUsize::new(128).ok_or("positive cache-entry limit")?,
-    )
-    .with_max_retained_bytes(
-        NonZeroUsize::new(64 * 1024 * 1024).ok_or("positive cache-byte limit")?,
-    ),
+let limits = ExtensionCacheLimits::new(
+    NonZeroUsize::new(128).ok_or("positive cache-entry limit")?,
+)
+.with_max_retained_bytes(
+    NonZeroUsize::new(64 * 1024 * 1024).ok_or("positive cache-byte limit")?,
 );
-engine.restore_extension_caches(caches);
+engine.set_extension_cache_limits(limits);
+assert_eq!(engine.extension_cache_limits(), limits);
 ```
 <!-- end-snippet-source -->
+
+The extension cache store defaults to 256 entries and 64 MiB of host-side
+logical retained bytes (`DEFAULT_EXTENSION_CACHE_RETAINED_BYTES`), on CPU and
+CUDA engines alike; on CUDA it still counts the bytes entries report on the
+host, not device memory. Set the limit in one call with
+`set_extension_cache_limits` and read it with `extension_cache_limits`;
+shrinking evicts least-recently-used entries immediately. Taking the store,
+calling `set_limits`, and restoring it still works for standalone stores but is
+no longer needed for the engine limit. An entry that alone exceeds the byte
+bound is dropped at insertion: `put` returns `false` and the store increments
+`over_limit_insertions`. Raise the byte bound when an extension's retained
+plans or reusable execution state exceed 64 MiB and rebuilding them on every
+call costs measurable time; per-node scratch belongs to the engine's buffer
+pool instead.
 
 For CPU engines, the buffer pool has its own retention limit:
 

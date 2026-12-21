@@ -201,6 +201,79 @@ impl CudaEngine {
         })
     }
 
+    /// Retention limits of this engine's extension cache store.
+    ///
+    /// The default is [`tenferro_runtime::ExtensionCacheLimits::default()`]:
+    /// 256 entries and `DEFAULT_EXTENSION_CACHE_RETAINED_BYTES` (64 MiB) of
+    /// host-side logical retained bytes. The byte bound counts the logical
+    /// bytes entries report on the host, not device memory, allocator
+    /// overhead, or RSS.
+    ///
+    /// Set the limit with [`CudaEngine::set_extension_cache_limits`]; taking the
+    /// store with `take_extension_caches`, calling `set_limits`, and restoring
+    /// it is no longer needed to change the limit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::num::NonZeroUsize;
+    /// use tenferro_gpu::cuda::{gpu_available, CudaDeviceId, CudaEngine};
+    /// use tenferro_runtime::ExtensionCacheLimits;
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// if gpu_available() {
+    ///     let mut engine = CudaEngine::open(CudaDeviceId::from_ordinal(0))?;
+    ///     let limits = ExtensionCacheLimits::default()
+    ///         .with_max_retained_bytes(NonZeroUsize::new(1 << 20).unwrap());
+    ///     engine.set_extension_cache_limits(limits);
+    ///     assert_eq!(engine.extension_cache_limits(), limits);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn extension_cache_limits(&self) -> tenferro_runtime::ExtensionCacheLimits {
+        self.extension_caches.borrow().as_ref().map_or_else(
+            tenferro_runtime::ExtensionCacheLimits::default,
+            tenferro_runtime::ExtensionCacheStore::limits,
+        )
+    }
+
+    /// Set the entry-count and retained-byte limits of this engine's extension
+    /// cache store.
+    ///
+    /// Shrinking either limit evicts least-recently-used entries immediately.
+    /// An entry inserted later that alone exceeds the byte limit is dropped at
+    /// insertion and reported by the store's `put` return value and
+    /// `over_limit_insertions` counter. The byte bound counts host-side logical
+    /// bytes reported by entries, not device memory. The default is
+    /// [`CudaEngine::extension_cache_limits`]'s default (256 entries and
+    /// 64 MiB); raise the byte bound when retained extension state above
+    /// 64 MiB is reused across calls.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::num::NonZeroUsize;
+    /// use tenferro_gpu::cuda::{gpu_available, CudaDeviceId, CudaEngine};
+    /// use tenferro_runtime::ExtensionCacheLimits;
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// if gpu_available() {
+    ///     let mut engine = CudaEngine::open(CudaDeviceId::from_ordinal(0))?;
+    ///     let limits = ExtensionCacheLimits::default()
+    ///         .with_max_retained_bytes(NonZeroUsize::new(256 << 20).unwrap());
+    ///     engine.set_extension_cache_limits(limits);
+    ///     assert_eq!(engine.extension_cache_limits(), limits);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn set_extension_cache_limits(&mut self, limits: tenferro_runtime::ExtensionCacheLimits) {
+        if let Some(store) = self.extension_caches.get_mut().as_mut() {
+            store.set_limits(limits);
+        }
+    }
+
     /// Retained entries and logical bytes of the vendor resources this engine holds.
     ///
     /// Reported like every other engine cache (`PERFORMANCE_TIPS.md`, Cache Ownership): a vendor

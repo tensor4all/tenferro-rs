@@ -306,3 +306,55 @@ fn store_limits_evict_least_recently_used_entries() {
     store.clear();
     assert!(store.is_empty());
 }
+
+#[test]
+fn over_limit_insertion_is_reported_and_counted() {
+    let mut store = ExtensionCacheStore::with_limits(limits_with_bytes(4, 64));
+    let kept = key(FAMILY_A, PLANS, 1);
+    let too_large = key(FAMILY_A, PLANS, 2);
+    let dynamic_too_large = key(FAMILY_A, PLANS, 3);
+
+    assert!(store.put(kept, 1_u64, 32));
+    assert!(!store.put(too_large, 2_u64, 65));
+    assert_eq!(store.over_limit_insertions(), 1);
+    assert!(store.get::<u64>(&too_large).is_none());
+    assert_eq!(
+        store.get::<u64>(&kept),
+        Some(&1),
+        "an over-limit insertion does not evict retained entries"
+    );
+    let stats = store.stats(ExtensionCacheSelector::All);
+    assert_eq!(stats.entries, 1);
+    assert_eq!(stats.retained_bytes, 32);
+    assert_eq!(stats.evictions, 0);
+
+    assert!(!store.put_with_retained_bytes(dynamic_too_large, vec![0_u8; 65], Vec::len));
+    assert_eq!(store.over_limit_insertions(), 2);
+    assert!(store.get::<Vec<u8>>(&dynamic_too_large).is_none());
+
+    let at_limit = key(FAMILY_A, PLANS, 4);
+    assert!(
+        store.put(at_limit, 4_u64, 64),
+        "an entry exactly at the byte limit is retained"
+    );
+    assert_eq!(store.over_limit_insertions(), 2);
+    assert_eq!(store.len(), 1);
+    assert_eq!(store.get::<u64>(&at_limit), Some(&4));
+}
+
+#[test]
+fn shrinking_the_byte_limit_evicts_immediately() {
+    let mut store = ExtensionCacheStore::with_limits(limits_with_bytes(4, 128));
+    let first = key(FAMILY_A, PLANS, 1);
+    let second = key(FAMILY_A, PLANS, 2);
+    assert!(store.put(first, 1_u64, 64));
+    assert!(store.put(second, 2_u64, 64));
+
+    store.set_limits(limits_with_bytes(4, 64));
+
+    assert_eq!(store.limits().max_retained_bytes().unwrap().get(), 64);
+    assert_eq!(store.len(), 1);
+    assert_eq!(store.stats(ExtensionCacheSelector::All).retained_bytes, 64);
+    assert!(store.get::<u64>(&first).is_none());
+    assert_eq!(store.get::<u64>(&second), Some(&2));
+}
