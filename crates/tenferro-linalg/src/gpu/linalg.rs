@@ -2,6 +2,9 @@ use std::ffi::c_void;
 use std::ops::Neg;
 use std::os::raw::c_char;
 
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use num_complex::{Complex32, Complex64};
 use num_traits::{One, Zero};
 
@@ -26,7 +29,30 @@ type Result<T> = tenferro_tensor::Result<T>;
 ///
 /// The cache requires `Send + Sync` of what it stores. `tlinalg-gpu` provides `Send` only, because
 /// the raw handles are not reentrant and that crate cannot say who calls them.
-pub(super) struct SessionHandles(CudaLinalgHandles);
+pub(super) struct SessionHandles {
+    handles: CudaLinalgHandles,
+    #[cfg(test)]
+    svd_launches: SvdLaunchCounts,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct SvdLaunchCounts {
+    gesvdj_batched: AtomicUsize,
+    per_matrix_svd: AtomicUsize,
+}
+
+#[cfg(test)]
+fn take_svd_launch_counts(backend: &mut CudaEngine) -> Result<(usize, usize)> {
+    backend.with_raw("svd_launch_counts", |raw| {
+        let handles = raw.resource(load_handles)?;
+        let counts = &handles.svd_launches;
+        Ok((
+            counts.gesvdj_batched.swap(0, Ordering::Relaxed),
+            counts.per_matrix_svd.swap(0, Ordering::Relaxed),
+        ))
+    })
+}
 
 // SAFETY: a handle bundle is only reachable through `&mut CudaEngine`, which is `!Sync` and hands
 // out one session at a time on the calling thread, so no two threads use these handles at once. The
@@ -38,14 +64,18 @@ impl std::ops::Deref for SessionHandles {
     type Target = CudaLinalgHandles;
 
     fn deref(&self) -> &CudaLinalgHandles {
-        &self.0
+        &self.handles
     }
 }
 
 /// Load the cuSOLVER/cuBLAS handle pair, adapting the binding crate's error to the tensor error.
 fn load_handles() -> Result<SessionHandles> {
     CudaLinalgHandles::load()
-        .map(SessionHandles)
+        .map(|handles| SessionHandles {
+            handles,
+            #[cfg(test)]
+            svd_launches: SvdLaunchCounts::default(),
+        })
         .map_err(crate::error::gpu_error)
 }
 
@@ -218,9 +248,24 @@ const XGESVDP_MAX_RELATIVE_ERROR: f64 = 1.0e-6;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CusolverSvdRoutine {
     Gesvdj,
+    GesvdjBatched,
     Gesvd,
     Xgesvdp,
 }
+
+impl CusolverSvdRoutine {
+    fn call_name(self) -> &'static str {
+        match self {
+            Self::Gesvdj => "cusolverDn*gesvdj",
+            Self::GesvdjBatched => "cusolverDn*gesvdjBatched",
+            Self::Gesvd => "cusolverDn*gesvd",
+            Self::Xgesvdp => "cusolverDnXgesvdp",
+        }
+    }
+}
+
+/// Maximum square dimension routed to cuSOLVER gesvdjBatched (#3061).
+const GESVDJ_BATCHED_MAX_DIM: usize = 32;
 
 /// Per-dtype `gesvdj` dimension ceiling for `SvdDriver::Auto` (#3056).
 fn svd_auto_gesvdj_max_dim(dtype: CudaDataType) -> usize {
@@ -247,7 +292,11 @@ fn svd_fast_gesvdj_max_dim(dtype: CudaDataType) -> usize {
 /// explicit family (`Jacobi`, `QrBased`, `Polar`) always wins.
 ///
 /// This module owns the whole `SvdDriver` translation, so the public enum stays
-/// backend-neutral and carries only the one-line routine correspondence:
+/// backend-neutral.
+///
+/// Batches of multiple square matrices of order 1..=32 use gesvdjBatched
+/// for Jacobi and Fast, and for Auto except Complex32. Other cases follow
+/// the per-matrix rules below.
 ///
 /// - `Auto` selects `gesvdj` when `max(m, n) <= svd_auto_gesvdj_max_dim(dtype)`
 ///   (`f64`: 512, `f32`: 64, `c64`/`c32`: 0), otherwise `gesvd`. It never
@@ -290,8 +339,19 @@ fn select_svd_driver(
     dtype: CudaDataType,
     m: usize,
     n: usize,
+    batch_total: usize,
 ) -> CusolverSvdRoutine {
+    let small_square_batch = m > 0 && m == n && n <= GESVDJ_BATCHED_MAX_DIM && batch_total > 1;
     match driver {
+        SvdDriver::Auto if small_square_batch => match dtype {
+            CudaDataType::Complex32 => CusolverSvdRoutine::Gesvd,
+            CudaDataType::F64 | CudaDataType::F32 | CudaDataType::Complex64 => {
+                CusolverSvdRoutine::GesvdjBatched
+            }
+        },
+        SvdDriver::Fast | SvdDriver::Jacobi if small_square_batch => {
+            CusolverSvdRoutine::GesvdjBatched
+        }
         SvdDriver::Jacobi => CusolverSvdRoutine::Gesvdj,
         SvdDriver::QrBased => CusolverSvdRoutine::Gesvd,
         SvdDriver::Polar => CusolverSvdRoutine::Xgesvdp,
@@ -2299,6 +2359,133 @@ fn apply_positive_qr_gauge_c64(
     Ok(())
 }
 
+/// Run one packed square batch in the caller's raw CUDA scope. cuSOLVER
+/// returns V, so only the vector caller needs to form the device adjoint.
+// INVARIANT: U and V are optional together, and S has the real component dtype.
+#[allow(clippy::type_complexity)]
+fn run_gesvdj_batched<T: LinalgScalar>(
+    raw: &mut tenferro_gpu::cuda::raw::Session<'_>,
+    input: &TypedTensor<T>,
+    compute_vectors: bool,
+    op: &'static str,
+) -> Result<(
+    Option<TypedTensor<T>>,
+    TypedTensor<<T as LinalgScalar>::Real>,
+    Option<TypedTensor<T>>,
+)> {
+    let n = square_matrix_dim(op, input.shape())?;
+    let n_i32 = as_i32(n, op, "n")?;
+    let batch_total = batch_count(op, &input.shape()[2..])?;
+    let batch_total_i32 = as_i32(batch_total, op, "batch_total")?;
+    let handles = raw.resource(load_handles)?;
+    let stream = raw.stream().raw_handle() as usize as CudaStream;
+    handles
+        .cusolver()
+        .set_stream(stream, op)
+        .map_err(crate::error::gpu_error)?;
+
+    // INVARIANT: gesvdjBatched overwrites A, so it needs a private device copy.
+    let work = raw.alloc_output::<T>(input.shape())?;
+    let src = raw.tensor(input)?;
+    let a = raw.tensor_mut(&work)?;
+    // SAFETY: the validated spans have identical shape and dtype, and the
+    // fresh destination is disjoint. The solver follows on the same stream.
+    unsafe { raw.copy_bytes(a.raw_ptr(), src.raw_ptr().cast_const(), src.byte_len(), op)? };
+    let s = raw.alloc_output::<<T as LinalgScalar>::Real>(&input.shape()[1..])?;
+    // NoVector ignores U and V but still needs non-null device pointers.
+    let vector_shape = if compute_vectors { input.shape() } else { &[1] };
+    let u = raw.alloc_output::<T>(vector_shape)?;
+    let v = raw.alloc_output::<T>(vector_shape)?;
+    let jobz = if compute_vectors {
+        CusolverEigMode::Vector
+    } else {
+        CusolverEigMode::NoVector
+    };
+    let params = handles
+        .cusolver()
+        .create_gesvdj_info(op)
+        .map_err(crate::error::gpu_error)?;
+    let u_ref = raw.tensor_mut(&u)?;
+    let v_ref = raw.tensor_mut(&v)?;
+    let s_ref = raw.tensor_mut(&s)?;
+    let lwork = handles
+        .cusolver()
+        .gesvdj_batched_buffer_size(
+            T::DATA_TYPE,
+            jobz,
+            n_i32,
+            n_i32,
+            a.raw_ptr().cast_const(),
+            n_i32,
+            s_ref.raw_ptr().cast_const(),
+            u_ref.raw_ptr().cast_const(),
+            n_i32,
+            v_ref.raw_ptr().cast_const(),
+            n_i32,
+            &params,
+            batch_total_i32,
+            op,
+        )
+        .map_err(crate::error::gpu_error)?;
+    let workspace_nbytes = usize::try_from(lwork)
+        .map_err(|_| {
+            Error::invalid_argument(
+                op,
+                "workspace_length",
+                format!("must be non-negative, got {lwork}"),
+            )
+        })?
+        .checked_mul(std::mem::size_of::<T>())
+        .ok_or_else(|| Error::invalid_argument(op, "workspace_length", "byte size overflowed"))?;
+    let workspace = raw.alloc_bytes(workspace_nbytes.max(1), op)?;
+    let info = raw.alloc_output::<i32>(&[batch_total])?;
+    let info_ref = raw.tensor_mut(&info)?;
+    workspace
+        .with_ptr(|workspace_ptr| {
+            // SAFETY: the selector bounds packed squares to 1..=32. Each has
+            // disjoint A, n real values, one info and (unless NoVector) U/V.
+            // All buffers, queried workspace and params live until status sync.
+            unsafe {
+                handles.cusolver().gesvdj_batched(
+                    T::DATA_TYPE,
+                    jobz,
+                    n_i32,
+                    n_i32,
+                    a.raw_ptr(),
+                    n_i32,
+                    s_ref.raw_ptr(),
+                    u_ref.raw_ptr(),
+                    n_i32,
+                    v_ref.raw_ptr(),
+                    n_i32,
+                    workspace_ptr,
+                    lwork,
+                    info_ref.raw_ptr().cast(),
+                    &params,
+                    batch_total_i32,
+                    op,
+                )
+            }
+        })
+        .map_err(crate::error::gpu_error)?;
+    #[cfg(test)]
+    handles
+        .svd_launches
+        .gesvdj_batched
+        .fetch_add(1, Ordering::Relaxed);
+
+    let host_info = raw.download_tensor::<i32>(&info, op)?;
+    let call = CusolverSvdRoutine::GesvdjBatched.call_name();
+    for &value in host_info.host_data()? {
+        check_solver_info(op, call, value)?;
+    }
+    Ok((
+        compute_vectors.then_some(u),
+        s,
+        compute_vectors.then_some(v),
+    ))
+}
+
 #[allow(clippy::type_complexity)]
 fn svd_typed<T>(
     backend: &mut CudaEngine,
@@ -2337,9 +2524,20 @@ where
     let a_stride = checked_mul_usize(op, "svd input stride", m, n)?;
     let s_stride = k;
 
-    match select_svd_driver(driver, T::DATA_TYPE, m, n) {
+    match select_svd_driver(driver, T::DATA_TYPE, m, n, batch_total) {
         CusolverSvdRoutine::Xgesvdp => {
             let (u, s, v) = svd_polar::svd_polar_typed(backend, input, full, true, op)?;
+            let vt = T::copy_matrix_adjoint(backend, &v, &vt_shape, op)?;
+            Ok((u, s, vt))
+        }
+        CusolverSvdRoutine::GesvdjBatched => {
+            let (Some(u), s, Some(v)) =
+                backend.with_raw(op, |backend| run_gesvdj_batched(backend, input, true, op))?
+            else {
+                return Err(Error::Internal(
+                    "gesvdjBatched vector mode omitted U or V".into(),
+                ));
+            };
             let vt = T::copy_matrix_adjoint(backend, &v, &vt_shape, op)?;
             Ok((u, s, vt))
         }
@@ -2501,6 +2699,11 @@ where
                         )
                     }
                     .map_err(crate::error::gpu_error)?;
+                    #[cfg(test)]
+                    handles
+                        .svd_launches
+                        .per_matrix_svd
+                        .fetch_add(1, Ordering::Relaxed);
                 }
 
                 // Host barrier (only for reading the solver diagnostics).
@@ -2687,6 +2890,11 @@ where
                         )
                     }
                     .map_err(crate::error::gpu_error)?;
+                    #[cfg(test)]
+                    handles
+                        .svd_launches
+                        .per_matrix_svd
+                        .fetch_add(1, Ordering::Relaxed);
                 }
 
                 // Host barrier (only for reading the solver diagnostics).
@@ -2819,9 +3027,14 @@ where
     let a_stride = checked_mul_usize(OP, "svd_values input stride", m, n)?;
     let s_stride = k;
 
-    match select_svd_driver(driver, T::DATA_TYPE, m, n) {
+    match select_svd_driver(driver, T::DATA_TYPE, m, n, batch_total) {
         CusolverSvdRoutine::Xgesvdp => {
             let (_, s, _) = svd_polar::svd_polar_typed(backend, input, false, false, OP)?;
+            Ok(s)
+        }
+        CusolverSvdRoutine::GesvdjBatched => {
+            let (_, s, _) =
+                backend.with_raw(OP, |backend| run_gesvdj_batched(backend, input, false, OP))?;
             Ok(s)
         }
         CusolverSvdRoutine::Gesvdj => {
@@ -2980,6 +3193,11 @@ where
                         )
                     }
                     .map_err(crate::error::gpu_error)?;
+                    #[cfg(test)]
+                    handles
+                        .svd_launches
+                        .per_matrix_svd
+                        .fetch_add(1, Ordering::Relaxed);
                 }
 
                 // Host barrier (only for reading the solver diagnostics).
@@ -3135,6 +3353,11 @@ where
                             )
                             .map_err(crate::error::gpu_error)?;
                     }
+                    #[cfg(test)]
+                    handles
+                        .svd_launches
+                        .per_matrix_svd
+                        .fetch_add(1, Ordering::Relaxed);
                 }
 
                 // Host barrier (only for reading the solver diagnostics).

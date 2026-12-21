@@ -767,6 +767,72 @@ fn gpu_solve_paths_validate_residency_before_dtype_and_zero_fast_paths() {
 }
 
 #[test]
+fn gpu_svd_batches_jacobi_in_one_solver_call() {
+    let source = linalg_source();
+    assert!(source.contains("const GESVDJ_BATCHED_MAX_DIM: usize = 32;"));
+    assert!(source.contains("cusolverDn*gesvdjBatched"));
+    for (start, end, call) in [
+        (
+            "fn svd_typed",
+            "fn empty_svd_outputs",
+            "run_gesvdj_batched(backend, input, true, op)",
+        ),
+        (
+            "fn svd_values_typed",
+            "fn qr_typed",
+            "run_gesvdj_batched(backend, input, false, OP)",
+        ),
+    ] {
+        let arm = source_section(
+            source_section(&source, start, end),
+            "CusolverSvdRoutine::GesvdjBatched =>",
+            "CusolverSvdRoutine::Gesvdj =>",
+        );
+        assert!(
+            contains_ignoring_whitespace(arm, call),
+            "{start} must dispatch to {call}"
+        );
+        assert_eq!(
+            arm.contains("T::copy_matrix_adjoint"),
+            start == "fn svd_typed"
+        );
+    }
+    let helper = source_section(&source, "fn run_gesvdj_batched", "fn svd_typed");
+    let compact = helper.split_whitespace().collect::<String>();
+    for needle in [
+        "CusolverEigMode::NoVector",
+        "if compute_vectors { input.shape() } else { &[1] }",
+        "raw.alloc_output::<T>(vector_shape)",
+        "handles.cusolver().gesvdj_batched_buffer_size(",
+        "handles.cusolver().gesvdj_batched(",
+        "raw.alloc_output::<i32>(&[batch_total])",
+        "raw.download_tensor::<i32>(&info, op)",
+        "check_solver_info(",
+    ] {
+        let count = if needle.contains("vector_shape") {
+            2
+        } else {
+            1
+        };
+        assert_eq!(
+            compact.matches(&needle.replace(' ', "")).count(),
+            count,
+            "batched Jacobi contract for {needle}"
+        );
+    }
+    for banned in [
+        "for batch in",
+        "handles.cusolver().gesvdj(",
+        "copy_matrix_adjoint",
+    ] {
+        assert!(
+            !contains_ignoring_whitespace(helper, banned),
+            "batched solver contains {banned}"
+        );
+    }
+}
+
+#[test]
 fn gpu_svd_uses_per_dtype_default_driver_selection() {
     let source = linalg_source();
     let svd = source_section(&source, "fn svd_typed", "fn empty_svd_outputs");
@@ -799,7 +865,7 @@ fn gpu_svd_uses_per_dtype_default_driver_selection() {
         "const FAST_GESVDJ_MAX_DIM_C32: usize = 0",
         "const XGESVDP_MAX_RELATIVE_ERROR: f64 = 1.0e-6",
         "enum CusolverSvdRoutine",
-        "fn select_svd_driver(driver: SvdDriver, dtype: CudaDataType, m: usize, n: usize,) -> CusolverSvdRoutine",
+        "fn select_svd_driver(driver: SvdDriver, dtype: CudaDataType, m: usize, n: usize, batch_total: usize,) -> CusolverSvdRoutine",
         "SvdDriver::Jacobi => CusolverSvdRoutine::Gesvdj",
         "SvdDriver::QrBased => CusolverSvdRoutine::Gesvd",
         "SvdDriver::Polar => CusolverSvdRoutine::Xgesvdp",
@@ -820,7 +886,7 @@ fn gpu_svd_uses_per_dtype_default_driver_selection() {
     // batched), so the source contract only pins the selection policy here.
     for (section, op_tag) in [(svd, "op"), (svd_values, "OP")] {
         for needle in [
-            "match select_svd_driver(driver, T::DATA_TYPE, m, n)".to_string(),
+            "match select_svd_driver(driver, T::DATA_TYPE, m, n, batch_total)".to_string(),
             "CusolverSvdRoutine::Gesvdj".to_string(),
             "CusolverSvdRoutine::Gesvd".to_string(),
             "handles.cusolver().gesvdj(".to_string(),
