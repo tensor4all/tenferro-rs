@@ -300,6 +300,76 @@ fn lowers_empty_output_program_to_unit_return() {
 }
 
 #[test]
+fn lowers_sub_maximum_and_reduce_max_as_standard_ops() {
+    let trace = tenferro_runtime::TraceContext::new();
+    let lhs = trace.input_concrete_shape(DType::F64, &[2, 3]).unwrap();
+    let rhs = trace.input_concrete_shape(DType::F64, &[2, 3]).unwrap();
+    let difference = lhs.sub(&rhs).unwrap();
+    let maximum = lhs.maximum(&rhs).unwrap();
+    let reduced = lhs.reduce_max(Some(&[0])).unwrap();
+    let mut compiler = GraphCompiler::new();
+    let program = compiler
+        .compile(&[&difference, &maximum, &reduced], &[&lhs, &rhs])
+        .unwrap();
+
+    let module = lower_to_stablehlo(program.program()).unwrap();
+    let text = module.as_str();
+
+    assert!(text.contains("stablehlo.subtract %arg0, %arg1 : tensor<2x3xf64>"));
+    assert!(text.contains("stablehlo.maximum %arg0, %arg1 : tensor<2x3xf64>"));
+    // StableHLO `maximum` is IEEE-754 maximum and propagates NaN.
+    assert!(!text.contains("stablehlo.compare"));
+    assert!(!text.contains("stablehlo.select"));
+    assert!(text.contains("stablehlo.constant dense<-0x7ff0000000000000> : tensor<f64>"));
+    assert!(text.contains("applies stablehlo.maximum across dimensions = [0]"));
+    assert!(text.contains(": (tensor<2x3xf64>, tensor<f64>) -> tensor<3xf64>"));
+}
+
+#[test]
+fn lowers_f32_reduce_max_with_f32_negative_infinity_identity() {
+    let trace = tenferro_runtime::TraceContext::new();
+    let x = trace.input_concrete_shape(DType::F32, &[2, 3]).unwrap();
+    let y = x.reduce_max(Some(&[0])).unwrap();
+    let mut compiler = GraphCompiler::new();
+    let program = compiler.compile(&[&y], &[&x]).unwrap();
+
+    let module = lower_to_stablehlo(program.program()).unwrap();
+    let text = module.as_str();
+
+    assert!(text.contains("stablehlo.constant dense<-0x7f800000> : tensor<f32>"));
+    assert!(text.contains("applies stablehlo.maximum across dimensions = [0]"));
+    assert!(text.contains(": (tensor<2x3xf32>, tensor<f32>) -> tensor<3xf32>"));
+}
+
+#[test]
+fn lowers_stable_softmax_through_standard_ops() {
+    let trace = tenferro_runtime::TraceContext::new();
+    let x = trace.input_concrete_shape(DType::F64, &[2, 3]).unwrap();
+    let y = x.softmax(0).unwrap();
+    let mut compiler = GraphCompiler::new();
+    let program = compiler.compile(&[&y], &[&x]).unwrap();
+
+    let module = lower_to_stablehlo(program.program()).unwrap();
+    let text = module.as_str();
+
+    assert!(text.contains("applies stablehlo.maximum across dimensions = [0]"));
+    assert!(text.contains("applies stablehlo.add across dimensions = [0]"));
+    assert!(text.contains("stablehlo.maximum"));
+    assert!(text.contains("stablehlo.subtract"));
+    assert!(text.contains("stablehlo.exponential"));
+    assert!(text.contains("stablehlo.divide"));
+    assert!(text.contains("stablehlo.constant dense<-0x7ff0000000000000> : tensor<f64>"));
+    assert!(text.contains(&format!(
+        "stablehlo.constant dense<{:.8e}> : tensor<f64>",
+        f64::MIN
+    )));
+    assert!(text.contains(&format!(
+        "stablehlo.constant dense<{:.8e}> : tensor<f64>",
+        f64::MIN_POSITIVE
+    )));
+}
+
+#[test]
 fn lowers_sigmoid_silu_and_gelu_tanh_as_single_semantic_ops() {
     let trace = tenferro_runtime::TraceContext::new();
     let x = trace.input_concrete_shape(DType::F64, &[3]).unwrap();
