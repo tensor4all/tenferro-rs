@@ -72,7 +72,11 @@ real run publishes, so a body edit a minute after a push reports what that push
 run reports instead of a red context of its own (#3016, #3021). The next real
 run republishes the context either way. Such an
 edit runs in its own concurrency group without `cancel-in-progress`, so it never
-cancels the real run validating the head.
+cancels the real run validating the head. `ci-pr-workspace-tests.yml` also tags
+no-op edit runs in `run-name` (`CI PR workspace tests (edit no-op) | ...`, while
+all other runs start with `CI PR workspace tests | `) so `edit_noop_gate.py` can
+skip a queued no-op edit run with zero jobs yet (#3292) without skipping an
+unresolved real or base-retarget run on the same head.
 
 ## Shared command profiles
 
