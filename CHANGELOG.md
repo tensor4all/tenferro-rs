@@ -21,10 +21,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   inside `EagerRuntime::no_grad` now returns `tracks_grad() == false` across
   every route; `backward`/`backward_with` still accumulate into leaf gradient
   slots.
-- **`DeviceOperand::operand_is_read_only` and read-only write errors**
-  (#3199, #3272): `tenferro_gpu::cuda::DeviceOperand` adds required method
-  `operand_is_read_only(&self) -> bool`, and `tenferro-tensor` adds
-  `Error::ReadOnlyStorage` and `HostAccessError::ReadOnlyStorage`.
+- **Writes into read-only storage now fail with `ReadOnlyStorage`**
+  (#3199, #3272): writing into a destination backed by read-only storage now
+  fails with `tenferro_tensor::Error::ReadOnlyStorage` or
+  `tenferro_tensor::HostAccessError::ReadOnlyStorage` instead of proceeding.
 
 ### Added
 
