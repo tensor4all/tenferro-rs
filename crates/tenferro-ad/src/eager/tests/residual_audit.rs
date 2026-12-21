@@ -658,6 +658,208 @@ fn extension_payload_identity_distinguishes_lgamma_from_digamma() {
     assert!(emitted_digamma, "the Lgamma VJP must emit Digamma");
 }
 
+const MASKED_FAMILY: &str = "tenferro-tests.masked-output.v1";
+
+/// Two payloads of one family where only `ReemitsOutput` reads primal output 0
+/// as a residual, like `tenferro-special`'s I0e/I1e family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MaskedOp {
+    ReemitsOutput,
+    InputOnly,
+}
+
+impl ExtensionOp for MaskedOp {
+    fn family_id(&self) -> &'static str {
+        MASKED_FAMILY
+    }
+
+    fn payload_hash(&self, hasher: &mut dyn Hasher) {
+        hasher.write_u8(match self {
+            Self::ReemitsOutput => 0,
+            Self::InputOnly => 1,
+        });
+    }
+
+    fn payload_eq(&self, other: &dyn ExtensionOp) -> bool {
+        other.as_any().downcast_ref::<Self>() == Some(self)
+    }
+
+    fn clone_arc(&self) -> Arc<dyn ExtensionOp> {
+        Arc::new(*self)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn input_count(&self) -> usize {
+        1
+    }
+
+    fn output_count(&self) -> usize {
+        1
+    }
+
+    fn semantic_effects(&self) -> ExtensionEffectDeclaration<'_> {
+        ExtensionEffectDeclaration::Declared(&[])
+    }
+
+    fn semantic_aliases(&self) -> ExtensionAliasDeclaration<'_> {
+        ExtensionAliasDeclaration::AllFresh
+    }
+
+    fn infer_output_meta(
+        &self,
+        ctx: &mut ExtensionShapeContext<'_>,
+    ) -> tenferro_tensor::Result<Vec<(DType, Vec<tenferro_ops::SymDim>)>> {
+        Ok(vec![(ctx.input_dtype(0)?, ctx.input_shape(0)?.to_vec())])
+    }
+}
+
+#[derive(Debug)]
+struct MaskedVjpRule;
+
+impl SemanticPrimalVjpRule for MaskedVjpRule {
+    fn family_id(&self) -> &'static str {
+        MASKED_FAMILY
+    }
+
+    fn residual_mask(&self) -> ResidualSpec {
+        ResidualSpec::input(0)
+    }
+
+    fn residual_mask_for_op(&self, op: &dyn ExtensionOp) -> ResidualSpec {
+        match op.as_any().downcast_ref::<MaskedOp>() {
+            Some(MaskedOp::ReemitsOutput) => ResidualSpec::output(0),
+            _ => self.residual_mask(),
+        }
+    }
+
+    fn primal_vjp(
+        &self,
+        request: SemanticPrimalVjpRequest<'_>,
+        builder: &mut SemanticProgramBuilder,
+    ) -> Result<Box<[AdValue]>, SemanticAdError> {
+        let op = request
+            .op()
+            .as_any()
+            .downcast_ref::<MaskedOp>()
+            .copied()
+            .ok_or_else(|| SemanticAdError::Unsupported {
+                family_id: MASKED_FAMILY,
+                role: SemanticAdRuleRole::PrimalVjp,
+                message: "unexpected masked payload".into(),
+            })?;
+        if !request.active_inputs()[0] {
+            return Ok(vec![AdValue::Absent].into_boxed_slice());
+        }
+        let AdValue::Value(cotangent) = request.cotangent_outputs()[0] else {
+            return Ok(vec![AdValue::Absent].into_boxed_slice());
+        };
+        let primal = match op {
+            MaskedOp::ReemitsOutput => request.primal_output_value(0)?,
+            MaskedOp::InputOnly => request.primal_input_value(0)?,
+        };
+        let dx = builder.add_op(CoreSemanticOp::Mul, &[primal, cotangent])?[0];
+        Ok(vec![AdValue::Value(dx)].into_boxed_slice())
+    }
+}
+
+/// A payload-aware rule declares output 0 only for the payload that reads it,
+/// without widening the family mask; rules that keep the old family-wide
+/// declaration are unchanged.
+#[test]
+fn extension_residual_mask_can_depend_on_the_op_payload() {
+    let rules = SemanticExtensionRuleSet::new()
+        .with_primal_vjp(Arc::new(MaskedVjpRule))
+        .unwrap();
+    let ad = crate::AdContext::builder()
+        .with_semantic_extension_rules(rules)
+        .unwrap()
+        .build()
+        .unwrap();
+    let ctx = EagerRuntime::with_ad_context(&ad).unwrap();
+    let sigs = [(DType::F64, 1)];
+    let shapes: Option<Box<[Box<[usize]>]>> = Some(vec![vec![3usize].into()].into());
+
+    for (payload, declares_input, declares_output) in [
+        (MaskedOp::ReemitsOutput, false, true),
+        (MaskedOp::InputOnly, true, false),
+    ] {
+        let op = StdTensorOp::Extension(Arc::new(payload));
+        let mask = crate::eager::residuals::residual_mask_for_test(&ctx, &op);
+        assert_eq!(mask.declares_input(0), declares_input, "{payload:?}");
+        assert_eq!(mask.declares_output(0), declares_output, "{payload:?}");
+        let saved_outputs: Vec<usize> = (0..1).filter(|&o| mask.declares_output(o)).collect();
+        let (_, _, audit) = derive_vjp(&ctx, &op, &sigs, &shapes, 1, 1, &saved_outputs)
+            .unwrap_or_else(|e| panic!("{payload:?} VJP derivation failed: {e}"));
+        assert_eq!(audit, ResidualAudit::default(), "{payload:?}: {audit:?}");
+    }
+
+    // Recording saves output 0 for `ReemitsOutput` only.
+    let x = ctx
+        .variable_from(Tensor::from_vec_col_major(vec![3], vec![1.0_f64, 2.0, 3.0]).unwrap())
+        .unwrap();
+    let y = ctx
+        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.exp(&x))
+        .unwrap();
+    for (payload, saves_output) in [
+        (MaskedOp::ReemitsOutput, true),
+        (MaskedOp::InputOnly, false),
+    ] {
+        let op = StdTensorOp::Extension(Arc::new(payload));
+        let x_sem = x.semantic.clone().unwrap();
+        let sem = crate::eager::semantic::SemanticValue::op(
+            op.clone(),
+            vec![x_sem.clone()].into_boxed_slice(),
+            1,
+        );
+        let inputs = [(&x_sem, x.retained_record())];
+        let outputs = [y.retained_record().clone()];
+        crate::eager::residuals::save_recorded_node_residuals(
+            &ctx,
+            &op,
+            sem.node_arc(),
+            &inputs,
+            &outputs,
+        )
+        .unwrap();
+        let crate::eager::semantic::SemanticNode::Op { saved, .. } = sem.node_arc().as_ref() else {
+            panic!("recorded node must be an op");
+        };
+        let saved = saved.get().expect("residuals initialized");
+        if saves_output {
+            assert_eq!(saved.as_slice().len(), 1, "{payload:?}");
+            assert!(matches!(
+                saved.as_slice()[0].target,
+                crate::eager::semantic::SavedTarget::Output(0)
+            ));
+        } else {
+            assert!(saved.as_slice().is_empty(), "{payload:?}");
+        }
+    }
+
+    // A rule that only implements the family-wide method keeps its old mask
+    // for every payload.
+    let legacy_rules = SemanticExtensionRuleSet::new()
+        .with_primal_vjp(Arc::new(SpecialVjpRule))
+        .unwrap();
+    let legacy_ad = crate::AdContext::builder()
+        .with_semantic_extension_rules(legacy_rules)
+        .unwrap()
+        .build()
+        .unwrap();
+    let legacy_ctx = EagerRuntime::with_ad_context(&legacy_ad).unwrap();
+    for payload in [SpecialOp::Lgamma, SpecialOp::Digamma] {
+        let op = StdTensorOp::Extension(Arc::new(payload));
+        assert_eq!(
+            crate::eager::residuals::residual_mask_for_test(&legacy_ctx, &op),
+            ResidualSpec::input(0),
+            "{payload:?}"
+        );
+    }
+}
+
 /// Each recorded operation node carries the concrete dtype and shape of its
 /// outputs, taken from the executed result at record time, so a rule can read
 /// the metadata of any value without replaying the journal (tenferro-rs#2782,

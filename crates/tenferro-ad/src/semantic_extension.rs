@@ -868,6 +868,19 @@ pub trait SemanticLinearTransposeRule: Debug + Send + Sync + 'static {
     /// residuals. Indices not declared may only be accessed through metadata.
     fn residual_mask(&self) -> ResidualSpec;
 
+    /// Declare which primal input/output indices this rule reads as tensor
+    /// residuals for one concrete operation payload.
+    ///
+    /// The default delegates to [`Self::residual_mask`], so a family whose
+    /// residual needs do not depend on the payload keeps its family-wide
+    /// declaration. Override this when payloads of one family need different
+    /// declarations; downcast `op` with [`ExtensionOp::as_any`] to inspect the
+    /// payload.
+    fn residual_mask_for_op(&self, op: &dyn ExtensionOp) -> ResidualSpec {
+        let _ = op;
+        self.residual_mask()
+    }
+
     /// Emit ordered optional input cotangents into `builder`.
     ///
     /// # Errors
@@ -890,6 +903,19 @@ pub trait SemanticPrimalVjpRule: Debug + Send + Sync + 'static {
     /// Declare which primal input/output indices this rule reads as tensor
     /// residuals. Indices not declared may only be accessed through metadata.
     fn residual_mask(&self) -> ResidualSpec;
+
+    /// Declare which primal input/output indices this rule reads as tensor
+    /// residuals for one concrete operation payload.
+    ///
+    /// The default delegates to [`Self::residual_mask`], so a family whose
+    /// residual needs do not depend on the payload keeps its family-wide
+    /// declaration. Override this when payloads of one family need different
+    /// declarations; downcast `op` with [`ExtensionOp::as_any`] to inspect the
+    /// payload.
+    fn residual_mask_for_op(&self, op: &dyn ExtensionOp) -> ResidualSpec {
+        let _ = op;
+        self.residual_mask()
+    }
 
     /// Emit ordered optional input cotangents into `builder`.
     ///
@@ -1176,6 +1202,7 @@ impl SemanticExtensionRuleSet {
                     family_id: op.family_id(),
                     role: SemanticAdRuleRole::LinearTranspose,
                 })?;
+        let residual_mask = rule.residual_mask_for_op(op);
         let result = rule.linear_transpose(
             SemanticLinearTransposeRequest {
                 op,
@@ -1186,7 +1213,7 @@ impl SemanticExtensionRuleSet {
                 cotangent_outputs,
                 active_inputs,
                 residuals,
-                residual_mask: rule.residual_mask(),
+                residual_mask,
                 provenance: operation.provenance(),
                 rules: self,
             },
@@ -1232,6 +1259,7 @@ impl SemanticExtensionRuleSet {
                 family_id: op.family_id(),
                 role: SemanticAdRuleRole::PrimalVjp,
             })?;
+        let residual_mask = rule.residual_mask_for_op(op);
         let result = rule.primal_vjp(
             SemanticPrimalVjpRequest {
                 op,
@@ -1241,7 +1269,7 @@ impl SemanticExtensionRuleSet {
                 primal_output_metadata,
                 cotangent_outputs,
                 active_inputs,
-                residual_mask: rule.residual_mask(),
+                residual_mask,
                 provenance: operation.provenance(),
                 rules: self,
             },
