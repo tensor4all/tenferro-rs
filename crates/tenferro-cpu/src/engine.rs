@@ -282,8 +282,8 @@ pub struct CpuEngine {
     /// `None` only while the store is lent out, so a take moves it instead of
     /// building a placeholder store (#2587).
     pub(crate) extension_caches: Option<tenferro_runtime::ExtensionCacheStore>,
-    /// Active limits recorded while the extension store is lent out.
-    pub(crate) lent_extension_cache_limits: Option<tenferro_runtime::ExtensionCacheLimits>,
+    /// Limits of the extension store, kept while the store is lent out.
+    pub(crate) extension_cache_limits: tenferro_runtime::ExtensionCacheLimits,
     /// Limits set while the extension store is lent out, applied on restore.
     pub(crate) pending_extension_cache_limits: Option<tenferro_runtime::ExtensionCacheLimits>,
     /// The engine's event-domain driver, built once; a run takes a clone (#2834).
@@ -356,7 +356,7 @@ impl CpuEngine {
             broken: false,
             runtime_engine_id: default_runtime_engine_id(),
             extension_caches: Some(tenferro_runtime::ExtensionCacheStore::default()),
-            lent_extension_cache_limits: None,
+            extension_cache_limits: tenferro_runtime::ExtensionCacheLimits::default(),
             pending_extension_cache_limits: None,
             event_driver: Arc::new(tenferro_runtime::ImmediateEventDomainDriver::new()),
         }
@@ -1136,13 +1136,7 @@ impl CpuEngine {
     /// assert_eq!(engine.extension_cache_limits(), limits);
     /// ```
     pub fn extension_cache_limits(&self) -> tenferro_runtime::ExtensionCacheLimits {
-        match self.extension_caches.as_ref() {
-            Some(store) => store.limits(),
-            None => self
-                .pending_extension_cache_limits
-                .or(self.lent_extension_cache_limits)
-                .unwrap_or_default(),
-        }
+        self.extension_cache_limits
     }
 
     /// Set the entry-count and retained-byte limits of this engine's extension
@@ -1172,6 +1166,7 @@ impl CpuEngine {
     /// assert_eq!(engine.extension_cache_limits().max_retained_bytes(), Some(NonZeroUsize::new(256 << 20).unwrap()));
     /// ```
     pub fn set_extension_cache_limits(&mut self, limits: tenferro_runtime::ExtensionCacheLimits) {
+        self.extension_cache_limits = limits;
         if let Some(store) = self.extension_caches.as_mut() {
             store.set_limits(limits);
         } else {
