@@ -200,6 +200,7 @@ pub(crate) fn infer_output_dtype_at(
         | StdTensorOp::Gelu
         | StdTensorOp::GeluTanh
         | StdTensorOp::Softmax { .. }
+        | StdTensorOp::SoftmaxVjp { .. }
         | StdTensorOp::Transpose { .. }
         | StdTensorOp::Reshape { .. }
         | StdTensorOp::BroadcastInDim { .. }
@@ -311,6 +312,7 @@ pub fn infer_output_shapes(
         | StdTensorOp::Gelu
         | StdTensorOp::GeluTanh
         | StdTensorOp::Softmax { .. }
+        | StdTensorOp::SoftmaxVjp { .. }
         | StdTensorOp::Convert { .. }
         | StdTensorOp::Tril { .. }
         | StdTensorOp::Triu { .. }

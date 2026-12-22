@@ -259,6 +259,7 @@ fn core_semantic_op_retained_bytes(op: &CoreSemanticOp) -> Option<usize> {
         | CoreSemanticOp::Gelu
         | CoreSemanticOp::GeluTanh
         | CoreSemanticOp::Softmax { .. }
+        | CoreSemanticOp::SoftmaxVjp { .. }
         | CoreSemanticOp::ExtractDiag { .. }
         | CoreSemanticOp::EmbedDiag { .. }
         | CoreSemanticOp::Tril { .. }

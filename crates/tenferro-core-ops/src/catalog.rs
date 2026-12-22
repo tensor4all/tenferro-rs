@@ -131,7 +131,8 @@ macro_rules! primitive_ops {
             ReduceProd, "reduce_prod", Reduction, SameNumeric, 1, 1, false;
             ReduceMax, "reduce_max", Reduction, SameNumeric, 1, 1, false;
             ReduceMin, "reduce_min", Reduction, SameNumeric, 1, 1, false;
-            Softmax, "softmax", Reduction, SameFloat, 1, 1, false;
+            Softmax, "softmax", Reduction, SameFloat, 1, 2, false;
+            SoftmaxVjp, "softmax_vjp", Reduction, SameFloat, 2, 3, false;
             Transpose, "transpose", Structural, SameAny, 1, 1, false;
             Reshape, "reshape", Structural, SameAny, 1, 1, false;
             BroadcastInDim, "broadcast_in_dim", Structural, SameAny, 1, 1, false;
@@ -418,9 +419,19 @@ macro_rules! define_std_tensor_op {
             ReduceMin {
                 axes: Vec<usize>,
             },
+            /// (Log-)softmax along `axis` of input 0; input 1 is the `Bool` mask,
+            /// right-aligned with input 0, exactly when `masked`.
             Softmax {
                 axis: usize,
                 log: bool,
+                masked: bool,
+            },
+            /// Closed-form VJP of `Softmax`: inputs are the forward output, its
+            /// cotangent and, exactly when `masked`, the forward mask.
+            SoftmaxVjp {
+                axis: usize,
+                log: bool,
+                masked: bool,
             },
 
             /// Out-of-tree extension carrier.
@@ -514,6 +525,7 @@ macro_rules! define_std_tensor_op {
                     Self::ReduceMax { .. } => $crate::PrimitiveOpKind::ReduceMax,
                     Self::ReduceMin { .. } => $crate::PrimitiveOpKind::ReduceMin,
                     Self::Softmax { .. } => $crate::PrimitiveOpKind::Softmax,
+                    Self::SoftmaxVjp { .. } => $crate::PrimitiveOpKind::SoftmaxVjp,
                     Self::Extension(_) => return None,
                 };
                 Some(kind)
@@ -664,6 +676,12 @@ macro_rules! define_std_tensor_op {
                     $crate::PrimitiveOpKind::Softmax => Self::Softmax {
                         axis: 0,
                         log: false,
+                        masked: false,
+                    },
+                    $crate::PrimitiveOpKind::SoftmaxVjp => Self::SoftmaxVjp {
+                        axis: 0,
+                        log: false,
+                        masked: false,
                     },
                 }
             }
@@ -966,9 +984,19 @@ macro_rules! define_exec_op {
             ReduceMin {
                 axes: Vec<usize>,
             },
+            /// (Log-)softmax along `axis` of input 0; input 1 is the `Bool` mask,
+            /// right-aligned with input 0, exactly when `masked`.
             Softmax {
                 axis: usize,
                 log: bool,
+                masked: bool,
+            },
+            /// Closed-form VJP of `Softmax`: inputs are the forward output, its
+            /// cotangent and, exactly when `masked`, the forward mask.
+            SoftmaxVjp {
+                axis: usize,
+                log: bool,
+                masked: bool,
             },
             /// Out-of-tree extension carrier in the execution IR.
             ///
@@ -1053,6 +1081,7 @@ macro_rules! define_exec_op {
                     Self::ReduceMax { .. } => $crate::PrimitiveOpKind::ReduceMax,
                     Self::ReduceMin { .. } => $crate::PrimitiveOpKind::ReduceMin,
                     Self::Softmax { .. } => $crate::PrimitiveOpKind::Softmax,
+                    Self::SoftmaxVjp { .. } => $crate::PrimitiveOpKind::SoftmaxVjp,
                     Self::Extension(_) => return None,
                 };
                 Some(kind)
@@ -1175,10 +1204,18 @@ macro_rules! define_exec_op {
                     tenferro_ops::std_tensor_op::StdTensorOp::ReduceMin { axes } => {
                         Self::ReduceMin { axes: axes.clone() }
                     }
-                    tenferro_ops::std_tensor_op::StdTensorOp::Softmax { axis, log } => {
+                    tenferro_ops::std_tensor_op::StdTensorOp::Softmax { axis, log, masked } => {
                         Self::Softmax {
                             axis: *axis,
                             log: *log,
+                            masked: *masked,
+                        }
+                    }
+                    tenferro_ops::std_tensor_op::StdTensorOp::SoftmaxVjp { axis, log, masked } => {
+                        Self::SoftmaxVjp {
+                            axis: *axis,
+                            log: *log,
+                            masked: *masked,
                         }
                     }
                     tenferro_ops::std_tensor_op::StdTensorOp::ExtractDiag { axis_a, axis_b } => {
@@ -1428,6 +1465,12 @@ macro_rules! define_exec_op {
                     $crate::PrimitiveOpKind::Softmax => Self::Softmax {
                         axis: 0,
                         log: false,
+                        masked: false,
+                    },
+                    $crate::PrimitiveOpKind::SoftmaxVjp => Self::SoftmaxVjp {
+                        axis: 0,
+                        log: false,
+                        masked: false,
                     },
                 }
             }

@@ -3,6 +3,7 @@
 mod core_dynamic;
 mod core_indexing;
 mod core_reductions;
+mod core_softmax;
 mod core_structural;
 #[cfg(test)]
 mod tests;
@@ -24,7 +25,10 @@ use crate::ad_emitter::AdEmitter;
 use crate::semantic_extension::{AdValue, SemanticAdError, SemanticExtensionRuleSet};
 use core_dynamic::{dynamic_shape_vjp, linearize_dynamic_shape};
 use core_indexing::{indexing_vjp, linearize_indexing};
-use core_reductions::{linearize_nonlinear_reduction, nonlinear_reduction_vjp, softmax_derivative};
+use core_reductions::{linearize_nonlinear_reduction, nonlinear_reduction_vjp};
+use core_softmax::{
+    linearize_softmax, linearize_softmax_vjp, softmax_vjp, softmax_vjp_vjp, SoftmaxRow,
+};
 use core_structural::{concatenate_vjp, linearize_concatenate, pad_vjp, slice_vjp};
 
 /// Semantic AD transform role used by typed diagnostics.
@@ -731,17 +735,14 @@ pub(crate) fn linearize_core<E: AdEmitter>(
                 AdValue::Absent
             }
         }
-        CoreSemanticOp::Softmax { axis, log } => match tangent_inputs[0] {
-            AdValue::Value(tangent) => AdValue::Value(softmax_derivative(
-                builder,
-                primal_outputs[0],
-                tangent,
-                *axis,
-                *log,
-                SemanticTransformRole::Jvp,
-            )?),
-            _ => AdValue::Absent,
-        },
+        CoreSemanticOp::Softmax { axis, log, .. } => {
+            let row = SoftmaxRow::new(*axis, *log, primal_inputs.get(1).copied());
+            linearize_softmax(builder, row, primal_outputs[0], tangent_inputs[0])?
+        }
+        CoreSemanticOp::SoftmaxVjp { axis, log, .. } => {
+            let row = SoftmaxRow::new(*axis, *log, primal_inputs.get(2).copied());
+            linearize_softmax_vjp(builder, row, primal_inputs, tangent_inputs)?
+        }
         CoreSemanticOp::ReduceProd { .. }
         | CoreSemanticOp::ReduceMax { .. }
         | CoreSemanticOp::ReduceMin { .. } => {
@@ -1177,25 +1178,22 @@ pub(crate) fn vjp_core<E: AdEmitter>(
         CoreSemanticOp::DynamicTruncate { .. } | CoreSemanticOp::PadToMatch { .. } => {
             dynamic_shape_vjp(builder, op, primal_inputs, cotangent, active_inputs)?
         }
-        CoreSemanticOp::Softmax { axis, log } => match cotangent {
-            AdValue::Value(cotangent) if active_inputs[0] => {
-                let gradient = softmax_derivative(
-                    builder,
-                    primal_outputs[0],
-                    cotangent,
-                    *axis,
-                    *log,
-                    SemanticTransformRole::Vjp,
-                )?;
-                vec![normalize_ad_value(
-                    builder,
-                    AdValue::Value(gradient),
-                    true,
-                    primal_inputs[0],
-                )?]
-            }
-            _ => vec![AdValue::Absent],
-        },
+        CoreSemanticOp::Softmax { axis, log, .. } => {
+            let row = SoftmaxRow::new(*axis, *log, primal_inputs.get(1).copied());
+            let output = primal_outputs[0];
+            softmax_vjp(
+                builder,
+                row,
+                primal_inputs,
+                output,
+                cotangent,
+                active_inputs,
+            )?
+        }
+        CoreSemanticOp::SoftmaxVjp { axis, log, .. } => {
+            let row = SoftmaxRow::new(*axis, *log, primal_inputs.get(2).copied());
+            softmax_vjp_vjp(builder, row, primal_inputs, cotangent, active_inputs)?
+        }
         CoreSemanticOp::ReduceProd { .. }
         | CoreSemanticOp::ReduceMax { .. }
         | CoreSemanticOp::ReduceMin { .. } => nonlinear_reduction_vjp(

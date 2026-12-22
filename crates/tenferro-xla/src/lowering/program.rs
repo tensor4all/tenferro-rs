@@ -303,9 +303,16 @@ fn lower_semantic_operation(
         SemanticOpRef::Core(CoreSemanticOp::ReduceMax { axes }) => {
             lower_reduce_max(axes, &input_values, &output_ty, emitter)?
         }
-        SemanticOpRef::Core(CoreSemanticOp::Softmax { axis, log }) => {
-            lower_softmax(*axis, *log, &input_values, &output_ty, emitter)?
-        }
+        SemanticOpRef::Core(CoreSemanticOp::Softmax {
+            axis,
+            log,
+            masked: false,
+        }) => lower_softmax(*axis, *log, &input_values, &output_ty, emitter)?,
+        SemanticOpRef::Core(CoreSemanticOp::SoftmaxVjp {
+            axis,
+            log,
+            masked: false,
+        }) => lower_softmax_vjp(*axis, *log, &input_values, &output_ty, emitter)?,
         SemanticOpRef::Core(CoreSemanticOp::DotGeneral { config }) => {
             lower_dot_general(config, &input_values, &output_ty, emitter)?
         }
@@ -677,7 +684,10 @@ fn semantic_op_name(op: SemanticOpRef<'_>) -> &'static str {
             CoreSemanticOp::Softplus => "Softplus",
             CoreSemanticOp::Gelu => "Gelu",
             CoreSemanticOp::GeluTanh => "GeluTanh",
-            CoreSemanticOp::Softmax { .. } => "Softmax",
+            CoreSemanticOp::Softmax { masked: false, .. } => "Softmax",
+            CoreSemanticOp::Softmax { masked: true, .. } => "MaskedSoftmax",
+            CoreSemanticOp::SoftmaxVjp { masked: false, .. } => "SoftmaxVjp",
+            CoreSemanticOp::SoftmaxVjp { masked: true, .. } => "MaskedSoftmaxVjp",
             CoreSemanticOp::ExtractDiag { .. } => "ExtractDiag",
             CoreSemanticOp::EmbedDiag { .. } => "EmbedDiag",
             CoreSemanticOp::Tril { .. } => "Tril",
@@ -1062,6 +1072,53 @@ fn lower_softmax(
     } else {
         let sum = lower_broadcast_in_dim(&keep, &[sum], output_ty, emitter)?;
         binary("stablehlo.divide", &exp, &sum, emitter)
+    }
+}
+
+/// VJP of (log-)softmax from its output `y` and cotangent `dy`:
+/// `y * (dy - sum(y * dy))`, or `dy - exp(y) * sum(dy)` for log-softmax.
+fn lower_softmax_vjp(
+    axis: usize,
+    log: bool,
+    inputs: &[Value],
+    output_ty: &TensorType,
+    emitter: &mut Emitter,
+) -> Result<Value> {
+    require_input_count("SoftmaxVjp", inputs, 2)?;
+    let (y, dy) = (&inputs[0], &inputs[1]);
+    let mut reduced = output_ty.shape.clone();
+    if axis >= reduced.len() {
+        return Err(Error::InvalidProgram {
+            message: "softmax axis is outside the input rank".to_string(),
+        });
+    }
+    reduced.remove(axis);
+    let reduced_ty = TensorType::new(reduced, output_ty.dtype, "softmax statistic")?;
+    let keep: Vec<usize> = (0..output_ty.shape.len())
+        .filter(|&dim| dim != axis)
+        .collect();
+    let binary = |op: &'static str, lhs: &Value, rhs: &Value, emitter: &mut Emitter| {
+        lower_same_type_binary(op, &[lhs.clone(), rhs.clone()], output_ty, emitter)
+    };
+    let summand = if log {
+        dy.clone()
+    } else {
+        binary("stablehlo.multiply", y, dy, emitter)?
+    };
+    let sum = lower_reduce_sum(&[axis], &[summand], &reduced_ty, emitter)?;
+    let sum = lower_broadcast_in_dim(&keep, &[sum], output_ty, emitter)?;
+    if log {
+        let probability = lower_unary(
+            "stablehlo.exponential",
+            std::slice::from_ref(y),
+            output_ty,
+            emitter,
+        )?;
+        let scaled = binary("stablehlo.multiply", &probability, &sum, emitter)?;
+        binary("stablehlo.subtract", dy, &scaled, emitter)
+    } else {
+        let centered = binary("stablehlo.subtract", dy, &sum, emitter)?;
+        binary("stablehlo.multiply", y, &centered, emitter)
     }
 }
 

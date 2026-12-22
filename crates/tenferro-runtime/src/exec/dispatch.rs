@@ -167,6 +167,7 @@ define_backend_dispatch! {
     PrimitiveOpKind::ReduceMax => execute_reduce_max,
     PrimitiveOpKind::ReduceMin => execute_reduce_min,
     PrimitiveOpKind::Softmax => execute_softmax,
+    PrimitiveOpKind::SoftmaxVjp => execute_softmax_vjp,
     PrimitiveOpKind::RngSplit => execute_rng_split,
     PrimitiveOpKind::RngFoldIn => execute_rng_fold_in,
     PrimitiveOpKind::RngUniform => execute_rng_uniform,
@@ -1019,12 +1020,33 @@ fn execute_softmax(
     slots: &mut [Option<ExecSlot<'_>>],
     inst: &ExecInstruction,
 ) -> Result<Tensor> {
-    let ExecOp::Softmax { axis, log } = &inst.op else {
+    let ExecOp::Softmax { axis, log, masked } = &inst.op else {
         return Err(dispatch_mismatch(PrimitiveOpKind::Softmax, &inst.op));
     };
+    let mask = masked.then(|| get_read(slots, inst, 1)).transpose()?;
     Ok(crate::composite::softmax_row_read(
         exec,
         get_read(slots, inst, 0)?,
+        mask,
+        *axis,
+        *log,
+    )?)
+}
+
+fn execute_softmax_vjp(
+    exec: &mut dyn Engine,
+    slots: &mut [Option<ExecSlot<'_>>],
+    inst: &ExecInstruction,
+) -> Result<Tensor> {
+    let ExecOp::SoftmaxVjp { axis, log, masked } = &inst.op else {
+        return Err(dispatch_mismatch(PrimitiveOpKind::SoftmaxVjp, &inst.op));
+    };
+    let mask = masked.then(|| get_read(slots, inst, 2)).transpose()?;
+    Ok(crate::composite::softmax_row_vjp_read(
+        exec,
+        get_read(slots, inst, 0)?,
+        get_read(slots, inst, 1)?,
+        mask,
         *axis,
         *log,
     )?)

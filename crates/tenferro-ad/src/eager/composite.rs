@@ -377,17 +377,21 @@ impl<'a> EagerSession<'a> {
         ops.finish(out)
     }
 
-    /// Unmasked (log-)softmax as one semantic op, validated in the order of
-    /// every NN entry point: runtime, dtype, axis.
+    /// (Masked, log-)softmax as one semantic op, validated in the order of every
+    /// NN entry point: runtime, dtype, axis, mask (the last by the op itself).
     fn softmax_op(
         &mut self,
         context: &'static str,
         op: &'static str,
         input: &EagerTensor,
+        mask: Option<&EagerTensor>,
         axis: isize,
         log: bool,
     ) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
+        if let Some(mask) = mask {
+            self.ensure_runtime(mask)?;
+        }
         let dtype = input.dtype();
         if !matches!(dtype, DType::F32 | DType::F64) {
             return Err(tenferro_tensor::Error::unsupported_dtype(
@@ -398,7 +402,15 @@ impl<'a> EagerSession<'a> {
             .into());
         }
         let axis = crate::axis::normalize_existing_axis(context, axis, input.shape().len())?;
-        self.run_unary(input, StdTensorOp::Softmax { axis, log })
+        let node = StdTensorOp::Softmax {
+            axis,
+            log,
+            masked: mask.is_some(),
+        };
+        match mask {
+            Some(mask) => EagerTensor::nary_op_in_session(&[input, mask], node, &mut *self.engine),
+            None => self.run_unary(input, node),
+        }
     }
 
     /// Run `op` as one semantic op: the backend's per-op kernel, and one recorded
@@ -638,7 +650,7 @@ impl<'a> EagerSession<'a> {
     /// `AxisOutOfBounds` validation error for an invalid axis,
     /// [`Error::ContextMismatch`] for a tensor from another runtime, or a backend error.
     pub fn softmax(&mut self, input: &EagerTensor, axis: isize) -> Result<EagerTensor> {
-        self.softmax_op("EagerSession::softmax", "softmax", input, axis, false)
+        self.softmax_op("EagerSession::softmax", "softmax", input, None, axis, false)
     }
 
     /// Max-subtracted log-softmax along `axis`.
@@ -668,6 +680,7 @@ impl<'a> EagerSession<'a> {
             "EagerSession::log_softmax",
             "log_softmax",
             input,
+            None,
             axis,
             true,
         )
@@ -705,26 +718,14 @@ impl<'a> EagerSession<'a> {
         mask: &EagerTensor,
         axis: isize,
     ) -> Result<EagerTensor> {
-        let axis = crate::axis::normalize_existing_axis(
+        self.softmax_op(
             "EagerSession::masked_softmax",
+            "masked_softmax",
+            input,
+            Some(mask),
             axis,
-            input.shape().len(),
-        )?;
-        self.ensure_runtime(input)?;
-        self.ensure_runtime(mask)?;
-        if super::ops::untracked_fast_path_allowed(&[input, mask])
-            && let Some(output) = self.engine.softmax_row_read(
-                input.tensor_read(),
-                Some(mask.tensor_read()),
-                axis,
-                false,
-            )?
-        {
-            return EagerTensor::new_untracked_result(std::sync::Arc::clone(&input.ctx), output);
-        }
-        self.run_composite(|ops| {
-            composite::masked_softmax(ops, &EagerValue::from(input), &EagerValue::from(mask), axis)
-        })
+            false,
+        )
     }
 
     /// Log-softmax along `axis` over the entries where the `Bool` `mask` is true.
@@ -758,31 +759,14 @@ impl<'a> EagerSession<'a> {
         mask: &EagerTensor,
         axis: isize,
     ) -> Result<EagerTensor> {
-        let axis = crate::axis::normalize_existing_axis(
+        self.softmax_op(
             "EagerSession::masked_log_softmax",
+            "masked_log_softmax",
+            input,
+            Some(mask),
             axis,
-            input.shape().len(),
-        )?;
-        self.ensure_runtime(input)?;
-        self.ensure_runtime(mask)?;
-        if super::ops::untracked_fast_path_allowed(&[input, mask])
-            && let Some(output) = self.engine.softmax_row_read(
-                input.tensor_read(),
-                Some(mask.tensor_read()),
-                axis,
-                true,
-            )?
-        {
-            return EagerTensor::new_untracked_result(std::sync::Arc::clone(&input.ctx), output);
-        }
-        self.run_composite(|ops| {
-            composite::masked_log_softmax(
-                ops,
-                &EagerValue::from(input),
-                &EagerValue::from(mask),
-                axis,
-            )
-        })
+            true,
+        )
     }
 
     /// Layer normalization along `axis` with optional affine `weight` / `bias`.

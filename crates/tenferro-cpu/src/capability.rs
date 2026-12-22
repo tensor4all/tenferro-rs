@@ -503,6 +503,10 @@ const CPU_CAPABILITIES: &[OperationCapability] = &[
     #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Softmax, DType::F64, N),
     #[cfg(feature = "dtype-f32")]
+    same_dtype(PrimitiveOpKind::SoftmaxVjp, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
+    same_dtype(PrimitiveOpKind::SoftmaxVjp, DType::F64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::ReduceMin, DType::F32, N),
     #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::ReduceMin, DType::F64, N),
