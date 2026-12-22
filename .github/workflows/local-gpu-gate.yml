@@ -1,15 +1,13 @@
 name: Local GPU gate relay
 
-# Publishes the `CI GPU gate` check for a same-repo PR labelled
-# `gpu-validated-locally`, from a recorded local GPU run (REPOSITORY_RULES.md,
-# CI Cost Discipline). Pass predicate and publisher identity:
-# https://github.com/tensor4all/tensor4all-agent-rules/blob/main/gates/gpu-pass.md
-# No pod, no secret, no PR code: `scripts/ci/local_gpu_gate.py publish`, run as
-# `agent-swarm-shinaoka[bot]`, posts the SHA-bound evidence comment, sets the
-# `gpu-validated-locally` commit status and dispatches this workflow on trusted
-# `main`. The `relay` step requires that App as dispatcher and comment author,
-# and re-checks the PR, its label and head SHA, before it publishes. It checks no
-# collaborator role: an App is not a collaborator, so its `role_name` is empty.
+# Publishes the branch-protection-required `CI GPU gate` check for a same-repo
+# PR labelled `gpu-validated-locally`, from a maintainer's recorded local GPU run
+# (REPOSITORY_RULES.md, CI Cost Discipline). No pod, no secret, no PR code:
+# `scripts/ci/local_gpu_gate.py publish` posts the SHA-bound evidence comment and
+# dispatches this workflow on trusted `main`, and the `relay` step re-verifies
+# the dispatching account's role, the PR, its label and head SHA, and the comment
+# before it publishes. Branch protection pins `CI GPU gate` to the GitHub
+# Actions app, which is why the publication runs here and not on the GPU host.
 
 on:
   workflow_dispatch:

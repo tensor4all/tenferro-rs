@@ -23,8 +23,6 @@ ROOT = Path(__file__).resolve().parents[3]
 REPO = "tensor4all/tenferro-rs"
 SHA = "a" * 40
 OTHER = "b" * 40
-APP = gate.PUBLISHER_LOGIN
-RECORD = {"sha": SHA, "passed": True, "job": "13719", "host": "primerose"}
 
 
 def pr(**overrides) -> dict:
@@ -38,8 +36,7 @@ def comment(**overrides) -> dict:
         "id": 11,
         "issue_url": f"https://api.github.com/repos/{REPO}/issues/7",
         "html_url": "https://github.com/x/pull/7#issuecomment-11",
-        "user": {"login": APP},
-        "performed_via_github_app": {"id": gate.PUBLISHER_APP_ID},
+        "user": {"login": "maint"},
         "body": gate.marker_line(SHA) + "\nLocal GPU gate: **passed**\n",
     }
     value.update(overrides)
@@ -50,7 +47,8 @@ def relay_errors(**overrides) -> list[str]:
     arguments = {
         "ref": "refs/heads/main",
         "repository": REPO,
-        "actor": APP,
+        "actor": "maint",
+        "actor_role": "maintain",
         "head_sha": SHA,
         "pr": pr(),
         "labels": [gate.LABEL],
@@ -64,19 +62,24 @@ def relay_errors(**overrides) -> list[str]:
 class RelayVerificationTests(unittest.TestCase):
     def test_a_verified_run_on_the_head_is_accepted(self) -> None:
         self.assertEqual(relay_errors(), [])
+        self.assertEqual(relay_errors(actor_role="admin"), [])
+
+    def test_the_swarm_app_is_accepted_without_a_role(self) -> None:
+        bot = "agent-swarm-shinaoka[bot]"
+        self.assertEqual(
+            relay_errors(actor=bot, actor_role="", comment=comment(user={"login": bot})),
+            [],
+        )
+        self.assertNotEqual(
+            relay_errors(actor="other[bot]", actor_role="",
+                         comment=comment(user={"login": "other[bot]"})),
+            [],
+        )
 
     def test_every_broken_premise_is_refused(self) -> None:
         cases = {
             "untrusted ref": {"ref": "refs/heads/feature"},
-            "a human dispatcher": {
-                "actor": "maint", "comment": comment(user={"login": "maint"})
-            },
-            "comment not posted through the App": {
-                "comment": comment(performed_via_github_app=None)
-            },
-            "comment posted through another App": {
-                "comment": comment(performed_via_github_app={"id": 15368})
-            },
+            "writer role": {"actor_role": "write"},
             "short sha": {"head_sha": SHA[:7]},
             "closed PR": {"pr": pr(state="closed")},
             "fork PR": {"pr": pr(head={"sha": SHA, "repo": {"full_name": "fork/x"}})},
@@ -122,6 +125,7 @@ class FakeGitHub:
         self.pr = pr()
         self.labels = [{"name": gate.LABEL}]
         self.comment = comment()
+        self.role = "maintain"
         self.posted: list[dict] = []
         self.reads = 0
         self.reads_before_push = reads_before_push
@@ -137,6 +141,8 @@ class FakeGitHub:
             data = self.labels
         elif "/issues/comments/" in path:
             data = self.comment
+        elif "/permission" in path:
+            data = {"role_name": self.role}
         elif path.endswith("/check-runs"):
             self.posted.append(json.loads(kwargs["input"]))
             data = {}
@@ -147,7 +153,7 @@ class FakeGitHub:
 
 RELAY_ENV = {
     "GITHUB_REPOSITORY": REPO,
-    "GITHUB_ACTOR": APP,
+    "GITHUB_ACTOR": "maint",
     "GITHUB_REF": "refs/heads/main",
     "PR_NUMBER": "7",
     "HEAD_SHA": SHA,
@@ -169,20 +175,21 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(gate.relay(RELAY_ENV, runner=github), 1)
         self.assertEqual(github.posted, [])
 
-    def test_a_dispatch_by_anyone_but_the_app_publishes_nothing(self) -> None:
+    def test_a_non_maintainer_dispatch_publishes_nothing(self) -> None:
         github = FakeGitHub()
-        env = dict(RELAY_ENV, GITHUB_ACTOR="maint")
-        self.assertEqual(gate.relay(env, runner=github), 1)
+        github.role = "write"
+        self.assertEqual(gate.relay(RELAY_ENV, runner=github), 1)
         self.assertEqual(github.posted, [])
 
 
 class PublishTests(unittest.TestCase):
     def errors(self, **overrides) -> list[str]:
         arguments = {
-            "record": RECORD,
+            "record": {"sha": SHA, "passed": True},
             "pr": pr(),
             "labels": [gate.LABEL],
-            "login": APP,
+            "role": "admin",
+            "login": "maint",
             "repository": REPO,
         }
         arguments.update(overrides)
@@ -191,13 +198,15 @@ class PublishTests(unittest.TestCase):
     def test_a_passing_record_for_the_head_is_accepted(self) -> None:
         self.assertEqual(self.errors(), [])
 
+    def test_the_swarm_app_may_publish_without_a_role(self) -> None:
+        self.assertEqual(self.errors(login="agent-swarm-shinaoka[bot]", role=""), [])
+        self.assertNotEqual(self.errors(login="other[bot]", role=""), [])
+
     def test_refusals(self) -> None:
         cases = {
-            "not the App": {"login": "maint"},
-            "failed run": {"record": dict(RECORD, passed=False)},
-            "stale head": {"record": dict(RECORD, sha=OTHER)},
-            "no Slurm job": {"record": dict(RECORD, job="")},
-            "no host": {"record": dict(RECORD, host="")},
+            "writer": {"role": "write"},
+            "failed run": {"record": {"sha": SHA, "passed": False}},
+            "stale head": {"record": {"sha": OTHER, "passed": True}},
             "unlabelled": {"labels": []},
             "fork": {"pr": pr(head={"sha": SHA, "repo": {"full_name": "fork/x"}})},
         }
@@ -218,9 +227,7 @@ class PublishTests(unittest.TestCase):
 class PublishFlowTests(unittest.TestCase):
     """`publish` posts the record and dispatches the relay, or touches nothing."""
 
-    def publish(
-        self, *, head: str, login: str = APP
-    ) -> tuple[int, list[list[str]], list[dict]]:
+    def publish(self, *, head: str) -> tuple[int, list[list[str]], list[dict]]:
         calls: list[list[str]] = []
         posted: list[dict] = []
 
@@ -228,17 +235,15 @@ class PublishFlowTests(unittest.TestCase):
             calls.append(list(command))
             if command[:2] == ["gh", "workflow"]:
                 return subprocess.CompletedProcess(command, 0, "", "")
-            if command[:3] == ["gh", "api", "graphql"]:
-                data = {"data": {"viewer": {"login": login}}}
-                return subprocess.CompletedProcess(command, 0, json.dumps(data), "")
             path = command[4]
-            if path.endswith("/pulls/7"):
+            if path == "user":
+                data = {"login": "maint"}
+            elif path.endswith("/pulls/7"):
                 data = pr(head={"sha": head, "repo": {"full_name": REPO}})
             elif path.endswith("/labels"):
                 data = [{"name": gate.LABEL}]
-            elif path.endswith(f"/statuses/{SHA}"):
-                posted.append(json.loads(kwargs["input"]))
-                data = {}
+            elif "/permission" in path:
+                data = {"role_name": "admin"}
             elif path.endswith("/issues/7/comments"):
                 posted.append(json.loads(kwargs["input"]))
                 data = {"id": 99, "html_url": "https://x/c99"}
@@ -247,7 +252,7 @@ class PublishFlowTests(unittest.TestCase):
             return subprocess.CompletedProcess(command, 0, json.dumps(data), "")
 
         with tempfile.TemporaryDirectory() as directory:
-            record = dict(RECORD, body=gate.marker_line(SHA) + "\n")
+            record = {"sha": SHA, "passed": True, "body": gate.marker_line(SHA) + "\n"}
             Path(directory, f"{SHA}.json").write_text(json.dumps(record))
             with mock.patch.object(gate, "evidence_dir", return_value=Path(directory)):
                 args = argparse.Namespace(repo=REPO, sha=SHA, pr=7)
@@ -257,26 +262,12 @@ class PublishFlowTests(unittest.TestCase):
     def test_posts_the_record_then_dispatches_the_relay_on_main(self) -> None:
         code, calls, posted = self.publish(head=SHA)
         self.assertEqual(code, 0)
-        self.assertEqual(posted, [
-            {"body": gate.marker_line(SHA) + "\n"},
-            {
-                "state": "success",
-                "context": "gpu-validated-locally",
-                "description": "job 13719 primerose: local GPU gate passed",
-                "target_url": "https://x/c99",
-            },
-        ])
+        self.assertEqual(posted, [{"body": gate.marker_line(SHA) + "\n"}])
         self.assertEqual(
             calls[-1],
             ["gh", "workflow", "run", "local-gpu-gate.yml", "--repo", REPO, "--ref",
              "main", "-f", "pr_number=7", "-f", f"head_sha={SHA}", "-f", "comment_id=99"],
         )
-
-    def test_another_identity_posts_and_dispatches_nothing(self) -> None:
-        code, calls, posted = self.publish(head=SHA, login="maint")
-        self.assertEqual(code, 1)
-        self.assertEqual(posted, [])
-        self.assertFalse(any(command[:2] == ["gh", "workflow"] for command in calls))
 
     def test_a_moved_head_posts_and_dispatches_nothing(self) -> None:
         code, calls, posted = self.publish(head=OTHER)

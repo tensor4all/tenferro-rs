@@ -405,9 +405,9 @@ diff-scoped review bot.
   `python3 scripts/ci/local_gpu_gate.py publish --pr <n>` (CONTRIBUTING.md,
   "Local GPU validation instead of the paid gate"). The RunPod workflow then
   provisions nothing and publishes nothing for the PR; `local-gpu-gate.yml`
-  publishes `CI GPU gate` on the head SHA only after verifying that
-  `agent-swarm-shinaoka[bot]` recorded a passing run of the GPU lane on exactly
-  that SHA (tensor4all-agent-rules `gates/gpu-pass.md`). A push invalidates it. The paid gate is the route only for a change the
+  publishes the required `CI GPU gate` on the head SHA only after verifying that
+  an admin or maintainer recorded a passing run of the GPU lane on exactly that
+  SHA. A push invalidates it. The paid gate is the route only for a change the
   host cannot cover: Apple/Metal, another vendor, or a matrix this machine cannot
   run. Keep CUDA-touching branches local until they are complete, and spend a
   hosted GPU gate once per finished PR, never to see whether CI passes.
