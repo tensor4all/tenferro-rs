@@ -300,7 +300,7 @@
     },
     "cuda::engine::CudaEngine::runtime_identity": {
       "verdict": "workspace-internal",
-      "reason": "`tenferro-fft` keys its cuFFT plan cache by it (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
+      "reason": "`tenferro-fft` keys its cuFFT plan cache by it (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace); external-consumer exception, docs/design/cuda-surface.md section 2"
     },
     "cuda::engine::CudaEngine::vendor_resource_inits": {
       "verdict": "workspace-internal",
@@ -889,7 +889,7 @@
     },
     "cuda::runtime::CudaRuntime::with_current_context": {
       "verdict": "workspace-internal",
-      "reason": "`tenferro-fft` activates the context around its cuFFT calls (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
+      "reason": "`tenferro-fft` activates the context around its cuFFT calls (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace); external-consumer exception, docs/design/cuda-surface.md section 2"
     },
     "cuda::runtime::CudaRuntime::with_raw_locked": {
       "verdict": "private",
@@ -897,7 +897,7 @@
     },
     "cuda::runtime::CudaRuntimeIdentity": {
       "verdict": "workspace-internal",
-      "reason": "`tenferro-fft` names it as its plan-cache key type (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
+      "reason": "`tenferro-fft` names it as its plan-cache key type (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace); external-consumer exception, docs/design/cuda-surface.md section 2"
     },
     "cuda::runtime::CudaRuntimeState": {
       "verdict": "private",
@@ -1107,7 +1107,7 @@
     },
     "cuda::structural::CudaEngine::scale_tensor_write": {
       "verdict": "workspace-internal",
-      "reason": "called by the external `tenferro-fft` (tensor4all/tenferro-sci-rs, outside this workspace); in this workspace only `tenferro-gpu`'s own tests call it"
+      "reason": "called by the external `tenferro-fft` (tensor4all/tenferro-sci-rs, outside this workspace); in this workspace only `tenferro-gpu`'s own tests call it; external-consumer exception, docs/design/cuda-surface.md section 2"
     },
     "cuda::structural::CudaEngine::to_contiguous_view": {
       "verdict": "workspace-internal",

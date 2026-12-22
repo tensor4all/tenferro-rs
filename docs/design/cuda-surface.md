@@ -75,6 +75,15 @@ Three verdicts, applied by these rules:
 - **private** — nothing outside `crates/tenferro-gpu/src/cuda/` reads it. Zero references means private
   unless the table shows a reason otherwise.
 
+**External-consumer exception.** `tenferro-fft` moved to
+[tensor4all/tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs), outside this workspace,
+and still consumes four hooks. `CudaEngine::runtime_identity`,
+`CudaRuntime::with_current_context`, `CudaRuntimeIdentity` and `CudaEngine::scale_tensor_write` stay
+`workspace-internal` although their consumer is no longer a sibling crate. This holds for
+`runtime_identity` even though `docs/guides/custom-operations.md` names it for extension authors.
+The exception covers only these four items; it keeps their existing `pub` and `#[doc(hidden)]`
+marks and does not make `workspace-internal` a general verdict for external callers.
+
 | verdict | items | of the 130 hidden | what it means |
 |---|---:|---:|---|
 | public | 101 | 66 | 64 lose `#[doc(hidden)]` and get docs (section 10); 2 stay hidden on purpose (section 4) |
