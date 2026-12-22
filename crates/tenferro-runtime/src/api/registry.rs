@@ -1948,6 +1948,19 @@ assert_eq!(y.shape(), &[2, 2]);
         }
         E42 {
             symbols: [
+                "tenferro_xla::kernel_count::count_unfused_stablehlo_ops",
+                "tenferro_xla::kernel_count::count_optimized_hlo_kernels"
+            ];
+            scope: "kernel counts of the XLA fusion report: unfused StableHLO ops of a lowered module, and launches left in the ENTRY computation of XLA's optimized HLO dump";
+            category: "diagnostic | report";
+            owner_module: "tenferro_xla::kernel_count";
+            reason: "#3183: the XLA fusion report (#3181 D6) records the kernel count before and after XLA optimization; both functions inspect a lowered module or an HLO text dump and are not tensor operations of the three-layer grammar (no tensor inputs, exec or destination)";
+            verification: "tenferro-xla `kernel_count::tests`, the integration test `kernel_count_report`, and the doctests of both functions";
+            exit_condition: "kept while the XLA fusion report is produced from tenferro-xla";
+            status: retained;
+        }
+        E43 {
+            symbols: [
                 "tenferro_gpu::cuda::CudaEngine::import_dlpack",
                 "tenferro_gpu::cuda::CudaEngine::import_dlpack_typed",
                 "tenferro_gpu::cuda::dlpack::DlpackTensor::from_raw",
