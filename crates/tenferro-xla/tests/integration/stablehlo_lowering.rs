@@ -146,9 +146,7 @@ fn lowers_chained_matmul_as_two_dot_generals() {
         .map(|shape| trace.input_concrete_shape(DType::F64, &shape).unwrap());
     let product = lhs.matmul(&mid).unwrap().matmul(&rhs).unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile(&[&product], &[&lhs, &mid, &rhs])
-        .unwrap();
+    let program = compiler.compile(&[&product], &[&lhs, &mid, &rhs]).unwrap();
 
     let module = lower_to_stablehlo(program.program()).unwrap();
     let text = module.as_str();

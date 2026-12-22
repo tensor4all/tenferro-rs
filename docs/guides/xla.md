@@ -63,7 +63,7 @@ dtype plumbing or explicit NaN/edge-case parity tests before being enabled.
 ## Lowering Example
 
 For a complete checked einsum path, see the
-[XLA backend einsum tutorial](../tutorials/xla-einsum-backend.md). Minimal
+[XLA backend tutorial](../tutorials/xla-backend.md). Minimal
 `lower_to_stablehlo` examples also live in the `tenferro-xla` rustdoc, where
 they run as doctests.
 
@@ -152,7 +152,6 @@ same binary also executes the graph through PJRT:
 
 <!-- snippet-source: docs/tutorial-code/src/bin/xla_pjrt_execution.rs -->
 ```rust
-use tenferro_einsum::TracedEinsumOps;
 use tenferro_runtime::{DType, GraphCompiler, Tensor, TraceContext};
 use tenferro_xla::{XlaExecutor, TENFERRO_PJRT_PLUGIN_ENV};
 
@@ -173,8 +172,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|shape| trace.input_concrete_shape(DType::F32, &shape))
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?;
-    let refs = inputs.iter().collect::<Vec<_>>();
-    let y = trace.einsum(&refs, "ij,jk,kl->il")?;
+    let y = inputs[0].matmul(&inputs[1])?.matmul(&inputs[2])?;
     let y = y.abs()?.sqrt()?.log1p()?.exp()?;
     let program = GraphCompiler::new().compile(&[&y], &[])?;
 

@@ -152,9 +152,7 @@ fn stablehlo_chained_matmul_module() -> tenferro_xla::StableHloModule {
         .map(|shape| trace.input_concrete_shape(DType::F32, &shape).unwrap());
     let product = lhs.matmul(&mid).unwrap().matmul(&rhs).unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile(&[&product], &[&lhs, &mid, &rhs])
-        .unwrap();
+    let program = compiler.compile(&[&product], &[&lhs, &mid, &rhs]).unwrap();
     lower_to_stablehlo(program.program()).unwrap()
 }
 

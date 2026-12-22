@@ -215,9 +215,7 @@ fn compile_chained_matmul(postprocess: bool) -> CompiledGraph {
             .unwrap();
     }
     let mut compiler = GraphCompiler::new();
-    compiler
-        .compile(&[&output], &[&lhs, &mid, &rhs])
-        .unwrap()
+    compiler.compile(&[&output], &[&lhs, &mid, &rhs]).unwrap()
 }
 
 fn configured_executor() -> Option<(MutexGuard<'static, ()>, XlaExecutor)> {

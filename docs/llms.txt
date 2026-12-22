@@ -1,6 +1,6 @@
 # tenferro
 
-> tenferro is a Rust-native tensor computation stack with opt-in autodiff for scientific workloads: typed tensors, PyTorch-style eager execution, JAX-style traced graphs, einsum, linear algebra, and explicit CPU and CUDA backend control.
+> tenferro is a Rust-native tensor computation stack with opt-in autodiff for scientific workloads: typed tensors, PyTorch-style eager execution, JAX-style traced graphs, linear algebra, and explicit CPU and CUDA backend control.
 
 ## Conventions you must know before writing code
 
@@ -8,7 +8,6 @@
 - **No facade crate.** `cargo add tenferro` fails by design; depend on the crates you need (`tenferro-runtime`, `tenferro-cpu`, and operation crates).
 - **Caller-held engine.** Every operation takes the engine you built (`&mut dyn Engine`), so direct calls, eager sessions and prepared runs all borrow the same value. Build it once (`CpuEngine::new(pool)`, `CudaEngine::open(ordinal)`) and reuse it — per-call construction discards the pool, the plan cache and the buffer pool. `CpuEngine::serial()` is for a job inside a pool you already forked or for tiny work, not the default.
 - **One engine per stage.** Hold one engine around a related sequence of operations (a sweep, a contraction chain, a benchmark loop) and pass `&mut engine` to each call; there is no session entry to amortize, but the engine owns the plan cache, buffer pool and extension caches. For traced programs, `Runtime::prepare` once and `Runtime::run` many times. When benchmarking, keep engine construction outside the timed loop, or time it separately and say so. See the Dispatch and Engine Cost guide below.
-- **WARNING — einsum dialect.** Equations need the explicit arrow (`"ij,jk->ik"`); omitting it is rejected during parsing with `Error::InvalidSubscripts`. Flat notation supports one right-aligned, broadcastable `...` ellipsis per term, and `EinsumNotation` is the programmatic form. Parenthesized contraction order containing ellipsis is also rejected during parsing.
 - **Result-returning operators.** Traced operators return `Result`; propagate with `?`.
 - **Built-in NN composites.** `erf`, `sigmoid`, `silu`, `softplus`, `gelu` / `gelu_tanh`, `reduce_mean`, `softmax` / `log_softmax` (and `masked_` forms), `layer_norm`, `rms_norm` and `take_along_axis` exist with the same name on the eager, traced and concrete-session surfaces, in numerically stable forms with a specified edge-case policy (all-masked softmax slices are 0 / `-inf`, not `NaN`); use them instead of hand composition.
 - **No `Clone` on tensors.** `Tensor` and the dynamic `TypedTensor` do not implement `Clone`; `duplicate()` returns an independent copy and fails for device-only storage. Share one tensor with `Arc<Tensor>` or views instead of copying.
@@ -30,7 +29,7 @@ storage and provider rules for that drop-down are in
 - [API cheatsheet](https://tensor4all.org/tenferro-rs/skill-references/api-cheatsheet.md): Tier-by-tier method arities and extension-trait imports, including the zero-copy recipe for wrapping external faer/ndarray memory.
 - [Crate selection](https://tensor4all.org/tenferro-rs/skill-references/crate-selection.md): Which crates to add for each API tier; the CPU stack declares no backend feature.
 - [Performance idioms](https://tensor4all.org/tenferro-rs/skill-references/performance-idioms.md): Construct-once-reuse and compile-once/run-many execution patterns.
-- [Pitfalls](https://tensor4all.org/tenferro-rs/skill-references/pitfalls.md): Column-major input, einsum syntax, extension registration, and per-origin traps for ndarray/nalgebra/PyTorch arrivals.
+- [Pitfalls](https://tensor4all.org/tenferro-rs/skill-references/pitfalls.md): Column-major input, extension registration, and per-origin traps for ndarray/nalgebra/PyTorch arrivals.
 
 ## Getting started
 
@@ -44,15 +43,14 @@ storage and provider rules for that drop-down are in
 
 - [Dispatch and Engine Cost](https://tensor4all.org/tenferro-rs/guides/dispatch-and-engine-cost.html): What one call actually pays with a caller-held engine (validation, plan lookup, output buffer, provider dispatch, conditional pool entry), how to amortize it (one engine per stage, `_into` output reuse, prepare-once/run-many), and the reproducible Rayon probes; timings are machine-specific.
 
-- [Ordinary calls and prepared execution](https://tensor4all.org/tenferro-rs/guides/ordinary-and-prepared-execution.html): Choosing ordinary einsum, compatible ConcreteEinsumPlan reuse and programmatic labels, with scoped historical Linux measurements.
+- [Ordinary calls and prepared execution](https://tensor4all.org/tenferro-rs/guides/ordinary-and-prepared-execution.html): Choosing ordinary eager calls or prepared traced programs, and what each reuses.
 
-- [Einsum](https://tensor4all.org/tenferro-rs/guides/einsum.html): WARNING — missing arrows and parenthesized ellipses are parse-time `Error::InvalidSubscripts` failures; use flat `...` ellipsis or `EinsumNotation`.
 - [Linear Algebra](https://tensor4all.org/tenferro-rs/guides/linear-algebra.html): Covers the `tenferro-linalg` operation crate and its direct, eager, and traced execution surfaces.
 - [External Linear Algebra Interop](https://tensor4all.org/tenferro-rs/guides/external-linalg-interop.html): Calling faer directly on tenferro-owned storage: the direct-dependency contract, column-major leading dimensions, non-contiguous/non-host rejection, and thread control.
 - [Autodiff](https://tensor4all.org/tenferro-rs/guides/autodiff.html): Describes eager `backward()` and functional or traced `grad`, `vjp`, and `jvp` workflows.
 - [Parallelism and Caching](https://tensor4all.org/tenferro-rs/guides/parallelism-and-caching.html): WARNING — backend/runtime instances own thread pools and caches; per-call construction throws them away.
 - [Memory Order](https://tensor4all.org/tenferro-rs/guides/memory-order.html): WARNING — buffers are column-major; row-major data passed to `from_vec_col_major` is silently reinterpreted as column-major (wrong values), never rejected.
-- [Devices and GPU](https://tensor4all.org/tenferro-rs/guides/devices-and-gpu.html): Documents explicit CPU/GPU placement, transfer boundaries, CUDA capability coverage, and the supported versus CI-tested CUDA, cuTENSOR, cuBLAS, cuSOLVER, and cuFFT compatibility matrix.
+- [Devices and GPU](https://tensor4all.org/tenferro-rs/guides/devices-and-gpu.html): Documents explicit CPU/GPU placement, transfer boundaries, CUDA capability coverage, and the supported versus CI-tested CUDA, cuTENSOR, cuBLAS, and cuSOLVER compatibility matrix.
 - [CUDA engines and pinned transfers](https://tensor4all.org/tenferro-rs/guides/engines-and-transfers.html): One caller-held `CudaEngine` per device (stream, handles and caches), prepared runs replayed on that engine, explicit flush/synchronize boundaries, pinned pending host-device transfers with caller-owned buffers and explicit readiness, and the rules, costs and unsupported combinations.
 
 - [Troubleshooting](https://tensor4all.org/tenferro-rs/guides/troubleshooting.html): Covers CPU backend selection, CUDA setup, workspace traps, and common runtime failures.

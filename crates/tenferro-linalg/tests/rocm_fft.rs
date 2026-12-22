@@ -62,7 +62,10 @@ fn cpu_fft(shape: &[usize], v: &[Complex32], inverse: bool) -> Vec<Complex32> {
         [n0, n1] => (n0, n1),
         _ => panic!("unsupported oracle rank: {shape:?}"),
     };
-    let wide: Vec<Complex64> = v.iter().map(|z| Complex64::new(z.re.into(), z.im.into())).collect();
+    let wide: Vec<Complex64> = v
+        .iter()
+        .map(|z| Complex64::new(z.re.into(), z.im.into()))
+        .collect();
     let x = Tensor::from_vec_col_major(vec![rows, cols], wide).unwrap();
     let mut y = dft_matrix(rows, inverse).matmul(&x, &mut cpu).unwrap();
     if shape.len() == 2 {

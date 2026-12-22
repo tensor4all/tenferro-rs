@@ -39,7 +39,7 @@ pub trait PreparedOperation: fmt::Debug + Send + Sync + 'static {
 /// extensions get an implementation from `define_extension_runtime!`
 /// (re-exported as `tenferro_runtime::extension::define_extension_runtime`),
 /// and implement the trait by hand only when they need control the macro does
-/// not give, as `tenferro-ext-tropical` and `tenferro-ext-sparse` do.
+/// not give, as `tenferro-ext-sparse` does.
 ///
 /// Metadata stays on [`PreparedOperation`]; this trait carries only
 /// execution. Inputs are borrowed [`TensorRead`]s that live for the call, and

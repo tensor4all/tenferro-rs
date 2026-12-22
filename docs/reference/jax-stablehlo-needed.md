@@ -46,7 +46,6 @@ The most relevant source files were:
 - `tenferro-rs/crates/tenferro-internal-ops/src/std_tensor_op.rs`
 - `tenferro-rs/crates/tenferro-runtime/src/exec.rs`
 - `tenferro-rs/crates/tenferro-tensor/src/backend.rs`
-- `tenferro-rs/crates/tenferro-einsum/src/`
 - `tenferro-rs/crates/tenferro-linalg/src/lib.rs`
 - `tenferro-rs/crates/tenferro-linalg/src/provider.rs`
 - `jax/jax/_src/interpreters/ad.py`

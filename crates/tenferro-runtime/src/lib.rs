@@ -10,8 +10,8 @@
 //! [`TypedTensor`] when the scalar type is fixed in Rust, [`Tensor`] when dtype
 //! is selected at runtime, and [`TracedTensor`] plus [`GraphCompiler`] and
 //! [`Runtime`] when the same expression should be compiled once and run
-//! repeatedly. Operation-family crates such as `tenferro-einsum`,
-//! `tenferro-linalg`, and `tenferro-fft` register extension runtimes through
+//! repeatedly. Operation-family crates such as `tenferro-linalg`
+//! (and `tenferro-einsum` / `tenferro-fft` from tenferro-sci-rs) register extension runtimes through
 //! runtime engine registrations when compiled execution reaches those
 //! operations.
 //!

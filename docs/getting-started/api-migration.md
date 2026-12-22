@@ -58,6 +58,9 @@ traced.op_with(operands…, &opts)             // traced: no exec; run with prep
 
 ### Traits
 
+The einsum and FFT rows of this page describe crates that are now published
+from [tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs).
+
 | Removed | 0.12 |
 | --- | --- |
 | `TensorLinalgExt`, `TensorReadLinalgExt`, `TypedTensorLinalgExt` | `tenferro_linalg::LinalgOps` |
@@ -345,12 +348,12 @@ no eager-runtime identity and follows the concrete grammar (`recv.op(exec)`).
 
 1. Choose the value tier: direct concrete tensor, eager tensor, or traced tensor.
 2. Import the operation trait owned by the operation crate (`LinalgOps`,
-   `EinsumOps`, `FftOps`, `CoreOps`, or their `Traced*` / `Eager*` forms), or
+   `CoreOps`, or their `Traced*` / `Eager*` forms), or
    the crate's `prelude`.
 3. Check the method's receiver and engine arity in the
    [API cheatsheet](https://tensor4all.org/tenferro-rs/skill-references/api-cheatsheet.md).
 4. Use the [linear algebra guide](../guides/linear-algebra.md),
-   [einsum guide](../guides/einsum.md), or
+   [einsum guide](https://github.com/tensor4all/tenferro-sci-rs/blob/main/docs/guides/einsum.md), or
    [custom operations guide](../guides/custom-operations.md) for the relevant
    workflow.
 

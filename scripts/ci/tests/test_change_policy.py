@@ -266,7 +266,6 @@ class ChangePolicyTests(unittest.TestCase):
         """#3013: ROCm source is per-vendor and opens no CUDA device."""
         for path in (
             "crates/tenferro-gpu/src/rocm/engine.rs",
-            "crates/tenferro-fft/src/rocm/mod.rs",
             "crates/tenferro-linalg/src/gpu/rocm/mod.rs",
         ):
             with self.subTest(path=path):
@@ -300,9 +299,8 @@ class ChangePolicyTests(unittest.TestCase):
         """
         for path in (
             "crates/tenferro-gpu/src/metal.rs",
-            "crates/tenferro-fft/src/lib.rs",
             "crates/tenferro-linalg/src/lib.rs",
-            "crates/tenferro-fft/Cargo.toml",
+            "crates/tenferro-linalg/Cargo.toml",
             "scripts/check-macos-no-framework-link.sh",
         ):
             with self.subTest(path=path):
@@ -310,7 +308,7 @@ class ChangePolicyTests(unittest.TestCase):
                 self.assertTrue(policy.run_rust)
                 self.assertTrue(policy.run_macos)
         for path in (
-            "crates/tenferro-einsum/src/lib.rs",
+            "crates/tenferro-ad/src/lib.rs",
             "crates/tenferro-mpi/src/lib.rs",
             "crates/tenferro-cpu/src/lib.rs",
             "crates/tenferro-gpu/src/cuda/engine.rs",  # `cuda` feature: never built on macOS
@@ -326,7 +324,7 @@ class ChangePolicyTests(unittest.TestCase):
         # One sensitive path anywhere in the diff selects it.
         self.assertTrue(
             classify_paths(
-                ["crates/tenferro-einsum/src/lib.rs", "crates/tenferro-fft/src/lib.rs"]
+                ["crates/tenferro-ad/src/lib.rs", "crates/tenferro-linalg/src/lib.rs"]
             ).run_macos
         )
 
