@@ -40,6 +40,15 @@ use tenferro_tensor::{TensorRead, TensorStructural, TensorView, TensorWrite};
 
 use crate::eager_backend::RecordingEngine;
 use crate::eager_exec::exec_extension_op_on_tensor_reads;
+use crate::semantic_extension::{
+    AdValue, SemanticAdError, SemanticExtensionRuleSet, SemanticLinearizeRequest,
+    SemanticLinearizeResult, SemanticLinearizeRule,
+};
+use tenferro_runtime::extension::{ExtensionAliasDeclaration, ExtensionEffectDeclaration};
+use tenferro_runtime::program::SemanticProgramBuilder;
+use tenferro_runtime::{
+    InputSpecializationRequirements, PlacementSpecialization, SpecializationRequirements,
+};
 
 use super::{
     eager_op_profile_enabled, eager_op_profile_per_call_us, eager_op_profile_start,
@@ -320,6 +329,14 @@ impl ExtensionOp for ReadPathFallbackProbe {
 
     fn output_count(&self) -> usize {
         1
+    }
+
+    fn semantic_effects(&self) -> ExtensionEffectDeclaration<'_> {
+        ExtensionEffectDeclaration::Declared(&[])
+    }
+
+    fn semantic_aliases(&self) -> ExtensionAliasDeclaration<'_> {
+        ExtensionAliasDeclaration::AllFresh
     }
 
     fn infer_output_meta(
@@ -1270,6 +1287,173 @@ impl ExtensionModule for EpochAdvanceModule {
     ) -> std::result::Result<(), ExtensionModuleError> {
         Ok(())
     }
+}
+
+/// The probe's provider, but specialized on each input's storage class, which
+/// the prepared derivative key's value metadata does not carry.
+#[derive(Debug)]
+struct PlacementSpecializedEngine(ReadPathFallbackEngine);
+
+impl ExtensionEngine for PlacementSpecializedEngine {
+    fn family_id(&self) -> &'static str {
+        self.0.family_id()
+    }
+
+    fn engine_id(&self) -> &tenferro_runtime::EngineId {
+        self.0.engine_id()
+    }
+
+    fn context_identity(&self) -> ExecutionContextIdentity {
+        self.0.context_identity()
+    }
+
+    fn prepare(
+        &self,
+        request: ExtensionPrepareRequest<'_>,
+    ) -> Result<PrepareCapability, PrepareError> {
+        let current = request.specialization().requirements();
+        if current
+            .inputs()
+            .iter()
+            .all(|input| input.placement() == PlacementSpecialization::StorageClass)
+        {
+            return self.0.prepare(request);
+        }
+        let inputs = current
+            .inputs()
+            .iter()
+            .map(|input| {
+                let mut builder = InputSpecializationRequirements::builder();
+                builder
+                    .dtype(input.specializes_dtype())
+                    .rank(input.specializes_rank())
+                    .concrete_dimensions(input.concrete_dimensions().to_vec())
+                    .layout(input.layout())
+                    .alignment_log2(input.alignment_log2())
+                    .placement(PlacementSpecialization::StorageClass);
+                builder.build().unwrap()
+            })
+            .collect::<Vec<_>>();
+        Ok(PrepareCapability::NeedsSpecialization(
+            SpecializationRequirements::new(inputs),
+        ))
+    }
+}
+
+#[derive(Debug)]
+struct PlacementSpecializedModule {
+    module_id: ExtensionModuleId,
+}
+
+impl ExtensionModule for PlacementSpecializedModule {
+    fn module_id(&self) -> &ExtensionModuleId {
+        &self.module_id
+    }
+
+    fn configure(
+        &self,
+        registrar: &mut ExtensionModuleRegistrar<'_>,
+    ) -> std::result::Result<(), ExtensionModuleError> {
+        let engine_id = tenferro_cpu::runtime_engine_id().unwrap();
+        registrar.register_engine(Arc::new(PlacementSpecializedEngine(
+            ReadPathFallbackEngine {
+                engine_id: engine_id.clone(),
+            },
+        )))?;
+        registrar.register_planning_config(engine_id, Arc::new(ReadPathFallbackConfig))
+    }
+}
+
+#[derive(Debug)]
+struct ProbeLinearizeRule;
+
+impl SemanticLinearizeRule for ProbeLinearizeRule {
+    fn family_id(&self) -> &'static str {
+        "tenferro-tests.read-path-fallback-probe.v1"
+    }
+
+    fn linearize(
+        &self,
+        request: SemanticLinearizeRequest<'_>,
+        builder: &mut SemanticProgramBuilder,
+    ) -> std::result::Result<SemanticLinearizeResult, SemanticAdError> {
+        let tangent = match request.tangent_inputs()[0] {
+            AdValue::Absent => AdValue::Absent,
+            AdValue::Value(value) => {
+                AdValue::Value(builder.add_extension(Arc::new(ReadPathFallbackProbe), &[value])?[0])
+            }
+        };
+        Ok(SemanticLinearizeResult::new(
+            [tangent],
+            request.primal_outputs().iter().copied(),
+        ))
+    }
+}
+
+#[test]
+fn eager_prepared_derivative_cache_does_not_reuse_another_projection() {
+    let mut rules = SemanticExtensionRuleSet::new();
+    rules
+        .register_linearize(Arc::new(ProbeLinearizeRule))
+        .unwrap();
+    let ad = AdContext::builder()
+        .with_semantic_extension_rules(rules)
+        .unwrap()
+        .build()
+        .unwrap();
+    let ctx = EagerRuntime::with_ad_context(&ad).unwrap();
+    ctx.install_extension_module(Arc::new(PlacementSpecializedModule {
+        module_id: ExtensionModuleId::new("tenferro-tests.placement-specialized.module").unwrap(),
+    }))
+    .unwrap();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+
+    let mut cases = Vec::new();
+    for memory_kind in [
+        tenferro_tensor::MemoryKind::UnpinnedHost,
+        tenferro_tensor::MemoryKind::PinnedHost,
+    ] {
+        let mut value =
+            tenferro_tensor::TypedTensor::<f64>::from_vec_col_major(vec![], vec![3.0]).unwrap();
+        value
+            .set_placement(tenferro_tensor::Placement {
+                memory_kind,
+                device: None,
+                cpu_affinity: None,
+            })
+            .unwrap();
+        let x = ctx.variable_from(Tensor::from(value)).unwrap();
+        let seed = ctx
+            .constant_from(Tensor::from_vec_col_major(vec![], vec![1.0_f64]).unwrap())
+            .unwrap();
+        let y = ctx
+            .with_eager_session(&mut engine, |s| s.mul(&x, &x))
+            .unwrap();
+        // A `SemanticNode::Program` input sends `jvp` to the whole-journal path.
+        let dy = super::semantic_eager_vjp_many(&ctx, &mut engine, &y, &[&x], &seed)
+            .unwrap()
+            .pop()
+            .flatten()
+            .unwrap();
+        let z = crate::extension::apply_eager(&mut engine, Arc::new(ReadPathFallbackProbe), &[&dy])
+            .unwrap()
+            .pop()
+            .unwrap();
+        cases.push((x, z));
+    }
+    let tangent = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![], vec![1.0_f64]).unwrap())
+        .unwrap();
+    ctx.clear_prepared_derivative_cache().unwrap();
+
+    for (x, z) in &cases {
+        let result = ctx
+            .with_eager_session(&mut engine, |s| s.jvp(z, x, &tangent))
+            .unwrap();
+        assert_eq!(jvp_values(&result), [2.0]);
+    }
+    let stats = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+    assert_eq!((stats.entries, stats.hits, stats.misses), (2, 0, 2));
 }
 
 #[test]

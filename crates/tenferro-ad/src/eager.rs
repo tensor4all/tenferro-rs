@@ -4567,11 +4567,7 @@ impl StagedSignature {
             .map(|(read, _)| read.clone())
             .collect::<Vec<_>>();
         let signature = InputSignature::from_reads(&ready).map_err(|source| {
-            Error::runtime_state_source(
-                "semantic eager derivative",
-                ErrorPhase::Execution,
-                source,
-            )
+            Error::runtime_state_source("semantic eager derivative", ErrorPhase::Execution, source)
         })?;
         Ok(Self {
             borrowed,
