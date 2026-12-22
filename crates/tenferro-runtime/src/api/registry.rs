@@ -1913,5 +1913,21 @@ assert_eq!(y.shape(), &[2, 2]);
             exit_condition: "kept";
             status: retained;
         }
+        E40 {
+            symbols: [
+                "tenferro_cpu::CpuEngine::extension_cache_limits",
+                "tenferro_cpu::CpuEngine::set_extension_cache_limits",
+                "tenferro_gpu::cuda::CudaEngine::extension_cache_limits",
+                "tenferro_gpu::cuda::CudaEngine::set_extension_cache_limits",
+                "tenferro_runtime::ExtensionCacheStore::over_limit_insertions"
+            ];
+            scope: "engine-level extension-cache retention limits (`CpuEngine` and `CudaEngine` `extension_cache_limits`/`set_extension_cache_limits`) and the dropped-insertion counter on the store (`ExtensionCacheStore::over_limit_insertions`)";
+            category: "engine configuration | cache control";
+            owner_module: "tenferro_cpu::engine, tenferro_gpu::cuda::engine, tenferro_runtime::extension_cache";
+            reason: "#3233: the extension cache store's retained-byte bound is an engine option next to `CpuEngine::set_buffer_pool_limit_bytes`, so callers configure it in one call instead of take/set/restore; the store also reports an insertion dropped because the entry alone exceeds the byte bound through its return value and dedicated counter. Cache configuration and diagnostics are not tensor operations of the three-layer grammar";
+            verification: "tenferro-cpu `engine::tests::extension_cache_limits_shrink_evicts_immediately` and `extension_cache_limits_set_while_lent_apply_on_restore`, tenferro-gpu `tests/seam_runtime.rs::extension_cache_limits_set_read_and_shrink`, tenferro-runtime `extension_cache::tests::over_limit_insertion_is_reported_and_counted`, and the doctests of the five methods";
+            exit_condition: "kept while the extension cache limits and dropped-insertion counter are engine/store configuration";
+            status: retained;
+        }
     }
 }
