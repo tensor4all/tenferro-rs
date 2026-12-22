@@ -49,8 +49,11 @@ function inlineScript() {
 
 const SCRIPT = inlineScript();
 
+const WRITER = { id: 1, login: "writer", type: "User" };
+const byWriter = (item) => ({ user: WRITER, ...item });
+
 /** Run the workflow's real script with a fake API and collect what it wrote. */
-async function run(payload, { labels = [], comments, reviews = [], head = HEAD, base = BASE, eventSha = MAIN } = {}) {
+async function run(payload, { labels = [], comments, reviews = [], head = HEAD, base = BASE, eventSha = MAIN, permission = async () => "write" } = {}) {
   // The script does not trust the event's comment: it lists every comment on the issue, which includes the
   // one that triggered the run. Default to exactly that.
   if (comments === undefined) comments = payload.comment ? [payload.comment] : [];
@@ -66,11 +69,11 @@ async function run(payload, { labels = [], comments, reviews = [], head = HEAD, 
           pullNumbers.push(pull_number);
           return { data: { number: pull_number, head: { sha: head }, base: { sha: base } } };
         },
-        listReviews: async () => ({ data: reviews }),
+        listReviews: async () => ({ data: reviews.map(byWriter) }),
       },
       issues: {
         listLabelsOnIssue: async () => ({ data: labels.map((name) => ({ name })) }),
-        listComments: async () => ({ data: comments }),
+        listComments: async () => ({ data: comments.map(byWriter) }),
         removeLabel: async ({ name }) => {
           labelCalls.push(`remove:${name}`);
         },
@@ -79,6 +82,9 @@ async function run(payload, { labels = [], comments, reviews = [], head = HEAD, 
         },
       },
       repos: {
+        getCollaboratorPermissionLevel: async ({ username }) => ({
+          data: { permission: await permission(username), user: { id: WRITER.id } },
+        }),
         createCommitStatus: async (params) => {
           statuses.push(params);
         },
@@ -372,4 +378,58 @@ test("a label alone does not mark the head approved (push still reports failure)
   assert.equal(statuses.length, 1, "a push reports the head");
   assert.equal(statuses[0].state, "failure");
   assert.equal(statuses[0].sha, HEAD, "the pull_request path keeps writing at the head");
+});
+
+// Who may give a verdict. Each author is tried through a comment and through a native review.
+const SWARM = { id: 366241980, login: "agent-swarm-shinaoka[bot]", type: "Bot" };
+const unreadable = async () => {
+  throw Object.assign(new Error("Server Error"), { status: 500 });
+};
+
+test("a verdict counts only when its author's permission verifies", async (t) => {
+  for (const [who, user, permission, expected] of [
+    ["outside user", { id: 1, login: "outsider", type: "User" }, async () => "read", "none"],
+    ["read-only org member", { id: 1, login: "reader", type: "User" }, async () => "read", "none"],
+    ["member with write", { id: 1, login: "writer", type: "User" }, async () => "write", "counted"],
+    ["swarm App, by actor id", SWARM, unreadable, "counted"],
+    ["another bot", { id: 1, login: "other[bot]", type: "Bot" }, async () => "none", "none"],
+    ["permission read fails", { id: 1, login: "writer", type: "User" }, unreadable, "unreadable"],
+    ["answer is for another account", { id: 2, login: "writer", type: "User" }, async () => "write", "unreadable"],
+    ["the App login without its actor id", { ...SWARM, id: 1 }, async () => "none", "none"],
+  ]) {
+    for (const via of ["comment", "review"]) {
+      await t.test(`${who}: ${via}`, async () => {
+        const comments = via === "comment" ? [{ id: 1, user, body: `Verdict: APPROVE ${HEAD}`, created_at: "2026-01-01T00:00:00Z" }] : [];
+        const reviews = via === "review" ? [{ id: 1, user, commit_id: HEAD, state: "APPROVED", body: "" }] : [];
+        const { statuses, labelCalls } = await run(commentEvent("/xreview-refresh"), {
+          comments, reviews, permission, labels: ["xreview:requested"],
+        });
+        assert.deepEqual(statuses.map((s) => s.state), [expected === "counted" ? "success" : "failure"]);
+        assert.deepEqual(labelCalls, expected === "counted" ? ["remove:xreview:requested", "add:xreview:done"]
+          : expected === "unreadable" ? ["remove:xreview:done"] : []);
+      });
+    }
+  }
+});
+
+test("a failed permission read is written even on an ordinary comment, over another approval", async () => {
+  const { statuses } = await run(commentEvent("thanks"), {
+    comments: [
+      { id: 1, user: SWARM, body: `Verdict: APPROVE ${HEAD}`, created_at: "2026-01-01T00:00:00Z" },
+      { id: 2, body: `Verdict: REJECT ${HEAD}`, created_at: "2026-01-02T00:00:00Z" },
+    ],
+    permission: unreadable,
+  });
+  assert.deepEqual(statuses.map((s) => [s.state, s.description]), [["failure", "permission check failed"]]);
+});
+
+test("a read-only REJECT does not override the App approval", async () => {
+  const { statuses } = await run(commentEvent("/xreview-refresh"), {
+    comments: [
+      { id: 1, user: SWARM, body: `Verdict: APPROVE ${HEAD}`, created_at: "2026-01-01T00:00:00Z" },
+      { id: 2, body: `Verdict: REJECT ${HEAD}`, created_at: "2026-01-02T00:00:00Z" },
+    ],
+    permission: async () => "read",
+  });
+  assert.deepEqual(statuses.map((s) => s.state), ["success"]);
 });
