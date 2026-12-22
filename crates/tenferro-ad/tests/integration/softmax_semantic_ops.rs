@@ -397,7 +397,7 @@ impl MaskedCase {
         let inner: usize = self.shape[..self.axis].iter().product();
         let len = self.shape[self.axis];
         let starts = (0..self.len())
-            .filter(|flat| (flat / inner) % len == 0)
+            .filter(|flat| (flat / inner).is_multiple_of(len))
             .collect();
         (starts, inner, len)
     }
