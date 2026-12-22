@@ -225,3 +225,81 @@ fn fallback_shape_inference_maps_elementwise_and_reduction_ops() {
         None
     );
 }
+
+#[test]
+fn light_kernel_logical_retained_bytes_accounts_for_spilled_vecs_placement_and_plan_heap() {
+    use std::any::Any;
+    use std::mem::size_of;
+    use std::sync::Arc;
+    use tenferro_tensor::{MemoryKind, ShapeVec, StrideVec, Tensor, TensorRead};
+    use tinyvec::TinyVec;
+
+    use super::{LightEntryKind, LightInputSpec, LightKernel, LightProgram};
+
+    fn noop_call(
+        _engine: &mut dyn Any,
+        _kernel: &LightKernel,
+        _inputs: &[TensorRead<'_>],
+    ) -> crate::Result<Option<Tensor>> {
+        Ok(None)
+    }
+
+    // Rank 10 exceeds `ShapeVec`/`StrideVec`'s inline capacity (8), and 3
+    // inputs exceeds `TinyVec<[LightInputSpec; 2]>`'s inline capacity (2).
+    const RANK: usize = 10;
+    let dims: ShapeVec = [1usize; RANK].into_iter().collect();
+    let strides: StrideVec = [1isize; RANK].into_iter().collect();
+    assert!(dims.is_heap());
+    assert!(strides.is_heap());
+
+    let mut inputs: TinyVec<[LightInputSpec; 2]> = TinyVec::new();
+    for _ in 0..3 {
+        inputs.push(LightInputSpec {
+            dims: dims.clone(),
+            strides: strides.clone(),
+            offset_delta: 0,
+            span: Some((0, 0)),
+        });
+    }
+    assert!(inputs.is_heap());
+
+    let label = "custom-memory-kind";
+    let output_placement = Placement {
+        memory_kind: MemoryKind::Other(label.to_owned()),
+        ..Placement::default()
+    };
+
+    let plan_payload = vec![0_u64; 12];
+    let plan_heap_bytes = plan_payload.len() * size_of::<u64>();
+    let kernel = LightKernel {
+        call: noop_call,
+        output_dims: dims,
+        output_strides: strides,
+        output_len: 1,
+        output_byte_len: 8,
+        output_placement,
+        inputs,
+        thread_budget: 1,
+        plan: Some(Arc::new(plan_payload)),
+        plan_heap_bytes,
+    };
+
+    assert!(format!("{kernel:?}").contains("LightKernel"));
+
+    let expected_kernel = RANK * size_of::<usize>()
+        + RANK * size_of::<isize>()
+        + label.len()
+        + 3 * size_of::<LightInputSpec>()
+        + 3 * (RANK * size_of::<usize>() + RANK * size_of::<isize>())
+        + size_of::<Vec<u64>>()
+        + plan_heap_bytes;
+    assert_eq!(kernel.logical_retained_bytes(), Some(expected_kernel));
+
+    let program = LightProgram {
+        entries: vec![Some(kernel), None].into_boxed_slice(),
+        kinds: vec![LightEntryKind::Light, LightEntryKind::Fallback].into_boxed_slice(),
+    };
+    let expected_program =
+        2 * size_of::<Option<LightKernel>>() + 2 * size_of::<LightEntryKind>() + expected_kernel;
+    assert_eq!(program.logical_retained_bytes(), Some(expected_program));
+}
