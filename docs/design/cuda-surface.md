@@ -75,6 +75,17 @@ Three verdicts, applied by these rules:
 - **private** — nothing outside `crates/tenferro-gpu/src/cuda/` reads it. Zero references means private
   unless the table shows a reason otherwise.
 
+**External-consumer exception.** `tenferro-fft` moved to
+[tensor4all/tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs), outside this workspace,
+and still consumes four hooks. `CudaEngine::runtime_identity`,
+`CudaRuntime::with_current_context`, `CudaRuntimeIdentity` and `CudaEngine::scale_tensor_write` stay
+`workspace-internal` although their consumer is no longer a sibling crate. This holds for
+`runtime_identity` even though `docs/guides/custom-operations.md` names it for extension authors.
+The exception covers only these four items; all four remain `pub`, and **only `scale_tensor_write`
+retains `#[doc(hidden)]`**. It does not make `workspace-internal` a general verdict for external callers.
+`CudaRuntime::device_id`, which `tenferro-fft` also calls, is not one of the four: it is unmarked and
+`public`. The counts below remain the `90348dc0` snapshot, which had it as `workspace-internal`.
+
 | verdict | items | of the 130 hidden | what it means |
 |---|---:|---:|---|
 | public | 101 | 66 | 64 lose `#[doc(hidden)]` and get docs (section 10); 2 stay hidden on purpose (section 4) |
@@ -135,7 +146,7 @@ about the rustdoc mark, not about new documentation.
   (+ `raw_handle`), `TensorRef`/`TensorMut` (+ `byte_len`, `raw_ptr`, `with_ptr`), `DeviceBytes`
   (+ `byte_len`, `with_ptr`), `CudaResourceGuard`, `with_cuda_engine`. `tenferro-fft` and
   `tenferro-linalg` call these today, so they are also the workspace's own extension contract.
-- **Runtime**: `CudaRuntime`, `CudaRuntime::new`, `synchronize`, `pinned_staging_stats`,
+- **Runtime**: `CudaRuntime`, `CudaRuntime::new`, `device_id`, `synchronize`, `pinned_staging_stats`,
   `set_pinned_staging_limit_bytes`, `clear_pinned_staging`, `artifact_dir_stats`,
   `artifact_dir_max_bytes`, `artifact_dir_evictions`, `clear_artifact_dir`,
   `DEFAULT_PINNED_STAGING_LIMIT_BYTES`, `PinnedStagingStats` — the knobs the devices and transfers
@@ -144,17 +155,19 @@ about the rustdoc mark, not about new documentation.
 
 ## 4. What stays `#[doc(hidden)]`, and why
 
-**The `workspace-internal` items.** Thirty-four of them are a contract *of the workspace*, not of
-the crate: another crate in the workspace calls them today. They are `CudaEngine::{runtime_engine_id,
-runtime_identity, vendor_resource_inits, alloc_output, ensure_gpu_resident,
-scale_tensor_write, to_contiguous_view}`, the 21 `linalg_*` auxiliaries and the `DeviceOperand` bound
-they take (called from `tenferro-linalg`), `CudaRuntime::{allocation_domain_id, device_id,
-with_current_context, stream_waits}` and `CudaRuntimeIdentity` (called from `tenferro-fft` and
-`tenferro-linalg`). They stay `pub` and stay hidden: `#[doc(hidden)]` is exactly the "narrow,
-owner-scoped hook" of R-api-design-09, and hiding them keeps `cargo doc` honest about what a user may
-rely on while the workspace still compiles. Each row's evidence names the call site the automatic count
-cannot see — `runtime().device_id()` and `runtime().stream_waits()` are receiver calls in files that
-never spell out `CudaRuntime`.
+**The `workspace-internal` items.** Thirty-four of them are hooks rather than user surface. They are
+`CudaEngine::{runtime_engine_id, runtime_identity, vendor_resource_inits, alloc_output,
+ensure_gpu_resident, scale_tensor_write, to_contiguous_view}`, the 21 `linalg_*` auxiliaries and the
+`DeviceOperand` bound they take, `CudaRuntime::{allocation_domain_id, with_current_context,
+stream_waits, host_uploads}` and `CudaRuntimeIdentity`. Thirty are used by another crate in the
+workspace (29 called, plus `DeviceOperand` as the `linalg_*` bound); `runtime_identity`,
+`with_current_context`, `CudaRuntimeIdentity` and `scale_tensor_write` have no caller here and are
+section 2's external-consumer exception. All 34 stay `pub`, and 30 are `#[doc(hidden)]`:
+`runtime_identity`, `with_current_context`, `CudaRuntimeIdentity` and `allocation_domain_id` are not.
+For the hidden ones, `#[doc(hidden)]` is exactly the "narrow, owner-scoped hook" of R-api-design-09,
+and hiding them keeps `cargo doc` honest about what a user may rely on while the workspace still
+compiles. Each row's evidence names the call site the automatic count cannot see — for example,
+`runtime().stream_waits()` is a receiver call in files that never spell out `CudaRuntime`.
 
 The other seven are the kernel-launch family — `KernelModules`, its `for_entries`, `function`, `launch`
 and `modules` methods, `device_buffer` and `layout_arg`. Nothing outside this crate names them today;

@@ -99,6 +99,60 @@ fn special_float_literals_preserve_dtype_width_and_nan_payload() {
     assert_eq!(format_f64(f64::NEG_INFINITY), "0xfff0000000000000");
 }
 
+/// The literal of the single `dense<...>` constant that `lower_constant` emits for `bytes`.
+fn lowered_literal(dtype: DType, bytes: &[u8]) -> String {
+    let mut emitter = Emitter::default();
+    let ty = TensorType::scalar(dtype, "test scalar").unwrap();
+    lower_constant(dtype, bytes, &ty, &mut emitter).unwrap();
+    let text = emitter.finish().join("\n");
+    let (_, rest) = text.split_once("dense<").unwrap();
+    rest.split_once('>').unwrap().0.to_string()
+}
+
+/// MLIR's decimal float literal has a mantissa with a decimal point.
+fn assert_mlir_float_syntax(literal: &str) {
+    let (mantissa, _) = literal.split_once('e').unwrap();
+    let (integer, fraction) = mantissa.trim_start_matches('-').split_once('.').unwrap();
+    assert!(!integer.is_empty() && integer.bytes().all(|b| b.is_ascii_digit()));
+    assert!(!fraction.is_empty() && fraction.bytes().all(|b| b.is_ascii_digit()));
+}
+
+#[test]
+fn finite_f64_constants_round_trip_exactly() {
+    for value in [
+        0.797_884_560_802_865_4,
+        1.0 / 3.0,
+        1.0,
+        -5.0e-1,
+        -0.0,
+        f64::MAX,
+        f64::MIN_POSITIVE,
+        f64::from_bits(1),
+    ] {
+        let literal = lowered_literal(DType::F64, &value.to_le_bytes());
+        assert_mlir_float_syntax(&literal);
+        assert_eq!(literal.parse::<f64>().unwrap().to_bits(), value.to_bits());
+    }
+}
+
+#[test]
+fn finite_f32_constants_round_trip_exactly() {
+    for value in [
+        0.797_884_6_f32,
+        1.0 / 3.0,
+        1.0,
+        -5.0e-1,
+        -0.0,
+        f32::MAX,
+        f32::MIN_POSITIVE,
+        f32::from_bits(1),
+    ] {
+        let literal = lowered_literal(DType::F32, &value.to_le_bytes());
+        assert_mlir_float_syntax(&literal);
+        assert_eq!(literal.parse::<f32>().unwrap().to_bits(), value.to_bits());
+    }
+}
+
 #[test]
 fn extension_lowering_uses_typed_outcome_not_option_protocol() {
     let source = include_str!("../program.rs");

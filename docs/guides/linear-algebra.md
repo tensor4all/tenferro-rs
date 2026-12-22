@@ -230,7 +230,7 @@ assert_eq!(eager_ah_b.value()?.as_slice::<C>()?, ah_b.host_data()?);
 Traced code has no `dot_general_with`; conjugate the operand with `conj()`
 first. For three-operand products such as `D diag(c) D^H`, and for preparing
 the conjugated operand once outside a loop, see
-[Conjugated Operands](einsum.md#conjugated-operands). For a Hermitian rank-k
+[Conjugated Operands](https://github.com/tensor4all/tenferro-sci-rs/blob/main/docs/guides/einsum.md#conjugated-operands). For a Hermitian rank-k
 update that writes one triangle (HERK), see
 [#2673](https://github.com/tensor4all/tenferro-rs/issues/2673).
 

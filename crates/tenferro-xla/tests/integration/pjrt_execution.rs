@@ -2,9 +2,6 @@
 
 use std::sync::MutexGuard;
 
-use tenferro_einsum::TracedEinsumOps;
-use tenferro_ops::dim_expr::DimExpr;
-use tenferro_runtime::program::{CoreSemanticOp, ProgramInputSpec};
 use tenferro_runtime::{CompiledGraph, DType, GraphCompiler, TraceContext};
 use tenferro_tensor::Tensor;
 use tenferro_xla::{lower_compiled_to_stablehlo, XlaExecutor, TENFERRO_PJRT_PLUGIN_ENV};
@@ -17,13 +14,13 @@ fn pjrt_programs_lower_to_stablehlo_without_plugin() {
         .as_str()
         .contains("func.func @main(%arg0: tensor<4xf32>) -> tensor<4xf32>"));
 
-    let einsum = compile_nary_einsum(false);
-    let einsum_module = lower_compiled_to_stablehlo(&einsum).unwrap();
-    assert!(einsum_module.as_str().contains("stablehlo.dot_general"));
+    let matmul = compile_chained_matmul(false);
+    let matmul_module = lower_compiled_to_stablehlo(&matmul).unwrap();
+    assert!(matmul_module.as_str().contains("stablehlo.dot_general"));
 
-    let einsum_post = compile_nary_einsum(true);
-    let einsum_post_module = lower_compiled_to_stablehlo(&einsum_post).unwrap();
-    assert!(einsum_post_module
+    let matmul_post = compile_chained_matmul(true);
+    let matmul_post_module = lower_compiled_to_stablehlo(&matmul_post).unwrap();
+    assert!(matmul_post_module
         .as_str()
         .contains("stablehlo.exponential"));
 }
@@ -107,13 +104,40 @@ fn pjrt_executes_maximum_and_stable_softmax_nan_cases_when_configured() {
     assert!(values[7].is_nan());
 }
 
+/// PJRT hands the module text to XLA's StableHLO parser, so this also parses the
+/// scalar constants of the `gelu_tanh` lowering.
 #[test]
-fn pjrt_executes_nary_einsum_from_rust_when_configured() {
+fn pjrt_parses_and_executes_gelu_tanh_when_configured() {
     let Some((_guard, executor)) = configured_executor() else {
         return;
     };
 
-    let program = compile_nary_einsum(false);
+    let program = compile_gelu_tanh();
+    let input = Tensor::from_vec_col_major(vec![3], vec![-1.0_f64, 0.0, 2.0]).unwrap();
+    let output = executor
+        .run_compiled_with_inputs(&program, &[&input])
+        .unwrap();
+
+    // 0.5 * x * (1 + tanh(sqrt(2 / pi) * (x + 0.044715 * x^3)))
+    let expected = [-1.0_f64, 0.0, 2.0].map(|x| {
+        let scale = (2.0 / std::f64::consts::PI).sqrt();
+        0.5 * x * (1.0 + (scale * (x + 0.044_715 * x * x * x)).tanh())
+    });
+    for (&actual, expected) in output.as_slice::<f64>().unwrap().iter().zip(expected) {
+        assert!(
+            (actual - expected).abs() <= 1.0e-12,
+            "gelu_tanh: actual={actual}, expected={expected}"
+        );
+    }
+}
+
+#[test]
+fn pjrt_executes_chained_matmul_from_rust_when_configured() {
+    let Some((_guard, executor)) = configured_executor() else {
+        return;
+    };
+
+    let program = compile_chained_matmul(false);
 
     let lhs_values = vec![1.0_f32, 4.0, 2.0, 5.0, 3.0, 6.0];
     let mid_values = vec![
@@ -133,12 +157,12 @@ fn pjrt_executes_nary_einsum_from_rust_when_configured() {
 }
 
 #[test]
-fn pjrt_executes_nary_einsum_plus_elementwise_from_rust_when_configured() {
+fn pjrt_executes_chained_matmul_plus_elementwise_from_rust_when_configured() {
     let Some((_guard, executor)) = configured_executor() else {
         return;
     };
 
-    let program = compile_nary_einsum(true);
+    let program = compile_chained_matmul(true);
 
     let lhs_values = vec![1.0_f32, 4.0, 2.0, 5.0, 3.0, 6.0];
     let mid_values = vec![
@@ -158,6 +182,14 @@ fn pjrt_executes_nary_einsum_plus_elementwise_from_rust_when_configured() {
         .collect::<Vec<_>>();
     assert_eq!(output.shape(), &[2, 2]);
     assert_close_f32(output.as_slice::<f32>().unwrap(), &expected, 1.0e-3);
+}
+
+fn compile_gelu_tanh() -> CompiledGraph {
+    let trace = TraceContext::new();
+    let x = trace.input_concrete_shape(DType::F64, &[3]).unwrap();
+    let y = x.gelu_tanh().unwrap();
+    let mut compiler = GraphCompiler::new();
+    compiler.compile(&[&y], &[&x]).unwrap()
 }
 
 fn compile_maximum() -> CompiledGraph {
@@ -201,33 +233,24 @@ fn compile_phase_one_elementwise() -> CompiledGraph {
     compiler.compile(&[&y], &[&x]).unwrap()
 }
 
-fn compile_nary_einsum(postprocess: bool) -> CompiledGraph {
+fn compile_chained_matmul(postprocess: bool) -> CompiledGraph {
     let trace = TraceContext::new();
-    let inputs = [[2, 3], [3, 4], [4, 2]].map(|shape| {
-        trace
-            .input(ProgramInputSpec::new(
-                DType::F32,
-                DimExpr::from_concrete(&shape),
-            ))
-            .unwrap()
-    });
-    let inputs = inputs.map(|value| trace.derive_tensor(value).unwrap());
-    let mut output = trace
-        .einsum(&[&inputs[0], &inputs[1], &inputs[2]], "ij,jk,kl->il")
-        .unwrap()
-        .trace_value();
+    let [lhs, mid, rhs] = [[2, 3], [3, 4], [4, 2]]
+        .map(|shape| trace.input_concrete_shape(DType::F32, &shape).unwrap());
+    let mut output = lhs.matmul(&mid).unwrap().matmul(&rhs).unwrap();
     if postprocess {
-        for op in [
-            CoreSemanticOp::Abs,
-            CoreSemanticOp::Sqrt,
-            CoreSemanticOp::Log1p,
-            CoreSemanticOp::Exp,
-        ] {
-            output = trace.add_op(op, &[output]).unwrap()[0];
-        }
+        output = output
+            .abs()
+            .unwrap()
+            .sqrt()
+            .unwrap()
+            .log1p()
+            .unwrap()
+            .exp()
+            .unwrap();
     }
-    let graph = trace.finish(&[output]).unwrap();
-    GraphCompiler::new().compile_traced_graph(&graph).unwrap()
+    let mut compiler = GraphCompiler::new();
+    compiler.compile(&[&output], &[&lhs, &mid, &rhs]).unwrap()
 }
 
 fn configured_executor() -> Option<(MutexGuard<'static, ()>, XlaExecutor)> {

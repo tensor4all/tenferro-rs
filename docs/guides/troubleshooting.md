@@ -21,7 +21,6 @@ For non-standard installs, set the exact library paths:
 TENFERRO_CUTENSOR_PATH=/opt/cuda/lib64/libcutensor.so.2
 TENFERRO_CUSOLVER_PATH=/opt/cuda/lib64/libcusolver.so.12
 TENFERRO_CUBLAS_PATH=/opt/cuda/lib64/libcublas.so.12
-TENFERRO_CUFFT_PATH=/opt/cuda/lib64/libcufft.so.11
 ```
 
 ## Unsupported PTX Version

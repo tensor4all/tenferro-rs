@@ -7,3 +7,8 @@
 # resolves cleanly, so nothing is being downgraded) is an error, and the check
 # exits 1 until the entry is removed. Each entry therefore needs a tracked issue
 # and a concrete reason so that review sees why the deviation is accepted.
+
+[[exception]]
+package = "tlinalg-gpu"
+reason = "Pinned to 2d785029e2bd2212c26920bc6fb57cf5e76e4bc7 (merge commit of tensor4all/tlinalg-rs#145, gesvdjBatched FFI bindings) ahead of the next crates.io release so tenferro-rs#3061 can be reviewed and merged first; remove this entry once the matching crates.io release is published and pinned."
+issue = "https://github.com/tensor4all/tenferro-rs/issues/3061"

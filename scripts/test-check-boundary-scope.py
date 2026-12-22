@@ -114,7 +114,7 @@ use tenferro_ad::EagerTensor;
     def test_api_inventory_includes_standalone_extensions(self):
         checker = load("check-api-consistency")
         paths = {crate.path.relative_to(checker.ROOT).as_posix() for crate in checker.workspace_crates(checker.ROOT)}
-        self.assertTrue({"ext/sparse", "ext/tropical"} <= paths)
+        self.assertTrue({"ext/sparse"} <= paths)
 
     def test_extension_features_take_capabilities_from_public_crates_only(self):
         checker = load("check-crate-boundaries")
@@ -131,7 +131,7 @@ use tenferro_ad::EagerTensor;
                     'tenferro-ad={path="../tenferro-ad", optional=true}\n'
                     'tenferro-gpu={path="../tenferro-gpu", optional=true}\n'
                 )
-            manifest = root / "crates/tenferro-fft/Cargo.toml"
+            manifest = root / checker.EXTENSION_CRATES[0] / "Cargo.toml"
             accepted = manifest.read_text()
             with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(
                 io.StringIO()

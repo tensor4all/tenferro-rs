@@ -179,17 +179,8 @@ and traced surfaces (subject to the same parity rule within each family):
   (concrete), `TracedLinalgOps` (on `TracedTensor`) and `EagerLinalgOps` (on
   `EagerSession`). Multi-output results are structs (`Svd`, `Qr`, `Lu`,
   `FullPivLu`, `Eig`, `Eigh`, `Slogdet`).
-- **Einsum** (`tenferro-einsum`): `einsum` + contraction planning, and
-  `tensordot`. Concrete inputs, owned, borrowed or typed, use `EinsumOps` on an
-  input slice or array (`[&a, &b].einsum(spec, exec)`, `einsum_into` with a
-  `Dest`) and `ConcreteEinsumPlan` for repeated execution; traced graph
-  construction uses `TracedEinsumOps` on `TraceContext`; eager einsum and
-  `tensordot` use `EagerEinsumOps` on an `EagerSession`; concrete and traced
-  `tensordot` use `TensordotOps` and `TracedTensordotOps`.
-- **FFT** (`tenferro-fft`): `fft`, `ifft`, `rfft`, `irfft`, `fftn`, `ifftn`,
-  `rfftn` and `irfftn` through `FftOps` (concrete), `TracedFftOps` (on
-  `TracedTensor`) and `EagerFftOps` (on `EagerSession`, which also has the
-  consuming `fft_in_place` / `ifft_in_place`).
+- **Einsum** and **FFT**: `tenferro-einsum` and `tenferro-fft` are specified in
+  [tensor4all/tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs).
 
 ## 9. AD transforms
 

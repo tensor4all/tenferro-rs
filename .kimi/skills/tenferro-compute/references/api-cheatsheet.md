@@ -8,13 +8,13 @@ the [API migration guide](../../../../docs/getting-started/api-migration.md).
 
 ## Call grammar
 
-Every operation family (core, linalg, einsum, FFT) uses one grammar:
+Every operation family (core, linalg) uses one grammar:
 
 | Layer | Spelling | Trait |
 | --- | --- | --- |
-| concrete | `x.op(…, exec)`, `x.op_with(…, &opts, exec)` (only ops with options), `x.op_into(…, [&opts,] exec, dest)` where declared | `CoreOps`, `LinalgOps`, `EinsumOps` (on `[X]` / `[X; N]`), `TensordotOps`, `FftOps` |
-| traced | `t.op(…)`, `t.op_with(…, &opts)` (only ops with options) | inherent core methods on `TracedTensor`; `TracedLinalgOps`, `TracedFftOps`, `TracedTensordotOps` on `TracedTensor`; `TracedEinsumOps` on `TraceContext` |
-| eager | `s.op(&x, …)`, `s.op_with(&x, …, &opts)` (only ops with options) | inherent core methods on `EagerSession`; `EagerLinalgOps`, `EagerEinsumOps`, `EagerFftOps` |
+| concrete | `x.op(…, exec)`, `x.op_with(…, &opts, exec)` (only ops with options), `x.op_into(…, [&opts,] exec, dest)` where declared | `CoreOps`, `LinalgOps` |
+| traced | `t.op(…)`, `t.op_with(…, &opts)` (only ops with options) | inherent core methods on `TracedTensor`; `TracedLinalgOps` on `TracedTensor` |
+| eager | `s.op(&x, …)`, `s.op_with(&x, …, &opts)` (only ops with options) | inherent core methods on `EagerSession`; `EagerLinalgOps` |
 
 - `exec` (`&mut dyn Engine`) is always the last argument, after the options.
 - A concrete receiver is anything that is `AsView`: `Tensor`, `TensorRead`,
@@ -80,14 +80,12 @@ read entry, so a strided or offset view is not gathered first on CPU.
 `A^H B`, `A B^H` and `D diag(c) D^H` need no adjoint copy. `dot_general_with`
 takes `DotGeneralOptions::default().lhs(Conj::Yes)` (or `.rhs(..)`), and the CPU
 engine passes the conjugation to its contraction kernel as a flag instead of
-building a conjugated copy. `einsum_with` takes a
-per-operand `EinsumOptions::conj` mask, and the labels carry the transpose:
+building a conjugated copy:
 
 <!-- snippet-source: docs/tutorial-code/src/bin/tenferro_compute_skill.rs#conjugated-products -->
 ```rust
 use num_complex::Complex64 as C;
 use tenferro_cpu::{CpuEngine, Pool};
-use tenferro_einsum::{ConjMask, EinsumOps, EinsumOptions};
 use tenferro_runtime::{CoreOps, DotGeneralConfig, TypedTensor};
 use tenferro_tensor::{Conj, DotGeneralOptions};
 
@@ -115,24 +113,12 @@ let ah_b = a.dot_general_with(
     &DotGeneralOptions::default().lhs(Conj::Yes),
     &mut engine,
 )?;
-// The same product as einsum: the labels carry the transpose, the mask the
-// conjugation.
-let conj_lhs = EinsumOptions::default().conj(ConjMask::new([Conj::Yes, Conj::No]));
-let ah_b_einsum = [&a, &b].einsum_with("ki,kj->ij", &conj_lhs, &mut engine)?;
 let expected = [C::new(1.0, -5.0), C::new(5.0, 2.0), C::new(1.0, 1.0), C::new(0.0, 3.0)];
 assert_eq!(ah_b.host_data()?, &expected);
-assert_eq!(ah_b_einsum.host_data()?, &expected);
 ```
 <!-- end-snippet-source -->
 
-The einsum mask conjugates the selected operand into a temporary (no transpose)
-before the contraction, and a plan prepared with the mask does so on every
-execute. When the conjugated operand is fixed across a loop (a frequency or
-k-point loop), conjugate it once with `x.conj(exec)` outside the loop and
-prepare a `ConcreteEinsumPlan` without a mask once; the
-[einsum guide](../../../../docs/guides/einsum.md#conjugated-operands)
-shows `D diag(c) D^H` that way. Traced code has no `dot_general_with`;
-conjugate with `conj()` first.
+Traced code has no `dot_general_with`; conjugate with `conj()` first.
 
 ## Eager tensors
 
@@ -168,9 +154,7 @@ assert_eq!(
 
 Common import recipes:
 
-- `tenferro_einsum::EagerEinsumOps` for eager einsum and `tensordot` (`runtime.with_eager_session(&mut engine, |s| s.einsum(&[&a, &b], "ij,jk->ik"))?`).
 - `tenferro_linalg::EagerLinalgOps` for eager linear algebra (`s.svd(&x)`, `s.solve(&a, &b)`).
-- `tenferro_fft::EagerFftOps` for eager FFTs (`s.fft(&x)`); the consuming `s.fft_in_place(x, &opts)` is the eager in-place exception (E01). `FftExecutor::fftn_in_place` / `ifftn_in_place` (E23) transform a borrowed compact complex CPU or CUDA buffer in place.
 - Core operations (`s.mul`, `s.reduce_sum`, `s.dot_general_with`, ...) are inherent `EagerSession` methods; no import is needed.
 - `tenferro_ad::{EagerRuntime, Tensor}` for eager values and runtime AD.
 
@@ -194,12 +178,12 @@ Section VIII. `erf` is real-only and does not lower to StableHLO.
 
 Traced core operations compile into a graph. Standard operation families are
 extensions: import their traced trait and install the same family's extension
-module into the runtime that owns the registered backend engine.
+module into the runtime that owns the registered backend engine. A core-only
+graph needs only the engine registration:
 
-<!-- snippet-source: docs/tutorial-code/src/bin/tenferro_compute_skill.rs#traced-extension-operation -->
+<!-- snippet-source: docs/tutorial-code/src/bin/tenferro_compute_skill.rs#traced-operation -->
 ```rust
-use tenferro_cpu::{runtime_engine_id, runtime_engine_registration, CpuEngine, Pool};
-use tenferro_einsum::TracedEinsumOps;
+use tenferro_cpu::{runtime_engine_registration, CpuEngine, Pool};
 use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, Tensor, TraceContext};
 
 let a = Tensor::from_vec_col_major(
@@ -213,15 +197,12 @@ let b = Tensor::from_vec_col_major(
 let trace = TraceContext::new();
 let a_in = trace.input_concrete_shape(a.dtype(), &[2, 3])?;
 let b_in = trace.input_concrete_shape(b.dtype(), &[3, 2])?;
-let product = trace.einsum(&[&a_in, &b_in], "ij,jk->ik")?;
+let product = a_in.matmul(&b_in)?;
 let program = GraphCompiler::new().compile(&[&product], &[])?;
 
 let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
 let mut builder = Runtime::builder();
 builder.register_engine(runtime_engine_registration(&engine)?)?;
-builder.install_extension_module(tenferro_einsum::extension_module::<CpuEngine>(
-    runtime_engine_id()?,
-)?)?;
 let runtime = builder.build()?;
 let reads = [
     tenferro_runtime::TensorRead::from_tensor(&a),
@@ -236,12 +217,8 @@ assert_eq!(result.as_slice::<f64>()?, &[22.0, 28.0, 49.0, 64.0]);
 
 Import recipes:
 
-- `tenferro_einsum::TracedEinsumOps` for `trace.einsum(&[&a, &b], spec)` on a
-  `TraceContext`; `tenferro_einsum::TracedTensordotOps` for `a.tensordot(..)`
-  on a `TracedTensor`.
 - `tenferro_linalg::TracedLinalgOps` for linear algebra on a `TracedTensor`
   (`t.svd()`, `t.solve(&b)`).
-- `tenferro_fft::TracedFftOps` for FFTs on a `TracedTensor`.
 - Core operations are inherent `TracedTensor` methods.
 - `tenferro_ad::TracedTensorAdExt` for `grad`, `vjp`, and `jvp` transforms.
 

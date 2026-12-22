@@ -4,6 +4,7 @@ use std::sync::Arc;
 use tenferro_ops::dim_expr::DimExpr;
 
 use crate::program::{CoreSemanticOp, ProgramInputSpec, SemanticProgramBuilder};
+use crate::runtime::contract::specialization::InputCoverage;
 use crate::runtime::{
     CoreCapabilityBundle, CoreCapabilityKind, CorePrepareContext, Determinism,
     DotGeneralPreparation, DotGeneralPrepareRequest, ElementwisePrepareRequest, ElementwiseRuntime,
@@ -26,17 +27,12 @@ struct ContextB;
 #[derive(Debug)]
 struct MetadataPlan {
     binding: PreparedOperationBinding,
-    specialization: SpecializationProjection,
     retained_bytes: usize,
 }
 
 impl PreparedOperation for MetadataPlan {
     fn binding(&self) -> &PreparedOperationBinding {
         &self.binding
-    }
-
-    fn specialization(&self) -> &SpecializationProjection {
-        &self.specialization
     }
 
     fn retained_bytes(&self) -> usize {
@@ -139,17 +135,14 @@ fn prepared_operation_is_object_safe_and_metadata_only() {
     fn takes_object(_: &dyn PreparedOperation) {}
 
     let binding = binding();
-    let specialization = projection();
     let plan = Arc::new(MetadataPlan {
         binding: binding.clone(),
-        specialization: specialization.clone(),
         retained_bytes: 4096,
     });
     let handle: PreparedOperationHandle = plan;
 
     takes_object(handle.as_ref());
     assert_eq!(handle.binding(), &binding);
-    assert_eq!(handle.specialization(), &specialization);
     assert_eq!(handle.retained_bytes(), 4096);
 }
 
@@ -275,6 +268,7 @@ fn core_prepare_requests_preserve_operation_and_context_borrows() {
         &planning,
         &prepare_options_key,
         &specialization,
+        InputCoverage::new(&specialization, &signature),
     );
     let request = ElementwisePrepareRequest::new(operation, &context);
 
@@ -299,7 +293,6 @@ fn prepared_operation_source_contract_splits_metadata_from_execution_surface() {
 
     for required in [
         "fn binding(&self) -> &PreparedOperationBinding",
-        "fn specialization(&self) -> &SpecializationProjection",
         "fn retained_bytes(&self) -> usize",
     ] {
         assert!(
@@ -309,6 +302,7 @@ fn prepared_operation_source_contract_splits_metadata_from_execution_surface() {
     }
 
     for forbidden in [
+        "SpecializationProjection",
         "fn execute(",
         "ErasedExecutionContext",
         "ExtensionCacheStore",

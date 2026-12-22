@@ -185,3 +185,19 @@ fn pooled_uninit_output_public_contract_covers_zero_length_handoff() {
     assert_eq!(tensor.shape(), &[0]);
     assert!(pool.is_empty());
 }
+
+#[test]
+fn output_above_the_retention_limit_is_fresh_and_never_retained() {
+    let pool = BufferPool::with_max_retained_capacity_bytes(8);
+    let mut output = PooledUninitOutput::<f64>::new(&pool, vec![4]).unwrap();
+    for (index, slot) in output.as_uninit_slice_mut().iter_mut().enumerate() {
+        slot.write(index as f64);
+    }
+
+    // SAFETY: the loop above wrote all four elements.
+    let tensor = unsafe { output.assume_init_recycled() }.unwrap();
+
+    assert_eq!(tensor.host_data().unwrap(), &[0.0, 1.0, 2.0, 3.0]);
+    drop(tensor);
+    assert!(pool.is_empty());
+}

@@ -80,7 +80,7 @@
     },
     "cuda::device::CudaDeviceId::ordinal": {
       "verdict": "public",
-      "reason": "the only way back to the ordinal; `tenferro-fft` calls it"
+      "reason": "the only way back to the ordinal; `tenferro-fft` calls it (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::device::CudaDeviceInfo": {
       "verdict": "public",
@@ -296,14 +296,11 @@
     },
     "cuda::engine::CudaEngine::runtime_engine_id": {
       "verdict": "workspace-internal",
-      "reason": "`tenferro-einsum`, `tenferro-fft` and `tenferro-linalg` tests key extension modules by it"
+      "reason": "`tenferro-einsum`, `tenferro-fft` and `tenferro-linalg` tests key extension modules by it (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::engine::CudaEngine::runtime_identity": {
       "verdict": "workspace-internal",
-      "reason": "`tenferro-fft` keys its cuFFT plan cache by it",
-      "evidence": [
-        "crates/tenferro-fft/src/cuda/mod.rs:91"
-      ]
+      "reason": "`tenferro-fft` keys its cuFFT plan cache by it (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace); external-consumer exception, docs/design/cuda-surface.md section 2"
     },
     "cuda::engine::CudaEngine::vendor_resource_inits": {
       "verdict": "workspace-internal",
@@ -555,10 +552,7 @@
     },
     "cuda::raw::CudaEngine::with_raw": {
       "verdict": "public",
-      "reason": "the same hook, declared beside the raw scope (`with_raw` in `raw.rs`)",
-      "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:617"
-      ]
+      "reason": "the same hook, declared beside the raw scope (`with_raw` in `raw.rs`)"
     },
     "cuda::raw::CudaEngineMarker": {
       "verdict": "private",
@@ -570,7 +564,7 @@
     },
     "cuda::raw::DeviceBytes": {
       "verdict": "public",
-      "reason": "returned by `Session::alloc_bytes`, named in a `tenferro-fft` signature"
+      "reason": "returned by `Session::alloc_bytes`, named in a `tenferro-fft` signature (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::raw::DeviceBytes::byte_len": {
       "verdict": "public",
@@ -578,10 +572,7 @@
     },
     "cuda::raw::DeviceBytes::with_ptr": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` and `tenferro-linalg` on a raw device allocation",
-      "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:347"
-      ]
+      "reason": "called by `tenferro-fft` and `tenferro-linalg` on a raw device allocation (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::raw::PinnedStaging": {
       "verdict": "private",
@@ -605,9 +596,8 @@
     },
     "cuda::raw::Session::alloc_bytes": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` and `tenferro-linalg` inside the raw scope (`raw.alloc_bytes`)",
+      "reason": "called by `tenferro-fft` and `tenferro-linalg` inside the raw scope (`raw.alloc_bytes`) (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)",
       "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:625",
         "crates/tenferro-linalg/src/gpu/linalg.rs:1465"
       ]
     },
@@ -642,45 +632,27 @@
     },
     "cuda::raw::Session::retain_tensor": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` to keep an allocation alive",
-      "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:641"
-      ]
+      "reason": "called by `tenferro-fft` to keep an allocation alive (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::raw::Session::stream": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` and `tenferro-linalg` (`raw.stream()`)",
-      "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:620"
-      ]
+      "reason": "called by `tenferro-fft` and `tenferro-linalg` (`raw.stream()`) (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::raw::Session::synchronize": {
       "verdict": "public",
-      "reason": "called by the extension crates and their benches",
-      "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:684"
-      ]
+      "reason": "called by the extension crates and their benches, including the external `tenferro-fft` (tensor4all/tenferro-sci-rs)"
     },
     "cuda::raw::Session::tensor": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` and `tenferro-linalg` (`raw.tensor(...)`)",
-      "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:657"
-      ]
+      "reason": "called by `tenferro-fft` and `tenferro-linalg` (`raw.tensor(...)`) (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::raw::Session::tensor_mut": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` and `tenferro-linalg` (`raw.tensor_mut(...)`)",
-      "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:665"
-      ]
+      "reason": "called by `tenferro-fft` and `tenferro-linalg` (`raw.tensor_mut(...)`) (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::raw::Session::tensor_write": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` for the span of a borrowed in-place destination (`raw.tensor_write(...)`, #3025)",
-      "evidence": [
-        "crates/tenferro-fft/src/cuda/in_place.rs:328"
-      ]
+      "reason": "called by `tenferro-fft` for the span of a borrowed in-place destination (`raw.tensor_write(...)`, #3025) (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::raw::Session::upload_bytes": {
       "verdict": "public",
@@ -723,10 +695,7 @@
     },
     "cuda::raw::StreamRef::raw_handle": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` and `tenferro-linalg` (`raw.stream().raw_handle()`)",
-      "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:620"
-      ]
+      "reason": "called by `tenferro-fft` and `tenferro-linalg` (`raw.stream().raw_handle()`) (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::raw::TensorMut": {
       "verdict": "public",
@@ -738,10 +707,7 @@
     },
     "cuda::raw::TensorMut::raw_ptr": {
       "verdict": "public",
-      "reason": "called by the extension crates (`raw_ptr` on a raw tensor)",
-      "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:679"
-      ]
+      "reason": "called by the extension crates (`raw_ptr` on a raw tensor), including the external `tenferro-fft` (tensor4all/tenferro-sci-rs)"
     },
     "cuda::raw::TensorMut::with_ptr": {
       "verdict": "public",
@@ -760,10 +726,7 @@
     },
     "cuda::raw::TensorRef::raw_ptr": {
       "verdict": "public",
-      "reason": "called by the extension crates (`raw_ptr` on a raw tensor)",
-      "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:678"
-      ]
+      "reason": "called by the extension crates (`raw_ptr` on a raw tensor), including the external `tenferro-fft` (tensor4all/tenferro-sci-rs)"
     },
     "cuda::raw::TensorRef::with_ptr": {
       "verdict": "public",
@@ -771,10 +734,7 @@
     },
     "cuda::raw::with_cuda_engine": {
       "verdict": "public",
-      "reason": "the documented entry into the raw scope, used by `tenferro-fft`",
-      "evidence": [
-        "crates/tenferro-fft/src/lib.rs:2069"
-      ]
+      "reason": "the documented entry into the raw scope, used by `tenferro-fft` (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::runtime::ActivatedContext": {
       "verdict": "private",
@@ -782,7 +742,7 @@
     },
     "cuda::runtime::CudaRuntime": {
       "verdict": "public",
-      "reason": "the documented runtime: `engine.runtime()` returns it, `tenferro-fft` names it in a signature and the guides document its knobs"
+      "reason": "the documented runtime: `engine.runtime()` returns it, `tenferro-fft` names it in a signature and the guides document its knobs (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::runtime::CudaRuntime::alloc_pinned": {
       "verdict": "private",
@@ -836,11 +796,8 @@
       "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
     },
     "cuda::runtime::CudaRuntime::device_id": {
-      "verdict": "workspace-internal",
-      "reason": "`tenferro-fft` reads the device ordinal through it",
-      "evidence": [
-        "crates/tenferro-fft/src/cuda/mod.rs:85"
-      ]
+      "verdict": "public",
+      "reason": "the way a `CudaEngine` user reads the device ID (`engine.runtime().device_id()`); `tenferro-fft` calls it (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::runtime::CudaRuntime::device_info": {
       "verdict": "private",
@@ -856,7 +813,7 @@
     },
     "cuda::runtime::CudaRuntime::identity": {
       "verdict": "private",
-      "reason": "`CudaEngine::runtime_identity` is what `tenferro-fft` keys its plan cache on; this accessor has no outside caller, only `cuda/engine.rs` and `cuda/runtime.rs`"
+      "reason": "`CudaEngine::runtime_identity` is what `tenferro-fft` keys its plan cache on; this accessor has no outside caller, only `cuda/engine.rs` and `cuda/runtime.rs` (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::runtime::CudaRuntime::module_loads": {
       "verdict": "private",
@@ -932,10 +889,7 @@
     },
     "cuda::runtime::CudaRuntime::with_current_context": {
       "verdict": "workspace-internal",
-      "reason": "`tenferro-fft` activates the context around its cuFFT calls",
-      "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:482"
-      ]
+      "reason": "`tenferro-fft` activates the context around its cuFFT calls (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace); external-consumer exception, docs/design/cuda-surface.md section 2"
     },
     "cuda::runtime::CudaRuntime::with_raw_locked": {
       "verdict": "private",
@@ -943,7 +897,7 @@
     },
     "cuda::runtime::CudaRuntimeIdentity": {
       "verdict": "workspace-internal",
-      "reason": "`tenferro-fft` names it as its plan-cache key type"
+      "reason": "`tenferro-fft` names it as its plan-cache key type (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace); external-consumer exception, docs/design/cuda-surface.md section 2"
     },
     "cuda::runtime::CudaRuntimeState": {
       "verdict": "private",
@@ -1153,14 +1107,7 @@
     },
     "cuda::structural::CudaEngine::scale_tensor_write": {
       "verdict": "workspace-internal",
-      "reason": "declared in `cuda::structural::CudaEngine::scale_tensor_write`; a sibling crate calls it today",
-      "evidence": [
-        "crates/tenferro-fft/src/cuda/mod.rs:139"
-      ]
-    },
-    "cuda::structural::CudaEngine::to_contiguous": {
-      "verdict": "private",
-      "reason": "no reader outside `cuda/`; read by `cuda/structural.rs`. A one-line forward to `TensorStructural::to_contiguous_read`, and a second path to the same operation"
+      "reason": "called by the external `tenferro-fft` (tensor4all/tenferro-sci-rs, outside this workspace); in this workspace only `tenferro-gpu`'s own tests call it; external-consumer exception, docs/design/cuda-surface.md section 2"
     },
     "cuda::structural::CudaEngine::to_contiguous_view": {
       "verdict": "workspace-internal",
@@ -1277,17 +1224,825 @@
       "verdict": "private",
       "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
     },
-    "cuda::dlpack": {
+    "cuda::cutensor::AllocatingContraction": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::AllocatingContraction::descriptor": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::Contraction::descriptor": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::ContractionDescriptor": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::Cutensor::contract_allocating": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::Cutensor::max_cached_plans": {
+      "verdict": "private",
+      "reason": "only this crate's own `examples/`/`tests/` and `cuda/` use it; no sibling crate or guide does"
+    },
+    "cuda::cutensor::Cutensor::permute": {
+      "verdict": "private",
+      "reason": "only this crate's own `examples/`/`tests/` and `cuda/` use it; no sibling crate or guide does"
+    },
+    "cuda::cutensor::Cutensor::workspace_bytes": {
+      "verdict": "private",
+      "reason": "only this crate's own `examples/`/`tests/` and `cuda/` use it; no sibling crate or guide does"
+    },
+    "cuda::cutensor::OperandLayout": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::Permutation": {
+      "verdict": "private",
+      "reason": "declared `pub` in a private module and not re-exported, so no other crate can name it"
+    },
+    "cuda::cutensor::PermuteFailure": {
+      "verdict": "private",
+      "reason": "declared `pub` in a private module and not re-exported, so no other crate can name it"
+    },
+    "cuda::cutensor::PermuteFailure::into_error": {
+      "verdict": "private",
+      "reason": "declared `pub` in a private module and not re-exported, so no other crate can name it"
+    },
+    "cuda::cutensor::map_pool_alloc_error": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::record": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::retire": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::signature_of": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::validate_contraction_operands": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::workspace::Fallback": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::workspace::Fallback::reason": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::workspace::FallbackLog": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::workspace::FallbackLog::record": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::workspace::Limit": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::workspace::WorkspacePool": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::workspace::available_bytes": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::workspace::available_bytes_after_reserve": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::workspace::call_bytes": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::workspace::plan_limit": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::workspace::run_with_workspace": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::workspace::run_with_workspace_and_output": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::workspace::trace_line": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::device_record::RECORD_ENV": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::device_record::record_device_open": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::dispatch::Dispatcher::strided_binary": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::dispatch::Dispatcher::strided_compare": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::dispatch::Dispatcher::strided_select": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::dispatch::Dispatcher::strided_unary": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::dispatch::Dispatcher::tiled_binary": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::dispatch::Dispatcher::tiled_unary": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::engine::CudaEngine::cublas": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::engine::CudaEngine::extension_cache_limits": {
+      "verdict": "public",
+      "reason": "the engine's extension-cache limit, documented for CPU and CUDA engines in docs/guides/parallelism-and-caching.md"
+    },
+    "cuda::engine::CudaEngine::note_fast_axpby_flat": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::engine::CudaEngine::note_fast_axpby_strided": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::engine::CudaEngine::note_fast_index_select": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::engine::CudaEngine::note_vendor_permutation": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::engine::CudaEngine::note_vendor_permutation_fallback": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::engine::CudaEngine::set_extension_cache_limits": {
+      "verdict": "public",
+      "reason": "the engine's extension-cache limit, documented for CPU and CUDA engines in docs/guides/parallelism-and-caching.md"
+    },
+    "cuda::engine::CudaEngine::vendor_dot": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::error::runtime_source": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::foreign_module::CachedCuFunction": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::foreign_module::CudaForeignModuleBackend": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::foreign_module::CudaForeignModuleBackend::new": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::foreign_module::ForeignModuleBackend": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::foreign_module::ForeignModuleCache": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::foreign_module::ForeignModuleCache::clear_in_memory": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::foreign_module::ForeignModuleCache::counters": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::foreign_module::ForeignModuleCache::forget_in_memory": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::foreign_module::ForeignModuleCache::get_or_load": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::foreign_module::ForeignModuleCache::new": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::foreign_module::ForeignModuleCache::set_dir_max_bytes": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::foreign_module::ForeignModuleCounters": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::foreign_module::LoadedCuModule": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::foreign_module::ModuleHandle": {
+      "verdict": "public",
+      "reason": "part of the documented raw extension scope: re-exported from the public `tenferro_gpu::cuda::raw` module and named in the public API registry"
+    },
+    "cuda::foreign_module::ModuleHandle::artifact_key": {
+      "verdict": "public",
+      "reason": "part of the documented raw extension scope: re-exported from the public `tenferro_gpu::cuda::raw` module and named in the public API registry"
+    },
+    "cuda::foreign_module::ModuleHandle::function": {
+      "verdict": "public",
+      "reason": "part of the documented raw extension scope: re-exported from the public `tenferro_gpu::cuda::raw` module and named in the public API registry"
+    },
+    "cuda::foreign_module::ModuleHandle::launch": {
+      "verdict": "public",
+      "reason": "part of the documented raw extension scope: re-exported from the public `tenferro_gpu::cuda::raw` module and named in the public API registry"
+    },
+    "cuda::foreign_module::ModuleHandle::new": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::foreign_module::ModuleOptions": {
+      "verdict": "public",
+      "reason": "part of the documented raw extension scope: re-exported from the public `tenferro_gpu::cuda::raw` module and named in the public API registry"
+    },
+    "cuda::foreign_module::effective_compile_options": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::foreign_module::foreign_artifact_key": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::foreign_module::persistent_filename": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::fusion::PreparedFusion::launch_overwriting": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::live_trace::LiveBytesTrace": {
+      "verdict": "private",
+      "reason": "only this crate's own `examples/`/`tests/` and `cuda/` use it; no sibling crate or guide does"
+    },
+    "cuda::live_trace::LiveBytesTrace::new": {
+      "verdict": "private",
+      "reason": "only this crate's own `examples/`/`tests/` and `cuda/` use it; no sibling crate or guide does"
+    },
+    "cuda::live_trace::LiveBytesTrace::peak": {
+      "verdict": "private",
+      "reason": "only this crate's own `examples/`/`tests/` and `cuda/` use it; no sibling crate or guide does"
+    },
+    "cuda::live_trace::LiveBytesTrace::record": {
+      "verdict": "private",
+      "reason": "only this crate's own `examples/`/`tests/` and `cuda/` use it; no sibling crate or guide does"
+    },
+    "cuda::live_trace::LiveBytesTrace::step_peak": {
+      "verdict": "private",
+      "reason": "only this crate's own `examples/`/`tests/` and `cuda/` use it; no sibling crate or guide does"
+    },
+    "cuda::live_trace::LiveBytesTrace::top": {
+      "verdict": "private",
+      "reason": "only this crate's own `examples/`/`tests/` and `cuda/` use it; no sibling crate or guide does"
+    },
+    "cuda::live_trace::RING_CAPACITY": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::live_trace::Sample": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::live_trace::StepTrace": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::live_trace::StepTrace::new": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::live_trace::StepTrace::peak": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::live_trace::StepTrace::record": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::live_trace::StepTrace::write_report": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::live_trace::TRACE_ENV": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::live_trace::enabled": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::pending::settle_failed_submission": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::pool_trace::Counters": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::pool_trace::PoolTrace": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::pool_trace::PoolTrace::new": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::pool_trace::PoolTrace::peak_reserved": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::pool_trace::PoolTrace::record": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::pool_trace::PoolTrace::write_report": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::pool_trace::RING_CAPACITY": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::pool_trace::SCHEMA": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::pool_trace::Sample": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::pool_trace::TRACE_ENV": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::pool_trace::counters": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::pool_trace::enabled": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::raw::Session::alloc_bytes_uninit": {
+      "verdict": "public",
+      "reason": "part of the documented raw extension scope: re-exported from the public `tenferro_gpu::cuda::raw` module and named in the public API registry"
+    },
+    "cuda::raw::Session::alloc_output_uninit": {
+      "verdict": "public",
+      "reason": "part of the documented raw extension scope: re-exported from the public `tenferro_gpu::cuda::raw` module and named in the public API registry"
+    },
+    "cuda::raw::Session::module": {
+      "verdict": "public",
+      "reason": "part of the documented raw extension scope: re-exported from the public `tenferro_gpu::cuda::raw` module and named in the public API registry"
+    },
+    "cuda::raw::uninit::UninitOutput": {
+      "verdict": "public",
+      "reason": "part of the documented raw extension scope: re-exported from the public `tenferro_gpu::cuda::raw` module and named in the public API registry"
+    },
+    "cuda::raw::uninit::UninitOutput::assume_init": {
+      "verdict": "public",
+      "reason": "part of the documented raw extension scope: re-exported from the public `tenferro_gpu::cuda::raw` module and named in the public API registry"
+    },
+    "cuda::raw::uninit::UninitOutput::byte_len": {
+      "verdict": "public",
+      "reason": "part of the documented raw extension scope: re-exported from the public `tenferro_gpu::cuda::raw` module and named in the public API registry"
+    },
+    "cuda::raw::uninit::UninitOutput::new": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::raw::uninit::UninitOutput::raw_ptr": {
+      "verdict": "public",
+      "reason": "part of the documented raw extension scope: re-exported from the public `tenferro_gpu::cuda::raw` module and named in the public API registry"
+    },
+    "cuda::raw::uninit::UninitOutput::shape": {
+      "verdict": "public",
+      "reason": "part of the documented raw extension scope: re-exported from the public `tenferro_gpu::cuda::raw` module and named in the public API registry"
+    },
+    "cuda::raw::uninit::UninitOutput::with_ptr": {
+      "verdict": "public",
+      "reason": "part of the documented raw extension scope: re-exported from the public `tenferro_gpu::cuda::raw` module and named in the public API registry"
+    },
+    "cuda::runtime::ActiveRawScope": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::runtime::ActiveRawScope::enter": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::runtime::ActiveRawScope::is_active": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::runtime::CudaRuntime::host_uploads": {
+      "verdict": "workspace-internal",
+      "reason": "`tenferro-ad` and `tenferro-linalg` tests count host uploads through it",
+      "evidence": [
+        "crates/tenferro-ad/tests/integration/gpu_composite_setup_hoisted.rs:82",
+        "crates/tenferro-linalg/tests/gpu_linalg_setup_hoisted.rs:21"
+      ]
+    },
+    "cuda::runtime::CudaRuntime::note_host_upload": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::runtime::CudaRuntime::with_allocator": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::runtime::CudaRuntime::zeroed_status_word": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::runtime::Detached::release_after": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::runtime::check_not_in_raw_scope": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::runtime::memory_info::CudaMemoryInfo": {
+      "verdict": "public",
+      "reason": "the device memory report documented in docs/guides/devices-and-gpu.md (`engine.runtime().memory_info()`)"
+    },
+    "cuda::runtime::memory_info::CudaRuntime::device_memory": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::runtime::memory_info::CudaRuntime::memory_info": {
+      "verdict": "public",
+      "reason": "the device memory report documented in docs/guides/devices-and-gpu.md (`engine.runtime().memory_info()`)"
+    },
+    "cuda::storage::CudaStorage::allocation_id": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::storage::CudaStorage::is_read_only": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::coalesce_gather_view": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::coalesce_strided_pair": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::device_scalars": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::device_scalars::CudaEngine::binary_with_device_scalar": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::device_scalars::CudaEngine::fill_with_device_scalar": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::device_scalars::CudaEngine::select_with_device_scalar": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::device_scalars::DeviceScalars": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::elementwise_layout::CudaEngine::elementwise_operand": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::elementwise_layout::CudaEngine::elementwise_operand_buffer": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::elementwise_layout::CudaEngine::elementwise_operand_layout": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::elementwise_layout::CudaEngine::stage_for_domain": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::elementwise_layout::CudaEngine::strided_binary_launch": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::elementwise_layout::CudaEngine::strided_compare_launch": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::elementwise_layout::CudaEngine::strided_select_launch": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::elementwise_layout::CudaEngine::strided_unary_launch": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::elementwise_layout::ElementwiseOperand": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::elementwise_layout::ElementwiseOperand::dtype": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::elementwise_layout::ElementwiseOperand::is_strided": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::elementwise_layout::ElementwiseOperand::shape": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::elementwise_layout::any_strided": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::elementwise_layout::compact_destination_layout": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::elementwise_region": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::elementwise_region::CudaEngine::elementwise_region": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::elementwise_region::FusedRegionKernels": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::fast_kernels": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::fast_kernels::AxpbyRoute": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::fast_kernels::AxpbyScalars": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::fast_kernels::AxpbyScalars::from_scalars": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::fast_kernels::FastKernels": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::fast_kernels::FastKernels::launch_axpby": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::fast_kernels::FastKernels::launch_index_select": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::fast_kernels::IndexSelectGeometry": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::fast_kernels::IndexSelectLaunch": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::fast_kernels::IndexSelectVariant": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::fast_kernels::StridedAxpbyRoute": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::fast_kernels::compose_fast_kernels_source": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::fast_kernels::plan_axpby_flat_launch": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::fast_kernels::plan_axpby_route": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::fast_kernels::plan_index_select_launch": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::fast_kernels::select_index_select_geometry": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::fast_kernels::validate_flat_span": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::write_region_of": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::tiled_route::TILED_MAX_SHARED_BYTES": {
+      "verdict": "private",
+      "reason": "only this crate's own `examples/`/`tests/` and `cuda/` use it; no sibling crate or guide does"
+    },
+    "cuda::tiled_route::TiledRefusal": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::tiled_route::require_tiled_operands": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::tiled_route::tiled_axes": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::tiled_route::tiled_refusal": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::trace_flag::enabled_for": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::trace_flag::flag_is_on": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::transfer::validate_download_buffer": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::vendor::Cublas::dot": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::vendor::Cublas::mode_unproven": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::vmm::ALLOCATOR_ENV": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::vmm::AllocatorBackend": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::vmm::AllocatorChoice": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::vmm::InvalidAllocatorChoice": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::vmm::VmmUnsupportedError": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::vmm::choice_from": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::vmm::configured_choice": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::vmm::format_stats": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::vmm::invalid_choice_error": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::vmm::open_runtime": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::vmm::query_vmm_supported_attr": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::vmm::resolve_allocator": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::vmm::write_vmm_unavailable_warning": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::dlpack::ForeignIdentities": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::dlpack::DlpackTensor::into_raw": {
       "verdict": "public",
       "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
+    },
+    "cuda::dlpack::foreign_identity": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::dlpack::K_DL_FLOAT": {
+      "verdict": "public",
+      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
     },
     "cuda::dlpack::CudaEngine::import_dlpack": {
       "verdict": "public",
       "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
     },
-    "cuda::dlpack::CudaEngine::import_dlpack_typed": {
+    "cuda::dlpack::ForeignLease::outstanding": {
       "verdict": "public",
       "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
+    },
+    "cuda::dlpack::DLPACK_MINOR_VERSION": {
+      "verdict": "public",
+      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
+    },
+    "cuda::dlpack::DlpackTensor::from_raw": {
+      "verdict": "public",
+      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
+    },
+    "cuda::storage::foreign_storage": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::dlpack::ForeignLease": {
+      "verdict": "public",
+      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
+    },
+    "cuda::dlpack::K_DL_CUDA": {
+      "verdict": "public",
+      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
+    },
+    "cuda::dlpack::DLTensor": {
+      "verdict": "public",
+      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
+    },
+    "cuda::dlpack::DlpackImportError": {
+      "verdict": "public",
+      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
+    },
+    "cuda::dlpack::DLPACK_FLAG_BITMASK_IS_COPIED": {
+      "verdict": "public",
+      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
+    },
+    "cuda::dlpack::ImportRejected": {
+      "verdict": "public",
+      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
+    },
+    "cuda::dlpack::K_DL_COMPLEX": {
+      "verdict": "public",
+      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
     },
     "cuda::dlpack::DLDataType": {
       "verdict": "public",
@@ -1301,9 +2056,21 @@
       "verdict": "public",
       "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
     },
-    "cuda::dlpack::DLPACK_FLAG_BITMASK_IS_COPIED": {
+    "cuda::dlpack::K_DL_INT": {
       "verdict": "public",
       "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
+    },
+    "cuda::dlpack::DlpackTensor": {
+      "verdict": "public",
+      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
+    },
+    "cuda::dlpack::ForeignLease::released": {
+      "verdict": "public",
+      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
+    },
+    "cuda::dlpack": {
+      "verdict": "public",
+      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
     },
     "cuda::dlpack::DLPACK_FLAG_BITMASK_READ_ONLY": {
       "verdict": "public",
@@ -1313,77 +2080,13 @@
       "verdict": "public",
       "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
     },
-    "cuda::dlpack::DLPACK_MINOR_VERSION": {
+    "cuda::dlpack::CudaEngine::import_dlpack_typed": {
       "verdict": "public",
-      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
+      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
     },
     "cuda::dlpack::DLPackVersion": {
       "verdict": "public",
       "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
-    },
-    "cuda::dlpack::DLTensor": {
-      "verdict": "public",
-      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
-    },
-    "cuda::dlpack::DlpackImportError": {
-      "verdict": "public",
-      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
-    },
-    "cuda::dlpack::DlpackTensor": {
-      "verdict": "public",
-      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
-    },
-    "cuda::dlpack::DlpackTensor::from_raw": {
-      "verdict": "public",
-      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
-    },
-    "cuda::dlpack::DlpackTensor::into_raw": {
-      "verdict": "public",
-      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
-    },
-    "cuda::dlpack::ForeignIdentities": {
-      "verdict": "private",
-      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
-    },
-    "cuda::dlpack::ForeignLease": {
-      "verdict": "public",
-      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
-    },
-    "cuda::dlpack::ForeignLease::outstanding": {
-      "verdict": "public",
-      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
-    },
-    "cuda::dlpack::ForeignLease::released": {
-      "verdict": "public",
-      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
-    },
-    "cuda::dlpack::ImportRejected": {
-      "verdict": "public",
-      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
-    },
-    "cuda::dlpack::K_DL_COMPLEX": {
-      "verdict": "public",
-      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
-    },
-    "cuda::dlpack::K_DL_CUDA": {
-      "verdict": "public",
-      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
-    },
-    "cuda::dlpack::K_DL_FLOAT": {
-      "verdict": "public",
-      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
-    },
-    "cuda::dlpack::K_DL_INT": {
-      "verdict": "public",
-      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
-    },
-    "cuda::dlpack::foreign_identity": {
-      "verdict": "private",
-      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
-    },
-    "cuda::storage::foreign_storage": {
-      "verdict": "private",
-      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
     }
   }
 }
