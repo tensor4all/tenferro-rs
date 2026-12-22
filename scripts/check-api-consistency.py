@@ -60,7 +60,7 @@ STABLEHLO_USER_DOCS = {
     pathlib.Path("docs/guides/devices-and-gpu.md"),
     pathlib.Path("docs/guides/xla.md"),
     pathlib.Path("docs/tutorials/index.md"),
-    pathlib.Path("docs/tutorials/xla-einsum-backend.md"),
+    pathlib.Path("docs/tutorials/xla-backend.md"),
 }
 
 MATRIX_EXCLUDED_CRATES = {
@@ -143,7 +143,6 @@ def workspace_crates(root: pathlib.Path) -> list[CrateInfo]:
     members = [
         *workspace["members"],
         "ext/sparse",
-        "ext/tropical",
     ]
     for member in dict.fromkeys(members):
         member_path = root / member
@@ -350,7 +349,7 @@ def surface_for(item: PublicItem) -> str:
         return "traced"
     if item.crate == "tenferro-runtime":
         return "runtime"
-    if item.crate in {"tenferro-einsum", "tenferro-linalg", "tenferro-fft"}:
+    if item.crate == "tenferro-linalg":
         return "extension"
     return "other"
 

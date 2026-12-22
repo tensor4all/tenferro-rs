@@ -603,18 +603,19 @@ impl ExtensionCacheStore {
             self.record_eviction(&key);
             return false;
         }
-        if let Some((removed_key, _)) = self.entries.push(key, entry)
-            && removed_key != key
-        {
-            self.record_eviction(&removed_key);
-        }
-        self.evict_to_limits();
+        drop(self.entries.pop(&key));
+        self.evict_to_limits_with_extra(1, retained_bytes);
+        drop(self.entries.push(key, entry));
         true
     }
 
     fn evict_to_limits(&mut self) {
-        while self.entries.len() > self.limits.max_entries().get()
-            || self.retained_bytes_exceeds_limit()
+        self.evict_to_limits_with_extra(0, 0);
+    }
+
+    fn evict_to_limits_with_extra(&mut self, extra_entries: usize, extra_retained_bytes: usize) {
+        while self.entries.len().saturating_add(extra_entries) > self.limits.max_entries().get()
+            || self.retained_bytes_exceeds_limit_with_extra(extra_retained_bytes)
         {
             let Some((key, _)) = self.entries.pop_lru() else {
                 break;
@@ -623,10 +624,10 @@ impl ExtensionCacheStore {
         }
     }
 
-    fn retained_bytes_exceeds_limit(&self) -> bool {
-        self.limits
-            .max_retained_bytes
-            .is_some_and(|limit| self.retained_bytes() > limit.get())
+    fn retained_bytes_exceeds_limit_with_extra(&self, extra_retained_bytes: usize) -> bool {
+        self.limits.max_retained_bytes.is_some_and(|limit| {
+            self.retained_bytes().saturating_add(extra_retained_bytes) > limit.get()
+        })
     }
 
     fn retained_bytes(&self) -> usize {

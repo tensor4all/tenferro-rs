@@ -677,6 +677,7 @@ impl<'a> CorePrepareContext<'a> {
     pub fn planning(&self) -> &'a ResolvedPlanningConfig;
     pub fn prepare_options_key(&self) -> &'a PrepareOptionsKey;
     pub fn specialization(&self) -> &'a SpecializationProjection;
+    // Added in #3312: core providers request widening via `widen_for(MinimumInputRequirements)`.
 }
 
 impl<'a> ElementwisePrepareRequest<'a> {
@@ -747,6 +748,7 @@ impl PreparedOperationBinding {
 
 pub trait PreparedOperation: Debug + Send + Sync + 'static {
     fn binding(&self) -> &PreparedOperationBinding;
+    // Removed in #3312: the projection is owned once by `PreparedProgram`, not per operation.
     fn specialization(&self) -> &SpecializationProjection;
     fn retained_bytes(&self) -> usize;
 }
@@ -851,6 +853,7 @@ impl<'a> ExtensionPrepareRequest<'a> {
     pub fn extension_config(&self) -> &'a dyn ExtensionPlanningConfig;
     pub fn inputs(&self) -> &'a InputSignature;
     pub fn prepare_options_key(&self) -> &'a PrepareOptionsKey;
+    // Borrows the runtime's shared projection; extensions do not retain it in `PreparedOperation` (#3312).
     pub fn specialization(&self) -> &'a SpecializationProjection;
 }
 
@@ -1302,6 +1305,7 @@ private provider keys.
 ```rust
 pub(crate) struct PreparedProgram {
     root: Arc<PreparedProgramRoot>,
+    // Superseded in #3312: stored as `Arc<SpecializationProjection>` shared with `PreparedEntryKey`.
     specialization: SpecializationProjection,
     operations: Box<[PreparedOperationHandle]>,
 }
@@ -1521,6 +1525,7 @@ struct PreparedRootKey {
 
 struct PreparedEntryKey {
     root: PreparedRootKey,
+    // Superseded in #3312: `requirements` removed; `specialization` is `Arc<SpecializationProjection>` carrying its own requirements.
     requirements: SpecializationRequirements,
     specialization: SpecializationProjection,
 }

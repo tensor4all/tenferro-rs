@@ -44,9 +44,7 @@ stack. `tenferro-xla` is a peer executor over compiled static programs, not an
 | `tenferro-runtime` | Concrete tensor helpers, traced tensors, graph compilation/execution, immutable runtime snapshots, preparation SPI/cache substrate, runtime-owned compiled-graph execution, scheduled-graph staging, extension runtime registration, and extension cache storage |
 | `tenferro-xla` | Experimental StableHLO lowering and runtime-loaded PJRT plugin support for static-shaped traced programs |
 | `tenferro-ad` | Eager runtime, eager tensors, and traced AD extension traits |
-| `tenferro-einsum` | Subscripts, contraction planning, concrete/traced/eager einsum APIs, extension runtime, and AD rule |
 | `tenferro-linalg` | Linear algebra traced APIs, eager helpers, extension runtime, and optional linalg AD rules |
-| `tenferro-fft` | FFT extension runtime and public concrete/traced FFT APIs |
 | `tenferro-mpi` | Optional blocking point-to-point MPI transport adapter; `default = []`, with mutually exclusive `system` and `runtime` backends |
 | `tenferro-mpi-capi` | C entry points (cdylib) that attach `tenferro-mpi`'s transport to a communicator a host (MPI.jl, mpi4py) already owns, through native MPI handles; unpublished |
 | `tenferro-hdf5` | Optional HDF5 payload adapter behind the `hdf5` feature; unpublished until `hdf5-rt` is on crates.io |
@@ -58,13 +56,13 @@ stack. `tenferro-xla` is a peer executor over compiled static programs, not an
 
 The public user-facing crates are `tenferro-tensor-core`, `tenferro-tensor`,
 `tenferro-cpu`, `tenferro-gpu`, `tenferro-runtime`, `tenferro-ad`,
-`tenferro-xla`, `tenferro-einsum`, `tenferro-linalg`, `tenferro-fft`, and the
+`tenferro-xla`, `tenferro-linalg`, and the
 optional `tenferro-mpi` adapter. Crates with
 `internal` in their name are
 implementation crates and should not be presented as user-facing API surfaces.
 
-Operation families outside the core (`tenferro-einsum`, `tenferro-fft`,
-`tenferro-linalg`, `ext/*`) take the `autodiff` and `cuda` capabilities from the
+Operation families outside the core (`tenferro-linalg`, `ext/*`, and the
+crates of [tensor4all/tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs)) take the `autodiff` and `cuda` capabilities from the
 public crates: `tenferro-ad` owns both names, so an extension declares
 `autodiff = ["tenferro-ad/autodiff"]` and reaches CUDA through
 `tenferro-gpu/cuda` and `tenferro-ad/cuda`. (`tenferro-linalg` alone also has an additive
@@ -103,8 +101,8 @@ Layer 3: tenferro-runtime
          tenferro-xla
          experimental StableHLO/PJRT peer executor for static programs
 
-         tenferro-einsum / tenferro-linalg / tenferro-fft
-         first-class operation-family crates
+         tenferro-linalg
+         first-class operation-family crate
 
 Layer 2: tenferro-tensor
          runtime TypedTensor<T, R>/Tensor values, typed views,
@@ -177,11 +175,7 @@ tenferro-ad               -> tenferro-runtime, tenferro-internal-ops,
                               tenferro-tensor, tenferro-cpu,
                               tenferro-internal-extension-macros
 
-tenferro-einsum           -> tenferro-runtime,
-                              tenferro-tensor, tenferro-cpu
 tenferro-linalg           -> tenferro-runtime,
-                              tenferro-tensor, tenferro-cpu
-tenferro-fft              -> tenferro-runtime,
                               tenferro-tensor, tenferro-cpu
 tenferro-mpi              -> tenferro-tensor
 ```
@@ -205,7 +199,7 @@ Additional internal dependencies:
   `api_ops!` registry of its eager AD, value and leaf entry points (#2602); the
   registry describes inherent `EagerSession` methods and generates no code
   beyond metadata.
-- `tenferro-einsum`, `tenferro-linalg`, and `tenferro-fft` depend on
+- `tenferro-linalg` depends on
   `tenferro-runtime` for extension application and runtime registration, and
   take `api_ops!` from its public `extension` path rather than from the
   proc-macro crate.
@@ -253,7 +247,7 @@ Rules:
   Both families receive the enclosing CPU context and pool. `tenferro-cpu` links
   `tenferro-cpu-fused` only with its `fused` feature (default `full`); the
   `dtype-*`, `fused`, `nn` and `simd-math` features select compiled kernels and are
-  forwarded by `tenferro-linalg`, `tenferro-einsum` and `tenferro-fft` (#2909).
+  forwarded by `tenferro-linalg` (#2909).
 - `tenferro-gpu` owns GPU backend implementation and transfer helpers.
 - `tenferro-runtime` owns graph construction, compilation, execution,
   immutable runtime snapshots/reconfiguration, preparation SPI/cache substrate,
@@ -275,7 +269,8 @@ Rules:
 
 Operation families are first-class crates, not modules hidden behind a facade.
 
-`tenferro-einsum`, `tenferro-linalg`, and `tenferro-fft` own their public
+`tenferro-linalg` (and `tenferro-einsum` / `tenferro-fft` in
+[tensor4all/tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs)) own their public
 operation APIs, extension payloads, shape/dtype inference, runtime
 registration, and operation-specific tests. When they support AD, they register
 AD rules for their extension families instead of adding those rules to a

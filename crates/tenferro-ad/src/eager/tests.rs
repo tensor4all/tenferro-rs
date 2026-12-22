@@ -40,6 +40,15 @@ use tenferro_tensor::{TensorRead, TensorStructural, TensorView, TensorWrite};
 
 use crate::eager_backend::RecordingEngine;
 use crate::eager_exec::exec_extension_op_on_tensor_reads;
+use crate::semantic_extension::{
+    AdValue, SemanticAdError, SemanticExtensionRuleSet, SemanticLinearizeRequest,
+    SemanticLinearizeResult, SemanticLinearizeRule,
+};
+use tenferro_runtime::extension::{ExtensionAliasDeclaration, ExtensionEffectDeclaration};
+use tenferro_runtime::program::SemanticProgramBuilder;
+use tenferro_runtime::{
+    InputSpecializationRequirements, PlacementSpecialization, SpecializationRequirements,
+};
 
 use super::{
     eager_op_profile_enabled, eager_op_profile_per_call_us, eager_op_profile_start,
@@ -322,6 +331,14 @@ impl ExtensionOp for ReadPathFallbackProbe {
         1
     }
 
+    fn semantic_effects(&self) -> ExtensionEffectDeclaration<'_> {
+        ExtensionEffectDeclaration::Declared(&[])
+    }
+
+    fn semantic_aliases(&self) -> ExtensionAliasDeclaration<'_> {
+        ExtensionAliasDeclaration::AllFresh
+    }
+
     fn infer_output_meta(
         &self,
         ctx: &mut tenferro_ops::ExtensionShapeContext<'_>,
@@ -400,7 +417,6 @@ impl ExtensionEngine for ReadPathFallbackEngine {
     ) -> Result<PrepareCapability, PrepareError> {
         let prepared = Arc::new(ReadPathFallbackPrepared {
             binding: request.binding().clone(),
-            specialization: request.specialization().clone(),
         });
         let operation: tenferro_runtime::PreparedOperationHandle =
             Arc::clone(&prepared) as tenferro_runtime::PreparedOperationHandle;
@@ -415,16 +431,11 @@ impl ExtensionEngine for ReadPathFallbackEngine {
 #[derive(Debug)]
 struct ReadPathFallbackPrepared {
     binding: tenferro_runtime::PreparedOperationBinding,
-    specialization: tenferro_runtime::SpecializationProjection,
 }
 
 impl PreparedOperation for ReadPathFallbackPrepared {
     fn binding(&self) -> &tenferro_runtime::PreparedOperationBinding {
         &self.binding
-    }
-
-    fn specialization(&self) -> &tenferro_runtime::SpecializationProjection {
-        &self.specialization
     }
 
     fn retained_bytes(&self) -> usize {
@@ -1213,6 +1224,899 @@ fn eager_prepared_derivative_cache_limit_evicts_lru_entries() {
     let stats = ctx.cache_stats().unwrap().prepared_derivatives;
     assert_eq!(stats.entries, 1);
     assert_eq!(stats.evictions, 1);
+}
+
+fn jvp_fallback_fixture(
+    ctx: &Arc<EagerRuntime>,
+    engine: &mut dyn tenferro_runtime::ExecutionEngine,
+    shape: &[usize],
+    x_values: &[f64],
+) -> (EagerTensor, EagerTensor, EagerTensor) {
+    let x = ctx
+        .variable_from(Tensor::from_vec_col_major(shape.to_vec(), x_values.to_vec()).unwrap())
+        .unwrap();
+    let seed = ctx
+        .constant_from(
+            Tensor::from_vec_col_major(shape.to_vec(), vec![1.0_f64; x_values.len()]).unwrap(),
+        )
+        .unwrap();
+    let y = ctx
+        .with_eager_session(engine, |s| {
+            let x2 = s.mul(&x, &x)?;
+            s.mul(&x2, &x)
+        })
+        .unwrap();
+    // A recorded whole-journal derivative is a SemanticNode::Program, which
+    // forces `jvp` onto the whole-journal path even with recording on.
+    let dy = super::semantic_eager_vjp_many(ctx, engine, &y, &[&x], &seed)
+        .unwrap()
+        .pop()
+        .flatten()
+        .unwrap();
+    let tangent = ctx
+        .constant_from(
+            Tensor::from_vec_col_major(shape.to_vec(), vec![1.0_f64; x_values.len()]).unwrap(),
+        )
+        .unwrap();
+    (x, dy, tangent)
+}
+
+fn jvp_values(t: &EagerTensor) -> Vec<f64> {
+    t.value().unwrap().as_slice::<f64>().unwrap().to_vec()
+}
+
+#[derive(Debug)]
+struct EpochAdvanceModule {
+    module_id: ExtensionModuleId,
+}
+
+impl ExtensionModule for EpochAdvanceModule {
+    fn module_id(&self) -> &ExtensionModuleId {
+        &self.module_id
+    }
+
+    fn configure(
+        &self,
+        _registrar: &mut ExtensionModuleRegistrar<'_>,
+    ) -> std::result::Result<(), ExtensionModuleError> {
+        Ok(())
+    }
+}
+
+/// The probe's provider, but specialized on each input's storage class, which
+/// the prepared derivative key's value metadata does not carry.
+#[derive(Debug)]
+struct PlacementSpecializedEngine(ReadPathFallbackEngine);
+
+impl ExtensionEngine for PlacementSpecializedEngine {
+    fn family_id(&self) -> &'static str {
+        self.0.family_id()
+    }
+
+    fn engine_id(&self) -> &tenferro_runtime::EngineId {
+        self.0.engine_id()
+    }
+
+    fn context_identity(&self) -> ExecutionContextIdentity {
+        self.0.context_identity()
+    }
+
+    fn prepare(
+        &self,
+        request: ExtensionPrepareRequest<'_>,
+    ) -> Result<PrepareCapability, PrepareError> {
+        let current = request.specialization().requirements();
+        if current
+            .inputs()
+            .iter()
+            .all(|input| input.placement() == PlacementSpecialization::StorageClass)
+        {
+            return self.0.prepare(request);
+        }
+        let inputs = current
+            .inputs()
+            .iter()
+            .map(|input| {
+                let mut builder = InputSpecializationRequirements::builder();
+                builder
+                    .dtype(input.specializes_dtype())
+                    .rank(input.specializes_rank())
+                    .concrete_dimensions(input.concrete_dimensions().to_vec())
+                    .layout(input.layout())
+                    .alignment_log2(input.alignment_log2())
+                    .placement(PlacementSpecialization::StorageClass);
+                builder.build().unwrap()
+            })
+            .collect::<Vec<_>>();
+        Ok(PrepareCapability::NeedsSpecialization(
+            SpecializationRequirements::new(inputs),
+        ))
+    }
+}
+
+#[derive(Debug)]
+struct PlacementSpecializedModule {
+    module_id: ExtensionModuleId,
+}
+
+impl ExtensionModule for PlacementSpecializedModule {
+    fn module_id(&self) -> &ExtensionModuleId {
+        &self.module_id
+    }
+
+    fn configure(
+        &self,
+        registrar: &mut ExtensionModuleRegistrar<'_>,
+    ) -> std::result::Result<(), ExtensionModuleError> {
+        let engine_id = tenferro_cpu::runtime_engine_id().unwrap();
+        registrar.register_engine(Arc::new(PlacementSpecializedEngine(
+            ReadPathFallbackEngine {
+                engine_id: engine_id.clone(),
+            },
+        )))?;
+        registrar.register_planning_config(engine_id, Arc::new(ReadPathFallbackConfig))
+    }
+}
+
+#[derive(Debug)]
+struct ProbeLinearizeRule;
+
+impl SemanticLinearizeRule for ProbeLinearizeRule {
+    fn family_id(&self) -> &'static str {
+        "tenferro-tests.read-path-fallback-probe.v1"
+    }
+
+    fn linearize(
+        &self,
+        request: SemanticLinearizeRequest<'_>,
+        builder: &mut SemanticProgramBuilder,
+    ) -> std::result::Result<SemanticLinearizeResult, SemanticAdError> {
+        let tangent = match request.tangent_inputs()[0] {
+            AdValue::Absent => AdValue::Absent,
+            AdValue::Value(value) => {
+                AdValue::Value(builder.add_extension(Arc::new(ReadPathFallbackProbe), &[value])?[0])
+            }
+        };
+        Ok(SemanticLinearizeResult::new(
+            [tangent],
+            request.primal_outputs().iter().copied(),
+        ))
+    }
+}
+
+#[test]
+fn eager_prepared_derivative_cache_does_not_reuse_another_projection() {
+    let mut rules = SemanticExtensionRuleSet::new();
+    rules
+        .register_linearize(Arc::new(ProbeLinearizeRule))
+        .unwrap();
+    let ad = AdContext::builder()
+        .with_semantic_extension_rules(rules)
+        .unwrap()
+        .build()
+        .unwrap();
+    let ctx = EagerRuntime::with_ad_context(&ad).unwrap();
+    ctx.install_extension_module(Arc::new(PlacementSpecializedModule {
+        module_id: ExtensionModuleId::new("tenferro-tests.placement-specialized.module").unwrap(),
+    }))
+    .unwrap();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+
+    let mut cases = Vec::new();
+    for memory_kind in [
+        tenferro_tensor::MemoryKind::UnpinnedHost,
+        tenferro_tensor::MemoryKind::PinnedHost,
+    ] {
+        let mut value =
+            tenferro_tensor::TypedTensor::<f64>::from_vec_col_major(vec![], vec![3.0]).unwrap();
+        value
+            .set_placement(tenferro_tensor::Placement {
+                memory_kind,
+                device: None,
+                cpu_affinity: None,
+            })
+            .unwrap();
+        let x = ctx.variable_from(Tensor::from(value)).unwrap();
+        let seed = ctx
+            .constant_from(Tensor::from_vec_col_major(vec![], vec![1.0_f64]).unwrap())
+            .unwrap();
+        let y = ctx
+            .with_eager_session(&mut engine, |s| s.mul(&x, &x))
+            .unwrap();
+        // A `SemanticNode::Program` input sends `jvp` to the whole-journal path.
+        let dy = super::semantic_eager_vjp_many(&ctx, &mut engine, &y, &[&x], &seed)
+            .unwrap()
+            .pop()
+            .flatten()
+            .unwrap();
+        let z = crate::extension::apply_eager(&mut engine, Arc::new(ReadPathFallbackProbe), &[&dy])
+            .unwrap()
+            .pop()
+            .unwrap();
+        cases.push((x, z));
+    }
+    let tangent = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![], vec![1.0_f64]).unwrap())
+        .unwrap();
+    ctx.clear_prepared_derivative_cache().unwrap();
+
+    for (x, z) in &cases {
+        let result = ctx
+            .with_eager_session(&mut engine, |s| s.jvp(z, x, &tangent))
+            .unwrap();
+        assert_eq!(jvp_values(&result), [2.0]);
+    }
+    let stats = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+    assert_eq!((stats.entries, stats.hits, stats.misses), (2, 0, 2));
+}
+
+#[test]
+fn eager_prepared_derivative_cache_separates_staged_input_signatures() {
+    let ctx = EagerRuntime::new().unwrap();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    let (x, dy, tangent) = jvp_fallback_fixture(&ctx, &mut engine, &[], &[3.0]);
+    // Same program and value metadata; only the leaf placement differs.
+    let mut pinned =
+        tenferro_tensor::TypedTensor::<f64>::from_vec_col_major(vec![], vec![3.0]).unwrap();
+    pinned
+        .set_placement(tenferro_tensor::Placement {
+            memory_kind: tenferro_tensor::MemoryKind::PinnedHost,
+            device: None,
+            cpu_affinity: None,
+        })
+        .unwrap();
+    let pinned_x = ctx.variable_from(Tensor::from(pinned)).unwrap();
+    let pinned_dy = ctx
+        .with_eager_session(&mut engine, |s| {
+            let x2 = s.mul(&pinned_x, &pinned_x)?;
+            s.mul(&x2, &pinned_x)
+        })
+        .unwrap();
+    let seed = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![], vec![1.0_f64]).unwrap())
+        .unwrap();
+    let pinned_dy =
+        super::semantic_eager_vjp_many(&ctx, &mut engine, &pinned_dy, &[&pinned_x], &seed)
+            .unwrap()
+            .pop()
+            .flatten()
+            .unwrap();
+    ctx.clear_prepared_derivative_cache().unwrap();
+
+    for (expected_hits, expected_misses) in [(0, 2), (2, 2)] {
+        for (dy, x) in [(&dy, &x), (&pinned_dy, &pinned_x)] {
+            let result = ctx
+                .with_eager_session(&mut engine, |s| s.jvp(dy, x, &tangent))
+                .unwrap();
+            assert_eq!(jvp_values(&result), [18.0]);
+        }
+        let stats = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+        assert_eq!(stats.entries, 2);
+        assert_eq!(stats.hits, expected_hits);
+        assert_eq!(stats.misses, expected_misses);
+    }
+}
+
+#[test]
+fn eager_prepared_derivative_cache_separates_copied_input_signatures() {
+    let ctx = EagerRuntime::new().unwrap();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    let (x, dy, tangent) = jvp_fallback_fixture(&ctx, &mut engine, &[2, 2], &[1.0, 2.0, 3.0, 4.0]);
+    // Transposed leaves are not engine-ready, so each run binds an engine copy.
+    // The copy keeps the source's placement, the only difference between them.
+    let outputs = [
+        tenferro_tensor::MemoryKind::UnpinnedHost,
+        tenferro_tensor::MemoryKind::PinnedHost,
+    ]
+    .map(|memory_kind| {
+        let mut value = tenferro_tensor::TypedTensor::<f64>::from_vec_col_major(
+            vec![2, 2],
+            vec![10.0, 20.0, 30.0, 40.0],
+        )
+        .unwrap();
+        value
+            .set_placement(tenferro_tensor::Placement {
+                memory_kind: memory_kind.clone(),
+                device: None,
+                cpu_affinity: None,
+            })
+            .unwrap();
+        let value = ctx.constant_from(Tensor::from(value)).unwrap();
+        let strided = ctx
+            .with_eager_session(&mut engine, |s| {
+                let transposed = s.transpose(&value, &[1, 0])?;
+                s.detach(&transposed)
+            })
+            .unwrap();
+        let read = strided.retained_record().tensor_read().unwrap();
+        assert!(!read.is_col_major_contiguous().unwrap());
+        assert_eq!(read.placement().memory_kind, memory_kind);
+        ctx.with_eager_session(&mut engine, |s| s.mul(&dy, &strided))
+            .unwrap()
+    });
+    let cotangent = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64; 4]).unwrap())
+        .unwrap();
+    ctx.clear_prepared_derivative_cache().unwrap();
+
+    let expected = [60.0, 360.0, 360.0, 960.0];
+    for (expected_hits, expected_misses) in [(0, 2), (2, 2)] {
+        for output in &outputs {
+            let jvp = ctx
+                .with_eager_session(&mut engine, |s| s.jvp(output, &x, &tangent))
+                .unwrap();
+            assert_eq!(jvp_values(&jvp), expected);
+            let vjp = super::semantic_eager_vjp_many(&ctx, &mut engine, output, &[&x], &cotangent)
+                .unwrap()
+                .pop()
+                .flatten()
+                .unwrap();
+            assert_eq!(jvp_values(&vjp), expected);
+        }
+        let stats = ctx.cache_stats().unwrap();
+        for stats in [
+            stats.prepared_derivatives_jvp,
+            stats.prepared_derivatives_vjp,
+        ] {
+            assert_eq!(
+                (stats.entries, stats.hits, stats.misses),
+                (2, expected_hits, expected_misses)
+            );
+        }
+    }
+}
+
+#[test]
+fn eager_prepared_derivative_cache_reuses_tracked_jvp_program() {
+    let ctx = EagerRuntime::new().unwrap();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    let (x, dy, tangent) = jvp_fallback_fixture(&ctx, &mut engine, &[], &[3.0]);
+    ctx.clear_prepared_derivative_cache().unwrap();
+
+    let first = ctx
+        .with_eager_session(&mut engine, |s| s.jvp(&dy, &x, &tangent))
+        .unwrap();
+    assert_eq!(jvp_values(&first), [18.0]);
+    let after_first = ctx.cache_stats().unwrap();
+    assert_eq!(after_first.prepared_derivatives.entries, 1);
+    assert_eq!(after_first.prepared_derivatives_jvp.entries, 1);
+    assert_eq!(after_first.prepared_derivatives_vjp.entries, 0);
+    assert_eq!(after_first.prepared_derivatives_jvp.misses, 1);
+    assert_eq!(after_first.prepared_derivatives_jvp.hits, 0);
+
+    let compiles_before = tenferro_runtime::frozen_program_compile_count();
+    let prepares_before = tenferro_runtime::runtime_prepare_count();
+    let second = ctx
+        .with_eager_session(&mut engine, |s| s.jvp(&dy, &x, &tangent))
+        .unwrap();
+    assert_eq!(jvp_values(&second), [18.0]);
+    assert_eq!(
+        tenferro_runtime::frozen_program_compile_count(),
+        compiles_before,
+        "warm tracked jvp must not compile a frozen program"
+    );
+    assert_eq!(
+        tenferro_runtime::runtime_prepare_count(),
+        prepares_before,
+        "warm tracked jvp must not call Runtime::prepare"
+    );
+    let after_second = ctx.cache_stats().unwrap();
+    assert_eq!(after_second.prepared_derivatives_jvp.entries, 1);
+    assert_eq!(after_second.prepared_derivatives_jvp.hits, 1);
+    assert_eq!(after_second.prepared_derivatives_jvp.misses, 1);
+    assert_eq!(after_second.prepared_derivatives_vjp.entries, 0);
+    assert_eq!(after_second.prepared_derivatives.entries, 1);
+
+    // The warm recorded result stays composable: higher-order AD over it
+    // matches the uncached whole-journal values (6x at x = 3 gives 6).
+    assert!(
+        second.tracks_grad(),
+        "warm tracked jvp must track gradients"
+    );
+    assert!(
+        second.semantic.as_ref().unwrap().is_program(),
+        "warm tracked jvp is recorded as one semantic program value"
+    );
+    let jvp_of_jvp = ctx
+        .with_eager_session(&mut engine, |s| s.jvp(&second, &x, &tangent))
+        .unwrap();
+    assert_eq!(jvp_values(&jvp_of_jvp), [6.0]);
+    let grad_of_jvp = ctx
+        .with_eager_session(&mut engine, |s| s.grad(&second, &x))
+        .unwrap();
+    assert_eq!(jvp_values(&grad_of_jvp), [6.0]);
+}
+
+#[test]
+fn eager_prepared_derivative_cache_jvp_hit_is_bit_identical_to_cold_run() {
+    let ctx = EagerRuntime::new().unwrap();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    // Inexact inputs, so that a different evaluation order would show in the bits.
+    let (x, dy, tangent) = jvp_fallback_fixture(&ctx, &mut engine, &[3], &[0.1, 1.0 / 3.0, -2.7]);
+    let bits = |t: &EagerTensor| {
+        jvp_values(t)
+            .into_iter()
+            .map(f64::to_bits)
+            .collect::<Vec<_>>()
+    };
+    let mut jvp = || {
+        ctx.with_eager_session(&mut engine, |s| s.jvp(&dy, &x, &tangent))
+            .unwrap()
+    };
+    ctx.clear_prepared_derivative_cache().unwrap();
+
+    let cold = jvp();
+    let warm = jvp();
+    let stats = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+    assert_eq!((stats.misses, stats.hits), (1, 1), "second call must hit");
+    assert_eq!(bits(&warm), bits(&cold));
+
+    ctx.clear_prepared_derivative_cache().unwrap();
+    let recompiled = jvp();
+    let stats = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+    // Clearing also resets the statistics.
+    assert_eq!(
+        (stats.misses, stats.hits),
+        (1, 0),
+        "cleared cache must miss"
+    );
+    assert_eq!(bits(&recompiled), bits(&warm));
+}
+
+#[test]
+fn eager_prepared_derivative_cache_jvp_misses_on_target_epoch_metadata_and_active_input() {
+    // Engine target: the CPU provider has one device target per runtime, so a
+    // second registered CPU engine id is rejected; check the key lookup with
+    // only `target` changed.
+    {
+        let ctx = EagerRuntime::new().unwrap();
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        let (x, dy, tangent) = jvp_fallback_fixture(&ctx, &mut engine, &[], &[3.0]);
+        ctx.clear_prepared_derivative_cache().unwrap();
+
+        let _ = ctx
+            .with_eager_session(&mut engine, |s| s.jvp(&dy, &x, &tangent))
+            .unwrap();
+        let before = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+        let (mut key, source_program) = {
+            let cache = ctx.lock_prepared_derivative_cache().unwrap();
+            let (key, entry) = cache.entries.iter().next().unwrap();
+            (key.clone(), Arc::clone(&entry.source_program))
+        };
+        let target = key.target.clone();
+        key.target = tenferro_runtime::EngineTarget::new(
+            tenferro_runtime::EngineId::new("tenferro-tests.jvp-target.v1").unwrap(),
+            target.context_identity(),
+            target.allocation_domain(),
+        );
+        let miss = ctx
+            .lock_prepared_derivative_cache()
+            .unwrap()
+            .get(&key, &source_program);
+        assert!(miss.is_none());
+        let after = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+        assert_eq!(after.misses, before.misses + 1, "target change must miss");
+        assert_eq!(after.entries, 1);
+    }
+
+    // Runtime epoch: installing a module advances the epoch without changing
+    // the engine target.
+    {
+        let ctx = EagerRuntime::new().unwrap();
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        let (x, dy, tangent) = jvp_fallback_fixture(&ctx, &mut engine, &[], &[3.0]);
+        ctx.clear_prepared_derivative_cache().unwrap();
+
+        let _ = ctx
+            .with_eager_session(&mut engine, |s| s.jvp(&dy, &x, &tangent))
+            .unwrap();
+        let before = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+        let epoch_before = ctx.runtime().epoch().unwrap();
+        ctx.install_extension_module(Arc::new(EpochAdvanceModule {
+            module_id: ExtensionModuleId::new("tenferro-tests.jvp-epoch.v1").unwrap(),
+        }))
+        .unwrap();
+        assert_ne!(ctx.runtime().epoch().unwrap(), epoch_before);
+        let value = ctx
+            .with_eager_session(&mut engine, |s| s.jvp(&dy, &x, &tangent))
+            .unwrap();
+        assert_eq!(jvp_values(&value), [18.0]);
+        let after = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+        assert_eq!(after.misses, before.misses + 1, "epoch change must miss");
+        assert_eq!(after.entries, 2);
+    }
+
+    // Input metadata: the same graph with a different bound input shape.
+    {
+        let ctx = EagerRuntime::new().unwrap();
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        let (x2, dy2, tangent2) = jvp_fallback_fixture(&ctx, &mut engine, &[2], &[2.0, 3.0]);
+        let (x3, dy3, tangent3) = jvp_fallback_fixture(&ctx, &mut engine, &[3], &[2.0, 3.0, 4.0]);
+        ctx.clear_prepared_derivative_cache().unwrap();
+
+        let first = ctx
+            .with_eager_session(&mut engine, |s| s.jvp(&dy2, &x2, &tangent2))
+            .unwrap();
+        assert_eq!(jvp_values(&first), [12.0, 18.0]);
+        let before = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+        let second = ctx
+            .with_eager_session(&mut engine, |s| s.jvp(&dy3, &x3, &tangent3))
+            .unwrap();
+        assert_eq!(jvp_values(&second), [12.0, 18.0, 24.0]);
+        let after = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+        assert_eq!(after.misses, before.misses + 1, "metadata change must miss");
+        assert_eq!(after.entries, 2);
+    }
+
+    // Active input: the same source program differentiated with respect to a
+    // different leaf changes the active-input mask.
+    {
+        let ctx = EagerRuntime::new().unwrap();
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        let x = ctx
+            .variable_from(Tensor::from_vec_col_major(vec![], vec![3.0_f64]).unwrap())
+            .unwrap();
+        let w = ctx
+            .variable_from(Tensor::from_vec_col_major(vec![], vec![5.0_f64]).unwrap())
+            .unwrap();
+        let seed = ctx
+            .constant_from(Tensor::from_vec_col_major(vec![], vec![1.0_f64]).unwrap())
+            .unwrap();
+        let y = ctx
+            .with_eager_session(&mut engine, |s| {
+                let x2 = s.mul(&x, &x)?;
+                s.mul(&x2, &w)
+            })
+            .unwrap();
+        let dy = super::semantic_eager_vjp_many(&ctx, &mut engine, &y, &[&x], &seed)
+            .unwrap()
+            .pop()
+            .flatten()
+            .unwrap();
+        let tangent = ctx
+            .constant_from(Tensor::from_vec_col_major(vec![], vec![1.0_f64]).unwrap())
+            .unwrap();
+        ctx.clear_prepared_derivative_cache().unwrap();
+
+        let first = ctx
+            .with_eager_session(&mut engine, |s| s.jvp(&dy, &x, &tangent))
+            .unwrap();
+        assert_eq!(jvp_values(&first), [10.0]);
+        let before = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+        let second = ctx
+            .with_eager_session(&mut engine, |s| s.jvp(&dy, &w, &tangent))
+            .unwrap();
+        assert_eq!(jvp_values(&second), [6.0]);
+        let after = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+        assert_eq!(
+            after.misses,
+            before.misses + 1,
+            "active input change must miss"
+        );
+        assert_eq!(after.entries, 2);
+    }
+}
+
+#[test]
+fn eager_prepared_derivative_cache_jvp_limits_clear_and_split_stats() {
+    let ctx = EagerRuntime::new().unwrap();
+    ctx.set_prepared_derivative_cache_limits(crate::AdTransformCacheLimits::new(
+        NonZeroUsize::new(1).unwrap(),
+    ))
+    .unwrap();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+
+    let x = ctx
+        .variable_from(Tensor::from_vec_col_major(vec![], vec![3.0_f64]).unwrap())
+        .unwrap();
+    let seed = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![], vec![1.0_f64]).unwrap())
+        .unwrap();
+    let y = ctx
+        .with_eager_session(&mut engine, |s| s.mul(&x, &x))
+        .unwrap();
+    let _ = super::semantic_eager_vjp_many(&ctx, &mut engine, &y, &[&x], &seed)
+        .unwrap()
+        .pop()
+        .flatten()
+        .unwrap();
+    let after_vjp = ctx.cache_stats().unwrap();
+    assert_eq!(after_vjp.prepared_derivatives_vjp.entries, 1);
+    assert_eq!(after_vjp.prepared_derivatives_jvp.entries, 0);
+    assert_eq!(after_vjp.prepared_derivatives.entries, 1);
+
+    // Build both fixtures first so the later JVP calls, not the fixture's VJP
+    // calls, are what evict the shared-limit entries.
+    let (jx, jdy, jtangent) = jvp_fallback_fixture(&ctx, &mut engine, &[], &[3.0]);
+    let (other_x, other_dy, other_tangent) =
+        jvp_fallback_fixture(&ctx, &mut engine, &[2], &[2.0, 3.0]);
+    let evictions_before_jvp = ctx.cache_stats().unwrap().prepared_derivatives.evictions;
+    let _ = ctx
+        .with_eager_session(&mut engine, |s| s.jvp(&jdy, &jx, &jtangent))
+        .unwrap();
+    let after_jvp = ctx.cache_stats().unwrap();
+    assert_eq!(after_jvp.prepared_derivatives_jvp.entries, 1);
+    assert_eq!(
+        after_jvp.prepared_derivatives_vjp.entries, 0,
+        "the shared limit must evict the VJP entry for the JVP entry"
+    );
+    assert_eq!(after_jvp.prepared_derivatives.entries, 1);
+    assert_eq!(
+        after_jvp.prepared_derivatives.evictions,
+        evictions_before_jvp + 1
+    );
+
+    // A second, distinct JVP program evicts the first JVP entry under the same
+    // shared limit.
+    let evictions_before_second = ctx.cache_stats().unwrap().prepared_derivatives.evictions;
+    let _ = ctx
+        .with_eager_session(&mut engine, |s| s.jvp(&other_dy, &other_x, &other_tangent))
+        .unwrap();
+    let after_second = ctx.cache_stats().unwrap();
+    assert_eq!(after_second.prepared_derivatives_jvp.entries, 1);
+    assert_eq!(after_second.prepared_derivatives_vjp.entries, 0);
+    assert_eq!(after_second.prepared_derivatives.entries, 1);
+    assert_eq!(
+        after_second.prepared_derivatives.evictions,
+        evictions_before_second + 1
+    );
+    assert_eq!(
+        after_second.prepared_derivatives_jvp.evictions,
+        after_jvp.prepared_derivatives_jvp.evictions + 1,
+        "the second JVP must evict the first JVP entry"
+    );
+
+    ctx.clear_prepared_derivative_cache().unwrap();
+    let after_clear = ctx.cache_stats().unwrap();
+    assert_eq!(after_clear.prepared_derivatives.entries, 0);
+    assert_eq!(after_clear.prepared_derivatives_jvp.entries, 0);
+    assert_eq!(after_clear.prepared_derivatives_vjp.entries, 0);
+    assert_eq!(after_clear.prepared_derivatives.retained_bytes, 0);
+    assert_eq!(after_clear.prepared_derivatives_jvp.retained_bytes, 0);
+    assert_eq!(
+        after_clear.prepared_derivatives.clears,
+        after_second.prepared_derivatives.clears + 1
+    );
+}
+
+#[test]
+fn eager_prepared_derivative_cache_empty_saved_charges_graph_and_semantic_once() {
+    use std::mem::{size_of, size_of_val};
+    use tenferro_runtime::program::ProgramValueMetadata;
+
+    let ctx = EagerRuntime::new().unwrap();
+    let x = ctx
+        .variable_from(Tensor::from_vec_col_major(vec![2], vec![2.0_f64, 3.0]).unwrap())
+        .unwrap();
+    let seed = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 1.0]).unwrap())
+        .unwrap();
+    let y = ctx
+        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.mul(&x, &x))
+        .unwrap();
+
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    let grad = super::semantic_eager_vjp_many(&ctx, &mut engine, &y, &[&x], &seed)
+        .unwrap()
+        .pop()
+        .flatten()
+        .unwrap();
+    assert_eq!(
+        grad.value().unwrap().as_slice::<f64>().unwrap(),
+        &[4.0, 6.0]
+    );
+
+    let cache = ctx.lock_prepared_derivative_cache().unwrap();
+    assert_eq!(cache.entries.len(), 1);
+    let (key, entry) = cache.entries.iter().next().unwrap();
+    let value = entry.value.as_ref();
+    assert!(value.saved_input_indices.is_empty());
+    assert!(
+        Arc::ptr_eq(&value.program, &value.execution_program),
+        "empty-saved prepared derivative shares one CompiledGraph Arc"
+    );
+    assert!(
+        value.prepared.has_light_program(),
+        "prepared derivative should include the lazily built light program once executed"
+    );
+
+    let graph_shell_bytes = super::compiled_graph_shell_retained_bytes(&value.execution_program);
+    let semantic_bytes = super::semantic_program_retained_bytes(value.execution_program.program());
+    assert!(graph_shell_bytes > 0);
+    assert!(semantic_bytes > 0);
+
+    let expected = size_of::<super::PreparedDerivativeCacheKey>()
+        + size_of_val(key.active_inputs.as_ref())
+        + size_of_val(key.staged_inputs.entries())
+        + key.input_metadata.len() * size_of::<ProgramValueMetadata>()
+        + size_of::<super::PreparedDerivative>()
+        + size_of_val(value.derivative_output_indices.as_ref())
+        + size_of_val(value.saved_input_indices.as_slice())
+        + value.prepared.retained_bytes()
+        + graph_shell_bytes
+        + super::semantic_program_retained_bytes(&entry.source_program);
+
+    assert_eq!(entry.retained_bytes, expected);
+    assert_eq!(cache.stats().retained_bytes, expected);
+    // Neither the shared CompiledGraph nor its SemanticProgram is double-counted.
+    assert!(entry.retained_bytes < expected + graph_shell_bytes);
+    assert!(entry.retained_bytes < expected + semantic_bytes);
+}
+
+#[test]
+fn eager_prepared_derivative_cache_with_saved_residual_charges_distinct_graphs_once_each() {
+    use std::mem::{size_of, size_of_val};
+    use tenferro_runtime::program::ProgramValueMetadata;
+
+    let ctx = EagerRuntime::new().unwrap();
+    let x = ctx
+        .variable_from(Tensor::from_vec_col_major(vec![2], vec![0.3_f64, -0.4]).unwrap())
+        .unwrap();
+    let seed = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 1.0]).unwrap())
+        .unwrap();
+    let y = ctx
+        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.exp(&x))
+        .unwrap();
+
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    let grad = super::semantic_eager_vjp_many(&ctx, &mut engine, &y, &[&x], &seed)
+        .unwrap()
+        .pop()
+        .flatten()
+        .unwrap();
+    let actual = grad.value().unwrap().as_slice::<f64>().unwrap();
+    assert!((actual[0] - 0.3_f64.exp()).abs() < 1e-12);
+    assert!((actual[1] - (-0.4_f64).exp()).abs() < 1e-12);
+
+    let cache = ctx.lock_prepared_derivative_cache().unwrap();
+    assert_eq!(cache.entries.len(), 1);
+    let (key, entry) = cache.entries.iter().next().unwrap();
+    let value = entry.value.as_ref();
+    assert!(!value.saved_input_indices.is_empty());
+    assert!(!Arc::ptr_eq(&value.program, &value.execution_program));
+    assert!(!std::ptr::eq(
+        value.program.program(),
+        value.execution_program.program()
+    ));
+
+    let expected = size_of::<super::PreparedDerivativeCacheKey>()
+        + size_of_val(key.active_inputs.as_ref())
+        + size_of_val(key.staged_inputs.entries())
+        + key.input_metadata.len() * size_of::<ProgramValueMetadata>()
+        + size_of::<super::PreparedDerivative>()
+        + size_of_val(value.derivative_output_indices.as_ref())
+        + size_of_val(value.saved_input_indices.as_slice())
+        + value.prepared.retained_bytes()
+        + super::compiled_graph_shell_retained_bytes(&value.execution_program)
+        + super::compiled_graph_shell_retained_bytes(&value.program)
+        + super::semantic_program_retained_bytes(value.program.program())
+        + super::semantic_program_retained_bytes(&entry.source_program);
+
+    assert_eq!(entry.retained_bytes, expected);
+    assert_eq!(cache.stats().retained_bytes, expected);
+}
+
+#[test]
+fn eager_prepared_derivative_cache_charges_both_semantics_on_runtime_structural_cache_hit() {
+    use std::mem::{size_of, size_of_val};
+    use tenferro_runtime::program::ProgramValueMetadata;
+    use tenferro_tensor::TensorRead;
+
+    // 1. Run an unprimed VJP to obtain a baseline entry and a `CompiledGraph`
+    //    whose `SemanticProgram` we can use to prime a second runtime's cache.
+    let ctx_unprimed = EagerRuntime::new().unwrap();
+    let x1 = ctx_unprimed
+        .variable_from(Tensor::from_vec_col_major(vec![2], vec![2.0_f64, 3.0]).unwrap())
+        .unwrap();
+    let seed1 = ctx_unprimed
+        .constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 1.0]).unwrap())
+        .unwrap();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    let y1 = ctx_unprimed
+        .with_eager_session(&mut engine, |s| s.mul(&x1, &x1))
+        .unwrap();
+    let _ =
+        super::semantic_eager_vjp_many(&ctx_unprimed, &mut engine, &y1, &[&x1], &seed1).unwrap();
+
+    let (prime_graph, unprimed_prepared_bytes, unprimed_entry_bytes) = {
+        let cache = ctx_unprimed.lock_prepared_derivative_cache().unwrap();
+        assert_eq!(cache.entries.len(), 1);
+        let (_key, entry) = cache.entries.iter().next().unwrap();
+        assert!(entry.value.saved_input_indices.is_empty());
+        (
+            Arc::clone(&entry.value.execution_program),
+            entry.value.prepared.retained_bytes(),
+            entry.retained_bytes,
+        )
+    };
+
+    // 2. Prime a fresh `EagerRuntime`'s runtime preparation cache with
+    //    `prime_graph` (holding `S_1`), then run an eager VJP on a freshly
+    //    traced `x2 * x2` so eager AD compiles a distinct, structurally equal
+    //    execution graph (`S_2`) that hits the runtime preparation cache.
+    let ctx_primed = EagerRuntime::new().unwrap();
+    let target = ctx_primed.ensure_engine(&mut engine).unwrap();
+    let prime_tensors: Vec<Tensor> = (0..prime_graph.input_count())
+        .map(|_| Tensor::from_vec_col_major(vec![2], vec![2.0_f64, 3.0]).unwrap())
+        .collect();
+    let prime_reads: Vec<TensorRead<'_>> =
+        prime_tensors.iter().map(TensorRead::from_tensor).collect();
+    let _primed = ctx_primed
+        .runtime
+        .prepare(&prime_graph, &prime_reads, std::slice::from_ref(&target))
+        .unwrap();
+    let stats_after_prime = ctx_primed.runtime.cache_stats().unwrap().prepared_plans;
+    assert!(stats_after_prime.misses >= 1);
+
+    let x2 = ctx_primed
+        .variable_from(Tensor::from_vec_col_major(vec![2], vec![2.0_f64, 3.0]).unwrap())
+        .unwrap();
+    let seed2 = ctx_primed
+        .constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 1.0]).unwrap())
+        .unwrap();
+    let y2 = ctx_primed
+        .with_eager_session(&mut engine, |s| s.mul(&x2, &x2))
+        .unwrap();
+    let grad2 = super::semantic_eager_vjp_many(&ctx_primed, &mut engine, &y2, &[&x2], &seed2)
+        .unwrap()
+        .pop()
+        .flatten()
+        .unwrap();
+    assert_eq!(
+        grad2.value().unwrap().as_slice::<f64>().unwrap(),
+        &[4.0, 6.0]
+    );
+
+    // Confirm the derivative preparation hit the runtime cache rather than
+    // preparing a second root.
+    let stats_after_vjp = ctx_primed.runtime.cache_stats().unwrap().prepared_plans;
+    assert!(
+        stats_after_vjp.hits > stats_after_prime.hits,
+        "expected a runtime preparation-cache hit from the primed graph"
+    );
+    assert_eq!(stats_after_vjp.misses, stats_after_prime.misses);
+
+    let cache = ctx_primed.lock_prepared_derivative_cache().unwrap();
+    assert_eq!(cache.entries.len(), 1);
+    let (key, entry) = cache.entries.iter().next().unwrap();
+    let value = entry.value.as_ref();
+    assert!(value.saved_input_indices.is_empty());
+    assert!(Arc::ptr_eq(&value.program, &value.execution_program));
+    assert!(prime_graph
+        .program()
+        .semantic_eq(value.execution_program.program()));
+    assert!(
+        !std::ptr::eq(prime_graph.program(), value.execution_program.program()),
+        "primed graph and freshly compiled derivative graph must be distinct allocations"
+    );
+
+    // Because `value.prepared` retains both the cached root's `SemanticProgram`
+    // (`S_1`) and its own cloned `CompiledGraph`'s `SemanticProgram` (`S_2`),
+    // both `Prepared::retained_bytes()` and the eager cache entry must charge
+    // the second semantic allocation.
+    let extra_semantic_bytes = value.prepared.retained_bytes() - unprimed_prepared_bytes;
+    assert!(
+        extra_semantic_bytes >= super::semantic_program_retained_bytes(value.execution_program.program()),
+        "expected structural cache hit to charge the second SemanticProgram allocation (delta={extra_semantic_bytes})"
+    );
+    assert_eq!(
+        entry.retained_bytes,
+        unprimed_entry_bytes + extra_semantic_bytes
+    );
+
+    let expected = size_of::<super::PreparedDerivativeCacheKey>()
+        + size_of_val(key.active_inputs.as_ref())
+        + size_of_val(key.staged_inputs.entries())
+        + key.input_metadata.len() * size_of::<ProgramValueMetadata>()
+        + size_of::<super::PreparedDerivative>()
+        + size_of_val(value.derivative_output_indices.as_ref())
+        + size_of_val(value.saved_input_indices.as_slice())
+        + value.prepared.retained_bytes()
+        + super::compiled_graph_shell_retained_bytes(&value.execution_program)
+        + super::semantic_program_retained_bytes(&entry.source_program);
+    assert_eq!(entry.retained_bytes, expected);
+    assert_eq!(cache.stats().retained_bytes, expected);
 }
 
 #[test]

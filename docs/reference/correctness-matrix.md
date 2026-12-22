@@ -315,9 +315,6 @@ by this generator; the test is named so it can be run.
 
 | op | path | test |
 | --- | --- | --- |
-| Einsum extension | `einsum_with(..., "ij,jk->ik", ...)` | `cargo test -p tenferro-einsum --features autodiff --test integration grad_einsum_matmul_real_matches_finite_diff_for_both_inputs` |
-| FFT C2C extension | `fft(...).jvp(...)` | `cargo test -p tenferro-fft --features autodiff --test fft_ops fft_c64_jvp_matches_finite_diff` |
-| FFT R2C/C2R extension | `rfft`, `irfft`, `rfftn`, `irfftn`, real-input `fft`/`fftn` JVP and VJP | `cargo test -p tenferro-fft --features autodiff --test real_fft_ad` |
 | Rem | `rem(x, y)` JVP/VJP away from `y == 0` and exact integer quotients (#2454) | `cargo test -p tenferro-ad --test integration semantic_core_rem_jvp_and_vjp_match_a_finite_difference` |
 | Lu | `grad(sum(l) + sum(u))` | `cargo test -p tenferro-linalg --features autodiff --test integration lu_qr_sum_grads_match_finite_diff` |
 | Qr | `grad(sum(q) + sum(r))` | `cargo test -p tenferro-linalg --features autodiff --test integration lu_qr_sum_grads_match_finite_diff` |
@@ -340,8 +337,6 @@ Counts of test functions whose name marks a case class, found by scanning
 | tenferro-cpu | 543 | 29 | 25 | 0 | 0 |
 | tenferro-cpu-basic | 58 | 5 | 0 | 0 | 0 |
 | tenferro-cpu-fused | 12 | 2 | 0 | 0 | 0 |
-| tenferro-einsum | 392 | 6 | 5 | 5 | 0 |
-| tenferro-fft | 307 | 12 | 4 | 95 | 1 |
 | tenferro-gpu | 490 | 19 | 30 | 490 | 7 |
 | tenferro-hdf5 | 48 | 3 | 0 | 0 | 0 |
 | tenferro-internal-cpu-kernels | 32 | 1 | 1 | 0 | 0 |

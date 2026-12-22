@@ -23,9 +23,9 @@ use tenferro_runtime::{
     PrepareCapability, PrepareError, PreparedOperation, PreparedOperationBinding,
     PreparedOperationExecutor, PreparedOperationPlan, ProviderDeviceIdentity, ProviderId,
     ReductionRuntime, RegistrationKey, ResidentOutputContract, Runtime, RuntimeConfigError,
-    RuntimeFailureReasonRef, RuntimeInputContract, RuntimeReconfigureError,
-    SpecializationProjection, StorageClass, TraceContext, TracedTensor, TransferEndpoint,
-    TransferError, TransferProvider, TransferProviderContractError, TransferRequest,
+    RuntimeFailureReasonRef, RuntimeInputContract, RuntimeReconfigureError, StorageClass,
+    TraceContext, TracedTensor, TransferEndpoint, TransferError, TransferProvider,
+    TransferProviderContractError, TransferRequest,
 };
 use tenferro_tensor::{
     AllocationDomainId, AllocationId, BackendStorage, DotGeneralConfig, HostAccessError,
@@ -192,14 +192,12 @@ struct MetadataOnlyProvider;
 #[derive(Debug)]
 struct MetadataOnlyOperation {
     binding: PreparedOperationBinding,
-    specialization: SpecializationProjection,
 }
 
 impl MetadataOnlyOperation {
     fn new(context: &tenferro_runtime::CorePrepareContext<'_>) -> Self {
         Self {
             binding: context.binding().clone(),
-            specialization: context.specialization().clone(),
         }
     }
 }
@@ -207,10 +205,6 @@ impl MetadataOnlyOperation {
 impl PreparedOperation for MetadataOnlyOperation {
     fn binding(&self) -> &PreparedOperationBinding {
         &self.binding
-    }
-
-    fn specialization(&self) -> &SpecializationProjection {
-        &self.specialization
     }
 
     fn retained_bytes(&self) -> usize {
@@ -918,7 +912,6 @@ impl ExtensionEngine for CountingExtensionEngine {
         self.counters.prepare.fetch_add(1, Ordering::SeqCst);
         let prepared = Arc::new(CountingPreparedOperation {
             binding: request.binding().clone(),
-            specialization: request.specialization().clone(),
             counters: Arc::clone(&self.counters),
             borrowed_engine_capable: self.borrowed_engine_capable,
         });
@@ -931,7 +924,6 @@ impl ExtensionEngine for CountingExtensionEngine {
 #[derive(Debug)]
 struct CountingPreparedOperation {
     binding: PreparedOperationBinding,
-    specialization: SpecializationProjection,
     counters: Arc<ExtensionCounters>,
     borrowed_engine_capable: bool,
 }
@@ -939,10 +931,6 @@ struct CountingPreparedOperation {
 impl PreparedOperation for CountingPreparedOperation {
     fn binding(&self) -> &PreparedOperationBinding {
         &self.binding
-    }
-
-    fn specialization(&self) -> &SpecializationProjection {
-        &self.specialization
     }
 
     fn retained_bytes(&self) -> usize {

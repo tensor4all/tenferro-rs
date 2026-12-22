@@ -35,7 +35,7 @@ The default stratum is internal.
 
 1. There is no root `tenferro` facade crate. User-facing docs and examples must
    import direct crates such as `tenferro_runtime`, `tenferro_ad`,
-   `tenferro_gpu`, `tenferro_einsum`, `tenferro_linalg`, and `tenferro_fft`.
+   `tenferro_gpu`, and `tenferro_linalg`.
 2. Tensor operation spellings follow the #2552 call grammar: `op`, `op_with`
    (explicit options) and, where the operation registry declares it, `op_into`
    (caller-provided `Dest`). The operation list, layers, options, `_into`

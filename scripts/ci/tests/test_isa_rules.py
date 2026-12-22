@@ -30,7 +30,6 @@ GUARDED_ENTRY_POINTS = (
     "scripts/ci/run_profile.py",
     "scripts/ci/local_gpu_gate.py",
     "scripts/bench-cpu.sh",
-    "scripts/bench-mps-inner-product.sh",
     "scripts/bench-pairwise-contraction.sh",
     "scripts/run-session-route-performance-gate.sh",
     "scripts/run-unification-performance-gate.sh",
@@ -40,7 +39,7 @@ GUARDED_ENTRY_POINTS = (
     "scripts/verify-storage-element-access-baseline.py",
 )
 GUARDED_WORKFLOW_JOBS = {
-    ".github/workflows/ci.yml": ("placement", "clippy", "fftw", "hdf5-adapter", "coverage"),
+    ".github/workflows/ci.yml": ("placement", "clippy", "hdf5-adapter", "coverage"),
     ".github/workflows/ci-pr-workspace-tests.yml": ("api-surface",),
     ".github/workflows/CI_rocm.yml": ("rocm-device",),
     ".github/workflows/CI_gpu.yml": ("cuda-archive", "cuda-run"),

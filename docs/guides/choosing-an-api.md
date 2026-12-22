@@ -115,6 +115,6 @@ operations do not silently fall back to CPU.
 
 Automatic differentiation is externally extensible. An extension crate can add
 operations, eager/traced execution hooks, and AD rules without forcing the core
-crate to grow application-specific APIs. [FFT (extension)](tenferro-fft.md) is
+crate to grow application-specific APIs. [FFT (extension)](https://github.com/tensor4all/tenferro-sci-rs/blob/main/docs/guides/tenferro-fft.md) is
 the example extension package: it adds Fourier transform operations and
 registers AD rules for supported transforms.

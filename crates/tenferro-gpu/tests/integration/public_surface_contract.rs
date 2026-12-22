@@ -75,7 +75,7 @@ fn gpu_backend_features_are_explicit_and_additive() {
 fn downstream_gpu_features_are_explicit_and_additive() {
     for manifest_path in [
         "crates/tenferro-ad/Cargo.toml",
-        "crates/tenferro-einsum/Cargo.toml",
+        "crates/tenferro-linalg/Cargo.toml",
     ] {
         let manifest = repo_file(manifest_path);
         let default_feature = optional_feature_block(&manifest, "default");

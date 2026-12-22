@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import pathlib
 import subprocess
 import sys
@@ -92,7 +93,21 @@ def test_rev_reachability_rejects_orphaned_sha() -> None:
         url = repo.as_uri()
 
         CHECKER.check_rev_reachable(url, tip)  # branch tip: ls-remote only
-        CHECKER.check_rev_reachable(url, ancestor)  # ancestor: graph fetch
+        # ancestor: graph fetch. Auto maintenance must stay off: detached, it
+        # writes into the temporary repository while cleanup removes it.
+        trace = pathlib.Path(tmp) / "git-trace.log"
+        previous = os.environ.get("GIT_TRACE")
+        os.environ["GIT_TRACE"] = str(trace)
+        try:
+            CHECKER.check_rev_reachable(url, ancestor)
+        finally:
+            if previous is None:
+                del os.environ["GIT_TRACE"]
+            else:
+                os.environ["GIT_TRACE"] = previous
+        traced = trace.read_text(encoding="utf-8")
+        assert "git fetch" in traced
+        assert "maintenance run" not in traced and "gc --auto" not in traced, traced
         for bad in (orphan, orphan[:7]):
             try:
                 CHECKER.check_rev_reachable(url, bad)

@@ -36,7 +36,6 @@ _STORAGE_OWNERSHIP_CHECKER = (
 PROFILE_COMMANDS: dict[str, tuple[str, ...]] = {
     "fmt": (
         "cargo fmt --all --check",
-        "cargo fmt --manifest-path ext/tropical/Cargo.toml --all --check",
         "cargo fmt --manifest-path ext/sparse/Cargo.toml --all --check",
         # tenferro-mpi and tenferro-hdf5 are workspace members now, so
         # `cargo fmt --all` above covers them.
@@ -52,17 +51,11 @@ PROFILE_COMMANDS: dict[str, tuple[str, ...]] = {
         f"cargo clippy -p tenferro-gpu --features cuda,rocm --all-targets -- {_CLIPPY_FLAGS}",
         f"cargo clippy -p tenferro-linalg --features rocm --all-targets -- {_CLIPPY_FLAGS}",
         f"cargo clippy -p tenferro-linalg --features cuda,rocm --all-targets -- {_CLIPPY_FLAGS}",
-        "cargo clippy --manifest-path ext/tropical/Cargo.toml --all-targets -- "
-        f"{_CLIPPY_FLAGS}",
         "cargo clippy --manifest-path ext/sparse/Cargo.toml --all-targets -- "
         f"{_CLIPPY_FLAGS}",
     ),
     "workspace-faer": (
         f"cargo nextest run --workspace {_NEXTEST_PROFILE} --no-fail-fast",
-        # Issue #2023: the consuming in-place FFT acceptance lives behind
-        # `tenferro-fft/autodiff` and no other lane selects that feature, so a
-        # default workspace pass neither runs nor protects it.
-        f"cargo nextest run -p tenferro-fft --features autodiff {_NEXTEST_PROFILE} --no-fail-fast",
         f"cargo test --doc --workspace {_CARGO_TEST_PROFILE}",
         # #3013 slice 1: the GPU-less `tenferro-gpu` rocm skeleton and its `rocm_engine`
         # contract tests; the device tests in that target are #[ignore]d here and run by the
@@ -116,7 +109,7 @@ PROFILE_COMMANDS: dict[str, tuple[str, ...]] = {
     "macos": (
         # The WebGPU/Metal lane retired with the CUDA cutover (#2208); macOS still runs these
         # crates' tests on a second architecture and libc.
-        "cargo nextest run -p tenferro-gpu -p tenferro-fft -p tenferro-linalg "
+        "cargo nextest run -p tenferro-gpu -p tenferro-linalg "
         f"{_NEXTEST_PROFILE} --features tenferro-linalg/autodiff --no-fail-fast",
         # The Metal engine (#2402) runs on the hosted macOS runner's Apple GPU.
         # `TENFERRO_REQUIRE_METAL=1` turns a missing device into a failure, so this step
@@ -163,8 +156,6 @@ PROFILE_COMMANDS: dict[str, tuple[str, ...]] = {
         "scripts/ci/run-mpi-ranks.sh capi",
     ),
     "extensions": (
-        f"cargo test --manifest-path ext/tropical/Cargo.toml {_CARGO_TEST_PROFILE} "
-        "--features autodiff",
         f"cargo test --manifest-path ext/sparse/Cargo.toml {_CARGO_TEST_PROFILE} "
         "--features autodiff",
     ),
