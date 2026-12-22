@@ -85,16 +85,3 @@ reason = """
 Source-contract tests read a repository file and assert on its text. The path differs per crate
 and per contract, so only the read is shared; each helper resolves its own crate root.
 """
-
-[[message]]
-literal = "the CPU session accepts the policy"
-files = [
-  "crates/tenferro-cpu/src/backend/tests/batch_policy.rs",
-  "crates/tenferro-linalg/src/cpu/tests/batch_policy.rs",
-]
-reason = """
-Two crates' lane-policy tests build a `CpuEngine` over a caller-supplied pool policy. The
-assertion is the same because the entry point is the same, but the tests belong to two
-different crates (an engine test and a linalg batch-policy test), and neither
-of them may reach into another's test module.
-"""
