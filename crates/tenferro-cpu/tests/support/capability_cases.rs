@@ -292,29 +292,25 @@ where
         }
         PrimitiveOpKind::ReduceMax => engine.reduce_max_read(TensorRead::from_tensor(&left), &[0]),
         PrimitiveOpKind::ReduceMin => engine.reduce_min_read(TensorRead::from_tensor(&left), &[0]),
-        // An engine without a row kernel runs softmax as the runtime's composite
-        // over these operations, so those are what its entry vouches for.
-        PrimitiveOpKind::Softmax => {
-            match Engine::softmax_row_read(engine, TensorRead::from_tensor(&left), None, 0, false) {
-                Ok(Some(output)) => Ok(output),
-                Ok(None) => engine
-                    .reduce_max_read(TensorRead::from_tensor(&left), &[0])
-                    .and_then(|_| engine.reduce_sum_read(TensorRead::from_tensor(&left), &[0]))
-                    .and_then(|_| engine.exp_read(TensorRead::from_tensor(&left))),
-                Err(error) => Err(error),
-            }
-        }
-        PrimitiveOpKind::SoftmaxVjp => {
-            let read = || TensorRead::from_tensor(&left);
-            match Engine::softmax_row_vjp_read(engine, read(), read(), None, 0, false) {
-                Ok(Some(gradient)) => Ok(gradient),
-                Ok(None) => engine
-                    .mul_read(read(), read())
-                    .and_then(|_| engine.reduce_sum_read(read(), &[0]))
-                    .and_then(|_| engine.sub_read(read(), read())),
-                Err(error) => Err(error),
-            }
-        }
+        // Route through the runtime's row-family dispatchers so an engine with a
+        // fused row kernel exercises it and an engine without one (CUDA, or CPU
+        // built without `nn`) runs the shared composite reference and returns
+        // the true softmax / softmax VJP values for cross-backend parity.
+        PrimitiveOpKind::Softmax => tenferro_runtime::composite::softmax_row_read(
+            engine,
+            TensorRead::from_tensor(&left),
+            None,
+            0,
+            false,
+        ),
+        PrimitiveOpKind::SoftmaxVjp => tenferro_runtime::composite::softmax_row_vjp_read(
+            engine,
+            TensorRead::from_tensor(&left),
+            TensorRead::from_tensor(&left),
+            None,
+            0,
+            false,
+        ),
         PrimitiveOpKind::DotGeneral => engine.dot_general_read(
             TensorRead::from_tensor(&left),
             TensorRead::from_tensor(&left),

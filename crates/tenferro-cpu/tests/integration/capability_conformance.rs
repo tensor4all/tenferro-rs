@@ -107,3 +107,92 @@ fn the_descriptor_names_this_backend_and_its_axes() {
         assert_eq!(entry.write_output, write_output, "{op:?}/{dtype:?}");
     }
 }
+
+#[test]
+#[cfg(any(feature = "dtype-f32", feature = "dtype-f64"))]
+fn softmax_and_softmax_vjp_cases_produce_true_values() {
+    let mut engine = CpuEngine::serial();
+    let mut place =
+        |_engine: &mut CpuEngine, tensor: &Tensor| tensor.duplicate().expect("host copy");
+
+    // `host_fixture` is `[1, 2]`:
+    //   softmax([1, 2]) = [1 / (1 + e), e / (1 + e)]
+    //   softmax_vjp(y=[1, 2], dy=[1, 2]) = y * (dy - sum(y * dy)) = [1*(1-5), 2*(2-5)] = [-4, -6]
+    let e = std::f64::consts::E;
+    let expected_softmax = [1.0 / (1.0 + e), e / (1.0 + e)];
+    let expected_vjp = [-4.0_f64, -6.0_f64];
+
+    #[cfg(feature = "dtype-f32")]
+    {
+        let softmax = run_case(
+            &mut engine,
+            PrimitiveOpKind::Softmax,
+            DType::F32,
+            &mut place,
+        )
+        .expect("softmax/F32");
+        let got = softmax.as_slice::<f32>().expect("f32 softmax");
+        let tol = 64.0 * f64::from(f32::EPSILON);
+        assert_eq!(got.len(), 2);
+        for (i, (&actual, &want)) in got.iter().zip(&expected_softmax).enumerate() {
+            assert!(
+                (f64::from(actual) - want).abs() <= tol,
+                "softmax/F32[{i}]: got {actual}, expected {want} (tol {tol})"
+            );
+        }
+
+        let vjp = run_case(
+            &mut engine,
+            PrimitiveOpKind::SoftmaxVjp,
+            DType::F32,
+            &mut place,
+        )
+        .expect("softmax_vjp/F32");
+        let got = vjp.as_slice::<f32>().expect("f32 softmax_vjp");
+        let tol = 8.0 * f64::from(f32::EPSILON) * 6.0;
+        assert_eq!(got.len(), 2);
+        for (i, (&actual, &want)) in got.iter().zip(&expected_vjp).enumerate() {
+            assert!(
+                (f64::from(actual) - want).abs() <= tol,
+                "softmax_vjp/F32[{i}]: got {actual}, expected {want} (tol {tol})"
+            );
+        }
+    }
+
+    #[cfg(feature = "dtype-f64")]
+    {
+        let softmax = run_case(
+            &mut engine,
+            PrimitiveOpKind::Softmax,
+            DType::F64,
+            &mut place,
+        )
+        .expect("softmax/F64");
+        let got = softmax.as_slice::<f64>().expect("f64 softmax");
+        let tol = 64.0 * f64::EPSILON;
+        assert_eq!(got.len(), 2);
+        for (i, (&actual, &want)) in got.iter().zip(&expected_softmax).enumerate() {
+            assert!(
+                (actual - want).abs() <= tol,
+                "softmax/F64[{i}]: got {actual}, expected {want} (tol {tol})"
+            );
+        }
+
+        let vjp = run_case(
+            &mut engine,
+            PrimitiveOpKind::SoftmaxVjp,
+            DType::F64,
+            &mut place,
+        )
+        .expect("softmax_vjp/F64");
+        let got = vjp.as_slice::<f64>().expect("f64 softmax_vjp");
+        let tol = 8.0 * f64::EPSILON * 6.0;
+        assert_eq!(got.len(), 2);
+        for (i, (&actual, &want)) in got.iter().zip(&expected_vjp).enumerate() {
+            assert!(
+                (actual - want).abs() <= tol,
+                "softmax_vjp/F64[{i}]: got {actual}, expected {want} (tol {tol})"
+            );
+        }
+    }
+}
