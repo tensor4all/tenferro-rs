@@ -104,6 +104,33 @@ fn pjrt_executes_maximum_and_stable_softmax_nan_cases_when_configured() {
     assert!(values[7].is_nan());
 }
 
+/// PJRT hands the module text to XLA's StableHLO parser, so this also parses the
+/// scalar constants of the `gelu_tanh` lowering.
+#[test]
+fn pjrt_parses_and_executes_gelu_tanh_when_configured() {
+    let Some((_guard, executor)) = configured_executor() else {
+        return;
+    };
+
+    let program = compile_gelu_tanh();
+    let input = Tensor::from_vec_col_major(vec![3], vec![-1.0_f64, 0.0, 2.0]).unwrap();
+    let output = executor
+        .run_compiled_with_inputs(&program, &[&input])
+        .unwrap();
+
+    // 0.5 * x * (1 + tanh(sqrt(2 / pi) * (x + 0.044715 * x^3)))
+    let expected = [-1.0_f64, 0.0, 2.0].map(|x| {
+        let scale = (2.0 / std::f64::consts::PI).sqrt();
+        0.5 * x * (1.0 + (scale * (x + 0.044_715 * x * x * x)).tanh())
+    });
+    for (&actual, expected) in output.as_slice::<f64>().unwrap().iter().zip(expected) {
+        assert!(
+            (actual - expected).abs() <= 1.0e-12,
+            "gelu_tanh: actual={actual}, expected={expected}"
+        );
+    }
+}
+
 #[test]
 fn pjrt_executes_chained_matmul_from_rust_when_configured() {
     let Some((_guard, executor)) = configured_executor() else {
@@ -155,6 +182,14 @@ fn pjrt_executes_chained_matmul_plus_elementwise_from_rust_when_configured() {
         .collect::<Vec<_>>();
     assert_eq!(output.shape(), &[2, 2]);
     assert_close_f32(output.as_slice::<f32>().unwrap(), &expected, 1.0e-3);
+}
+
+fn compile_gelu_tanh() -> CompiledGraph {
+    let trace = TraceContext::new();
+    let x = trace.input_concrete_shape(DType::F64, &[3]).unwrap();
+    let y = x.gelu_tanh().unwrap();
+    let mut compiler = GraphCompiler::new();
+    compiler.compile(&[&y], &[&x]).unwrap()
 }
 
 fn compile_maximum() -> CompiledGraph {
