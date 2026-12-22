@@ -1273,6 +1273,53 @@ impl ExtensionModule for EpochAdvanceModule {
 }
 
 #[test]
+fn eager_prepared_derivative_cache_separates_staged_input_signatures() {
+    let ctx = EagerRuntime::new().unwrap();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    let (x, dy, tangent) = jvp_fallback_fixture(&ctx, &mut engine, &[], &[3.0]);
+    // Same program and value metadata; only the leaf placement differs.
+    let mut pinned =
+        tenferro_tensor::TypedTensor::<f64>::from_vec_col_major(vec![], vec![3.0]).unwrap();
+    pinned
+        .set_placement(tenferro_tensor::Placement {
+            memory_kind: tenferro_tensor::MemoryKind::PinnedHost,
+            device: None,
+            cpu_affinity: None,
+        })
+        .unwrap();
+    let pinned_x = ctx.variable_from(Tensor::from(pinned)).unwrap();
+    let pinned_dy = ctx
+        .with_eager_session(&mut engine, |s| {
+            let x2 = s.mul(&pinned_x, &pinned_x)?;
+            s.mul(&x2, &pinned_x)
+        })
+        .unwrap();
+    let seed = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![], vec![1.0_f64]).unwrap())
+        .unwrap();
+    let pinned_dy =
+        super::semantic_eager_vjp_many(&ctx, &mut engine, &pinned_dy, &[&pinned_x], &seed)
+            .unwrap()
+            .pop()
+            .flatten()
+            .unwrap();
+    ctx.clear_prepared_derivative_cache().unwrap();
+
+    for (expected_hits, expected_misses) in [(0, 2), (2, 2)] {
+        for (dy, x) in [(&dy, &x), (&pinned_dy, &pinned_x)] {
+            let result = ctx
+                .with_eager_session(&mut engine, |s| s.jvp(dy, x, &tangent))
+                .unwrap();
+            assert_eq!(jvp_values(&result), [18.0]);
+        }
+        let stats = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+        assert_eq!(stats.entries, 2);
+        assert_eq!(stats.hits, expected_hits);
+        assert_eq!(stats.misses, expected_misses);
+    }
+}
+
+#[test]
 fn eager_prepared_derivative_cache_reuses_tracked_jvp_program() {
     let ctx = EagerRuntime::new().unwrap();
     let mut engine = tenferro_cpu::CpuEngine::serial();

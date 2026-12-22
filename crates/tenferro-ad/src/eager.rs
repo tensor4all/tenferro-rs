@@ -27,7 +27,7 @@ use tenferro_runtime::ad_support::{RetainedIntoError, RetainedValue};
 use tenferro_runtime::program::{ProgramValueMetadata, SemanticFingerprint, SemanticProgram};
 use tenferro_runtime::{
     CompiledGraph, EngineId, EngineTarget, ErrorPhase, ExecutionEngine, ExtensionModule,
-    GraphCompiler, Prepared, Runtime, RuntimeConfigError, RuntimeEpoch,
+    GraphCompiler, InputSignature, Prepared, Runtime, RuntimeConfigError, RuntimeEpoch,
 };
 use tenferro_tensor::Engine;
 #[cfg(test)]
@@ -4539,6 +4539,45 @@ struct PreparedDerivativeCacheKey {
     runtime_epoch: RuntimeEpoch,
     active_inputs: Box<[bool]>,
     input_metadata: Box<[ProgramValueMetadata]>,
+    /// A `Prepared` handle is specialized to the signature of the inputs it was
+    /// prepared with, which the value metadata above does not carry.
+    staged_inputs: StagedSignature,
+}
+
+/// What [`StagedInputs`] will bind for one run, known before staging.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct StagedSignature {
+    /// Which inputs are borrowed as they are; the others are engine copies,
+    /// whose layout and placement follow from the engine and `input_metadata`.
+    borrowed: Box<[bool]>,
+    /// Signature of the borrowed inputs, in order.
+    signature: InputSignature,
+}
+
+impl StagedSignature {
+    fn new(reads: &[TensorRead<'_>], engine_domain: Option<AllocationDomainId>) -> Result<Self> {
+        let borrowed = reads
+            .iter()
+            .map(|read| read_is_engine_ready(read, engine_domain))
+            .collect::<Box<[_]>>();
+        let ready = reads
+            .iter()
+            .zip(borrowed.iter())
+            .filter(|(_, borrowed)| **borrowed)
+            .map(|(read, _)| read.clone())
+            .collect::<Vec<_>>();
+        let signature = InputSignature::from_reads(&ready).map_err(|source| {
+            Error::runtime_state_source(
+                "semantic eager derivative",
+                ErrorPhase::Execution,
+                source,
+            )
+        })?;
+        Ok(Self {
+            borrowed,
+            signature,
+        })
+    }
 }
 
 /// Cached prepared derivative: program + index metadata.
@@ -4722,6 +4761,8 @@ fn prepared_derivative_cache_entry_retained_bytes(
 ) -> usize {
     size_of::<PreparedDerivativeCacheKey>()
         .saturating_add(size_of_val(key.active_inputs.as_ref()))
+        .saturating_add(size_of_val(key.staged_inputs.borrowed.as_ref()))
+        .saturating_add(size_of_val(key.staged_inputs.signature.entries()))
         .saturating_add(size_of_val(value.derivative_output_indices.as_ref()))
         .saturating_add(size_of_val(value.saved_input_indices.as_slice()))
         .saturating_add(compiled_graph_retained_bytes(
@@ -4827,6 +4868,23 @@ fn semantic_eager_vjp_many(
     // S2: check prepared-derivative cache before AD transform + compile_frozen.
     let mut compiler = GraphCompiler::new();
     let target = ctx.ensure_engine(engine)?;
+    let cotangent_tensor = Arc::new(RetainedValue::from_tensor(
+        cotangent.duplicate_value_in_session(&mut *engine)?,
+    ));
+    let cotangent_read = cotangent_tensor.tensor_read().map_err(|error| {
+        Error::runtime_state_source("semantic_eager_vjp", ErrorPhase::Execution, error)
+    })?;
+    let mut key_reads = Vec::with_capacity(saved.len() + source.leaf_data().len() + 1);
+    for value in &saved {
+        key_reads.push(value.value.tensor_read()?);
+    }
+    for data in source.leaf_data() {
+        key_reads.push(data.tensor_read().map_err(|error| {
+            Error::runtime_state_source("semantic_eager_vjp", ErrorPhase::Execution, error)
+        })?);
+    }
+    key_reads.push(cotangent_read.clone());
+    let staged_inputs = StagedSignature::new(&key_reads, engine.target().allocation_domain())?;
     let cache_key = PreparedDerivativeCacheKey {
         kind: PreparedDerivativeKind::Vjp,
         target: target.clone(),
@@ -4836,6 +4894,7 @@ fn semantic_eager_vjp_many(
         })?,
         active_inputs: active_inputs.clone().into_boxed_slice(),
         input_metadata: source.frozen().input_metadata_with_bound_shapes(),
+        staged_inputs,
     };
     let prepared = {
         ctx.lock_prepared_derivative_cache()?
@@ -4912,9 +4971,6 @@ fn semantic_eager_vjp_many(
         )
     };
 
-    let cotangent_tensor = Arc::new(RetainedValue::from_tensor(
-        cotangent.duplicate_value_in_session(&mut *engine)?,
-    ));
     let mut staged = StagedInputs::new(
         "semantic eager VJP",
         execution_program.input_count(),
@@ -4933,10 +4989,7 @@ fn semantic_eager_vjp_many(
             })?;
             staged.stage(session, source_input_index, "primal input", read)?;
         }
-        let read = cotangent_tensor.tensor_read().map_err(|error| {
-            Error::runtime_state_source("semantic_eager_vjp", ErrorPhase::Execution, error)
-        })?;
-        staged.stage(session, seed_input_index, "seed input", read)
+        staged.stage(session, seed_input_index, "seed input", cotangent_read)
     })()?;
     let input_reads = staged.reads()?;
     let prepared_runtime = if let Some(prepared_runtime) = prepared_runtime {
@@ -5111,6 +5164,20 @@ fn semantic_eager_jvp_whole_journal(
         ));
     }
     let target = ctx.ensure_engine(engine)?;
+    let tangent_tensor = Arc::new(RetainedValue::from_tensor(
+        tangent.duplicate_value_in_session(&mut *engine)?,
+    ));
+    let tangent_read = tangent_tensor.tensor_read().map_err(|error| {
+        Error::runtime_state_source("semantic_eager_jvp", ErrorPhase::Execution, error)
+    })?;
+    let mut key_reads = Vec::with_capacity(source.leaf_data().len() + 1);
+    for data in source.leaf_data() {
+        key_reads.push(data.tensor_read().map_err(|error| {
+            Error::runtime_state_source("semantic_eager_jvp", ErrorPhase::Execution, error)
+        })?);
+    }
+    key_reads.push(tangent_read.clone());
+    let staged_inputs = StagedSignature::new(&key_reads, engine.target().allocation_domain())?;
     let cache_key = PreparedDerivativeCacheKey {
         kind: PreparedDerivativeKind::Jvp,
         target: target.clone(),
@@ -5120,6 +5187,7 @@ fn semantic_eager_jvp_whole_journal(
         })?,
         active_inputs: active_inputs.clone().into_boxed_slice(),
         input_metadata: source.frozen().input_metadata_with_bound_shapes(),
+        staged_inputs,
     };
     let prepared = {
         ctx.lock_prepared_derivative_cache()?
@@ -5177,9 +5245,6 @@ fn semantic_eager_jvp_whole_journal(
         return Ok(None);
     };
 
-    let tangent_tensor = Arc::new(RetainedValue::from_tensor(
-        tangent.duplicate_value_in_session(&mut *engine)?,
-    ));
     let mut staged = StagedInputs::new(
         "semantic eager JVP",
         derivative_program.input_count(),
@@ -5195,10 +5260,7 @@ fn semantic_eager_jvp_whole_journal(
             })?;
             staged.stage(session, source_input_index, "primal input", read)?;
         }
-        let read = tangent_tensor.tensor_read().map_err(|error| {
-            Error::runtime_state_source("semantic_eager_jvp", ErrorPhase::Execution, error)
-        })?;
-        staged.stage(session, seed_input_index, "seed input", read)
+        staged.stage(session, seed_input_index, "seed input", tangent_read)
     })()?;
     let input_reads = staged.reads()?;
     let prepared_runtime = if let Some(prepared_runtime) = prepared_runtime {
