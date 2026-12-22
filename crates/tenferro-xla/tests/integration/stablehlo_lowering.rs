@@ -282,7 +282,7 @@ fn lowers_f32_scalar_constant() {
     let module = lower_to_stablehlo(program.program()).unwrap();
     let text = module.as_str();
 
-    assert!(text.contains("stablehlo.constant dense<2.50000000e0> : tensor<f32>"));
+    assert!(text.contains("stablehlo.constant dense<2.5e0> : tensor<f32>"));
     assert!(text.contains("stablehlo.multiply"));
 }
 
@@ -360,11 +360,11 @@ fn lowers_stable_softmax_through_standard_ops() {
     assert!(text.contains("stablehlo.divide"));
     assert!(text.contains("stablehlo.constant dense<0xfff0000000000000> : tensor<f64>"));
     assert!(text.contains(&format!(
-        "stablehlo.constant dense<{:.8e}> : tensor<f64>",
+        "stablehlo.constant dense<{:e}> : tensor<f64>",
         f64::MIN
     )));
     assert!(text.contains(&format!(
-        "stablehlo.constant dense<{:.8e}> : tensor<f64>",
+        "stablehlo.constant dense<{:e}> : tensor<f64>",
         f64::MIN_POSITIVE
     )));
 }
@@ -392,6 +392,16 @@ fn lowers_sigmoid_silu_and_gelu_tanh_as_single_semantic_ops() {
         std::f64::consts::FRAC_2_SQRT_PI * std::f64::consts::FRAC_1_SQRT_2
     )));
     assert!(text.contains("dense<4.4715e-2> : tensor<3xf64>"));
+    // The StableHLO parser needs a decimal point in a float literal (`1.0e0`, not `1e0`).
+    for literal in text.split("dense<").skip(1) {
+        let (literal, _) = literal.split_once('>').unwrap();
+        assert!(
+            literal.contains('.'),
+            "unparsable literal {literal} in:\n{text}"
+        );
+    }
+    assert!(text.contains("dense<1.0e0> : tensor<3xf64>"));
+    assert!(text.contains("dense<5.0e-1> : tensor<3xf64>"));
     // No compare/select: the activations are not decomposed by the trace.
     assert!(!text.contains("stablehlo.compare"));
     assert!(!text.contains("stablehlo.select"));
