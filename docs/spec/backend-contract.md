@@ -128,6 +128,7 @@ public contract is the semantic graph plus runtime preparation and scheduling:
   `Maximum`, `Minimum`, `Compare`, `Select`, `Clamp`, `Exp`, `Log`, `Sin`,
   `Cos`, `Tanh`, `Sqrt`, `Rsqrt`, `Pow`, `Expm1`, `Log1p`, `Erf`, `Erfc`, `Xlogy`,
   `Sigmoid`, `Silu`, `Softplus`, `Gelu`, `GeluTanh`
+- Row families: `Softmax`, `SoftmaxVjp`
 - Structural: `Transpose`, `Reshape`, `BroadcastInDim`, `Convert`,
   `ExtractDiag`, `EmbedDiag`, `Tril`, `Triu`
 - Reductions: `ReduceSum`, `ReduceProd`, `ReduceMax`, `ReduceMin`
