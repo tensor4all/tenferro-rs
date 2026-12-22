@@ -25,15 +25,29 @@ type TensorResult<T> = tenferro_tensor::Result<T>;
 #[derive(Debug)]
 struct HookEngine {
     fail_copy: bool,
+    inline_light: bool,
 }
 
 impl HookEngine {
     fn new() -> Self {
-        Self { fail_copy: false }
+        Self {
+            fail_copy: false,
+            inline_light: false,
+        }
     }
 
     fn with_failing_copy() -> Self {
-        Self { fail_copy: true }
+        Self {
+            fail_copy: true,
+            inline_light: false,
+        }
+    }
+
+    fn with_inline_light() -> Self {
+        Self {
+            fail_copy: false,
+            inline_light: true,
+        }
     }
 }
 
@@ -44,6 +58,54 @@ impl ExecutionEngine for HookEngine {
             ExecutionContextIdentity::of::<HookEngine>(),
             None,
         )
+    }
+
+    fn completes_launches_inline(&self) -> bool {
+        self.inline_light
+    }
+
+    fn prepare_light_kernel(
+        &mut self,
+        request: &crate::LightKernelRequest<'_>,
+    ) -> Option<crate::LightKernel> {
+        if !self.inline_light {
+            return None;
+        }
+        fn run_neg(
+            _engine: &mut dyn Any,
+            _kernel: &crate::LightKernel,
+            inputs: &[TensorRead<'_>],
+        ) -> crate::Result<Option<Tensor>> {
+            let data: Vec<f64> = inputs[0]
+                .as_slice::<f64>()
+                .map_err(crate::Error::from)?
+                .iter()
+                .map(|v| -v)
+                .collect();
+            Tensor::from_vec_col_major(inputs[0].shape().to_vec(), data)
+                .map(Some)
+                .map_err(crate::Error::from)
+        }
+        Some(crate::LightKernel {
+            call: run_neg,
+            output_dims: request.output.dims.clone(),
+            output_strides: request.output.strides.clone(),
+            output_len: request.output.dims.iter().product(),
+            output_byte_len: request.output.dims.iter().product::<usize>() * size_of::<f64>(),
+            output_placement: request.output_placement.clone(),
+            inputs: request
+                .inputs
+                .iter()
+                .map(|layout| crate::LightInputSpec {
+                    dims: layout.dims.clone(),
+                    strides: layout.strides.clone(),
+                    offset_delta: layout.offset_delta,
+                    span: layout.relative_span().flatten(),
+                })
+                .collect(),
+            thread_budget: 1,
+            plan: Some(Arc::new([0_u64; 4])),
+        })
     }
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
@@ -452,4 +514,170 @@ fn non_inline_engine_builds_no_light_record_and_falls_back_to_run_cached() {
     assert!(!prepared.has_light_program());
     let tensor = out[0].read().as_tensor().expect("owned");
     assert_eq!(tensor.as_slice::<f64>().expect("f64"), &[-1.0, 2.0, -3.5]);
+}
+
+#[test]
+fn prepared_retained_bytes_counts_input_keys_projection_once_and_lazy_light_program() {
+    use std::mem::{size_of, size_of_val};
+    use std::sync::OnceLock;
+
+    use crate::runtime::contract::engine_registration::ExecutableEngineContract;
+    use crate::runtime::machinery::light::LightProgram;
+    use crate::runtime::machinery::preparation::specialization_projection_retained_bytes;
+    use crate::runtime::{
+        CoreCapabilityBundle, ElementwisePrepareRequest, ElementwiseRuntime, EngineRegistration,
+        HardwareClassId, InputIngressContract, InputPlacementContract, InputSignature,
+        InputSignatureContract, MinimumInputRequirements, PrepareCapability, PrepareError,
+        PreparedOperation, PreparedOperationBinding, PreparedOperationPlan, ProviderDeviceIdentity,
+        ProviderExecutableBinding, ProviderId, ResidentOutputContract, RuntimeInputContract,
+        StorageClass,
+    };
+    use crate::{GraphCompiler, Prepared, Runtime};
+
+    #[derive(Debug)]
+    struct DummyPrepared {
+        binding: PreparedOperationBinding,
+    }
+
+    impl PreparedOperation for DummyPrepared {
+        fn binding(&self) -> &PreparedOperationBinding {
+            &self.binding
+        }
+
+        fn retained_bytes(&self) -> usize {
+            0
+        }
+    }
+
+    #[derive(Debug)]
+    struct TestElementwise;
+
+    impl ElementwiseRuntime for TestElementwise {
+        fn prepare(
+            &self,
+            request: ElementwisePrepareRequest<'_>,
+        ) -> Result<PrepareCapability, PrepareError> {
+            let minimum = MinimumInputRequirements::new()
+                .with_dtype()
+                .with_rank()
+                .with_concrete_dimensions();
+            if let Some(wider) = request.context().widen_for(minimum)? {
+                return Ok(PrepareCapability::NeedsSpecialization(wider));
+            }
+            Ok(PrepareCapability::Prepared(
+                PreparedOperationPlan::metadata(Arc::new(DummyPrepared {
+                    binding: request.context().binding().clone(),
+                })),
+            ))
+        }
+    }
+
+    let mut engine = HookEngine::with_inline_light();
+    let target = engine.target();
+    let mut caps = CoreCapabilityBundle::builder();
+    caps.elementwise(Arc::new(TestElementwise));
+    let host = StorageClass::new("tenferro.test.host").expect("storage");
+    let ingress = InputIngressContract::new(
+        InputPlacementContract::new(|_, _| true),
+        InputSignatureContract::new(|_, _, _, _| true),
+        RuntimeInputContract::new(|_, _| true),
+        ResidentOutputContract::new(|_, _| true),
+    );
+    let registration = EngineRegistration::executable(
+        ProviderExecutableBinding::new(
+            target.engine_id().clone(),
+            HardwareClassId::new("tenferro.cpu.host").expect("hw"),
+            vec![host.clone()].into(),
+            host,
+            ExecutableEngineContract::new(
+                ProviderDeviceIdentity::new(
+                    ProviderId::new("tenferro.test.inline_light").expect("provider"),
+                    "hook:0",
+                )
+                .expect("device"),
+                target.context_identity(),
+                caps.build(),
+                ingress,
+            ),
+        )
+        .expect("binding"),
+    );
+    let mut rb = Runtime::builder();
+    rb.register_engine(registration).expect("register");
+    let rt = rb.build().expect("build runtime");
+
+    let trace = crate::TraceContext::new();
+    let inputs: Vec<_> = (0..6)
+        .map(|_| {
+            trace
+                .input_concrete_shape(DType::F64, &[3])
+                .expect("trace input")
+        })
+        .collect();
+    let outputs: Vec<_> = inputs.iter().map(|x| x.neg().expect("neg")).collect();
+    let g = GraphCompiler::new()
+        .compile(
+            &outputs.iter().collect::<Vec<_>>(),
+            &inputs.iter().collect::<Vec<_>>(),
+        )
+        .expect("compile");
+
+    let tensors: Vec<_> = (0..6)
+        .map(|_| Tensor::from_vec_col_major(vec![3], vec![1.0_f64, -2.0, 3.5]).expect("tensor"))
+        .collect();
+    let reads: Vec<_> = tensors.iter().map(TensorRead::from_tensor).collect();
+    let prepared = rt
+        .prepare(&g, &reads, std::slice::from_ref(&target))
+        .expect("prepare");
+
+    assert!(!prepared.has_light_program());
+    assert_eq!(prepared.light_program_retained_bytes_for_test(), 0);
+
+    let input_keys_bytes = size_of_val(prepared.program_for_test().input_keys());
+    assert!(input_keys_bytes > 0);
+    let projection_bytes = specialization_projection_retained_bytes(
+        prepared.prepared_for_test().specialization_for_test(),
+    )
+    .expect("projection bytes");
+    assert!(projection_bytes > 0);
+    let expected_before_light = size_of::<Prepared>()
+        + input_keys_bytes
+        + prepared
+            .prepared_for_test()
+            .owned_retained_bytes()
+            .expect("owned bytes")
+        + projection_bytes
+        + prepared
+            .prepared_for_test()
+            .root_for_test()
+            .logical_retained_bytes_for_test()
+            .expect("root bytes")
+        + size_of::<InputSignature>()
+        + prepared
+            .signature_for_test()
+            .logical_retained_bytes()
+            .expect("signature bytes")
+        + size_of_val(prepared.targets())
+        + size_of::<OnceLock<Option<LightProgram>>>();
+    assert_eq!(prepared.retained_bytes(), expected_before_light);
+
+    let out = rt
+        .run_direct(&mut engine, &prepared, &reads)
+        .expect("run_direct builds light program");
+    assert_eq!(
+        out[0]
+            .read()
+            .as_tensor()
+            .expect("owned")
+            .as_slice::<f64>()
+            .expect("f64"),
+        &[-1.0, 2.0, -3.5]
+    );
+    assert!(prepared.has_light_program());
+    let light_bytes = prepared.light_program_retained_bytes_for_test();
+    assert!(light_bytes > 0);
+    assert_eq!(
+        prepared.retained_bytes(),
+        expected_before_light + light_bytes
+    );
 }

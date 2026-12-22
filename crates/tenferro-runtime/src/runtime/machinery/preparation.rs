@@ -643,7 +643,7 @@ impl PreparedProgram {
 impl PreparedProgram {
     /// Bytes this program owns exclusively: its operations. The projection is
     /// shared with the cache key and charged there.
-    fn owned_retained_bytes(&self) -> Option<usize> {
+    pub(crate) fn owned_retained_bytes(&self) -> Option<usize> {
         checked_sum([
             size_of::<PreparedProgram>(),
             self.operations
@@ -2531,7 +2531,7 @@ fn input_requirements_retained_bytes(
     vec_bytes::<u32>(requirements.concrete_dimensions().len())
 }
 
-fn specialization_projection_retained_bytes(
+pub(crate) fn specialization_projection_retained_bytes(
     projection: &SpecializationProjection,
 ) -> Option<usize> {
     checked_sum([
