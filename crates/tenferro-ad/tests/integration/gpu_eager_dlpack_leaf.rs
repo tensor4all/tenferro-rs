@@ -7,7 +7,9 @@
 //! Run with: `cargo test -p tenferro-ad --features cuda --test integration
 //! gpu_eager_dlpack_leaf -- --ignored`
 
-use tenferro_ad::{eager_materialization_counts, EagerRuntime, EagerTensor};
+use tenferro_ad::{
+    eager_materialization_counts, EagerMaterializationCounts, EagerRuntime, EagerTensor,
+};
 use tenferro_gpu::cuda::dlpack::{ReadyOn, K_DL_FLOAT};
 use tenferro_gpu::cuda::{download_tensor, gpu_available, upload_tensor, CudaDeviceId, CudaEngine};
 use tenferro_runtime::{ExecutionEngine, Tensor};
@@ -16,12 +18,15 @@ use tenferro_runtime::{ExecutionEngine, Tensor};
 mod dlpack_producer;
 use dlpack_producer::Producer;
 
-/// `x` as a tracked leaf, and the gradient of `sum(x * x)` with respect to it.
+/// `x` as a tracked leaf, the gradient of `sum(x * x)` with respect to it, and the eager
+/// materializations of leaf creation and backward. Reading the gradient back copies it, so the
+/// counters are read before that.
 fn squared_sum_gradient(
     gpu: &mut CudaEngine,
     ctx: &std::sync::Arc<EagerRuntime>,
     x: Tensor,
-) -> (EagerTensor, Vec<f64>) {
+) -> (EagerTensor, Vec<f64>, EagerMaterializationCounts) {
+    let before = eager_materialization_counts();
     let x = ctx
         .with_eager_session(&mut *gpu, |session| session.variable_from(x))
         .expect("leaf");
@@ -31,12 +36,14 @@ fn squared_sum_gradient(
         session.backward(&loss)
     })
     .expect("backward");
+    let materializations = eager_materialization_counts().since(before);
     let gradient = x.grad().expect("grad slot").expect("gradient");
     let gradient = gradient
         .to_tensor(&mut *gpu as &mut dyn ExecutionEngine)
         .expect("gradient tensor");
     let host = download_tensor(gpu.runtime(), &gradient).expect("download");
-    (x, host.as_slice::<f64>().expect("f64").to_vec())
+    let gradient = host.as_slice::<f64>().expect("f64").to_vec();
+    (x, gradient, materializations)
 }
 
 #[test]
@@ -50,7 +57,7 @@ fn an_imported_leaf_goes_through_backward_without_a_copy_and_is_released_after_i
     let host = Tensor::from_vec_col_major(vec![2, 3], values.to_vec()).expect("host");
     let owned = upload_tensor(gpu.runtime(), &host).expect("upload");
     let owned_ctx = EagerRuntime::new().expect("eager runtime");
-    let (_, expected) = squared_sum_gradient(&mut gpu, &owned_ctx, owned);
+    let (_, expected, _) = squared_sum_gradient(&mut gpu, &owned_ctx, owned);
 
     let address = producer.alloc(&values);
     let descriptor = producer.describe(address, K_DL_FLOAT, 64, &[2, 3]);
@@ -75,12 +82,9 @@ fn an_imported_leaf_goes_through_backward_without_a_copy_and_is_released_after_i
     let (imported, leaf_lease) = gpu
         .import_dlpack(descriptor, ReadyOn::synchronized())
         .expect("import");
-    let materializations = eager_materialization_counts();
-    let (leaf, gradient) = squared_sum_gradient(&mut gpu, &ctx, imported);
+    let (leaf, gradient, materializations) = squared_sum_gradient(&mut gpu, &ctx, imported);
     assert_eq!(
-        eager_materialization_counts()
-            .since(materializations)
-            .to_contiguous_read,
+        materializations.to_contiguous_read,
         (0, 0),
         "neither the leaf nor its residual may be copied"
     );
