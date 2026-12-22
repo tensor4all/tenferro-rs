@@ -229,6 +229,11 @@ path = "tests/seam_linalg_aux.rs"
 required-features = ["cuda"]
 
 [[test]]
+name = "seam_dlpack"
+path = "tests/seam_dlpack.rs"
+required-features = ["cuda"]
+
+[[test]]
 name = "seam_raw"
 path = "tests/seam_raw.rs"
 required-features = ["cuda"]

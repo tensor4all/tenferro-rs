@@ -2,8 +2,24 @@
 
 ## Status
 
-Design for issue #2815, pre-implementation review target. Targets `0.13` (not a
-`0.12` backport). No code lands before the owner's review of this document.
+Import is implemented: the runtime layer in `t4a-cuda-runtime` 0.1.3, the
+`tenferro-gpu` import in `crates/tenferro-gpu/src/cuda/dlpack.rs`, and eager
+leaves in `tenferro-ad`. Export (`export_dlpack`, `export_dlpack_owned`,
+`ConsumerSync`), the legacy unversioned descriptor and writable borrows are
+deferred; the sections that describe them are design only.
+
+Where the implementation is simpler than the first design, this document gives
+the implemented form:
+
+- `StorageIdentity` has no `origin` field. The runtime's own
+  `Buffer::is_read_only` says whether an allocation is foreign, so
+  `CudaStorage::is_read_only` cannot disagree with it.
+- The identity table keys on the reported base and is checked against the
+  runtime's borrow record; see [Identity](#identity).
+- `ForeignLease::outstanding` is the count of the whole allocation, not of one
+  import; see [The caller's mutation contract](#the-callers-mutation-contract).
+- `DlpackImportError::InvalidShape` carries a `reason`.
+- Only the DLPack constants an import can accept are defined.
 
 ## Scope
 
@@ -54,7 +70,7 @@ handle.
 | layer | crate | change |
 |---|---|---|
 | allocation | `t4a-cuda-runtime` (t4a-gpu-backend) | foreign `Buffer` that never frees, `Arc<AllocInner>` cycle-free export sharing, validated `import_foreign`, opaque `ReadyOn` external stream ordering, stream-ordered retirement and owner release, origin-aware quarantine, `cuPointerGetAttribute` in `REQUIRED_SYMBOLS`, separate foreign stats |
-| storage and ABI | `tenferro-gpu` | `#[repr(C)]` DLPack 1.x ABI structs, `DlpackTensor`, opaque `ConsumerSync`, `CudaEngine` import/export, `StorageOrigin` on `gpu::StorageIdentity`, `(device, base)` identity map, `CudaStorage::is_read_only` and write-path checks |
+| storage and ABI | `tenferro-gpu` | `#[repr(C)]` DLPack 1.x ABI structs, `DlpackTensor`, opaque `ConsumerSync`, `CudaEngine` import/export, per-runtime identity table, `CudaStorage::is_read_only` and write-path checks |
 | tensor core | `tenferro-tensor` | `BackendStorage::is_read_only`, `Error::ReadOnlyStorage { op }` (`ErrorKind::RuntimeState`), `HostAccessError::ReadOnlyStorage` (for host-mappable backends), write-path refusal without copy |
 | eager AD | `tenferro-ad` | `read_is_engine_ready` and `StagedInputs` accept compact same-runtime CUDA tensors without copying in `EagerSession` (phase 0) |
 
@@ -225,9 +241,9 @@ individual allocation starts inside the slab. The identity map keys on `base`
 so two allocations sharing a slab are conservatively recognized as potentially
 aliasing. At the DLPack layer, v1 rejects non-zero `dl_tensor.byte_offset` and
 non-compact/strided views before `import_foreign` is called (matching #2815's
-requirement to reject offset and strided views). See
-[Open questions](#open-questions) on `RANGE_START_ADDR` under CUDA.jl's
-stream-ordered pool.
+requirement to reject offset and strided views). For CUDA.jl's
+stream-ordered pool `RANGE_START_ADDR` was measured to be the individual
+allocation (#2815).
 
 ### Ordering at import
 
@@ -500,20 +516,19 @@ move-only `t4a_cuda_runtime::Buffer`. With `Buffer` splitting
 `(Arc<AllocInner>, Arc<Domain>)` inside `t4a-cuda-runtime` (and exposing a
 crate-level read-only export ticket that clones `Arc<AllocInner>` plus
 `Arc<Domain>` without creating a `Domain` reference cycle), `CudaStorage` keeps
-`t4a_cuda_runtime::Buffer` and `tenferro_gpu::gpu::StorageIdentity` gains
-`origin: StorageOrigin` (`Pool | Foreign`):
+`t4a_cuda_runtime::Buffer` and distinguishes these states:
 
-- **Pool tensor with no active export:** `origin == Pool`,
+- **Pool tensor with no active export:** runtime-owned,
   `buffer.is_unique()` (`Arc::strong_count(&alloc_inner) == 1`). Readable and
   writable in tenferro; eligible for `export_dlpack` and `export_dlpack_owned`.
 - **Pool tensor with one or more active read-only exports (or pending external
-  retirement):** `origin == Pool`, `!buffer.is_unique()`
+  retirement):** runtime-owned, `!buffer.is_unique()`
   (`Arc::strong_count(&alloc_inner) > 1`). Readable in tenferro; write paths
   (`write_region_any`, `axpby_read_into_accum`, `raw::Session::tensor_mut`,
   `upload_pending`) and `export_dlpack_owned` refuse it until every exported
   DLPack deleter has run and its external-retirement event has completed and
   been drained.
-- **Borrowed (foreign) tensor:** `origin == Foreign`. Always read-only inside
+- **Borrowed (foreign) tensor:** `buffer.is_foreign()`. Always read-only inside
   tenferro; eligible for `export_dlpack` (re-exporting read-only extends the
   `Arc<AllocInner>` and keeps `ForeignLease::outstanding() > 0` until the
   downstream consumer releases it and its stream work completes), never
@@ -672,7 +687,7 @@ Export rules:
   (`!buffer.is_unique()`), tenferro write paths refuse to mutate the underlying
   buffer.
 - `export_dlpack_owned` consumes `tensor`, leaves `READ_ONLY` clear, and
-  requires both `origin == Pool` (refusing `Foreign` with `ReadOnlyStorage`)
+  requires both runtime-owned (refusing `Foreign` with `ReadOnlyStorage`)
   and `buffer.is_unique()` (refusing shared/exported buffers with `NotUnique`).
   On failure, `ExportOwnedRejected` hands `tensor` back unconsumed. This is the
   path for parameters that tenferro allocates and an external optimizer (such
@@ -731,7 +746,7 @@ pub enum DlpackImportError {
     UnsupportedDType { code: u8, bits: u8, lanes: u16 },
     TypedMismatch { expected: DType, found: DType },
     MissingDeleter,
-    InvalidShape,
+    InvalidShape { reason: &'static str },
     NonCompactLayout { strides: Vec<i64> },
     NonZeroByteOffset { byte_offset: u64 },
     Runtime(#[from] ForeignImportError),
@@ -756,20 +771,23 @@ pub enum DlpackExportError {
 
 A foreign `CudaStorage` reports the importing runtime's `allocation_domain()`
 (so launch and raw-session domain checks pass) and an `allocation_id()` that is
-stable per underlying CUDA allocation while any import of it is live: the
-engine keeps a table mapping `(device_ordinal, base)` (where `base` is
-`CU_POINTER_ATTRIBUTE_RANGE_START_ADDR`) to `(AllocationId,
-Weak<ForeignAllocation>)`. Live entries share the same `AllocationId`; expired
-entries (`Weak::strong_count() == 0`) are pruned on lookup or insert.
+stable per underlying CUDA allocation while any import of it is live.
+
+`t4a-cuda-runtime` gives every live import of one `(device, base)` the same
+`Arc<ForeignBorrowRecord>` and starts a new record once all of them have been
+released (`base` is `CU_POINTER_ATTRIBUTE_RANGE_START_ADDR`). Each
+`CudaRuntime` keeps a table from `base` to `(AllocationId,
+Weak<ForeignBorrowRecord>)`; the device is implied, because a runtime owns one.
+An entry is used only when its record is the import's record. A base address
+that the producer frees and allocates again therefore gets a fresh id, even
+while an old `ForeignLease` still exists. Dead entries are swept when the table
+has doubled, so the sweep is amortized over the imports.
 
 Two imports of the same `CuArray`, or of two contiguous slices of one
 allocation, share an `AllocationId`, so `tenferro-tensor`'s `storage_overlaps`
 check conservatively sees them as potentially aliasing. A fresh id per import
 would hide that aliasing. Empty imports (`bytes == 0`) receive a fresh unique
-`AllocationId` and do not enter the base-address map.
-
-`tenferro_gpu::gpu::StorageIdentity` gains `pub origin: StorageOrigin` (`Pool |
-Foreign`). Pool accounting and the release cap ignore `Foreign`.
+`AllocationId` and do not enter the table.
 
 ### Read-only borrows
 
@@ -777,10 +795,9 @@ Every borrowed tensor — and every pool tensor with an active read-only export
 or pending external retirement — is read-only inside tenferro:
 
 - `BackendStorage::is_read_only(&self) -> bool` (default `false`;
-  `CudaStorage::is_read_only` returns
-  `self.origin() == StorageOrigin::Foreign || !self.allocation().is_unique()`,
-  so a single check covers both foreign borrows and export-shared pool
-  buffers).
+  `CudaStorage::is_read_only` returns the runtime buffer's `is_read_only()`,
+  which is true for every foreign allocation; export will add the export-shared
+  pool buffers).
 - `tenferro_tensor::Error` gains the structured operational variant:
 
   ```rust
@@ -836,37 +853,51 @@ To make the contract checkable, `import_dlpack` and `import_dlpack_typed`
 return the tensor together with a `ForeignLease`:
 
 ```rust
-/// Tracks live references and release completion of one imported foreign
-/// allocation. Implements summary `Debug`.
-#[derive(Clone, Debug)]
+/// Implements summary `Debug`.
+#[derive(Clone)]
 pub struct ForeignLease {
-    alloc: Weak<ForeignAllocation>,
-    released: Arc<AtomicBool>,
+    allocation: Arc<t4a_cuda_runtime::ForeignAllocation>,
 }
 
 impl ForeignLease {
-    /// Count of live `Arc<ForeignAllocation>` handles inside the runtime
-    /// (nonzero while any tenferro buffer, view, eager leaf/residual, active
-    /// read-only re-export, pending retirement entry, or in-progress
-    /// `owner.release()` still holds the foreign allocation; `0` once every
-    /// reference and retirement record is gone).
+    /// Live imports of the same allocation in this runtime. Zero only when no
+    /// overlapping import is held by a tensor, view, leaf, residual or queued
+    /// device work, and every deleter has returned.
     pub fn outstanding(&self) -> usize;
 
-    /// `true` only after `owner.release()` has actually returned (loaded with
-    /// `Ordering::Acquire` paired with the drain loop's `Ordering::Release`
-    /// store). Stays `false` while `owner.release()` is still running or if a
-    /// broken domain quarantined the allocation without releasing it.
+    /// Whether this import's own deleter has returned.
     pub fn released(&self) -> bool;
 }
 ```
 
-In a training step the bridge imports parameters, runs `withgradient`, drops
-the context, polls or synchronizes the runtime, and may assert
-`lease.outstanding() == 0 && lease.released()` before an in-place optimizer
-update. A nonzero count names a tenferro value that still reads the memory
-(typically a captured constant or an unretired stream read); `outstanding() == 0`
-with `!released()` flags a broken domain that quarantined the owner rather than
-running `release()`.
+The lease does not hold the borrow: it keeps the bookkeeping record, not the
+runtime `Buffer`. `outstanding() == 0` is the condition for writing the memory
+again. `released()` alone is not, because an overlapping import may still be
+read. If the domain breaks, completion cannot be proved: the owner is
+quarantined, `outstanding()` stays above zero and `released()` stays `false`.
+
+Both values change only when the runtime is entered. In a training step the
+bridge imports parameters, runs `withgradient`, drops every value and the
+context, calls `ExecutionEngine::synchronize` on the engine (which retires the
+runs it still tracks), then `CudaRuntime::synchronize` (which completes the
+releases those runs were holding back), and checks `outstanding() == 0` before
+an in-place optimizer update.
+
+### Deleters and garbage-collected producers
+
+The deleter runs inside a runtime call, on whichever thread made it, while the
+runtime's submission lock is held. It must not call tenferro, which would
+deadlock, and a garbage-collected producer must not touch its collector there.
+Such a producer queues a notification in the deleter and drops its root when it
+drains that queue on a thread of its own. This is the scheme measured for
+CUDA.jl in #2815, and `crates/tenferro-gpu/tests/support/dlpack_producer.rs`
+follows it. tenferro provides no drain API: the queue belongs to the producer.
+
+### Limits
+
+The runtime admits at most `Config::max_pending_records` (1024 by default)
+imports that are live or waiting for release. One more is refused with
+`Runtime(ForeignImportError::Backpressure)`, which hands the descriptor back.
 
 ## Device transfer semantics
 
@@ -945,7 +976,7 @@ as well, independent of DLPack, and lands first as Phase 0.
 | `Clone` / `duplicate()` / sharing | `Tensor` and `TypedTensor` (dynamic) do not implement `Clone`, and `duplicate()` returns `Error::RuntimeState` on device-only storage (same as owned CUDA tensors); sharing happens via `RetainedValue` (`EagerTensor` leaves, views, residuals) or `Arc<Tensor>`, sharing the `ForeignAllocation` with zero data copies |
 | view and slice | a read-only view of the same `CudaStorage` with the same `AllocationDomainId` and `AllocationId`; `to_contiguous_read` of a non-compact view materializes into writable pool memory |
 | `allocation_id()` | `Some(id)`, stable per `(device_ordinal, RANGE_START_ADDR)` while live, shared by every import of that allocation (fresh id for zero-byte imports) |
-| `allocation_domain()` | `Some(importing_runtime.allocation_domain_id())`; `gpu::StorageIdentity::origin = Foreign` |
+| `allocation_domain()` | `Some(importing_runtime.allocation_domain_id())`; the runtime buffer reports `is_foreign()` |
 | wrong device | `DlpackImportError::DeviceMismatch { expected, found }` (with `found: i32`, handling negative ordinals without casting) or `Runtime(ForeignImportError::DeviceMismatch { .. })` |
 | wrong context | `DlpackImportError::Runtime(ForeignImportError::ContextMismatch)`; a null `CONTEXT` is accepted only under the pooled-pointer evidence above |
 | strided, offset, or row-major input | `DlpackImportError::NonCompactLayout { strides }` (including rank `>= 2` with `strides == null` and >1 non-singleton axis) or `DlpackImportError::NonZeroByteOffset { byte_offset }` |
@@ -1055,20 +1086,12 @@ gradient copy until a writable-destination design exists.
 
 ## Open questions
 
-- Which DLPack version `DLPack.jl` emits for `CuArray` (versioned
-  `DLManagedTensorVersioned` or legacy `DLManagedTensor`); if legacy, Phase 2
-  ships `DlpackTensor::from_legacy_raw` alongside `from_raw`.
-- Whether `CU_POINTER_ATTRIBUTE_RANGE_START_ADDR` returns the individual
-  allocation or an enclosing pool slab for memory from CUDA.jl's stream-ordered
-  pool (`cuMemAllocAsync`); if a slab, the identity map either keys on
-  `(device_ordinal, base)` (conservative aliasing across the slab) or keys on
-  `(device_ordinal, ptr)` with interval-overlap checks.
+- `DLPack.jl` 0.3.1 emits the legacy `DLManagedTensor` for `CuArray`. The Julia
+  bridge builds the versioned descriptor itself, so `from_legacy_raw` waits for
+  another producer that needs it.
 - Whether a later extension should accept non-zero `dl_tensor.byte_offset`
   (requiring checked `data.checked_add(byte_offset)` and 16-byte alignment, or
   updating `cutensor.rs` and `vendor_permutation_applies` to query actual
   buffer alignment).
-- Whether the `t4a-gpu-backend` maintainers prefer `AllocOrigin::Foreign`
-  inside `AllocInner` (this design) or a separate buffer type accepted by `Arg`
-  and `RawScope::register`.
 - Writable borrows for gradient out-parameters: a later design, once read-only
   borrows have shipped.

@@ -1979,6 +1979,114 @@
     "cuda::vmm::write_vmm_unavailable_warning": {
       "verdict": "private",
       "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::dlpack::ForeignIdentities": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::dlpack::DlpackTensor::into_raw": {
+      "verdict": "public",
+      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
+    },
+    "cuda::dlpack::foreign_identity": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::dlpack::K_DL_FLOAT": {
+      "verdict": "public",
+      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
+    },
+    "cuda::dlpack::CudaEngine::import_dlpack": {
+      "verdict": "public",
+      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
+    },
+    "cuda::dlpack::ForeignLease::outstanding": {
+      "verdict": "public",
+      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
+    },
+    "cuda::dlpack::DLPACK_MINOR_VERSION": {
+      "verdict": "public",
+      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
+    },
+    "cuda::dlpack::DlpackTensor::from_raw": {
+      "verdict": "public",
+      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
+    },
+    "cuda::storage::foreign_storage": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::dlpack::ForeignLease": {
+      "verdict": "public",
+      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
+    },
+    "cuda::dlpack::K_DL_CUDA": {
+      "verdict": "public",
+      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
+    },
+    "cuda::dlpack::DLTensor": {
+      "verdict": "public",
+      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
+    },
+    "cuda::dlpack::DlpackImportError": {
+      "verdict": "public",
+      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
+    },
+    "cuda::dlpack::DLPACK_FLAG_BITMASK_IS_COPIED": {
+      "verdict": "public",
+      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
+    },
+    "cuda::dlpack::ImportRejected": {
+      "verdict": "public",
+      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
+    },
+    "cuda::dlpack::K_DL_COMPLEX": {
+      "verdict": "public",
+      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
+    },
+    "cuda::dlpack::DLDataType": {
+      "verdict": "public",
+      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
+    },
+    "cuda::dlpack::DLDevice": {
+      "verdict": "public",
+      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
+    },
+    "cuda::dlpack::DLManagedTensorVersioned": {
+      "verdict": "public",
+      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
+    },
+    "cuda::dlpack::K_DL_INT": {
+      "verdict": "public",
+      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
+    },
+    "cuda::dlpack::DlpackTensor": {
+      "verdict": "public",
+      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
+    },
+    "cuda::dlpack::ForeignLease::released": {
+      "verdict": "public",
+      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
+    },
+    "cuda::dlpack": {
+      "verdict": "public",
+      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
+    },
+    "cuda::dlpack::DLPACK_FLAG_BITMASK_READ_ONLY": {
+      "verdict": "public",
+      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
+    },
+    "cuda::dlpack::DLPACK_MAJOR_VERSION": {
+      "verdict": "public",
+      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
+    },
+    "cuda::dlpack::CudaEngine::import_dlpack_typed": {
+      "verdict": "public",
+      "reason": "the DLPack import surface of docs/design/dlpack-cuda-interop.md (#2815)"
+    },
+    "cuda::dlpack::DLPackVersion": {
+      "verdict": "public",
+      "reason": "DLPack 1.0 ABI vocabulary a bridge needs to build or read a descriptor (#2815)"
     }
   }
 }

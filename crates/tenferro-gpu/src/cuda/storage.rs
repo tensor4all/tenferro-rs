@@ -45,11 +45,11 @@ impl CudaStorage {
 
     /// Whether this allocation is read-only inside tenferro.
     ///
-    /// Pool allocations are writable; borrowed (foreign) allocations and pool
-    /// allocations with an active read-only export are read-only once the
-    /// DLPack import/export path lands (tenferro-rs#2815).
+    /// Allocations of the runtime are writable; an imported (foreign) allocation belongs to its
+    /// producer and is never written (tenferro-rs#2815). Every CUDA write path asks this before
+    /// it admits work.
     pub(crate) fn is_read_only(&self) -> bool {
-        false
+        self.allocation().is_read_only()
     }
 }
 
@@ -88,19 +88,51 @@ impl<T: Send + Sync + 'static> BackendStorage<T> for CudaStorage {
     }
 }
 
+/// An allocation identity no other allocation of this process has.
+fn fresh_allocation_id() -> AllocationId {
+    AllocationId::from_backend_id(
+        NEXT_ALLOCATION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
 /// Storage for a fresh allocation of `runtime`: the identity comes from `runtime`, so the
 /// handle and its identity cannot disagree.
 pub(crate) fn fresh_storage(
     runtime: &CudaRuntime,
     allocation: t4a_cuda_runtime::Buffer,
 ) -> CudaStorage {
-    let id = NEXT_ALLOCATION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    storage_with_id(runtime, allocation, fresh_allocation_id())
+}
+
+/// Storage for memory `runtime` imported: overlapping imports share one allocation identity, so
+/// the alias checks see them as the same memory.
+pub(crate) fn foreign_storage(
+    runtime: &CudaRuntime,
+    allocation: t4a_cuda_runtime::Buffer,
+    foreign: &t4a_cuda_runtime::ForeignAllocation,
+) -> CudaStorage {
+    let id = {
+        let mut identities = runtime
+            .inner
+            .foreign_identities
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        super::dlpack::foreign_identity(&mut identities, foreign, fresh_allocation_id)
+    };
+    storage_with_id(runtime, allocation, id)
+}
+
+fn storage_with_id(
+    runtime: &CudaRuntime,
+    allocation: t4a_cuda_runtime::Buffer,
+    id: AllocationId,
+) -> CudaStorage {
     let bytes = allocation.len();
     CudaStorage {
         buffer: crate::gpu::Buffer::new(
             crate::gpu::StorageIdentity {
                 domain: runtime.allocation_domain_id(),
-                allocation: AllocationId::from_backend_id(id),
+                allocation: id,
                 device: runtime.device_ordinal(),
             },
             bytes,
