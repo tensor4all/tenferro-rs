@@ -25,7 +25,7 @@ use tenferro_runtime::{
     ExtensionModuleId, ExtensionModuleRegistrar, ExtensionPlanningConfig, ExtensionPrepareRequest,
     PrepareCapability, PrepareError, PreparedOperation, PreparedOperationBinding,
     PreparedOperationExecutor, PreparedOperationPlan, ProviderContractError,
-    Result as RuntimeResult, RuntimeConfigError, SpecializationProjection, UnsupportedReason,
+    Result as RuntimeResult, RuntimeConfigError, UnsupportedReason,
 };
 #[cfg(feature = "autodiff")]
 use tenferro_tensor::TensorScalar;
@@ -68,7 +68,6 @@ struct TropicalReferencePlanningConfig {
 struct TropicalReferencePreparedOperation<B: Engine + 'static> {
     family_id: &'static str,
     binding: PreparedOperationBinding,
-    specialization: SpecializationProjection,
     op: Arc<dyn ExtensionOp>,
     _backend: PhantomData<fn() -> B>,
 }
@@ -188,7 +187,6 @@ impl<B: Engine + 'static> fmt::Debug for TropicalReferencePreparedOperation<B> {
             .debug_struct("TropicalReferencePreparedOperation")
             .field("family_id", &self.family_id)
             .field("binding", &self.binding)
-            .field("specialization", &self.specialization)
             .field("backend_type", &std::any::type_name::<B>())
             .finish_non_exhaustive()
     }
@@ -229,7 +227,6 @@ impl<B: Engine + 'static> ExtensionEngine for TropicalReferenceEngine<B> {
         let prepared = Arc::new(TropicalReferencePreparedOperation::<B> {
             family_id: self.family_id,
             binding: request.binding().clone(),
-            specialization: request.specialization().clone(),
             op: request.operation().clone_arc(),
             _backend: PhantomData,
         });
@@ -267,10 +264,6 @@ impl ExtensionPlanningConfig for TropicalReferencePlanningConfig {
 impl<B: Engine + 'static> PreparedOperation for TropicalReferencePreparedOperation<B> {
     fn binding(&self) -> &PreparedOperationBinding {
         &self.binding
-    }
-
-    fn specialization(&self) -> &SpecializationProjection {
-        &self.specialization
     }
 
     fn retained_bytes(&self) -> usize {

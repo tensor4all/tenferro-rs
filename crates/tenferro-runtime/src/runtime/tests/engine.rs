@@ -352,23 +352,18 @@ fn non_inline_engine_builds_no_light_record_and_falls_back_to_run_cached() {
         HardwareClassId, InputIngressContract, InputPlacementContract, InputSignatureContract,
         PrepareCapability, PrepareError, PreparedOperation, PreparedOperationBinding,
         PreparedOperationPlan, ProviderDeviceIdentity, ProviderExecutableBinding, ProviderId,
-        ResidentOutputContract, RuntimeInputContract, SpecializationProjection, StorageClass,
+        ResidentOutputContract, RuntimeInputContract, StorageClass,
     };
     use crate::{GraphCompiler, Runtime};
 
     #[derive(Debug)]
     struct DummyPrepared {
         binding: PreparedOperationBinding,
-        specialization: SpecializationProjection,
     }
 
     impl PreparedOperation for DummyPrepared {
         fn binding(&self) -> &PreparedOperationBinding {
             &self.binding
-        }
-
-        fn specialization(&self) -> &SpecializationProjection {
-            &self.specialization
         }
 
         fn retained_bytes(&self) -> usize {
@@ -387,7 +382,6 @@ fn non_inline_engine_builds_no_light_record_and_falls_back_to_run_cached() {
             Ok(PrepareCapability::Prepared(
                 PreparedOperationPlan::metadata(Arc::new(DummyPrepared {
                     binding: request.context().binding().clone(),
-                    specialization: request.context().specialization().clone(),
                 })),
             ))
         }

@@ -13,9 +13,8 @@ use super::super::machinery::prepared_extension::{
     MissingPreparedOperationExecutorError,
 };
 use super::super::{
-    EngineId, ExecutionContextIdentity, HardwareClassId, InputSignature, PreparedOperation,
+    EngineId, ExecutionContextIdentity, HardwareClassId, PreparedOperation,
     PreparedOperationBinding, PreparedOperationPlan, RegistrationIdentity, RuntimeEpoch, RuntimeId,
-    SpecializationProjection, SpecializationRequirements,
 };
 use crate::exec::{ExecInstruction, ExecOp};
 use crate::ExtensionCacheStore;
@@ -63,16 +62,11 @@ impl ExtensionOp for TestExtension {
 #[derive(Debug)]
 struct MetadataOnlyPreparedOperation {
     binding: PreparedOperationBinding,
-    specialization: SpecializationProjection,
 }
 
 impl PreparedOperation for MetadataOnlyPreparedOperation {
     fn binding(&self) -> &PreparedOperationBinding {
         &self.binding
-    }
-
-    fn specialization(&self) -> &SpecializationProjection {
-        &self.specialization
     }
 
     fn retained_bytes(&self) -> usize {
@@ -93,9 +87,6 @@ fn metadata_only_prepared_operation() -> Arc<dyn PreparedOperation> {
             ExecutionContextIdentity::of::<CpuEngine>(),
             HardwareClassId::new("tenferro-test.metadata-only-hardware").expect("hardware class"),
         ),
-        specialization: SpecializationRequirements::polymorphic(0)
-            .project(&InputSignature::new(Vec::new()))
-            .expect("empty specialization projection"),
     })
 }
 

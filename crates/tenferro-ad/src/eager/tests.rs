@@ -400,7 +400,6 @@ impl ExtensionEngine for ReadPathFallbackEngine {
     ) -> Result<PrepareCapability, PrepareError> {
         let prepared = Arc::new(ReadPathFallbackPrepared {
             binding: request.binding().clone(),
-            specialization: request.specialization().clone(),
         });
         let operation: tenferro_runtime::PreparedOperationHandle =
             Arc::clone(&prepared) as tenferro_runtime::PreparedOperationHandle;
@@ -415,16 +414,11 @@ impl ExtensionEngine for ReadPathFallbackEngine {
 #[derive(Debug)]
 struct ReadPathFallbackPrepared {
     binding: tenferro_runtime::PreparedOperationBinding,
-    specialization: tenferro_runtime::SpecializationProjection,
 }
 
 impl PreparedOperation for ReadPathFallbackPrepared {
     fn binding(&self) -> &tenferro_runtime::PreparedOperationBinding {
         &self.binding
-    }
-
-    fn specialization(&self) -> &tenferro_runtime::SpecializationProjection {
-        &self.specialization
     }
 
     fn retained_bytes(&self) -> usize {

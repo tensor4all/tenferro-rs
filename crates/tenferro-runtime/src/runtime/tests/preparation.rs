@@ -25,8 +25,8 @@ use crate::runtime::{
     ProgramPlacementConstraint, ProviderContractError, ProviderDeviceIdentity,
     ProviderExecutableBinding, ProviderId, ProviderPreparationBinding, ResidentOutputContract,
     ResolvedProgramPlacement, Runtime, RuntimeConfigBuilder, RuntimeEpoch, RuntimeId,
-    RuntimeInputContract, SpecializationProjection, SpecializationRequirements, StorageClass,
-    TransferEndpoint, TransferProvider, TransferRequest,
+    RuntimeInputContract, SpecializationRequirements, StorageClass, TransferEndpoint,
+    TransferProvider, TransferRequest,
 };
 
 const TEST_EXTENSION_FAMILY: &str = "tenferro.test.identity-extension.v1";
@@ -115,7 +115,6 @@ impl ElementwiseRuntime for RecordingElementwise {
             ProviderAction::Prepared { retained_bytes } => Ok(PrepareCapability::Prepared(
                 PreparedOperationPlan::metadata(Arc::new(RecordingPreparedOperation {
                     binding: request.context().binding().clone(),
-                    specialization: request.context().specialization().clone(),
                     retained_bytes,
                 })),
             )),
@@ -145,7 +144,6 @@ impl ElementwiseRuntime for RecordingElementwise {
 #[derive(Debug)]
 struct RecordingPreparedOperation {
     binding: PreparedOperationBinding,
-    specialization: SpecializationProjection,
     retained_bytes: usize,
 }
 
@@ -175,7 +173,6 @@ impl DotGeneralPreparation for RecordingDotGeneral {
         Ok(PrepareCapability::Prepared(
             PreparedOperationPlan::metadata(Arc::new(RecordingPreparedOperation {
                 binding: request.context().binding().clone(),
-                specialization: request.context().specialization().clone(),
                 retained_bytes: 0,
             })),
         ))
@@ -193,7 +190,6 @@ impl LayoutRuntime for PreparationOnlyLayout {
         Ok(PrepareCapability::Prepared(
             PreparedOperationPlan::metadata(Arc::new(RecordingPreparedOperation {
                 binding: request.context().binding().clone(),
-                specialization: request.context().specialization().clone(),
                 retained_bytes: 0,
             })),
         ))
@@ -203,10 +199,6 @@ impl LayoutRuntime for PreparationOnlyLayout {
 impl PreparedOperation for RecordingPreparedOperation {
     fn binding(&self) -> &PreparedOperationBinding {
         &self.binding
-    }
-
-    fn specialization(&self) -> &SpecializationProjection {
-        &self.specialization
     }
 
     fn retained_bytes(&self) -> usize {
@@ -324,7 +316,6 @@ impl ExtensionEngine for RecordingExtensionEngine {
         Ok(PrepareCapability::Prepared(
             PreparedOperationPlan::metadata(Arc::new(RecordingPreparedOperation {
                 binding: request.binding().clone(),
-                specialization: request.specialization().clone(),
                 retained_bytes: 23,
             })),
         ))

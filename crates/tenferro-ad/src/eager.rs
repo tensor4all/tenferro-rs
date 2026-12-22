@@ -4682,17 +4682,7 @@ fn prepared_derivative_cache_entry_retained_bytes(
         )
         .saturating_add(size_of::<PreparedDerivative>())
         .saturating_add(compiled_graph_retained_bytes(value.program.as_ref()))
-        .saturating_add(prepared_compiled_graph_retained_bytes(
-            value.prepared.as_ref(),
-            value.program.as_ref(),
-        ))
-}
-
-fn prepared_compiled_graph_retained_bytes(
-    prepared: &Prepared,
-    derivative_program: &CompiledGraph,
-) -> usize {
-    size_of_val(prepared).saturating_add(compiled_graph_retained_bytes(derivative_program))
+        .saturating_add(value.prepared.retained_bytes())
 }
 
 fn compiled_graph_retained_bytes(program: &CompiledGraph) -> usize {

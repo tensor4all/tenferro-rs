@@ -122,6 +122,35 @@ impl Prepared {
         &self.targets
     }
 
+    /// Logical bytes this handle keeps alive: the prepared program with its
+    /// operations and its one specialization projection, the input signature
+    /// and the engine targets.
+    ///
+    /// Each part is counted once. A cache that stores prepared handles charges
+    /// this value against its byte limit. The count saturates at
+    /// [`usize::MAX`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::Prepared;
+    ///
+    /// fn fits(prepared: &Prepared, budget: usize) -> bool {
+    ///     prepared.retained_bytes() <= budget
+    /// }
+    /// ```
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            .saturating_add(self.prepared.logical_retained_bytes().unwrap_or(usize::MAX))
+            .saturating_add(
+                self.signature
+                    .logical_retained_bytes()
+                    .unwrap_or(usize::MAX),
+            )
+            .saturating_add(std::mem::size_of_val(self.targets.as_ref()))
+    }
+
     /// How executions must treat this handle's retained inputs.
     ///
     /// Skipping the check is sound only when preparation itself ran it on those
