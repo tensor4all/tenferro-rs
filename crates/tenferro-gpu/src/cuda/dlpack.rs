@@ -515,8 +515,9 @@ impl t4a_cuda_runtime::ForeignOwner for DlpackOwner {
 /// Tells a producer when tenferro has finished with one imported allocation.
 ///
 /// tenferro cannot see a write made outside it, so a producer that wants to update the memory in
-/// place first drops every tenferro value built from the import, calls
-/// [`CudaRuntime::synchronize`](super::CudaRuntime::synchronize), and checks that
+/// place first drops every tenferro value built from the import, retires the runs the engine
+/// still tracks with [`ExecutionEngine::synchronize`](tenferro_runtime::ExecutionEngine), then
+/// calls [`CudaRuntime::synchronize`](super::CudaRuntime::synchronize), and checks that
 /// [`ForeignLease::outstanding`] is zero. The lease itself does not keep the memory borrowed.
 ///
 /// # Examples
@@ -652,8 +653,15 @@ impl CudaEngine {
     ///
     /// # Errors
     ///
-    /// [`ImportRejected`] with the reason and the unconsumed descriptor. An unsupported
-    /// descriptor is never copied or converted.
+    /// [`ImportRejected`] with the reason and the unconsumed descriptor. The reason is
+    /// [`DlpackImportError::UnsupportedVersion`], [`DlpackImportError::UnsupportedFlags`],
+    /// [`DlpackImportError::MissingDeleter`], [`DlpackImportError::UnsupportedDevice`],
+    /// [`DlpackImportError::DeviceMismatch`], [`DlpackImportError::UnsupportedDType`],
+    /// [`DlpackImportError::InvalidShape`], [`DlpackImportError::NonCompactLayout`] or
+    /// [`DlpackImportError::NonZeroByteOffset`] for the descriptor itself, and
+    /// [`DlpackImportError::Runtime`] when the CUDA runtime refuses the pointer, its context or
+    /// `ready`, or already tracks its maximum of live imports. An unsupported descriptor is never
+    /// copied or converted.
     ///
     /// # Examples
     ///

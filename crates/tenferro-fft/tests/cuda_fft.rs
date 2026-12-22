@@ -7,6 +7,8 @@ mod common;
 #[path = "cuda_fft/concrete.rs"]
 mod concrete;
 #[cfg(feature = "autodiff")]
+#[path = "../../tenferro-gpu/tests/support/dlpack_producer.rs"]
+mod dlpack_producer;
 #[path = "cuda_fft/eager.rs"]
 mod eager;
 #[path = "cuda_fft/in_place.rs"]

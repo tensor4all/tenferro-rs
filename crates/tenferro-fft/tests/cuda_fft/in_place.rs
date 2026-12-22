@@ -267,6 +267,37 @@ fn cuda_in_place_refusals_leave_data_unchanged_and_plan_nothing() {
 
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
+fn cuda_in_place_refuses_an_imported_buffer() {
+    use tenferro_gpu::cuda::dlpack::{ReadyOn, K_DL_COMPLEX};
+
+    let mut cuda = support::cuda_engine();
+    let producer = crate::dlpack_producer::Producer::new(cuda.runtime());
+    let host = complex_f64(&[4, 3], 0.5);
+    let original = host.as_slice::<Complex64>().unwrap().to_vec();
+    let address = producer.alloc(&original);
+    let descriptor = producer.describe(address, K_DL_COMPLEX, 128, &[4, 3]);
+    let (mut imported, _) = cuda
+        .import_dlpack(descriptor, ReadyOn::synchronized())
+        .unwrap();
+
+    let error = FftExecutor::default()
+        .fftn_in_place(
+            TensorWrite::from_tensor(&mut imported),
+            &FftnOptions::default(),
+            &mut cuda,
+        )
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::RuntimeState, "{error}");
+    assert_eq!(producer.read::<Complex64>(address, 12), original);
+
+    drop(imported);
+    cuda.runtime().synchronize().unwrap();
+    assert_eq!(producer.drain(), [address]);
+    producer.free(address);
+}
+
+#[test]
+#[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_in_place_plans_are_reused_and_separate_from_out_of_place_plans() {
     let mut cuda = support::cuda_engine();
     let mut executor = FftExecutor::default();

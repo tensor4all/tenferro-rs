@@ -159,6 +159,7 @@ with and without a usable device.
 | Boundary | What happens |
 | --- | --- |
 | CPU tensor to CUDA backend | Upload first with `tenferro_gpu::cuda::upload_tensor` |
+| Another library's CUDA allocation | Import it without a copy, read-only, with `CudaEngine::import_dlpack` (DLPack 1.x, compact column-major) |
 | CUDA tensor to CUDA backend | Runs on CUDA for supported op/dtype combinations |
 | CUDA tensor to CPU backend | `Result`-returning CPU backend ops fail; download first |
 | GPU tensor to host inspection | Direct host slice APIs return `Error::RuntimeState`; download first |
