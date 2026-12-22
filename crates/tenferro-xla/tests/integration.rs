@@ -9,6 +9,8 @@ fn pjrt_env_lock() -> MutexGuard<'static, ()> {
 
 #[path = "integration/extension_lowering.rs"]
 mod extension_lowering;
+#[path = "integration/kernel_count_report.rs"]
+mod kernel_count_report;
 #[path = "integration/pjrt_env.rs"]
 mod pjrt_env;
 #[path = "integration/pjrt_execution.rs"]
