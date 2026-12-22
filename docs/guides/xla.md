@@ -62,7 +62,7 @@ dtype plumbing or explicit NaN/edge-case parity tests before being enabled.
 
 ## Lowering Example
 
-For a complete checked einsum path, see the
+For a complete checked matmul-chain path, see the
 [XLA backend tutorial](../tutorials/xla-backend.md). Minimal
 `lower_to_stablehlo` examples also live in the `tenferro-xla` rustdoc, where
 they run as doctests.
@@ -146,7 +146,7 @@ Calling these methods without the `pjrt` feature returns `PjrtFeatureDisabled`;
 calling them on `XlaExecutor::default()` with the feature enabled returns
 `PjrtPluginNotLoaded`.
 
-This example compiles a fixed-shape N-ary einsum followed by elementwise ops.
+This example compiles a fixed-shape matmul chain followed by elementwise ops.
 It always checks StableHLO lowering. When `TENFERRO_PJRT_PLUGIN` is set, the
 same binary also executes the graph through PJRT:
 
@@ -274,8 +274,8 @@ TENFERRO_XLA_RUN_HLO_PLATFORM=Host \
 ```
 
 The test covers a direct static tensor graph, the Phase 1 real-floating
-elementwise subset, and the fixed-shape N-ary einsum tutorial graph after the
-einsum extension expands to standard `dot_general` operations.
+elementwise subset, and a chained `matmul` graph that lowers to standard
+`dot_general` operations.
 
 On a configured NVIDIA machine, use `CUDA` for the platform:
 

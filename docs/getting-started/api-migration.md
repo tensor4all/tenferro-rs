@@ -25,6 +25,14 @@ tenferro-sci-rs 0.17.0 builds against tenferro 0.16. Keep `tenferro-tensor`,
 different tenferro minor version gives two incompatible copies of the tensor and
 engine types. Keep the feature flags you already enable (`autodiff`, `cuda`, …).
 
+Matching versions is not enough: the shared tenferro crates must also come from
+the same **source**. The crates.io releases of tenferro-sci-rs depend on the
+registry `tenferro-*` crates, so a `git` or `path` dependency on `tenferro-tensor`
+or `tenferro-runtime` beside them builds a second copy with distinct types, even
+at the same version. Either take every shared tenferro crate from the registry, or
+point the registry dependencies at one checkout with `[patch.crates-io]`, listing
+each tenferro crate in the dependency graph.
+
 ## Current: hostbuf host storage (#3204)
 
 `tenferro_tensor::StorageBuffer::Host` now carries `HostBuffer<T>`, the public

@@ -796,8 +796,8 @@
       "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
     },
     "cuda::runtime::CudaRuntime::device_id": {
-      "verdict": "workspace-internal",
-      "reason": "`tenferro-fft` reads the device ordinal through it (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
+      "verdict": "public",
+      "reason": "the way a `CudaEngine` user reads the device ID (`engine.runtime().device_id()`); `tenferro-fft` calls it (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::runtime::CudaRuntime::device_info": {
       "verdict": "private",

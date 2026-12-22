@@ -90,7 +90,22 @@ fn lowers_extension_through_its_standard_ops() {
     let module = lower_to_stablehlo(program.program()).unwrap();
     let text = module.as_str();
 
-    assert!(text.contains("stablehlo.subtract %arg0, %arg1"), "{text}");
+    // Follow the SSA names: subtract -> negate -> return.
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let (difference, _) = lines
+        .iter()
+        .find_map(|line| line.split_once(" = stablehlo.subtract %arg0, %arg1 : "))
+        .unwrap_or_else(|| panic!("no subtraction of the inputs in order: {text}"));
+    let negation = format!(" = stablehlo.negate {difference} : ");
+    let (negated, _) = lines
+        .iter()
+        .find_map(|line| line.split_once(&negation))
+        .unwrap_or_else(|| panic!("negation does not consume {difference}: {text}"));
+    let returned = format!("return {negated} : ");
+    assert!(
+        lines.iter().any(|line| line.starts_with(&returned)),
+        "module does not return {negated}: {text}"
+    );
     assert_eq!(text.matches("stablehlo.negate").count(), 1, "{text}");
     assert!(!text.contains("negated_difference"), "{text}");
 }
