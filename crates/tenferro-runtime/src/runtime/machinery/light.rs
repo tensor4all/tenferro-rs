@@ -246,10 +246,10 @@ impl LightProgram {
         let mut charged_plans = HashSet::new();
         for kernel in self.entries.iter().flatten() {
             total = total.checked_add(kernel.metadata_retained_bytes()?)?;
-            if let Some(plan) = &kernel.plan {
-                if charged_plans.insert(Arc::as_ptr(plan).cast::<u8>()) {
-                    total = total.checked_add(kernel.plan_retained_bytes()?)?;
-                }
+            if let Some(plan) = &kernel.plan
+                && charged_plans.insert(Arc::as_ptr(plan).cast::<u8>())
+            {
+                total = total.checked_add(kernel.plan_retained_bytes()?)?;
             }
         }
         Some(total)
