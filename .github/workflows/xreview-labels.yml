@@ -33,13 +33,36 @@ jobs:
             const eventPr = p.issue && p.issue.pull_request ? p.issue : p.pull_request;
             if (!eventPr) { console.log("not a pull request"); return; }
             const number = eventPr.number;
+            const isTransient = (e) => {
+              if (!e || typeof e !== "object") return false;
+              const status = typeof e.status === "number" ? e.status : (typeof e.statusCode === "number" ? e.statusCode : null);
+              if (status !== null) return status >= 500 && status < 600;
+              const code = e.code || e.cause?.code || "";
+              return /^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|ENOTFOUND|UND_ERR_)/i.test(String(code)) || e.name === "FetchError";
+            };
+            const rawDelay = typeof process !== "undefined" && process.env ? process.env.XREVIEW_RETRY_DELAY_MS : undefined;
+            const baseDelayMs = rawDelay !== undefined && rawDelay !== "" && Number.isFinite(Number(rawDelay)) && Number(rawDelay) >= 0 ? Number(rawDelay) : 1000;
+            const withRetry = async (op, fn, maxRetries = 3) => {
+              for (let attempt = 0; ; attempt++) {
+                try {
+                  return await fn();
+                } catch (e) {
+                  if (!isTransient(e) || attempt >= maxRetries) throw e;
+                  const delayMs = baseDelayMs * (2 ** attempt);
+                  console.log(`transient error in ${op} (${e.status ?? e.code ?? e.name}); retry ${attempt + 1}/${maxRetries} in ${delayMs}ms`);
+                  if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+                }
+              }
+            };
             // The status belongs to the PR head, never to the commit this run executes at. An
             // issue_comment run uses the default branch's copy of this workflow and carries
             // `github.sha` = the default branch tip, so `sha` below must be `fresh.head.sha` (#3089).
-            const { data: fresh } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+            const { data: fresh } = await withRetry("pulls.get", () =>
+              github.rest.pulls.get({ owner, repo, pull_number: number }));
             const head = fresh.head.sha;
             if (!/^[0-9a-f]{40}$/i.test(String(head))) throw new Error(`PR #${number} head is not a 40-hex SHA: ${head}`);
-            const { data: labels } = await github.rest.issues.listLabelsOnIssue({ owner, repo, issue_number: number });
+            const { data: labels } = await withRetry("listLabelsOnIssue", () =>
+              github.rest.issues.listLabelsOnIssue({ owner, repo, issue_number: number }));
             const names = labels.map((l) => l.name);
             const manages = names.includes("xreview:requested") || names.includes("xreview:done");
             // Parser and verdict state adapted from tensor4all/.github .github/workflows/xreview-labels.yml
@@ -115,8 +138,10 @@ jobs:
               return Boolean(bound) && hexes.length === 1 && bound[1].toLowerCase() === head.toLowerCase();
             };
             // The state, not the event: what approvals exist at this head right now.
-            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
-            const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 });
+            const comments = await withRetry("listComments", () =>
+              github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 }));
+            const reviews = await withRetry("listReviews", () =>
+              github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 }));
             const commentVerdicts = comments.map((c) => {
               const v = verdictsOf(c.body).filter((m) => aboutHead(m)).pop();
               return v ? { at: c.created_at, kind: v[1].toUpperCase() } : null;
@@ -131,11 +156,27 @@ jobs:
             const lastVerdict = allVerdicts.sort((a, b) => String(a.at).localeCompare(String(b.at))).pop();
             const kind = approved ? "APPROVE" : (lastVerdict ? lastVerdict.kind : null);
             console.log(`#${number} event-sha ${String(context.sha).slice(0, 8)} head ${head.slice(0, 8)}: approved=${approved} lastVerdict=${kind}`);
+            let labelError = null;
             if (manages && kind) {
-              const remove = async (name) => { try { await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name }); } catch (e) { if (e.status !== 404) throw e; } };
-              const add = async (name) => { try { await github.rest.issues.addLabels({ owner, repo, issue_number: number, labels: [name] }); } catch (e) { if (e.status !== 422) throw e; } };
-              await remove("xreview:requested");
-              if (approved || kind === "APPROVE") await add("xreview:done"); else await remove("xreview:done");
+              const remove = async (name) => {
+                try {
+                  await withRetry(`removeLabel(${name})`, () =>
+                    github.rest.issues.removeLabel({ owner, repo, issue_number: number, name }));
+                } catch (e) { if (e?.status !== 404) throw e; }
+              };
+              const add = async (name) => {
+                try {
+                  await withRetry(`addLabels(${name})`, () =>
+                    github.rest.issues.addLabels({ owner, repo, issue_number: number, labels: [name] }));
+                } catch (e) { if (e?.status !== 422) throw e; }
+              };
+              try {
+                await remove("xreview:requested");
+                if (approved || kind === "APPROVE") await add("xreview:done"); else await remove("xreview:done");
+              } catch (e) {
+                labelError = e;
+                console.log(`label sync failed after retries (continuing to publish status): ${e?.message || e}`);
+              }
             }
             // The status is about the head, not about who manages the PR: `manages` must not gate it, or an
             // approval without an xreview label leaves no `verdict at head` at all (#3071). When the fetched
@@ -145,8 +186,10 @@ jobs:
             const refresh = p.comment?.body?.trim() === "/xreview-refresh";
             const verdictAtHead = approved || Boolean(kind);
             if (verdictAtHead || !comment || refresh) {
-              await github.rest.repos.createCommitStatus({ owner, repo, sha: head,
-                state: approved ? "success" : "failure",
-                context: "verdict at head",
-                description: (approved ? "approved at this head" : ("not approved at this head" + (kind ? ` (last verdict ${kind})` : ""))).slice(0, 140) });
+              await withRetry("createCommitStatus", () =>
+                github.rest.repos.createCommitStatus({ owner, repo, sha: head,
+                  state: approved ? "success" : "failure",
+                  context: "verdict at head",
+                  description: (approved ? "approved at this head" : ("not approved at this head" + (kind ? ` (last verdict ${kind})` : ""))).slice(0, 140) }));
             }
+            if (labelError) throw labelError;
