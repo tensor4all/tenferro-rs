@@ -12,7 +12,11 @@
 ### Added
 
 - `Prepared::retained_bytes` reports the logical bytes a prepared handle keeps
-  alive (including its prepared operations, shared root, single specialization
-  projection, cloned compiled-graph input keys, input signature, targets, and
-  any lazily built light program), and the eager prepared-derivative cache
-  charges each distinct compiled graph and semantic program once.
+  alive—its prepared operations, shared root (including its semantic program),
+  single specialization projection, cloned compiled-graph input keys (plus the
+  handle's own semantic program when preparation hit the runtime cache via a
+  distinct, structurally equal graph), input signature, targets, and any lazily
+  built light program (kernel metadata, plan shells, and engine-reported plan
+  heap bytes; opaque third-party inner allocations not reported by the engine
+  are excluded). The eager prepared-derivative cache charges each distinct
+  compiled graph and semantic program once.

@@ -104,7 +104,8 @@ impl ExecutionEngine for HookEngine {
                 })
                 .collect(),
             thread_budget: 1,
-            plan: Some(Arc::new([0_u64; 4])),
+            plan: Some(Arc::new(vec![0_u64; 16])),
+            plan_heap_bytes: 16 * size_of::<u64>(),
         })
     }
 
@@ -631,7 +632,6 @@ fn prepared_retained_bytes_counts_input_keys_projection_once_and_lazy_light_prog
         .expect("prepare");
 
     assert!(!prepared.has_light_program());
-    assert_eq!(prepared.light_program_retained_bytes_for_test(), 0);
 
     let input_keys_bytes = size_of_val(prepared.program_for_test().input_keys());
     assert!(input_keys_bytes > 0);
@@ -674,10 +674,76 @@ fn prepared_retained_bytes_counts_input_keys_projection_once_and_lazy_light_prog
         &[-1.0, 2.0, -3.5]
     );
     assert!(prepared.has_light_program());
-    let light_bytes = prepared.light_program_retained_bytes_for_test();
-    assert!(light_bytes > 0);
+    // Compute the expected light-program bytes independently from the known
+    // 6 rank-1 instructions and HookEngine's heap-backed `Vec<u64>` plan
+    // payload (`size_of::<Vec<u64>>() + 16 * size_of::<u64>()` per kernel),
+    // without calling `LightProgram::logical_retained_bytes`.
+    let op_count = 6usize;
+    let plan_shell_bytes = size_of::<Vec<u64>>();
+    let plan_heap_bytes = 16 * size_of::<u64>();
+    let expected_light_bytes = op_count
+        * (size_of::<Option<crate::LightKernel>>()
+            + size_of::<crate::runtime::machinery::light::LightEntryKind>()
+            + plan_shell_bytes
+            + plan_heap_bytes);
     assert_eq!(
         prepared.retained_bytes(),
-        expected_before_light + light_bytes
+        expected_before_light + expected_light_bytes
+    );
+
+    // Priming the runtime cache with `g` and then preparing a distinct,
+    // structurally equal `CompiledGraph` reuses the cached root while retaining
+    // the caller's own `SemanticProgram`, so `Prepared::retained_bytes()` must
+    // charge both live semantic allocations.
+    let trace2 = crate::TraceContext::new();
+    let inputs2: Vec<_> = (0..6)
+        .map(|_| {
+            trace2
+                .input_concrete_shape(DType::F64, &[3])
+                .expect("trace input")
+        })
+        .collect();
+    let outputs2: Vec<_> = inputs2.iter().map(|x| x.neg().expect("neg")).collect();
+    let g2 = GraphCompiler::new()
+        .compile(
+            &outputs2.iter().collect::<Vec<_>>(),
+            &inputs2.iter().collect::<Vec<_>>(),
+        )
+        .expect("compile");
+    assert!(g.program().semantic_eq(g2.program()));
+    assert!(!std::ptr::eq(g.program(), g2.program()));
+
+    let prepared_same_arc = rt
+        .prepare(&g, &reads, std::slice::from_ref(&target))
+        .expect("prepare same Arc");
+    assert!(Arc::ptr_eq(
+        prepared.prepared_for_test().root_for_test(),
+        prepared_same_arc.prepared_for_test().root_for_test(),
+    ));
+    assert_eq!(prepared_same_arc.retained_bytes(), expected_before_light);
+
+    let prepared_distinct_arc = rt
+        .prepare(&g2, &reads, std::slice::from_ref(&target))
+        .expect("prepare distinct structurally equal graph");
+    assert!(Arc::ptr_eq(
+        prepared.prepared_for_test().root_for_test(),
+        prepared_distinct_arc.prepared_for_test().root_for_test(),
+    ));
+    assert!(!std::ptr::eq(
+        prepared_distinct_arc.program_for_test().program(),
+        prepared_distinct_arc
+            .prepared_for_test()
+            .root_for_test()
+            .semantic()
+            .as_ref(),
+    ));
+    let second_semantic_bytes = g2
+        .program()
+        .logical_retained_bytes()
+        .expect("second semantic bytes");
+    assert!(second_semantic_bytes > 0);
+    assert_eq!(
+        prepared_distinct_arc.retained_bytes(),
+        expected_before_light + second_semantic_bytes,
     );
 }

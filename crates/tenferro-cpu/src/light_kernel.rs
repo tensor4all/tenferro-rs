@@ -145,6 +145,14 @@ impl LightReadScalar for Complex64 {
     }
 }
 
+fn tinyvec_heap_bytes<A: tinyvec::Array>(vec: &TinyVec<A>) -> usize {
+    if vec.is_heap() {
+        vec.len().saturating_mul(std::mem::size_of::<A::Item>())
+    } else {
+        0
+    }
+}
+
 /// Prevalidated plan for unary analytic kernels (with SIMD vector path).
 struct UnaryAnalyticPlan {
     validated: ValidatedDestinationLayout,
@@ -156,6 +164,19 @@ struct UnaryAnalyticPlan {
     vector: VectorKernel,
     op_kind: PrimitiveOpKind,
     dtype: DType,
+}
+
+impl UnaryAnalyticPlan {
+    fn heap_bytes(&self) -> usize {
+        let mut total = tinyvec_heap_bytes(&self.fused_dims)
+            .saturating_add(tinyvec_heap_bytes(&self.ordered_strides))
+            .saturating_add(tinyvec_heap_bytes(&self.block))
+            .saturating_add(tinyvec_heap_bytes(&self.costs));
+        for strides in &self.ordered_strides {
+            total = total.saturating_add(tinyvec_heap_bytes(strides));
+        }
+        total
+    }
 }
 
 /// Prevalidated plan for unary/binary basic elementwise and broadcast kernels.
@@ -172,6 +193,14 @@ struct ElementwisePlan {
     broadcast_strides: Option<StrideVec>,
 }
 
+impl ElementwisePlan {
+    fn heap_bytes(&self) -> usize {
+        self.broadcast_strides
+            .as_ref()
+            .map_or(0, tinyvec_heap_bytes)
+    }
+}
+
 /// Prevalidated plan for materializing `Transpose` and `Reshape`.
 struct StructuralCopyPlan {
     plan: CopyPlan,
@@ -180,6 +209,14 @@ struct StructuralCopyPlan {
     copy_dims: ShapeVec,
     copy_dst_strides: StrideVec,
     copy_src_strides: StrideVec,
+}
+
+impl StructuralCopyPlan {
+    fn heap_bytes(&self) -> usize {
+        tinyvec_heap_bytes(&self.copy_dims)
+            .saturating_add(tinyvec_heap_bytes(&self.copy_dst_strides))
+            .saturating_add(tinyvec_heap_bytes(&self.copy_src_strides))
+    }
 }
 
 /// Entry point wired from `ExecutionEngine::prepare_light_kernel` on `CpuEngine`.
@@ -461,6 +498,7 @@ fn prepare_unary_analytic(
         output_placement: request.output_placement.clone(),
         inputs,
         thread_budget,
+        plan_heap_bytes: plan.heap_bytes(),
         plan: Some(Arc::new(plan)),
     })
 }
@@ -756,6 +794,7 @@ fn prepare_unary_basic(
         output_placement: request.output_placement.clone(),
         inputs,
         thread_budget,
+        plan_heap_bytes: plan.heap_bytes(),
         plan: Some(Arc::new(plan)),
     })
 }
@@ -1081,6 +1120,7 @@ fn prepare_binary(request: &LightKernelRequest<'_>, thread_budget: usize) -> Opt
         output_placement: request.output_placement.clone(),
         inputs: specs,
         thread_budget,
+        plan_heap_bytes: plan.heap_bytes(),
         plan: Some(Arc::new(plan)),
     })
 }
@@ -1619,6 +1659,7 @@ fn prepare_transpose(
         output_placement: request.output_placement.clone(),
         inputs,
         thread_budget,
+        plan_heap_bytes: plan.heap_bytes(),
         plan: Some(Arc::new(plan)),
     })
 }
@@ -1664,6 +1705,7 @@ fn prepare_reshape(request: &LightKernelRequest<'_>, thread_budget: usize) -> Op
         output_placement: request.output_placement.clone(),
         inputs,
         thread_budget,
+        plan_heap_bytes: plan.heap_bytes(),
         plan: Some(Arc::new(plan)),
     })
 }
@@ -1794,6 +1836,7 @@ fn prepare_broadcast(
         output_placement: request.output_placement.clone(),
         inputs,
         thread_budget,
+        plan_heap_bytes: plan.heap_bytes(),
         plan: Some(Arc::new(plan)),
     })
 }
@@ -1887,4 +1930,53 @@ fn exec_light_broadcast<T: LightReadScalar>(
         typed.set_placement(kernel.output_placement.clone())?;
     }
     Ok(Some(T::typed_tensor_into_tensor(typed)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::mem::size_of;
+
+    use tenferro_core_ops::PrimitiveOpKind;
+    use tenferro_runtime::{LightKernelLayout, LightKernelRequest};
+    use tenferro_tensor::{DType, Placement, ShapeVec, StrideVec};
+
+    use super::prepare_cpu_light_kernel;
+    use crate::CpuEngine;
+
+    #[test]
+    fn high_rank_structural_copy_plan_reports_heap_bytes() {
+        // Rank 10 exceeds `ShapeVec`/`StrideVec`'s inline capacity (8), so
+        // `StructuralCopyPlan`'s `copy_dims`, `copy_dst_strides`, and
+        // `copy_src_strides` all spill to the heap.
+        const RANK: usize = 10;
+        let dims: ShapeVec = [1usize; RANK].into_iter().collect();
+        let strides: StrideVec = [1isize; RANK].into_iter().collect();
+        assert!(dims.is_heap());
+        assert!(strides.is_heap());
+        let perm: [usize; RANK] = [9, 8, 7, 6, 5, 4, 3, 2, 1, 0];
+        let input = LightKernelLayout {
+            dims: dims.clone(),
+            strides: strides.clone(),
+            offset_delta: 0,
+        };
+        let output = LightKernelLayout {
+            dims,
+            strides,
+            offset_delta: 0,
+        };
+        let request = LightKernelRequest {
+            op: PrimitiveOpKind::Transpose,
+            inputs: &[input],
+            input_dtypes: &[DType::F64],
+            output: &output,
+            output_dtype: DType::F64,
+            output_placement: &Placement::default(),
+            perm: Some(&perm),
+            broadcast_dims: None,
+        };
+        let engine = CpuEngine::serial();
+        let kernel = prepare_cpu_light_kernel(&engine, &request).expect("transpose light kernel");
+        let expected_heap = RANK * size_of::<usize>() + 2 * RANK * size_of::<isize>();
+        assert_eq!(kernel.plan_heap_bytes, expected_heap);
+    }
 }

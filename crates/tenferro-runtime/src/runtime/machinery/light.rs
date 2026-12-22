@@ -116,6 +116,9 @@ pub struct LightKernel {
     /// Engine-owned immutable prevalidated plan/token (e.g., `ValidatedDestinationLayout`,
     /// `CopyPlan`, or fused traversal plan).
     pub plan: Option<Arc<dyn Any + Send + Sync>>,
+    /// Logical heap bytes owned by `plan` beyond `size_of_val(plan.as_ref())`
+    /// (for example, spilled shape/stride vectors inside an engine's plan struct).
+    pub plan_heap_bytes: usize,
 }
 
 impl LightKernel {
@@ -160,7 +163,9 @@ impl LightKernel {
             }
         }
         if let Some(plan) = &self.plan {
-            total = total.checked_add(std::mem::size_of_val(plan.as_ref()))?;
+            total = total
+                .checked_add(std::mem::size_of_val(plan.as_ref()))?
+                .checked_add(self.plan_heap_bytes)?;
         }
         Some(total)
     }

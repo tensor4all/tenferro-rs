@@ -4675,9 +4675,11 @@ fn prepared_derivative_cache_entry_retained_bytes(
     value: &PreparedDerivative,
 ) -> usize {
     // `value.prepared` was prepared from `value.execution_program`, so
-    // `value.prepared.retained_bytes()` already counts
-    // `value.execution_program.program()`'s `SemanticProgram` once (via the
-    // shared root) alongside `Prepared`'s own cloned `input_keys` and any
+    // `value.prepared.retained_bytes()` already accounts for
+    // `value.execution_program.program()`'s `SemanticProgram` once when it
+    // shares the cached root's `Arc`, and charges both semantic allocations
+    // when preparation hit the runtime cache via a distinct, structurally
+    // equal graph—alongside `Prepared`'s own cloned `input_keys` and any
     // lazily built light program. Charge only the `CompiledGraph` shell of
     // `value.execution_program`, and charge `value.program` only when it is a
     // distinct `Arc<CompiledGraph>` (saved residuals split the execution graph

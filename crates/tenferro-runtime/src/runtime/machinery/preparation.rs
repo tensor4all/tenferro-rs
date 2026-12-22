@@ -544,6 +544,10 @@ impl PreparedProgramRoot {
         self.identity.epoch
     }
 
+    pub(crate) fn semantic(&self) -> &Arc<SemanticProgram> {
+        &self.semantic
+    }
+
     #[cfg(test)]
     pub(crate) fn semantic_for_test(&self) -> &Arc<SemanticProgram> {
         &self.semantic
