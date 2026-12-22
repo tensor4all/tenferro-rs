@@ -23,7 +23,7 @@ use tenferro_runtime::{
     ExtensionCacheStore, ExtensionEngine, ExtensionModule, ExtensionModuleId,
     ExtensionModuleRegistrar, ExtensionPlanningConfig, ExtensionPrepareRequest, PrepareCapability,
     PrepareError, PreparedOperation, PreparedOperationBinding, PreparedOperationExecutor,
-    PreparedOperationPlan, ProviderContractError, RuntimeConfigError, SpecializationProjection,
+    PreparedOperationPlan, ProviderContractError, RuntimeConfigError,
 };
 use tenferro_tensor::{DType, DynRank, Engine, Host, Tensor, TensorRead, TypedTensor};
 
@@ -448,7 +448,6 @@ impl<B: Engine + std::fmt::Debug + Send + Sync + 'static> ExtensionEngine for Bf
         }
         let prepared = Arc::new(Bf16EinsumPrepared::<B> {
             binding: request.binding().clone(),
-            specialization: request.specialization().clone(),
             op: request.operation().clone_arc(),
             _backend: PhantomData,
         });
@@ -491,7 +490,6 @@ impl ExtensionPlanningConfig for Bf16EinsumPlanning {
 #[derive(Debug)]
 struct Bf16EinsumPrepared<B: std::fmt::Debug + Send + Sync> {
     binding: PreparedOperationBinding,
-    specialization: SpecializationProjection,
     op: Arc<dyn ExtensionOp>,
     _backend: PhantomData<B>,
 }
@@ -501,10 +499,6 @@ impl<B: Engine + std::fmt::Debug + Send + Sync + 'static> PreparedOperation
 {
     fn binding(&self) -> &PreparedOperationBinding {
         &self.binding
-    }
-
-    fn specialization(&self) -> &SpecializationProjection {
-        &self.specialization
     }
 
     fn retained_bytes(&self) -> usize {
