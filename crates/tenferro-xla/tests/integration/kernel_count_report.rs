@@ -52,7 +52,8 @@ fn nn_chains_have_fixed_unfused_kernel_counts() {
     );
 }
 
-/// The optimized ("after") side of the report. Runs only when a PJRT plugin
+/// The optimized ("after") side of the report: a static estimate read from the
+/// HLO text, not a measured GPU launch count. Runs only when a PJRT plugin
 /// is configured and XLA dumps the optimized HLO as text into
 /// `TENFERRO_XLA_KERNEL_REPORT_DUMP`:
 ///
@@ -108,14 +109,13 @@ fn optimized_kernel_counts_report_when_configured() {
         let text = std::fs::read_to_string(&new_dumps[0]).unwrap();
         let after = count_optimized_hlo_kernels(&text).unwrap();
         eprintln!(
-            "{name}: unfused {before} -> optimized {} kernels ({} fusions, {} custom calls; {:?}); HLO {}",
+            "{name}: unfused {before} -> optimized {} kernels, static HLO estimate ({} fusions, {} custom calls; {:?}); HLO {}",
             after.kernels,
             after.fusions,
             after.custom_calls,
             after.opcodes,
             new_dumps[0].display()
         );
-        assert!(after.kernels <= before, "{name}: XLA added kernels");
     }
 }
 

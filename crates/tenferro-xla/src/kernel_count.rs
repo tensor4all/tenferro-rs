@@ -5,8 +5,9 @@
 //! - **before**: [`count_unfused_stablehlo_ops`], the number of StableHLO
 //!   compute ops tenferro emits. Without fusion each one is a separate kernel,
 //!   so this is the launch count of an unfused execution.
-//! - **after**: [`count_optimized_hlo_kernels`], the number of launches left in
-//!   the entry computation of the optimized HLO that XLA writes after
+//! - **after**: [`count_optimized_hlo_kernels`], a static estimate of the
+//!   launches left, read from the entry computation of the optimized HLO text
+//!   (not a measured GPU launch count). XLA writes that text after
 //!   compilation (`XLA_FLAGS="--xla_dump_to=<dir> --xla_dump_hlo_as_text"`
 //!   produces `*.after_optimizations.txt`).
 //!
@@ -15,7 +16,8 @@
 
 use crate::{Error, Result, StableHloModule};
 
-/// Launch count of the entry computation of an optimized HLO module.
+/// Static launch estimate for the entry computation of an optimized HLO module,
+/// not a measured GPU launch count.
 ///
 /// # Examples
 ///

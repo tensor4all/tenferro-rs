@@ -151,9 +151,10 @@ gives the two numbers of the report for one graph:
   `[4, 8]` f64 input are pinned in `tests/integration/kernel_count_report.rs`:
   `sigmoid` 1, `silu` 2, `gelu_tanh` 9, `softmax` 11, `log_softmax` 12,
   `-softmax(tanh(x))` 13.
-- `count_optimized_hlo_kernels` (after): the launches left in the `ENTRY`
-  computation of XLA's `*after_optimizations.txt` dump (fusions, custom calls,
-  and unfused ops; parameters, constants, tuples and bitcasts are free).
+- `count_optimized_hlo_kernels` (after): a static HLO estimate of the launches
+  left, read from the `ENTRY` computation of XLA's `*after_optimizations.txt`
+  dump (fusions, custom calls, and unfused ops; parameters, constants, tuples
+  and bitcasts are free). It is not a measured GPU launch count.
 
 `optimized_kernel_counts_report_when_configured` prints both per chain when
 `TENFERRO_PJRT_PLUGIN`, `TENFERRO_XLA_KERNEL_REPORT_DUMP=<dir>` and
