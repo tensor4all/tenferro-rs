@@ -820,9 +820,9 @@ fn solve_into_and_complex_eigh_into_allocate_nothing_per_call() {
 
 /// The matrix 2-norm of a compact matrix whose axes already lead reads it in place (#2636).
 ///
-/// The norm is `svd` and one `reduce_max` over the singular values, so on the same input it must
-/// not allocate more than those two calls do. A leading `to_contiguous_read` of the input would add
-/// one host copy of the whole matrix, which is the `slack` this check refuses.
+/// Compare steady-state allocations against full SVD followed by the same maximum reduction.
+/// Compare cold pool retention against values-only SVD followed by that reduction, so a staging
+/// copy that is reused in steady state still counts toward the input-sized allocation bound.
 #[test]
 fn matrix_two_norm_with_leading_axes_does_not_copy_its_input() {
     use tenferro_linalg::{NormOptions, NormOrd};
@@ -854,13 +854,39 @@ fn matrix_two_norm_with_leading_axes_does_not_copy_its_input() {
         "norm(ord=2) allocated {slack} bytes beyond svd + reduce_max, at least one {input_bytes}-byte input copy"
     );
 
-    let value = input.norm_with(&options, &mut host).unwrap();
+    let mut norm_host = faer_backend();
+    let mut values_host = faer_backend();
+    // Use the documented pool bound even when the process overrides its default.
+    let retention_limit = 100 * 1024 * 1024;
+    norm_host.set_buffer_pool_limit_bytes(retention_limit);
+    values_host.set_buffer_pool_limit_bytes(retention_limit);
+    let value = {
+        let out = input.norm_with(&options, &mut norm_host).unwrap();
+        out.as_slice::<f64>().unwrap()[0]
+    };
+    let values = LinalgBackend::svd_values(&mut values_host, &input).unwrap();
+    drop(
+        values_host
+            .reduce_max_read(TensorRead::from_tensor(&values), &[0])
+            .unwrap(),
+    );
+    drop(values);
+    let norm_retained = norm_host.buffer_pool_stats().capacity_bytes;
+    let values_retained = values_host.buffer_pool_stats().capacity_bytes;
+    assert!(
+        norm_retained.saturating_sub(values_retained) < input_bytes,
+        "norm retained {norm_retained} bytes, values-only control {values_retained}; input is {input_bytes} bytes"
+    );
+
     let s = input.svd(&mut host).unwrap().s;
     let expected = host
         .reduce_max_read(TensorRead::from_tensor(&s), &[0])
         .unwrap();
-    assert_eq!(
-        value.as_slice::<f64>().unwrap()[0].to_bits(),
-        expected.as_slice::<f64>().unwrap()[0].to_bits()
+    let expected = expected.as_slice::<f64>().unwrap()[0];
+    let residual = (value - expected).abs();
+    let tolerance = 1e-10 + 1e-10 * expected.abs();
+    assert!(
+        residual <= tolerance,
+        "matrix 2-norm {value}, full SVD reference {expected}, residual {residual:e}, tolerance {tolerance:e}"
     );
 }
