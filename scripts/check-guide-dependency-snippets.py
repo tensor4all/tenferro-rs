@@ -328,8 +328,10 @@ def check_rev_reachable(url: str, rev: str) -> None:
         return
     with tempfile.TemporaryDirectory(prefix="tenferro-reach-") as tmp:
         _git("init", "--bare", "-q", tmp)
+        # Auto maintenance detaches and keeps writing (commit-graphs) into
+        # `tmp` while it is being removed, so the fetch must not start it.
         fetched = _git(
-            "fetch", "-q", "--no-tags", "--filter=blob:none", url,
+            "-c", "maintenance.auto=false", "fetch", "-q", "--no-tags", "--filter=blob:none", url,
             "+refs/heads/*:refs/remotes/o/heads/*", "+refs/tags/*:refs/remotes/o/tags/*",
             cwd=tmp,
         )
