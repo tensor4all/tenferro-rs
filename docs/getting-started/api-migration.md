@@ -5,6 +5,26 @@ This page is the first stop when an older tenferro-rs example fails with
 The current public API uses one call grammar per operation family (0.12),
 fallible constructors, and caller-held engines. Historical worklogs are not API documentation.
 
+## Current: einsum, FFT and tropical moved to tenferro-sci-rs (#3107)
+
+`tenferro-einsum`, `tenferro-fft` and `tenferro-ext-tropical` are no longer part
+of this workspace. From version 0.17.0 they are published by
+[tensor4all/tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs).
+The package and Rust crate names are unchanged, so `use tenferro_einsum::...`
+and `use tenferro_fft::...` stay as they are; only the dependency changes:
+
+| Before | Current |
+| --- | --- |
+| `tenferro-einsum = "0.16"` | `tenferro-einsum = "0.17"` |
+| `tenferro-fft = "0.16"` | `tenferro-fft = "0.17"` |
+| `tenferro-ext-tropical` from this repository (path or git) | `tenferro-ext-tropical = "0.17"` |
+| a `git` or `path` dependency on any of the three that points at tenferro-rs | the crates.io releases above, or a `git` dependency on tenferro-sci-rs |
+
+tenferro-sci-rs 0.17.0 builds against tenferro 0.16. Keep `tenferro-tensor`,
+`tenferro-runtime` and the other tenferro crates on `0.16` with it; mixing in a
+different tenferro minor version gives two incompatible copies of the tensor and
+engine types. Keep the feature flags you already enable (`autodiff`, `cuda`, …).
+
 ## Current: hostbuf host storage (#3204)
 
 `tenferro_tensor::StorageBuffer::Host` now carries `HostBuffer<T>`, the public
