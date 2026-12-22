@@ -15,8 +15,80 @@ const OLD_CUSOLVER: (i32, bool) = (11_700, true);
 /// A newer cuSOLVER that does not export the two batched symbols.
 const MISSING_SYMBOLS: (i32, bool) = (12_000, false);
 
+mod gesvdj_batched;
 mod householder_qr;
 mod xgesvdp;
+
+#[test]
+fn svd_batch_routing_covers_shape_dtype_and_driver_boundaries() {
+    use CudaDataType::{Complex32, Complex64, F32, F64};
+    use CusolverSvdRoutine::{Gesvd, Gesvdj, GesvdjBatched, Xgesvdp};
+
+    for (m, n, eligible) in [
+        (0, 0, false),
+        (1, 1, true),
+        (8, 8, true),
+        (16, 16, true),
+        (32, 32, true),
+        (33, 33, false),
+        (64, 64, false),
+        (16, 8, false),
+        (8, 16, false),
+    ] {
+        for b in [0, 1, 2, 16, 256] {
+            for dtype in [F64, F32, Complex64, Complex32] {
+                // All real shapes here fit both per-matrix Jacobi thresholds.
+                let single = if matches!(dtype, F64 | F32) {
+                    Gesvdj
+                } else {
+                    Gesvd
+                };
+                let batched = eligible && b >= 2;
+                for (driver, expected) in [
+                    (
+                        SvdDriver::Auto,
+                        if batched && !matches!(dtype, Complex32) {
+                            GesvdjBatched
+                        } else {
+                            single
+                        },
+                    ),
+                    (
+                        SvdDriver::Fast,
+                        if batched { GesvdjBatched } else { single },
+                    ),
+                    (
+                        SvdDriver::Jacobi,
+                        if batched { GesvdjBatched } else { Gesvdj },
+                    ),
+                    (SvdDriver::QrBased, Gesvd),
+                    (SvdDriver::Polar, Xgesvdp),
+                ] {
+                    assert_eq!(
+                        select_svd_driver(driver, dtype, m, n, b),
+                        expected,
+                        "{driver:?} {dtype:?} {m}x{n} batch={b}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn svd_route_names_match_cusolver_diagnostics() {
+    for (routine, label) in [
+        (CusolverSvdRoutine::Gesvdj, "cusolverDn*gesvdj"),
+        (
+            CusolverSvdRoutine::GesvdjBatched,
+            "cusolverDn*gesvdjBatched",
+        ),
+        (CusolverSvdRoutine::Gesvd, "cusolverDn*gesvd"),
+        (CusolverSvdRoutine::Xgesvdp, "cusolverDnXgesvdp"),
+    ] {
+        assert_eq!(routine.call_name(), label);
+    }
+}
 
 #[test]
 fn auto_driver_follows_per_dtype_accuracy_preserving_policy() {
@@ -40,7 +112,7 @@ fn auto_driver_follows_per_dtype_accuracy_preserving_policy() {
             (2048, 2048, CusolverSvdRoutine::Gesvd),
         ] {
             assert_eq!(
-                select_svd_driver(SvdDriver::Auto, dtype, m, n),
+                select_svd_driver(SvdDriver::Auto, dtype, m, n, 1),
                 expected,
                 "Auto policy for {dtype:?} {m}x{n}"
             );
@@ -50,13 +122,13 @@ fn auto_driver_follows_per_dtype_accuracy_preserving_policy() {
     // f32 routes sizes above 64 (including 256, 512, 1024) to `gesvd` (#3058).
     for n in [256, 512, 1024, 2048] {
         assert_eq!(
-            select_svd_driver(SvdDriver::Auto, CudaDataType::F32, n, n),
+            select_svd_driver(SvdDriver::Auto, CudaDataType::F32, n, n, 1),
             CusolverSvdRoutine::Gesvd,
             "Auto policy for F32 {n}x{n}"
         );
     }
 
-    // Complex dtypes always take `gesvd` under Auto (and Fast).
+    // Unbatched complex dtypes always take `gesvd` under Auto (and Fast).
     for dtype in [CudaDataType::Complex64, CudaDataType::Complex32] {
         for (m, n) in [
             (1, 1),
@@ -67,12 +139,12 @@ fn auto_driver_follows_per_dtype_accuracy_preserving_policy() {
             (2048, 2048),
         ] {
             assert_eq!(
-                select_svd_driver(SvdDriver::Auto, dtype, m, n),
+                select_svd_driver(SvdDriver::Auto, dtype, m, n, 1),
                 CusolverSvdRoutine::Gesvd,
                 "Auto policy for {dtype:?} {m}x{n}"
             );
             assert_eq!(
-                select_svd_driver(SvdDriver::Fast, dtype, m, n),
+                select_svd_driver(SvdDriver::Fast, dtype, m, n, 1),
                 CusolverSvdRoutine::Gesvd,
                 "Fast policy for {dtype:?} {m}x{n}"
             );
@@ -99,7 +171,7 @@ fn fast_driver_extends_gesvdj_thresholds_for_real_dtypes_without_polar() {
             (4, max + 1, CusolverSvdRoutine::Gesvd),
             (max + 1, max + 1, CusolverSvdRoutine::Gesvd),
         ] {
-            let selected = select_svd_driver(SvdDriver::Fast, dtype, m, n);
+            let selected = select_svd_driver(SvdDriver::Fast, dtype, m, n, 1);
             assert_eq!(selected, expected, "Fast policy for {dtype:?} {m}x{n}");
             assert_ne!(selected, CusolverSvdRoutine::Xgesvdp);
         }
@@ -123,15 +195,15 @@ fn explicit_driver_overrides_dimension_policy() {
             (4, max + 1),
         ] {
             assert_eq!(
-                select_svd_driver(SvdDriver::Polar, dtype, m, n),
+                select_svd_driver(SvdDriver::Polar, dtype, m, n, 1),
                 CusolverSvdRoutine::Xgesvdp
             );
             assert_ne!(
-                select_svd_driver(SvdDriver::Auto, dtype, m, n),
+                select_svd_driver(SvdDriver::Auto, dtype, m, n, 1),
                 CusolverSvdRoutine::Xgesvdp
             );
             assert_ne!(
-                select_svd_driver(SvdDriver::Fast, dtype, m, n),
+                select_svd_driver(SvdDriver::Fast, dtype, m, n, 1),
                 CusolverSvdRoutine::Xgesvdp
             );
         }
@@ -139,16 +211,16 @@ fn explicit_driver_overrides_dimension_policy() {
         // dtypes Auto's ceiling is 0 (already Gesvd). Explicit QrBased must
         // always select Gesvd.
         assert_eq!(
-            select_svd_driver(SvdDriver::QrBased, dtype, 64, 64),
+            select_svd_driver(SvdDriver::QrBased, dtype, 64, 64, 1),
             CusolverSvdRoutine::Gesvd
         );
         // Above any threshold Auto would pick gesvd; Gesvdj must still win.
         assert_eq!(
-            select_svd_driver(SvdDriver::Jacobi, dtype, max + 1, 4),
+            select_svd_driver(SvdDriver::Jacobi, dtype, max + 1, 4, 1),
             CusolverSvdRoutine::Gesvdj
         );
         assert_eq!(
-            select_svd_driver(SvdDriver::Jacobi, dtype, 4, max + 1),
+            select_svd_driver(SvdDriver::Jacobi, dtype, 4, max + 1, 1),
             CusolverSvdRoutine::Gesvdj
         );
     }

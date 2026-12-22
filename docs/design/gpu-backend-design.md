@@ -542,6 +542,19 @@ has no execution implementation.
 
 ### CUDA linalg driver notes
 
+For CUDA SVD of square matrices of order 1 through 32, a product of trailing
+batch dimensions greater than one enables cuSOLVER `gesvdjBatched` (#3061).
+`Auto` batches `f64`, `f32` and `c64`, keeping `c32` on per-matrix `gesvd`.
+`Fast` and `Jacobi` batch all four dtypes. Explicit QR and polar requests
+remain per matrix. Empty inputs take the existing empty-output path.
+
+One solver call consumes the packed column-major batch and one status
+download checks convergence for every matrix. Thin and full square factors
+have the same shape. The backend forms Vᴴ on the device. `svd_values` shares
+the batch route with `NoVector` and one device element each for U and V,
+without forming Vᴴ.
+
+Single matrices, rectangles and orders above 32 keep per-matrix selection.
 CUDA SVD follows a per-dtype accuracy-preserving default driver selection when
 the caller leaves `SvdOptions::driver` at `SvdDriver::Auto` (#3056, #3058):
 cuSOLVER Jacobi `gesvdj` when `max(m, n) <= 512` for `f64` and `<= 64` for

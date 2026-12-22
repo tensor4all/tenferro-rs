@@ -21,6 +21,8 @@ use tenferro_tensor::{DType, Error, Tensor, TensorRead, TypedTensor};
 mod householder_qr;
 #[path = "gpu_linalg/svd_auto.rs"]
 mod svd_auto;
+#[path = "gpu_linalg/svd_batched.rs"]
+mod svd_batched;
 #[path = "gpu_linalg/xgesvdp.rs"]
 mod xgesvdp;
 

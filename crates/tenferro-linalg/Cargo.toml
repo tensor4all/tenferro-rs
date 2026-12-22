@@ -128,6 +128,11 @@ harness = false
 required-features = ["autodiff"]
 
 [[bench]]
+name = "cuda_svd_batched"
+harness = false
+required-features = ["cuda"]
+
+[[bench]]
 name = "cuda_svd_driver"
 harness = false
 required-features = ["cuda"]
