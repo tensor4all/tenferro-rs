@@ -64,6 +64,18 @@ class RelayVerificationTests(unittest.TestCase):
         self.assertEqual(relay_errors(), [])
         self.assertEqual(relay_errors(actor_role="admin"), [])
 
+    def test_the_swarm_app_is_accepted_without_a_role(self) -> None:
+        bot = "agent-swarm-shinaoka[bot]"
+        self.assertEqual(
+            relay_errors(actor=bot, actor_role="", comment=comment(user={"login": bot})),
+            [],
+        )
+        self.assertNotEqual(
+            relay_errors(actor="other[bot]", actor_role="",
+                         comment=comment(user={"login": "other[bot]"})),
+            [],
+        )
+
     def test_every_broken_premise_is_refused(self) -> None:
         cases = {
             "untrusted ref": {"ref": "refs/heads/feature"},
@@ -104,6 +116,44 @@ class RelayVerificationTests(unittest.TestCase):
         self.assertNotIn("/job/", payload["details_url"])
         self.assertIn(comment()["html_url"], payload["output"]["summary"])
         self.assertIn("Local GPU gate", payload["output"]["summary"])
+
+
+class BotEvidenceTests(unittest.TestCase):
+    """A bot-written comment names its Slurm job and host; a person's need not."""
+
+    def errors(self, *lines: str, login: str = "github-actions[bot]",
+               kind: str = "Bot") -> list[str]:
+        body = "\n".join([gate.marker_line(SHA), *lines]) + "\n"
+        return relay_errors(
+            actor=login,
+            comment=comment(user={"login": login, "type": kind}, body=body),
+        )
+
+    def refusal(self, key: str) -> str:
+        return f"the bot-written evidence comment has a missing or empty `{key}:` line"
+
+    def test_a_bot_comment_with_both_lines_is_accepted(self) -> None:
+        self.assertEqual(self.errors("slurm-job-id: 123", "host: gpu01"), [])
+        self.assertEqual(self.errors("- slurm-job-id: 123", "  * host : gpu01"), [])
+
+    def test_a_missing_job_id_is_refused(self) -> None:
+        self.assertEqual(self.errors("host: gpu01"), [self.refusal("slurm-job-id")])
+
+    def test_an_empty_host_is_refused(self) -> None:
+        for empty in ("host:", "- host:   "):
+            with self.subTest(empty):
+                # The following line must not be read as the host's value.
+                self.assertEqual(
+                    self.errors(empty, "slurm-job-id: 123"), [self.refusal("host")]
+                )
+
+    def test_any_bot_with_both_lines_is_accepted(self) -> None:
+        self.assertEqual(
+            self.errors("slurm-job-id: 123", "host: gpu01", login="other-app[bot]"), []
+        )
+
+    def test_a_person_needs_neither_line(self) -> None:
+        self.assertEqual(self.errors(login="maint", kind="User"), [])
 
 
 class FakeGitHub:

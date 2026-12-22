@@ -45,6 +45,9 @@ MARKER_PREFIX = "local-gpu-gate:v1"
 WORKFLOW = "local-gpu-gate.yml"
 CHECK_NAME = "CI GPU gate"
 ALLOWED_ROLES = ("admin", "maintain")
+# The swarm App is not a collaborator (its role_name is empty): allowed by login.
+# The relay runs on the trusted `main` of tenferro-rs or tenferro-sci-rs (agent rules).
+ALLOWED_BOT = "agent-swarm-shinaoka[bot]"
 SUMMARY_LIMIT = 60000
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -69,6 +72,29 @@ def gate_external_id(sha: str) -> str:
 # --- relay (runs in local-gpu-gate.yml on trusted main) ----------------------
 
 
+# Lines a bot-written evidence comment must carry: which Slurm job ran, and where.
+BOT_EVIDENCE_KEYS = ("slurm-job-id", "host")
+
+
+def bot_evidence_errors(comment: dict) -> list[str]:
+    """The `BOT_EVIDENCE_KEYS` lines a bot or App comment lacks or leaves empty.
+
+    The author is a bot when GitHub reports `user.type` as `Bot`; any other
+    author is not asked for these lines.
+    """
+
+    if (comment.get("user") or {}).get("type") != "Bot":
+        return []
+    # One line at a time, so `\s*` cannot take the next line as an empty value.
+    lines = (comment.get("body") or "").splitlines()
+    return [
+        f"the bot-written evidence comment has a missing or empty `{key}:` line"
+        for key in BOT_EVIDENCE_KEYS
+        if not any(re.match(rf"^\s*(?:[-*]\s*)?{key}\s*:\s*(\S.*)$", line)
+                   for line in lines)
+    ]
+
+
 def relay_errors(
     *,
     ref: str,
@@ -86,7 +112,7 @@ def relay_errors(
     errors = []
     if ref != "refs/heads/main":
         errors.append(f"the relay must run from trusted main, not {ref}")
-    if actor_role not in ALLOWED_ROLES:
+    if actor != ALLOWED_BOT and actor_role not in ALLOWED_ROLES:
         errors.append(f"{actor} has role '{actor_role}' (requires admin or maintain)")
     if not re.fullmatch(r"[0-9a-f]{40}", head_sha):
         errors.append(f"head_sha is not a full commit SHA: {head_sha!r}")
@@ -109,6 +135,7 @@ def relay_errors(
     body = comment.get("body") or ""
     if body.splitlines()[:1] != [marker_line(head_sha)]:
         errors.append(f"the evidence comment does not record a pass on {head_sha}")
+    errors.extend(bot_evidence_errors(comment))
     return errors
 
 
