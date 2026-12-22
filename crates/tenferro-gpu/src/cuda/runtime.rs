@@ -208,6 +208,9 @@ pub(crate) struct CudaRuntimeState {
     pub(crate) device_id: CudaDeviceId,
     pub(crate) device_info: CudaDeviceInfo,
     pub(crate) allocation_domain: AllocationDomainId,
+    /// Allocation identities shared by overlapping imports of one foreign allocation (#2815).
+    pub(crate) foreign_identities:
+        Mutex<super::dlpack::ForeignIdentities<t4a_cuda_runtime::ForeignBorrowRecord>>,
     pub(crate) identity: CudaRuntimeIdentity,
     /// The allocation pool's retention budget this runtime opened with, in bytes.
     pub(crate) pool_release_threshold: usize,
@@ -653,6 +656,7 @@ impl CudaRuntime {
                 device_id,
                 device_info: info,
                 allocation_domain: AllocationDomainId::fresh(),
+                foreign_identities: Mutex::default(),
                 pool_release_threshold,
                 identity: CudaRuntimeIdentity::fresh(),
                 detached: Mutex::new(Vec::new()),
