@@ -106,6 +106,44 @@ class RelayVerificationTests(unittest.TestCase):
         self.assertIn("Local GPU gate", payload["output"]["summary"])
 
 
+class BotEvidenceTests(unittest.TestCase):
+    """A bot-written comment names its Slurm job and host; a person's need not."""
+
+    def errors(self, *lines: str, login: str = "github-actions[bot]",
+               kind: str = "Bot") -> list[str]:
+        body = "\n".join([gate.marker_line(SHA), *lines]) + "\n"
+        return relay_errors(
+            actor=login,
+            comment=comment(user={"login": login, "type": kind}, body=body),
+        )
+
+    def refusal(self, key: str) -> str:
+        return f"the bot-written evidence comment has a missing or empty `{key}:` line"
+
+    def test_a_bot_comment_with_both_lines_is_accepted(self) -> None:
+        self.assertEqual(self.errors("slurm-job-id: 123", "host: gpu01"), [])
+        self.assertEqual(self.errors("- slurm-job-id: 123", "  * host : gpu01"), [])
+
+    def test_a_missing_job_id_is_refused(self) -> None:
+        self.assertEqual(self.errors("host: gpu01"), [self.refusal("slurm-job-id")])
+
+    def test_an_empty_host_is_refused(self) -> None:
+        for empty in ("host:", "- host:   "):
+            with self.subTest(empty):
+                # The following line must not be read as the host's value.
+                self.assertEqual(
+                    self.errors(empty, "slurm-job-id: 123"), [self.refusal("host")]
+                )
+
+    def test_any_bot_with_both_lines_is_accepted(self) -> None:
+        self.assertEqual(
+            self.errors("slurm-job-id: 123", "host: gpu01", login="other-app[bot]"), []
+        )
+
+    def test_a_person_needs_neither_line(self) -> None:
+        self.assertEqual(self.errors(login="maint", kind="User"), [])
+
+
 class FakeGitHub:
     """Answers `gh api` like GitHub, from mutable state, and records POSTs."""
 

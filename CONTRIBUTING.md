@@ -320,7 +320,8 @@ with a local NVIDIA GPU can satisfy it instead, with no pod at all:
    the dispatching account is an admin or maintainer, the PR is open, from this
    repository and labelled, its head is the tested SHA, and the comment is that
    account's passing record for that SHA, then publishes `CI GPU gate` on the head
-   with the evidence as the check body.
+   with the evidence as the check body. A comment written by a bot or App
+   account must also carry non-empty `slurm-job-id:` and `host:` lines.
 
 The gate is bound to the tested SHA: after any push, run and publish again. Fork
 PRs cannot use it; they take the approved RunPod run described above. Removing
