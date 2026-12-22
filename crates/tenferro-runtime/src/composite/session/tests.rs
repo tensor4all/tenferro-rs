@@ -178,3 +178,83 @@ fn softmax_composite_fallback_broadcasts_as_a_view() {
         "the masked form still takes the view route for its reduced operands"
     );
 }
+
+/// The VJP a backend without a row kernel runs agrees with the CPU row kernel,
+/// including a broadcast mask, non-finite masked cotangents and an empty axis.
+#[test]
+fn softmax_vjp_fallback_matches_the_row_kernel() {
+    use tenferro_tensor::Engine;
+
+    let shape = vec![3, 4];
+    let x = Tensor::from_vec_col_major(
+        shape.clone(),
+        (0..12).map(|i| (f64::from(i) * 0.37).sin()).collect(),
+    )
+    .unwrap();
+    let mut dy: Vec<f64> = (0..12).map(|i| f64::from(i) * 0.25 - 1.0).collect();
+    let mask = Tensor::from_vec_col_major(vec![3, 1], vec![true, false, true]).unwrap();
+    fn read(tensor: &Tensor) -> TensorRead<'_> {
+        TensorRead::from_tensor(tensor)
+    }
+    let mut engine = CpuEngine::serial();
+    for masked in [false, true] {
+        if masked {
+            dy[1] = f64::INFINITY;
+            dy[4] = f64::NAN;
+        }
+        let dy = Tensor::from_vec_col_major(shape.clone(), dy.clone()).unwrap();
+        for (axis, log) in [(0, false), (0, true), (1, false), (1, true)] {
+            let mask_read = || masked.then(|| read(&mask));
+            let y = engine
+                .softmax_row_read(read(&x), mask_read(), axis, log)
+                .unwrap()
+                .unwrap();
+            let kernel = engine
+                .softmax_row_vjp_read(read(&y), read(&dy), mask_read(), axis, log)
+                .unwrap()
+                .unwrap();
+            let fallback = run_session_composite(&mut engine, |ops| {
+                let mask = mask_read().map(SessionValue::borrowed);
+                crate::composite::softmax_vjp(
+                    ops,
+                    &SessionValue::borrowed(read(&y)),
+                    &SessionValue::borrowed(read(&dy)),
+                    mask.as_ref(),
+                    axis,
+                    log,
+                )
+            })
+            .unwrap();
+            for (index, (got, want)) in values(&fallback).iter().zip(values(&kernel)).enumerate() {
+                assert!(
+                    (got - want).abs() < 1e-14,
+                    "axis={axis} log={log} masked={masked} [{index}]: {got} vs {want}"
+                );
+            }
+        }
+    }
+
+    let empty = Tensor::from_vec_col_major(vec![2, 0], Vec::<f64>::new()).unwrap();
+    let out = run_session_composite(&mut engine, |ops| {
+        let value = SessionValue::borrowed(read(&empty));
+        crate::composite::softmax_vjp(ops, &value, &value, None, 1, false)
+    })
+    .unwrap();
+    assert_eq!(out.shape(), &[2, 0]);
+
+    let short = vector(&[1.0, 2.0]);
+    let ints = Tensor::from_vec_col_major(shape, vec![1_i32; 12]).unwrap();
+    for bad in [&short, &ints] {
+        run_session_composite(&mut engine, |ops| {
+            crate::composite::softmax_vjp(
+                ops,
+                &SessionValue::borrowed(read(&x)),
+                &SessionValue::borrowed(read(bad)),
+                None,
+                0,
+                false,
+            )
+        })
+        .unwrap_err();
+    }
+}

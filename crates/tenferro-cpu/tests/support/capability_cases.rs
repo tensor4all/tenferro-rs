@@ -304,6 +304,17 @@ where
                 Err(error) => Err(error),
             }
         }
+        PrimitiveOpKind::SoftmaxVjp => {
+            let read = || TensorRead::from_tensor(&left);
+            match Engine::softmax_row_vjp_read(engine, read(), read(), None, 0, false) {
+                Ok(Some(gradient)) => Ok(gradient),
+                Ok(None) => engine
+                    .mul_read(read(), read())
+                    .and_then(|_| engine.reduce_sum_read(read(), &[0]))
+                    .and_then(|_| engine.sub_read(read(), read())),
+                Err(error) => Err(error),
+            }
+        }
         PrimitiveOpKind::DotGeneral => engine.dot_general_read(
             TensorRead::from_tensor(&left),
             TensorRead::from_tensor(&left),
