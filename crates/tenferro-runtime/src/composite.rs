@@ -357,7 +357,7 @@ pub(crate) fn require_activation_dtype(op: ActivationOp, dtype: DType) -> Result
     require_real_float(op.label(), dtype)
 }
 
-fn require_real_float(op: &'static str, dtype: DType) -> Result<(), Error> {
+pub(crate) fn require_real_float(op: &'static str, dtype: DType) -> Result<(), Error> {
     if matches!(dtype, DType::F32 | DType::F64) {
         Ok(())
     } else {
@@ -921,6 +921,32 @@ pub fn masked_log_softmax<O: CompositeOps>(
     axis: usize,
 ) -> Result<O::Value, O::Error> {
     softmax_impl(ops, "masked_log_softmax", x, Some(mask), axis, true)
+}
+
+/// The unmasked softmax (or log-softmax) semantic op over one backend session:
+/// the backend's `SoftmaxRow` kernel, or this module's composite reference on a
+/// backend without one.
+///
+/// The direct API, eager execution and traced execution all call this function,
+/// so they reach the same implementation.
+#[doc(hidden)]
+pub fn softmax_row_read(
+    engine: &mut dyn tenferro_tensor::Engine,
+    input: tenferro_tensor::TensorRead<'_>,
+    axis: usize,
+    log: bool,
+) -> tenferro_tensor::Result<tenferro_tensor::Tensor> {
+    if let Some(output) = engine.softmax_row_read(input.clone(), None, axis, log)? {
+        return Ok(output);
+    }
+    session::run_session_composite(engine, |ops| {
+        let input = session::SessionValue::borrowed(input.clone());
+        if log {
+            log_softmax(ops, &input, axis)
+        } else {
+            softmax(ops, &input, axis)
+        }
+    })
 }
 
 fn validate_eps(op: &'static str, eps: f64) -> Result<(), Error> {

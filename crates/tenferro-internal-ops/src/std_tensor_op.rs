@@ -281,6 +281,9 @@ impl PartialEq for StdTensorOp {
             | (Self::ReduceMax { axes: a }, Self::ReduceMax { axes: b })
             | (Self::ReduceMin { axes: a }, Self::ReduceMin { axes: b })
             | (Self::Reverse { axes: a }, Self::Reverse { axes: b }) => a == b,
+            (Self::Softmax { axis: a, log: la }, Self::Softmax { axis: b, log: lb }) => {
+                a == b && la == lb
+            }
             (Self::Compare(a), Self::Compare(b)) => a == b,
             (
                 Self::ExtractDiag {
@@ -465,6 +468,10 @@ impl Hash for StdTensorOp {
             Self::ReduceProd { axes } | Self::ReduceMax { axes } | Self::ReduceMin { axes } => {
                 axes.hash(state);
             }
+            Self::Softmax { axis, log } => {
+                axis.hash(state);
+                log.hash(state);
+            }
             Self::Extension(op) => hash_extension(op.as_ref(), state),
         }
     }
@@ -512,7 +519,8 @@ impl GraphOperation for StdTensorOp {
             | Self::ReduceSumSquares { .. }
             | Self::ReduceProd { .. }
             | Self::ReduceMax { .. }
-            | Self::ReduceMin { .. } => 1,
+            | Self::ReduceMin { .. }
+            | Self::Softmax { .. } => 1,
             Self::Div
             | Self::Rem
             | Self::Maximum
@@ -616,7 +624,8 @@ impl GraphOperation for StdTensorOp {
             | Self::PadToMatch { .. }
             | Self::ReduceProd { .. }
             | Self::ReduceMax { .. }
-            | Self::ReduceMin { .. } => 1,
+            | Self::ReduceMin { .. }
+            | Self::Softmax { .. } => 1,
             Self::Concatenate { .. } => 1,
             Self::Extension(op) => ExtensionOp::output_count(op.as_ref()),
         }

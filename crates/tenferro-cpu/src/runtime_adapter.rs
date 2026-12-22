@@ -437,7 +437,8 @@ fn cpu_operation_kind(op: &CoreSemanticOp) -> Option<CpuPreparedKind> {
         | CoreSemanticOp::ReduceSumSquares { .. }
         | CoreSemanticOp::ReduceProd { .. }
         | CoreSemanticOp::ReduceMax { .. }
-        | CoreSemanticOp::ReduceMin { .. } => CpuPreparedKind::Reduction,
+        | CoreSemanticOp::ReduceMin { .. }
+        | CoreSemanticOp::Softmax { .. } => CpuPreparedKind::Reduction,
         CoreSemanticOp::Gather(_)
         | CoreSemanticOp::GatherDynamicSliceSizes { .. }
         | CoreSemanticOp::Scatter(_)
@@ -573,6 +574,7 @@ fn core_operation_name(op: &CoreSemanticOp) -> &'static str {
         CoreSemanticOp::ReduceProd { .. } => "reduce_prod",
         CoreSemanticOp::ReduceMax { .. } => "reduce_max",
         CoreSemanticOp::ReduceMin { .. } => "reduce_min",
+        CoreSemanticOp::Softmax { .. } => "softmax",
         _ => UNKNOWN_CORE_OPERATION,
     }
 }

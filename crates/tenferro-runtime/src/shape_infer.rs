@@ -199,6 +199,7 @@ pub(crate) fn infer_output_dtype_at(
         | StdTensorOp::Softplus
         | StdTensorOp::Gelu
         | StdTensorOp::GeluTanh
+        | StdTensorOp::Softmax { .. }
         | StdTensorOp::Transpose { .. }
         | StdTensorOp::Reshape { .. }
         | StdTensorOp::BroadcastInDim { .. }
@@ -309,6 +310,7 @@ pub fn infer_output_shapes(
         | StdTensorOp::Softplus
         | StdTensorOp::Gelu
         | StdTensorOp::GeluTanh
+        | StdTensorOp::Softmax { .. }
         | StdTensorOp::Convert { .. }
         | StdTensorOp::Tril { .. }
         | StdTensorOp::Triu { .. }

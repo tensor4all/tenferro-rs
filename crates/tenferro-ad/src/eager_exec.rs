@@ -486,6 +486,9 @@ pub(crate) fn exec_standard_op_on_tensor_reads_in_session(
         StdTensorOp::ReduceProd { axes, .. } => exec.reduce_prod_read(inputs[0].clone(), axes)?,
         StdTensorOp::ReduceMax { axes, .. } => exec.reduce_max_read(inputs[0].clone(), axes)?,
         StdTensorOp::ReduceMin { axes, .. } => exec.reduce_min_read(inputs[0].clone(), axes)?,
+        StdTensorOp::Softmax { axis, log } => {
+            tenferro_runtime::composite::softmax_row_read(exec, inputs[0].clone(), *axis, *log)?
+        }
         StdTensorOp::Expm1 => exec.expm1_read(inputs[0].clone())?,
         StdTensorOp::Log1p => exec.log1p_read(inputs[0].clone())?,
         StdTensorOp::Erf => exec.erf_read(inputs[0].clone())?,

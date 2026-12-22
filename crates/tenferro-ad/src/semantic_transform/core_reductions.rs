@@ -231,3 +231,41 @@ fn reduction_chooser_indicators<E: AdEmitter>(
     )?[0];
     Ok((numeric_locations, counts))
 }
+
+/// JVP and VJP of `Softmax { axis, log }`, written in core primitives from the
+/// op's own output `y`, so higher derivatives differentiate primitives and the
+/// op's rule.
+///
+/// The softmax Jacobian is symmetric: `v * ...` below is `y * (v - sum(y * v))`
+/// in both directions. For log-softmax the two differ: the JVP is
+/// `v - sum(exp(y) * v)` and the VJP is `v - exp(y) * sum(v)`.
+pub(super) fn softmax_derivative<E: AdEmitter>(
+    builder: &mut E,
+    output: E::Value,
+    seed: E::Value,
+    axis: usize,
+    log: bool,
+    role: SemanticTransformRole,
+) -> Result<E::Value, SemanticAdTransformError> {
+    let axes = [axis];
+    let reduce = CoreSemanticOp::ReduceSum { axes: vec![axis] };
+    if !log {
+        let product = builder.add_op(CoreSemanticOp::Mul, &[output, seed])?[0];
+        let dot = builder.add_op(reduce, &[product])?[0];
+        let dot = broadcast_reduction_output(builder, dot, output, &axes)?;
+        let centered = builder.add_op(CoreSemanticOp::Sub, &[seed, dot])?[0];
+        return Ok(builder.add_op(CoreSemanticOp::Mul, &[output, centered])?[0]);
+    }
+    let probability = builder.add_op(CoreSemanticOp::Exp, &[output])?[0];
+    if matches!(role, SemanticTransformRole::Jvp) {
+        let product = builder.add_op(CoreSemanticOp::Mul, &[probability, seed])?[0];
+        let dot = builder.add_op(reduce, &[product])?[0];
+        let dot = broadcast_reduction_output(builder, dot, output, &axes)?;
+        Ok(builder.add_op(CoreSemanticOp::Sub, &[seed, dot])?[0])
+    } else {
+        let total = builder.add_op(reduce, &[seed])?[0];
+        let total = broadcast_reduction_output(builder, total, output, &axes)?;
+        let scaled = builder.add_op(CoreSemanticOp::Mul, &[probability, total])?[0];
+        Ok(builder.add_op(CoreSemanticOp::Sub, &[seed, scaled])?[0])
+    }
+}

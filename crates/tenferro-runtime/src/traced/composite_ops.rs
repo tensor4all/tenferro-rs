@@ -334,7 +334,8 @@ impl TracedTensor {
             axis,
             self.rank(),
         )?;
-        composite::softmax(&mut TracedComposite { ctx: &self.ctx }, self, axis)
+        composite::require_real_float("softmax", self.dtype)?;
+        self.apply_same_shape_unary(StdTensorOp::Softmax { axis, log: false })
     }
 
     /// Max-subtracted log-softmax along `axis`, for real `F32`/`F64` tensors.
@@ -367,7 +368,8 @@ impl TracedTensor {
             axis,
             self.rank(),
         )?;
-        composite::log_softmax(&mut TracedComposite { ctx: &self.ctx }, self, axis)
+        composite::require_real_float("log_softmax", self.dtype)?;
+        self.apply_same_shape_unary(StdTensorOp::Softmax { axis, log: true })
     }
 
     /// Softmax along `axis` over the entries where the `Bool` `mask` is true.

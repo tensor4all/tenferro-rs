@@ -61,6 +61,7 @@ pub(super) fn residual_spec_for_kind(kind: PrimitiveOpKind) -> ResidualSpec {
         PrimitiveOpKind::ReduceProd => ResidualSpec::input(0).with_output(0),
         PrimitiveOpKind::ReduceMax => ResidualSpec::input(0).with_output(0),
         PrimitiveOpKind::ReduceMin => ResidualSpec::input(0).with_output(0),
+        PrimitiveOpKind::Softmax => ResidualSpec::output(0),
         PrimitiveOpKind::Transpose => ResidualSpec::none(),
         PrimitiveOpKind::Reshape => ResidualSpec::none(),
         PrimitiveOpKind::BroadcastInDim => ResidualSpec::none(),

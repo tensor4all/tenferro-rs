@@ -377,6 +377,30 @@ impl<'a> EagerSession<'a> {
         ops.finish(out)
     }
 
+    /// Unmasked (log-)softmax as one semantic op, validated in the order of
+    /// every NN entry point: runtime, dtype, axis.
+    fn softmax_op(
+        &mut self,
+        context: &'static str,
+        op: &'static str,
+        input: &EagerTensor,
+        axis: isize,
+        log: bool,
+    ) -> Result<EagerTensor> {
+        self.ensure_runtime(input)?;
+        let dtype = input.dtype();
+        if !matches!(dtype, DType::F32 | DType::F64) {
+            return Err(tenferro_tensor::Error::unsupported_dtype(
+                op,
+                dtype,
+                format!("{op} is defined for real F32/F64 tensors"),
+            )
+            .into());
+        }
+        let axis = crate::axis::normalize_existing_axis(context, axis, input.shape().len())?;
+        self.run_unary(input, StdTensorOp::Softmax { axis, log })
+    }
+
     /// Run `op` as one semantic op: the backend's per-op kernel, and one recorded
     /// node (with its own AD rules) when the input is tracked.
     ///
@@ -614,20 +638,7 @@ impl<'a> EagerSession<'a> {
     /// `AxisOutOfBounds` validation error for an invalid axis,
     /// [`Error::ContextMismatch`] for a tensor from another runtime, or a backend error.
     pub fn softmax(&mut self, input: &EagerTensor, axis: isize) -> Result<EagerTensor> {
-        let axis = crate::axis::normalize_existing_axis(
-            "EagerSession::softmax",
-            axis,
-            input.shape().len(),
-        )?;
-        self.ensure_runtime(input)?;
-        if super::ops::untracked_fast_path_allowed(&[input])
-            && let Some(output) =
-                self.engine
-                    .softmax_row_read(input.tensor_read(), None, axis, false)?
-        {
-            return EagerTensor::new_untracked_result(std::sync::Arc::clone(&input.ctx), output);
-        }
-        self.run_composite(|ops| composite::softmax(ops, &EagerValue::from(input), axis))
+        self.softmax_op("EagerSession::softmax", "softmax", input, axis, false)
     }
 
     /// Max-subtracted log-softmax along `axis`.
@@ -653,20 +664,7 @@ impl<'a> EagerSession<'a> {
     /// `AxisOutOfBounds` validation error for an invalid axis,
     /// [`Error::ContextMismatch`] for a tensor from another runtime, or a backend error.
     pub fn log_softmax(&mut self, input: &EagerTensor, axis: isize) -> Result<EagerTensor> {
-        let axis = crate::axis::normalize_existing_axis(
-            "EagerSession::log_softmax",
-            axis,
-            input.shape().len(),
-        )?;
-        self.ensure_runtime(input)?;
-        if super::ops::untracked_fast_path_allowed(&[input])
-            && let Some(output) =
-                self.engine
-                    .softmax_row_read(input.tensor_read(), None, axis, true)?
-        {
-            return EagerTensor::new_untracked_result(std::sync::Arc::clone(&input.ctx), output);
-        }
-        self.run_composite(|ops| composite::log_softmax(ops, &EagerValue::from(input), axis))
+        self.softmax_op("EagerSession::log_softmax", "log_softmax", input, axis, true)
     }
 
     /// Softmax along `axis` over the entries where the `Bool` `mask` is true.

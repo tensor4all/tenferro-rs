@@ -279,17 +279,11 @@ activation! {
 }
 
 pub(crate) fn softmax(a: R<'_>, axis: usize, e: &mut dyn Engine) -> Result<Tensor> {
-    if let Some(out) = e.softmax_row_read(a.clone(), None, axis, false)? {
-        return Ok(out);
-    }
-    run_session_composite(e, |ops| composite::softmax(ops, &input(a), axis))
+    composite::softmax_row_read(e, a, axis, false)
 }
 
 pub(crate) fn log_softmax(a: R<'_>, axis: usize, e: &mut dyn Engine) -> Result<Tensor> {
-    if let Some(out) = e.softmax_row_read(a.clone(), None, axis, true)? {
-        return Ok(out);
-    }
-    run_session_composite(e, |ops| composite::log_softmax(ops, &input(a), axis))
+    composite::softmax_row_read(e, a, axis, true)
 }
 
 pub(crate) fn masked_softmax(

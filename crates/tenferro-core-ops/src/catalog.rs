@@ -131,6 +131,7 @@ macro_rules! primitive_ops {
             ReduceProd, "reduce_prod", Reduction, SameNumeric, 1, 1, false;
             ReduceMax, "reduce_max", Reduction, SameNumeric, 1, 1, false;
             ReduceMin, "reduce_min", Reduction, SameNumeric, 1, 1, false;
+            Softmax, "softmax", Reduction, SameFloat, 1, 1, false;
             Transpose, "transpose", Structural, SameAny, 1, 1, false;
             Reshape, "reshape", Structural, SameAny, 1, 1, false;
             BroadcastInDim, "broadcast_in_dim", Structural, SameAny, 1, 1, false;
@@ -417,6 +418,10 @@ macro_rules! define_std_tensor_op {
             ReduceMin {
                 axes: Vec<usize>,
             },
+            Softmax {
+                axis: usize,
+                log: bool,
+            },
 
             /// Out-of-tree extension carrier.
             ///
@@ -508,6 +513,7 @@ macro_rules! define_std_tensor_op {
                     Self::ReduceProd { .. } => $crate::PrimitiveOpKind::ReduceProd,
                     Self::ReduceMax { .. } => $crate::PrimitiveOpKind::ReduceMax,
                     Self::ReduceMin { .. } => $crate::PrimitiveOpKind::ReduceMin,
+                    Self::Softmax { .. } => $crate::PrimitiveOpKind::Softmax,
                     Self::Extension(_) => return None,
                 };
                 Some(kind)
@@ -655,6 +661,10 @@ macro_rules! define_std_tensor_op {
                     $crate::PrimitiveOpKind::ReduceProd => Self::ReduceProd { axes: vec![0] },
                     $crate::PrimitiveOpKind::ReduceMax => Self::ReduceMax { axes: vec![0] },
                     $crate::PrimitiveOpKind::ReduceMin => Self::ReduceMin { axes: vec![0] },
+                    $crate::PrimitiveOpKind::Softmax => Self::Softmax {
+                        axis: 0,
+                        log: false,
+                    },
                 }
             }
         }
@@ -956,6 +966,10 @@ macro_rules! define_exec_op {
             ReduceMin {
                 axes: Vec<usize>,
             },
+            Softmax {
+                axis: usize,
+                log: bool,
+            },
             /// Out-of-tree extension carrier in the execution IR.
             ///
             /// Payload and dispatch are defined by the inner [`ExtensionOp`]. The
@@ -1038,6 +1052,7 @@ macro_rules! define_exec_op {
                     Self::ReduceProd { .. } => $crate::PrimitiveOpKind::ReduceProd,
                     Self::ReduceMax { .. } => $crate::PrimitiveOpKind::ReduceMax,
                     Self::ReduceMin { .. } => $crate::PrimitiveOpKind::ReduceMin,
+                    Self::Softmax { .. } => $crate::PrimitiveOpKind::Softmax,
                     Self::Extension(_) => return None,
                 };
                 Some(kind)
@@ -1159,6 +1174,12 @@ macro_rules! define_exec_op {
                     }
                     tenferro_ops::std_tensor_op::StdTensorOp::ReduceMin { axes } => {
                         Self::ReduceMin { axes: axes.clone() }
+                    }
+                    tenferro_ops::std_tensor_op::StdTensorOp::Softmax { axis, log } => {
+                        Self::Softmax {
+                            axis: *axis,
+                            log: *log,
+                        }
                     }
                     tenferro_ops::std_tensor_op::StdTensorOp::ExtractDiag { axis_a, axis_b } => {
                         Self::ExtractDiag {
@@ -1404,6 +1425,10 @@ macro_rules! define_exec_op {
                     $crate::PrimitiveOpKind::ReduceProd => Self::ReduceProd { axes: vec![0] },
                     $crate::PrimitiveOpKind::ReduceMax => Self::ReduceMax { axes: vec![0] },
                     $crate::PrimitiveOpKind::ReduceMin => Self::ReduceMin { axes: vec![0] },
+                    $crate::PrimitiveOpKind::Softmax => Self::Softmax {
+                        axis: 0,
+                        log: false,
+                    },
                 }
             }
         }
