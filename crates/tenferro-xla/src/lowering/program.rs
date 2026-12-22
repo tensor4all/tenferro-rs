@@ -303,6 +303,9 @@ fn lower_semantic_operation(
         SemanticOpRef::Core(CoreSemanticOp::ReduceMax { axes }) => {
             lower_reduce_max(axes, &input_values, &output_ty, emitter)?
         }
+        SemanticOpRef::Core(CoreSemanticOp::Softmax { axis, log }) => {
+            lower_softmax(*axis, *log, &input_values, &output_ty, emitter)?
+        }
         SemanticOpRef::Core(CoreSemanticOp::DotGeneral { config }) => {
             lower_dot_general(config, &input_values, &output_ty, emitter)?
         }
@@ -674,6 +677,7 @@ fn semantic_op_name(op: SemanticOpRef<'_>) -> &'static str {
             CoreSemanticOp::Softplus => "Softplus",
             CoreSemanticOp::Gelu => "Gelu",
             CoreSemanticOp::GeluTanh => "GeluTanh",
+            CoreSemanticOp::Softmax { .. } => "Softmax",
             CoreSemanticOp::ExtractDiag { .. } => "ExtractDiag",
             CoreSemanticOp::EmbedDiag { .. } => "EmbedDiag",
             CoreSemanticOp::Tril { .. } => "Tril",
@@ -995,6 +999,70 @@ fn lower_reduce_max(
         output_ty,
         emitter,
     )
+}
+
+/// Softmax / log-softmax along `axis` in the order of
+/// `tenferro_runtime::composite::softmax`: max (clamped to the lowest finite
+/// value), shift, `exp`, sum (clamped to the smallest positive normal), then
+/// divide or subtract the log.
+fn lower_softmax(
+    axis: usize,
+    log: bool,
+    inputs: &[Value],
+    output_ty: &TensorType,
+    emitter: &mut Emitter,
+) -> Result<Value> {
+    require_input_count("Softmax", inputs, 1)?;
+    let x = &inputs[0];
+    let (lowest, smallest_positive) = match output_ty.dtype {
+        DType::F32 => (f64::from(f32::MIN), f64::from(f32::MIN_POSITIVE)),
+        _ => (f64::MIN, f64::MIN_POSITIVE),
+    };
+    let mut reduced = output_ty.shape.clone();
+    if axis >= reduced.len() {
+        return Err(Error::InvalidProgram {
+            message: "softmax axis is outside the input rank".to_string(),
+        });
+    }
+    reduced.remove(axis);
+    let reduced_ty = TensorType::new(reduced, output_ty.dtype, "softmax statistic")?;
+    let keep: Vec<usize> = (0..output_ty.shape.len())
+        .filter(|&dim| dim != axis)
+        .collect();
+    let binary = |op: &'static str, lhs: &Value, rhs: &Value, emitter: &mut Emitter| {
+        lower_same_type_binary(op, &[lhs.clone(), rhs.clone()], &lhs.ty, emitter)
+    };
+
+    // A scalar constant broadcast to the statistic's shape, as the composite's
+    // splat lowers, so both routes give one op count.
+    let scalar_ty = TensorType::scalar(output_ty.dtype, "softmax constant")?;
+    let splat = |value: f64, emitter: &mut Emitter| {
+        let scalar = splat_constant(value, &scalar_ty, emitter)?;
+        lower_broadcast_in_dim(&[], &[scalar], &reduced_ty, emitter)
+    };
+
+    let max = lower_reduce_max(&[axis], inputs, &reduced_ty, emitter)?;
+    let floor = splat(lowest, emitter)?;
+    let max = binary("stablehlo.maximum", &max, &floor, emitter)?;
+    let max = lower_broadcast_in_dim(&keep, &[max], output_ty, emitter)?;
+    let shifted = binary("stablehlo.subtract", x, &max, emitter)?;
+    let exp = lower_unary(
+        "stablehlo.exponential",
+        std::slice::from_ref(&shifted),
+        output_ty,
+        emitter,
+    )?;
+    let sum = lower_reduce_sum(&[axis], std::slice::from_ref(&exp), &reduced_ty, emitter)?;
+    let tiny = splat(smallest_positive, emitter)?;
+    let sum = binary("stablehlo.maximum", &sum, &tiny, emitter)?;
+    if log {
+        let log_sum = lower_unary("stablehlo.log", &[sum], &reduced_ty, emitter)?;
+        let log_sum = lower_broadcast_in_dim(&keep, &[log_sum], output_ty, emitter)?;
+        binary("stablehlo.subtract", &shifted, &log_sum, emitter)
+    } else {
+        let sum = lower_broadcast_in_dim(&keep, &[sum], output_ty, emitter)?;
+        binary("stablehlo.divide", &exp, &sum, emitter)
+    }
 }
 
 fn lower_dot_general(
