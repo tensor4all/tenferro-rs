@@ -6,6 +6,34 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **`ExtensionCacheStore::put` and `put_with_retained_bytes` return `bool`**
+  (#3233, #3311): both returned `()` before. They now return `true` when the
+  entry is retained and `false` when the entry alone exceeds the store's byte
+  limit. Code that expects `()` from the call, such as a `match` arm or a
+  closure with a unit result, no longer compiles; discard the result there
+  (for example `store.put(key, value, bytes);`).
+
+### Added
+
+- **Engine-level extension cache limits** (#3233, #3311):
+  `CpuEngine::extension_cache_limits` / `set_extension_cache_limits` and the
+  `CudaEngine` methods of the same names read and set the store's entry-count
+  and retained-byte limits without taking and restoring the store. The default
+  is unchanged (256 entries, 64 MiB). Shrinking a limit evicts immediately, and
+  a limit set while the store is lent out is applied when it is restored.
+- **`ExtensionCacheStore::over_limit_insertions`** (#3233, #3311): a cumulative
+  count of insertions dropped because the entry alone exceeded the byte limit.
+
+### Changed
+
+- **An over-limit extension cache entry no longer evicts other entries**
+  (#3233, #3311), with default or configured limits: an entry that alone exceeds
+  the byte limit is dropped at insertion. Other entries stay, as does a previous
+  entry under the same key. Before, the insertion evicted every other entry and
+  then itself. The `evictions` statistic still counts the dropped insertion.
+
 ## [0.16.0] - 2026-12-21
 
 ### Breaking changes

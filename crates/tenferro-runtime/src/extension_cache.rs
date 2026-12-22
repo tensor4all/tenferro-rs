@@ -101,6 +101,46 @@ impl ExtensionCacheSelector {
 }
 
 /// Bounded retention limits for extension runtime caches.
+///
+/// The default is [`DEFAULT_EXTENSION_CACHE_CAPACITY`] entries and
+/// [`DEFAULT_EXTENSION_CACHE_RETAINED_BYTES`] (64 MiB) of retained bytes.
+/// [`Self::new`] keeps that default byte bound; use
+/// [`Self::with_max_retained_bytes`] to change it.
+///
+/// # What the byte bound counts
+///
+/// `max_retained_bytes` bounds the sum of the logical retained bytes that
+/// entries report to [`ExtensionCacheStore::put`] and
+/// [`ExtensionCacheStore::put_with_retained_bytes`]. The same entry-reported
+/// estimate is used on the CUDA engine: the store itself does not inspect
+/// device allocations, allocator overhead, or RSS. An extension entry may
+/// include an explicit logical charge for a device-resident table it keeps
+/// (for example in-place cuFFT plans).
+///
+/// # Eviction and over-limit insertion
+///
+/// Entries are evicted in least-recently-used order when an insertion or
+/// [`ExtensionCacheStore::set_limits`] would exceed either limit. An entry
+/// whose own retained bytes exceed the byte bound is dropped at insertion: it
+/// is not retained, an existing entry under the same key is left unchanged,
+/// [`ExtensionCacheStore::put`] returns `false`, and
+/// [`ExtensionCacheStore::over_limit_insertions`] counts the event. The
+/// `evictions` field of [`CacheStats`] counts entries removed from the store by
+/// a retention limit and also counts each over-limit insertion dropped this
+/// way.
+///
+/// # Setting and reading the limit
+///
+/// On a CPU or CUDA engine, set the limit in one call with
+/// `CpuEngine::set_extension_cache_limits` (or the CUDA engine's
+/// `set_extension_cache_limits`) and read it with `extension_cache_limits`.
+/// Shrinking evicts entries to the new bound immediately. Taking the store
+/// with `take_extension_caches`, calling [`ExtensionCacheStore::set_limits`],
+/// and restoring it is no longer needed to change the limit, although the
+/// store's own `set_limits` still exists for standalone stores. Raise the byte
+/// bound when an extension's retained plans or reusable execution state exceed
+/// 64 MiB and rebuilding them on every call costs measurable time; per-node
+/// buffers belong to the engine's buffer pool, not this store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExtensionCacheLimits {
     max_entries: NonZeroUsize,
@@ -259,6 +299,7 @@ pub struct ExtensionCacheStore {
     limits: ExtensionCacheLimits,
     entries: LruCache<ExtensionCacheKey, ExtensionCacheEntry>,
     events: ExtensionCacheEventStats,
+    over_limit_insertions: u64,
     family_events: Vec<FamilyEventStats>,
     cache_events: Vec<CacheEventStats>,
 }
@@ -293,6 +334,7 @@ impl ExtensionCacheStore {
             entries: LruCache::new(limits.max_entries()),
             limits,
             events: ExtensionCacheEventStats::default(),
+            over_limit_insertions: 0,
             family_events: Vec::new(),
             cache_events: Vec::new(),
         }
@@ -304,10 +346,37 @@ impl ExtensionCacheStore {
     }
 
     /// Resize the store and evict least-recently-used entries if needed.
+    ///
+    /// Shrinking either limit evicts entries immediately so the store is
+    /// within the new bounds when this returns.
     pub fn set_limits(&mut self, limits: ExtensionCacheLimits) {
         self.limits = limits;
         self.evict_to_limits();
         self.entries.resize(limits.max_entries());
+    }
+
+    /// Number of insertions dropped because the entry alone exceeded the byte limit.
+    ///
+    /// This is a cumulative counter; [`Self::clear`] does not reset it.
+    /// [`Self::put`] and [`Self::put_with_retained_bytes`] also return `false`
+    /// for the same insertion.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::num::NonZeroUsize;
+    /// use tenferro_runtime::{ExtensionCacheKey, ExtensionCacheLimits, ExtensionCacheStore};
+    ///
+    /// let mut store = ExtensionCacheStore::with_limits(
+    ///     ExtensionCacheLimits::default()
+    ///         .with_max_retained_bytes(NonZeroUsize::new(8).unwrap()),
+    /// );
+    /// let key = ExtensionCacheKey::new("example.cache.v1", "plans", 0);
+    /// assert!(!store.put(key, 1_u64, 9));
+    /// assert_eq!(store.over_limit_insertions(), 1);
+    /// ```
+    pub const fn over_limit_insertions(&self) -> u64 {
+        self.over_limit_insertions
     }
 
     /// Current entry count.
@@ -321,7 +390,48 @@ impl ExtensionCacheStore {
     }
 
     /// Insert or replace a typed cache entry.
-    pub fn put<T>(&mut self, key: ExtensionCacheKey, value: T, retained_bytes: usize)
+    ///
+    /// `retained_bytes` is the entry's logical payload estimate, the same
+    /// quantity on CPU and CUDA: the store counts what the entry reports, not
+    /// allocator overhead or RSS. On CUDA an entry may include an explicit
+    /// estimate for a device-resident table it keeps.
+    ///
+    /// Returns `true` when the entry is retained. Returns `false` when the
+    /// entry alone exceeds the store's byte limit
+    /// ([`ExtensionCacheLimits::max_retained_bytes`]): the entry is dropped at
+    /// insertion, an existing entry under the same key is left unchanged, and
+    /// [`Self::over_limit_insertions`] is incremented. An entry that fits the
+    /// limit is retained after evicting least-recently-used entries as needed.
+    ///
+    /// The default byte limit is [`DEFAULT_EXTENSION_CACHE_RETAINED_BYTES`]
+    /// (64 MiB). Set it on an engine with
+    /// `CpuEngine::set_extension_cache_limits` (or the CUDA engine's
+    /// `set_extension_cache_limits`) and read it with
+    /// `extension_cache_limits`; take/set/restore is no longer needed to change
+    /// the limit. See [`ExtensionCacheLimits`] for the default, what is
+    /// counted, and the over-limit eviction rule.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::num::NonZeroUsize;
+    /// use tenferro_runtime::{
+    ///     ExtensionCacheKey, ExtensionCacheLimits, ExtensionCacheSelector, ExtensionCacheStore,
+    /// };
+    ///
+    /// let mut store = ExtensionCacheStore::with_limits(
+    ///     ExtensionCacheLimits::default()
+    ///         .with_max_retained_bytes(NonZeroUsize::new(64).unwrap()),
+    /// );
+    /// let fits = ExtensionCacheKey::new("example.cache.v1", "plans", 1);
+    /// let too_large = ExtensionCacheKey::new("example.cache.v1", "plans", 2);
+    ///
+    /// assert!(store.put(fits, 1_u64, 64));
+    /// assert!(!store.put(too_large, 2_u64, 65));
+    /// assert_eq!(store.over_limit_insertions(), 1);
+    /// assert_eq!(store.stats(ExtensionCacheSelector::All).entries, 1);
+    /// ```
+    pub fn put<T>(&mut self, key: ExtensionCacheKey, value: T, retained_bytes: usize) -> bool
     where
         T: Any + Send + Sync + 'static,
     {
@@ -333,7 +443,7 @@ impl ExtensionCacheStore {
                     retained_bytes,
                 }),
             },
-        );
+        )
     }
 
     /// Insert or replace a typed cache entry whose retained bytes are computed
@@ -342,6 +452,12 @@ impl ExtensionCacheStore {
     /// Use this for entries that mutate after insertion, such as compiled
     /// execution plans with backend-owned nested caches.
     ///
+    /// Returns `true` when the entry is retained and `false` when its retained
+    /// bytes at insertion exceed the store's byte limit; the over-limit entry
+    /// is dropped at insertion without replacing an existing entry under the
+    /// same key, and [`Self::over_limit_insertions`] is incremented. See
+    /// [`Self::put`] for the default limit and the engine-level setter.
+    ///
     /// # Examples
     ///
     /// ```
@@ -349,9 +465,11 @@ impl ExtensionCacheStore {
     ///
     /// let mut store = ExtensionCacheStore::new();
     /// let key = ExtensionCacheKey::new("example.cache.v1", "plans", 0);
-    /// store.put_with_retained_bytes(key, Vec::<usize>::with_capacity(2), |values| {
-    ///     values.capacity().saturating_mul(std::mem::size_of::<usize>())
-    /// });
+    /// assert!(store.put_with_retained_bytes(
+    ///     key,
+    ///     Vec::<usize>::with_capacity(2),
+    ///     |values| values.capacity().saturating_mul(std::mem::size_of::<usize>()),
+    /// ));
     /// let values = store.get_mut::<Vec<usize>>(&key).unwrap();
     /// values.reserve_exact(4);
     /// let retained_capacity = values.capacity();
@@ -366,7 +484,8 @@ impl ExtensionCacheStore {
         key: ExtensionCacheKey,
         value: T,
         retained_bytes: F,
-    ) where
+    ) -> bool
+    where
         T: Any + Send + Sync + 'static,
         F: Fn(&T) -> usize + Send + Sync + 'static,
     {
@@ -378,7 +497,7 @@ impl ExtensionCacheStore {
                     retained_bytes,
                 }),
             },
-        );
+        )
     }
 
     /// Get a typed cache entry, updating its LRU position.
@@ -473,13 +592,24 @@ impl ExtensionCacheStore {
             .to_cache_stats(entries, retained_bytes)
     }
 
-    fn put_entry(&mut self, key: ExtensionCacheKey, entry: ExtensionCacheEntry) {
+    fn put_entry(&mut self, key: ExtensionCacheKey, entry: ExtensionCacheEntry) -> bool {
+        let retained_bytes = entry.value.retained_bytes();
+        if self
+            .limits
+            .max_retained_bytes
+            .is_some_and(|limit| retained_bytes > limit.get())
+        {
+            self.over_limit_insertions = self.over_limit_insertions.saturating_add(1);
+            self.record_eviction(&key);
+            return false;
+        }
         if let Some((removed_key, _)) = self.entries.push(key, entry)
             && removed_key != key
         {
             self.record_eviction(&removed_key);
         }
         self.evict_to_limits();
+        true
     }
 
     fn evict_to_limits(&mut self) {

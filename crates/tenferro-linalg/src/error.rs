@@ -131,11 +131,9 @@ pub(crate) fn into_tensor_error(op: &'static str, source: Error) -> tenferro_ten
     )
 }
 
-/// Construct a typed unsupported-dtype tensor error for linalg backends.
-///
-/// A dtype whose `dtype-*` kernels were compiled out reports `Error::Unsupported` naming the
-/// missing feature instead.
-pub(crate) fn unsupported_dtype(op: &'static str, dtype: DType) -> tenferro_tensor::Error {
+/// Name a compiled-out linalg feature. Read the dtype only in reduced builds.
+#[inline]
+pub(crate) fn disabled_dtype_feature(dtype: impl FnOnce() -> DType) -> Option<&'static str> {
     #[cfg(not(all(
         feature = "dtype-f64",
         feature = "dtype-f32",
@@ -143,7 +141,7 @@ pub(crate) fn unsupported_dtype(op: &'static str, dtype: DType) -> tenferro_tens
         feature = "dtype-c32"
     )))]
     {
-        let disabled_feature = match dtype {
+        match dtype() {
             #[cfg(not(feature = "dtype-f64"))]
             DType::F64 => Some("dtype-f64"),
             #[cfg(not(feature = "dtype-f32"))]
@@ -153,16 +151,32 @@ pub(crate) fn unsupported_dtype(op: &'static str, dtype: DType) -> tenferro_tens
             #[cfg(not(feature = "dtype-c32"))]
             DType::C32 => Some("dtype-c32"),
             _ => None,
-        };
-        if let Some(feature) = disabled_feature {
-            return tenferro_tensor::Error::unsupported(
-                op,
-                format!(
-                    "{dtype:?} kernels are not compiled in: `{feature}` is not enabled on tenferro-linalg \
-                     (enable the feature; the operation never casts or falls back to another dtype)"
-                ),
-            );
         }
+    }
+    #[cfg(all(
+        feature = "dtype-f64",
+        feature = "dtype-f32",
+        feature = "dtype-c64",
+        feature = "dtype-c32"
+    ))]
+    {
+        let _ = dtype;
+        None
+    }
+}
+
+/// Construct a typed unsupported-dtype tensor error for linalg backends.
+/// A dtype whose `dtype-*` kernels were compiled out reports `Error::Unsupported` naming the
+/// missing feature instead.
+pub(crate) fn unsupported_dtype(op: &'static str, dtype: DType) -> tenferro_tensor::Error {
+    if let Some(feature) = disabled_dtype_feature(|| dtype) {
+        return tenferro_tensor::Error::unsupported(
+            op,
+            format!(
+                "{dtype:?} kernels are not compiled in: `{feature}` is not enabled on tenferro-linalg \
+                 (enable the feature; the operation never casts or falls back to another dtype)"
+            ),
+        );
     }
     into_tensor_error(op, Error::UnsupportedDType { op, dtype })
 }
