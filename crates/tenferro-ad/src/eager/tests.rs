@@ -1504,6 +1504,75 @@ fn eager_prepared_derivative_cache_separates_staged_input_signatures() {
 }
 
 #[test]
+fn eager_prepared_derivative_cache_separates_copied_input_signatures() {
+    let ctx = EagerRuntime::new().unwrap();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    let (x, dy, tangent) = jvp_fallback_fixture(&ctx, &mut engine, &[2, 2], &[1.0, 2.0, 3.0, 4.0]);
+    // Transposed leaves are not engine-ready, so each run binds an engine copy.
+    // The copy keeps the source's placement, the only difference between them.
+    let outputs = [
+        tenferro_tensor::MemoryKind::UnpinnedHost,
+        tenferro_tensor::MemoryKind::PinnedHost,
+    ]
+    .map(|memory_kind| {
+        let mut value = tenferro_tensor::TypedTensor::<f64>::from_vec_col_major(
+            vec![2, 2],
+            vec![10.0, 20.0, 30.0, 40.0],
+        )
+        .unwrap();
+        value
+            .set_placement(tenferro_tensor::Placement {
+                memory_kind: memory_kind.clone(),
+                device: None,
+                cpu_affinity: None,
+            })
+            .unwrap();
+        let value = ctx.constant_from(Tensor::from(value)).unwrap();
+        let strided = ctx
+            .with_eager_session(&mut engine, |s| {
+                let transposed = s.transpose(&value, &[1, 0])?;
+                s.detach(&transposed)
+            })
+            .unwrap();
+        let read = strided.retained_record().tensor_read().unwrap();
+        assert!(!read.is_col_major_contiguous().unwrap());
+        assert_eq!(read.placement().memory_kind, memory_kind);
+        ctx.with_eager_session(&mut engine, |s| s.mul(&dy, &strided))
+            .unwrap()
+    });
+    let cotangent = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64; 4]).unwrap())
+        .unwrap();
+    ctx.clear_prepared_derivative_cache().unwrap();
+
+    let expected = [60.0, 360.0, 360.0, 960.0];
+    for (expected_hits, expected_misses) in [(0, 2), (2, 2)] {
+        for output in &outputs {
+            let jvp = ctx
+                .with_eager_session(&mut engine, |s| s.jvp(output, &x, &tangent))
+                .unwrap();
+            assert_eq!(jvp_values(&jvp), expected);
+            let vjp = super::semantic_eager_vjp_many(&ctx, &mut engine, output, &[&x], &cotangent)
+                .unwrap()
+                .pop()
+                .flatten()
+                .unwrap();
+            assert_eq!(jvp_values(&vjp), expected);
+        }
+        let stats = ctx.cache_stats().unwrap();
+        for stats in [
+            stats.prepared_derivatives_jvp,
+            stats.prepared_derivatives_vjp,
+        ] {
+            assert_eq!(
+                (stats.entries, stats.hits, stats.misses),
+                (2, expected_hits, expected_misses)
+            );
+        }
+    }
+}
+
+#[test]
 fn eager_prepared_derivative_cache_reuses_tracked_jvp_program() {
     let ctx = EagerRuntime::new().unwrap();
     let mut engine = tenferro_cpu::CpuEngine::serial();

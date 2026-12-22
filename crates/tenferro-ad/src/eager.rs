@@ -4539,41 +4539,10 @@ struct PreparedDerivativeCacheKey {
     runtime_epoch: RuntimeEpoch,
     active_inputs: Box<[bool]>,
     input_metadata: Box<[ProgramValueMetadata]>,
-    /// A `Prepared` handle is specialized to the signature of the inputs it was
-    /// prepared with, which the value metadata above does not carry.
-    staged_inputs: StagedSignature,
-}
-
-/// What [`StagedInputs`] will bind for one run, known before staging.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct StagedSignature {
-    /// Which inputs are borrowed as they are; the others are engine copies,
-    /// whose layout and placement follow from the engine and `input_metadata`.
-    borrowed: Box<[bool]>,
-    /// Signature of the borrowed inputs, in order.
-    signature: InputSignature,
-}
-
-impl StagedSignature {
-    fn new(reads: &[TensorRead<'_>], engine_domain: Option<AllocationDomainId>) -> Result<Self> {
-        let borrowed = reads
-            .iter()
-            .map(|read| read_is_engine_ready(read, engine_domain))
-            .collect::<Box<[_]>>();
-        let ready = reads
-            .iter()
-            .zip(borrowed.iter())
-            .filter(|(_, borrowed)| **borrowed)
-            .map(|(read, _)| read.clone())
-            .collect::<Vec<_>>();
-        let signature = InputSignature::from_reads(&ready).map_err(|source| {
-            Error::runtime_state_source("semantic eager derivative", ErrorPhase::Execution, source)
-        })?;
-        Ok(Self {
-            borrowed,
-            signature,
-        })
-    }
+    /// Signature of the staged inputs, in binding order. A `Prepared` handle is
+    /// specialized to the signature it was prepared with, which the value
+    /// metadata above does not carry.
+    staged_inputs: InputSignature,
 }
 
 /// Cached prepared derivative: program + index metadata.
@@ -4757,8 +4726,7 @@ fn prepared_derivative_cache_entry_retained_bytes(
 ) -> usize {
     size_of::<PreparedDerivativeCacheKey>()
         .saturating_add(size_of_val(key.active_inputs.as_ref()))
-        .saturating_add(size_of_val(key.staged_inputs.borrowed.as_ref()))
-        .saturating_add(size_of_val(key.staged_inputs.signature.entries()))
+        .saturating_add(size_of_val(key.staged_inputs.entries()))
         .saturating_add(size_of_val(value.derivative_output_indices.as_ref()))
         .saturating_add(size_of_val(value.saved_input_indices.as_slice()))
         .saturating_add(compiled_graph_retained_bytes(
@@ -4870,17 +4838,30 @@ fn semantic_eager_vjp_many(
     let cotangent_read = cotangent_tensor.tensor_read().map_err(|error| {
         Error::runtime_state_source("semantic_eager_vjp", ErrorPhase::Execution, error)
     })?;
-    let mut key_reads = Vec::with_capacity(saved.len() + source.leaf_data().len() + 1);
-    for value in &saved {
-        key_reads.push(value.value.tensor_read()?);
-    }
-    for data in source.leaf_data() {
-        key_reads.push(data.tensor_read().map_err(|error| {
-            Error::runtime_state_source("semantic_eager_vjp", ErrorPhase::Execution, error)
-        })?);
-    }
-    key_reads.push(cotangent_read.clone());
-    let staged_inputs = StagedSignature::new(&key_reads, engine.target().allocation_domain())?;
+    // Residuals, primal bindings and the seed are bound on the caller's engine,
+    // borrowed when they already have the layout and placement it needs. They
+    // are staged in that order, before the lookup, so the key describes exactly
+    // what `prepare` sees, copies included.
+    let mut staged = StagedInputs::new(
+        "semantic eager VJP",
+        saved.len() + source.leaf_data().len() + 1,
+        engine.target().allocation_domain(),
+    );
+    (|| -> Result<()> {
+        let session: &mut dyn Engine = &mut *engine;
+        for (index, value) in saved.iter().enumerate() {
+            staged.stage(session, index, "residual", value.value.tensor_read()?)?;
+        }
+        for (index, data) in (saved.len()..).zip(source.leaf_data()) {
+            let read = data.tensor_read().map_err(|error| {
+                Error::runtime_state_source("semantic_eager_vjp", ErrorPhase::Execution, error)
+            })?;
+            staged.stage(session, index, "primal input", read)?;
+        }
+        let index = saved.len() + source.leaf_data().len();
+        staged.stage(session, index, "seed input", cotangent_read)
+    })()?;
+    let staged_reads = staged.reads()?;
     let cache_key = PreparedDerivativeCacheKey {
         kind: PreparedDerivativeKind::Vjp,
         target: target.clone(),
@@ -4890,7 +4871,7 @@ fn semantic_eager_vjp_many(
         })?,
         active_inputs: active_inputs.clone().into_boxed_slice(),
         input_metadata: source.frozen().input_metadata_with_bound_shapes(),
-        staged_inputs,
+        staged_inputs: staged_input_signature(&staged_reads)?,
     };
     let prepared = {
         ctx.lock_prepared_derivative_cache()?
@@ -4967,27 +4948,16 @@ fn semantic_eager_vjp_many(
         )
     };
 
-    let mut staged = StagedInputs::new(
+    let input_reads = reads_in_program_order(
         "semantic eager VJP",
         execution_program.input_count(),
-        engine.target().allocation_domain(),
-    );
-    // Residuals, primal bindings and the seed are bound on the caller's engine,
-    // borrowed when they already have the layout and placement it needs.
-    (|| -> Result<()> {
-        let session: &mut dyn Engine = &mut *engine;
-        for (value, &index) in saved.iter().zip(&saved_input_indices) {
-            staged.stage(session, index, "residual", value.value.tensor_read()?)?;
-        }
-        for (source_input_index, data) in source.leaf_data().iter().enumerate() {
-            let read = data.tensor_read().map_err(|error| {
-                Error::runtime_state_source("semantic_eager_vjp", ErrorPhase::Execution, error)
-            })?;
-            staged.stage(session, source_input_index, "primal input", read)?;
-        }
-        staged.stage(session, seed_input_index, "seed input", cotangent_read)
-    })()?;
-    let input_reads = staged.reads()?;
+        saved_input_indices
+            .iter()
+            .copied()
+            .chain(0..source.leaf_data().len())
+            .chain(std::iter::once(seed_input_index)),
+        &staged_reads,
+    )?;
     let prepared_runtime = if let Some(prepared_runtime) = prepared_runtime {
         prepared_runtime
     } else {
@@ -5166,14 +5136,30 @@ fn semantic_eager_jvp_whole_journal(
     let tangent_read = tangent_tensor.tensor_read().map_err(|error| {
         Error::runtime_state_source("semantic_eager_jvp", ErrorPhase::Execution, error)
     })?;
-    let mut key_reads = Vec::with_capacity(source.leaf_data().len() + 1);
-    for data in source.leaf_data() {
-        key_reads.push(data.tensor_read().map_err(|error| {
-            Error::runtime_state_source("semantic_eager_jvp", ErrorPhase::Execution, error)
-        })?);
-    }
-    key_reads.push(tangent_read.clone());
-    let staged_inputs = StagedSignature::new(&key_reads, engine.target().allocation_domain())?;
+    // Primal bindings and the seed are bound on the caller's engine, borrowed
+    // when they already have the layout and placement it needs. They are staged
+    // before the lookup, so the key describes exactly what `prepare` sees.
+    let mut staged = StagedInputs::new(
+        "semantic eager JVP",
+        source.leaf_data().len() + 1,
+        engine.target().allocation_domain(),
+    );
+    (|| -> Result<()> {
+        let session: &mut dyn Engine = &mut *engine;
+        for (index, data) in source.leaf_data().iter().enumerate() {
+            let read = data.tensor_read().map_err(|error| {
+                Error::runtime_state_source("semantic_eager_jvp", ErrorPhase::Execution, error)
+            })?;
+            staged.stage(session, index, "primal input", read)?;
+        }
+        staged.stage(
+            session,
+            source.leaf_data().len(),
+            "seed input",
+            tangent_read,
+        )
+    })()?;
+    let staged_reads = staged.reads()?;
     let cache_key = PreparedDerivativeCacheKey {
         kind: PreparedDerivativeKind::Jvp,
         target: target.clone(),
@@ -5183,7 +5169,7 @@ fn semantic_eager_jvp_whole_journal(
         })?,
         active_inputs: active_inputs.clone().into_boxed_slice(),
         input_metadata: source.frozen().input_metadata_with_bound_shapes(),
-        staged_inputs,
+        staged_inputs: staged_input_signature(&staged_reads)?,
     };
     let prepared = {
         ctx.lock_prepared_derivative_cache()?
@@ -5241,24 +5227,12 @@ fn semantic_eager_jvp_whole_journal(
         return Ok(None);
     };
 
-    let mut staged = StagedInputs::new(
+    let input_reads = reads_in_program_order(
         "semantic eager JVP",
         derivative_program.input_count(),
-        engine.target().allocation_domain(),
-    );
-    // Primal bindings and the seed are bound on the caller's engine, borrowed
-    // when they already have the layout and placement it needs.
-    (|| -> Result<()> {
-        let session: &mut dyn Engine = &mut *engine;
-        for (source_input_index, data) in source.leaf_data().iter().enumerate() {
-            let read = data.tensor_read().map_err(|error| {
-                Error::runtime_state_source("semantic_eager_jvp", ErrorPhase::Execution, error)
-            })?;
-            staged.stage(session, source_input_index, "primal input", read)?;
-        }
-        staged.stage(session, seed_input_index, "seed input", tangent_read)
-    })()?;
-    let input_reads = staged.reads()?;
+        (0..source.leaf_data().len()).chain(std::iter::once(seed_input_index)),
+        &staged_reads,
+    )?;
     let prepared_runtime = if let Some(prepared_runtime) = prepared_runtime {
         prepared_runtime
     } else {
@@ -5484,6 +5458,44 @@ impl<'v> StagedInputs<'v> {
             })
             .collect()
     }
+}
+
+/// The cache-key signature of staged derivative inputs.
+fn staged_input_signature(reads: &[TensorRead<'_>]) -> Result<InputSignature> {
+    InputSignature::from_reads(reads).map_err(|source| {
+        Error::runtime_state_source("semantic eager derivative", ErrorPhase::Execution, source)
+    })
+}
+
+/// Arrange staged reads, listed in binding order, into program input order.
+/// `indices` names each read's program input; a later read replaces an earlier
+/// one bound to the same input.
+fn reads_in_program_order<'r>(
+    label: &str,
+    count: usize,
+    indices: impl Iterator<Item = usize>,
+    reads: &[TensorRead<'r>],
+) -> Result<Vec<TensorRead<'r>>> {
+    let mut ordered: Vec<Option<TensorRead<'r>>> = vec![None; count];
+    for (index, read) in indices.zip(reads) {
+        let slot = ordered.get_mut(index).ok_or_else(|| {
+            Error::Internal(format!(
+                "{label} input index {index} is outside {count} inputs"
+            ))
+        })?;
+        *slot = Some(read.clone());
+    }
+    ordered
+        .into_iter()
+        .enumerate()
+        .map(|(index, read)| {
+            read.ok_or_else(|| {
+                Error::Internal(format!(
+                    "{label} derivative input {index} was not populated"
+                ))
+            })
+        })
+        .collect()
 }
 
 /// The cotangent a backward pass starts from.
