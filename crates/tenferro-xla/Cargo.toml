@@ -35,16 +35,6 @@ libloading = { workspace = true, optional = true }
 sha2.workspace = true
 thiserror.workspace = true
 
-[dev-dependencies]
-# Path-only (unversioned): tenferro-einsum publishes after tenferro-xla, so a
-# versioned dev-dependency would fail registry resolution during `cargo
-# package`. Dev-dependencies are stripped from the published manifest, so an
-# unversioned path dev-dependency is sufficient.
-# The CPU backend of this workspace is unconditional, so this dependency takes
-# no backend feature. It does need a dtype kernel family: cpueinsum 0.19 refuses
-# a build with no `dtype-*`, and the integration tests use f32 and f64.
-tenferro-einsum = { path = "../tenferro-einsum", default-features = false, features = ["dtype-f32", "dtype-f64"] }
-
 [[test]]
 name = "integration"
 path = "tests/integration.rs"

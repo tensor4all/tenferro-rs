@@ -1,5 +1,18 @@
+# XLA Backend: Traced Matmul To StableHLO
+
+Use `tenferro-xla` when you want to inspect or hand off a static traced
+program as StableHLO. The example below chains two matrix products, which lower
+to two StableHLO `dot_general` operations.
+
+It builds a symbolic traced graph, compiles it with concrete input specs, checks
+the same contraction on the CPU backend, then lowers the compiled program through
+the experimental XLA executor. The Rust API shown here produces StableHLO; the
+environment-gated OpenXLA tests execute generated modules through
+`run_hlo_module` when that tool is configured.
+
+<!-- snippet-source: docs/tutorial-code/src/bin/xla_backend.rs -->
+```rust
 use tenferro_cpu::CpuEngine;
-use tenferro_einsum::TracedEinsumOps;
 use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, Tensor, TraceContext};
 use tenferro_xla::XlaExecutor;
 
@@ -37,12 +50,9 @@ fn tail_value() -> Result<Tensor, Box<dyn std::error::Error>> {
     )?)
 }
 
-fn cpu_runtime_with_einsum(engine: &CpuEngine) -> Result<Runtime, Box<dyn std::error::Error>> {
+fn cpu_runtime(engine: &CpuEngine) -> Result<Runtime, Box<dyn std::error::Error>> {
     let mut builder = Runtime::builder();
     builder.register_engine(tenferro_cpu::runtime_engine_registration(engine)?)?;
-    builder.install_extension_module(tenferro_einsum::extension_module::<CpuEngine>(
-        tenferro_cpu::runtime_engine_id()?,
-    )?)?;
     Ok(builder.build()?)
 }
 
@@ -54,11 +64,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let a = trace.input_concrete_shape(a_value.dtype(), a_value.shape())?;
     let b = trace.input_concrete_shape(b_value.dtype(), b_value.shape())?;
     let c = trace.input_concrete_shape(c_value.dtype(), c_value.shape())?;
-    let product = trace.einsum(&[&a, &b, &c], "ij,jk,kl->il")?;
+    let product = a.matmul(&b)?.matmul(&c)?;
     let program = GraphCompiler::new().compile(&[&product], &[])?;
 
     let mut engine = CpuEngine::serial();
-    let runtime = cpu_runtime_with_einsum(&engine)?;
+    let runtime = cpu_runtime(&engine)?;
     let reads = [
         tenferro_runtime::TensorRead::from_tensor(&a_value),
         tenferro_runtime::TensorRead::from_tensor(&b_value),
@@ -84,3 +94,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     Ok(())
 }
+```
+<!-- end-snippet-source -->
+
+Runtime PJRT loading is configured separately from the Rust dependency graph.
+Enable the `pjrt` feature and point tenferro at the plugin shared library:
+
+```bash
+export TENFERRO_PJRT_PLUGIN=/path/to/pjrt_c_api_cpu_plugin.so
+export TENFERRO_PJRT_GPU_PLUGIN=/path/to/pjrt_c_api_gpu_plugin.so
+```
+
+For GPU plugins, also make CUDA and cuTENSOR libraries visible to the dynamic
+loader:
+
+```bash
+export CUDA_PATH=/usr/local/cuda-12.8
+export LD_LIBRARY_PATH=$CUDA_PATH/lib64:/usr/lib/x86_64-linux-gnu/libcutensor/12:$LD_LIBRARY_PATH
+```
+
+Only programs made of the supported standard operation subset can use this path.
+For the full environment setup and the external OpenXLA execution check, see the
+[XLA and PJRT guide](../guides/xla.md).

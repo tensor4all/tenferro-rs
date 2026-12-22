@@ -1,30 +1,11 @@
 use std::process::Command;
 
-const TUTORIAL_SKIP_MARKER: &str = "TENFERRO_TUTORIAL_SKIP:";
-
 fn run_tutorial(name: &str, path: &str) {
     let output = Command::new(path)
         .output()
         .unwrap_or_else(|err| panic!("failed to run tutorial binary {name}: {err}"));
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if let Some(skip) = stdout
-        .lines()
-        .chain(stderr.lines())
-        .find(|line| line.starts_with(TUTORIAL_SKIP_MARKER))
-    {
-        assert_eq!(
-            name, "cuda_fft",
-            "unexpected tutorial skip marker from {name}: {skip}"
-        );
-        assert!(
-            output.status.success(),
-            "tutorial binary {name} reported a skip but failed\nstatus: {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-            output.status
-        );
-        eprintln!("tutorial binary {name} skipped: {skip}");
-        return;
-    }
     assert!(
         output.status.success(),
         "tutorial binary {name} failed\nstatus: {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
@@ -54,10 +35,7 @@ fn tutorial_binaries_run_successfully() {
         "traced_autodiff_jax_style",
         env!("CARGO_BIN_EXE_traced_autodiff_jax_style"),
     );
-    run_tutorial(
-        "xla_einsum_backend",
-        env!("CARGO_BIN_EXE_xla_einsum_backend"),
-    );
+    run_tutorial("xla_backend", env!("CARGO_BIN_EXE_xla_backend"));
     run_tutorial(
         "xla_pjrt_execution",
         env!("CARGO_BIN_EXE_xla_pjrt_execution"),
@@ -65,10 +43,6 @@ fn tutorial_binaries_run_successfully() {
     run_tutorial(
         "complex_ad_convention",
         env!("CARGO_BIN_EXE_complex_ad_convention"),
-    );
-    run_tutorial(
-        "einsum_subscripts_to_gradients",
-        env!("CARGO_BIN_EXE_einsum_subscripts_to_gradients"),
     );
     run_tutorial(
         "dynamic_shape_truncated_svd",
@@ -92,6 +66,4 @@ fn tutorial_binaries_run_successfully() {
         env!("CARGO_BIN_EXE_tenferro_compute_skill"),
     );
     run_tutorial("faer_interop", env!("CARGO_BIN_EXE_faer_interop"));
-    #[cfg(feature = "cuda")]
-    run_tutorial("cuda_fft", env!("CARGO_BIN_EXE_cuda_fft"));
 }
