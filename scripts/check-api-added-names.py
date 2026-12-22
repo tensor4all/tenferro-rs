@@ -111,9 +111,7 @@ USER_CRATES = frozenset(
         "tenferro_runtime",
         "tenferro_ad",
         "tenferro_xla",
-        "tenferro_einsum",
         "tenferro_linalg",
-        "tenferro_fft",
         "tenferro_mpi",
     }
 )

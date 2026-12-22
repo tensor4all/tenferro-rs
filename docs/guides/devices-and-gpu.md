@@ -25,7 +25,7 @@ are additive; a request for one vendor is never rerouted to the other.
 Since M4 the same feature also has `tenferro_linalg::rocm_contract::contract`, a tensor-free
 two-operand `einsum` through rocBLAS GEMM on host slices. It is the GEMM fallback, not hipTensor
 (hipTensor is installed with ROCm 7.2.1 but exits at load on gfx1150), and it is not reached from
-`tenferro-einsum`: that needs the ROCm engine of M1/M2.
+`tenferro-einsum` ([tensor4all/tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs)): that needs the ROCm engine of M1/M2.
 The device tests of both routes (`tenferro-linalg/tests/rocm_fft.rs`, `rocm_contract.rs`) are
 `#[ignore]`d in the GPU-less lanes and run on a real AMD device by
 `python3 scripts/ci/run_profile.py rocm-device` (workflow `CI ROCm device`, dispatched on the
@@ -365,7 +365,6 @@ the package family or exact archive used by the current GPU workflows.
 | cuTENSOR | CUDA 12 build using the v2 API; on compute capability 7.0, use 2.1.x because tenferro rejects 2.2 and newer on that GPU | `libcutensor.so.2`, then `libcutensor.so` | cuTENSOR `2.6.0.4` CUDA 12 archive | `TENFERRO_CUTENSOR_PATH` |
 | cuBLAS | CUDA 12 library matching the selected runtime tier | `libcublas.so.12`, then `libcublas.so` | `libcublas-12-4` and `libcublas-12-8` package families; patch version follows NVIDIA's package repository | `TENFERRO_CUBLAS_PATH` |
 | cuSOLVER | CUDA 12 library matching the selected runtime tier | `libcusolver.so.12`, then `.so.11` and unversioned candidates; the `.so.11` probe alone does not make CUDA 11 a supported stack | `libcusolver-12-4` and `libcusolver-12-8` package families; patch version follows NVIDIA's package repository | `TENFERRO_CUSOLVER_PATH` |
-| cuFFT | CUDA 12 uses the cuFFT 11 ABI | `libcufft.so.11`, then `.so.10` and unversioned candidates; the `.so.10` probe alone does not make CUDA 11 a supported stack | Not separately version-pinned by GPU CI; loader tests verify the search order | `TENFERRO_CUFFT_PATH` |
 
 The current CI values are defined in
 [`ci-cache-publish.yml`](https://github.com/tensor4all/tenferro-rs/blob/main/.github/workflows/ci-cache-publish.yml)
@@ -408,7 +407,6 @@ export LD_LIBRARY_PATH=$CUDA_PATH/lib64:/usr/lib/x86_64-linux-gnu/libcutensor/12
 export TENFERRO_CUTENSOR_PATH=/usr/lib/x86_64-linux-gnu/libcutensor/12/libcutensor.so.2
 export TENFERRO_CUSOLVER_PATH=$CUDA_PATH/lib64/libcusolver.so.12
 export TENFERRO_CUBLAS_PATH=$CUDA_PATH/lib64/libcublas.so.12
-export TENFERRO_CUFFT_PATH=$CUDA_PATH/lib64/libcufft.so.11
 ```
 
 CUDA operations implemented through NVIDIA libraries return typed load or

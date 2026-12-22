@@ -1038,20 +1038,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "omeco"
-version = "0.2.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd9b9ad7716ee4ed2a6a5277f4fd1a65f683eda2c05f0f45c8fc6482795a1edc"
-dependencies = [
- "priority-queue",
- "rand",
- "rayon",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1154,35 +1140,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ppv-lite86"
-version = "0.2.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
-dependencies = [
- "zerocopy",
-]
-
-[[package]]
-name = "primal-check"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc0d895b311e3af9902528fbb8f928688abbd95872819320517cc24ca6b2bd08"
-dependencies = [
- "num-integer",
-]
-
-[[package]]
-name = "priority-queue"
-version = "2.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93980406f12d9f8140ed5abe7155acb10bb1e69ea55c88960b9c2f117445ef96"
-dependencies = [
- "equivalent",
- "indexmap",
- "serde",
-]
-
-[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1242,35 +1199,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
 
 [[package]]
-name = "rand"
-version = "0.9.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9ef1d0d795eb7d84685bca4f72f3649f064e6641543d3a8c415898726a57b41"
-dependencies = [
- "rand_chacha",
- "rand_core",
-]
-
-[[package]]
-name = "rand_chacha"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3022b5f1df60f26e1ffddd6c66e8aa15de382ae63b3a0c1bfc0e4d3e3f325cb"
-dependencies = [
- "ppv-lite86",
- "rand_core",
-]
-
-[[package]]
-name = "rand_core"
-version = "0.9.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76afc826de14238e6e8c374ddcc1fa19e374fd8dd986b0d2af0d02377261d83c"
-dependencies = [
- "getrandom",
-]
-
-[[package]]
 name = "raw-cpuid"
 version = "11.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1303,15 +1231,6 @@ checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
-]
-
-[[package]]
-name = "realfft"
-version = "3.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "538895ccf2006b473aafbe8d72770e21038961ab67aae34f3c577485fc703a7d"
-dependencies = [
- "rustfft",
 ]
 
 [[package]]
@@ -1389,20 +1308,6 @@ name = "rustc-hash"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
-
-[[package]]
-name = "rustfft"
-version = "6.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "21db5f9893e91f41798c88680037dba611ca6674703c1a18601b01a72c8adb89"
-dependencies = [
- "num-complex",
- "num-integer",
- "num-traits",
- "primal-check",
- "strength_reduce",
- "transpose",
-]
 
 [[package]]
 name = "rustix"
@@ -1564,12 +1469,6 @@ dependencies = [
  "loom",
  "rayon",
 ]
-
-[[package]]
-name = "strength_reduce"
-version = "0.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe895eb47f22e2ddd4dabc02bce419d2e643c8e3b585c78158b349195bc24d82"
 
 [[package]]
 name = "strided-basic"
@@ -2084,26 +1983,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tenferro-einsum"
-version = "0.16.0"
-dependencies = [
- "computegraph",
- "cpueinsum",
- "criterion",
- "lru",
- "num-complex",
- "omeco",
- "serde_json",
- "tenferro-ad",
- "tenferro-cpu",
- "tenferro-gpu",
- "tenferro-runtime",
- "tenferro-tensor",
- "thiserror 2.0.21",
- "tinyvec",
-]
-
-[[package]]
 name = "tenferro-ext-sparse"
 version = "0.1.0"
 dependencies = [
@@ -2111,39 +1990,6 @@ dependencies = [
  "tenferro-ad",
  "tenferro-runtime",
  "tenferro-tensor",
-]
-
-[[package]]
-name = "tenferro-ext-tropical"
-version = "0.1.0"
-dependencies = [
- "computegraph",
- "num-traits",
- "tenferro-ad",
- "tenferro-einsum",
- "tenferro-runtime",
- "tenferro-tensor",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "tenferro-fft"
-version = "0.16.0"
-dependencies = [
- "computegraph",
- "criterion",
- "libloading 0.8.9",
- "num-complex",
- "num-traits",
- "realfft",
- "rustfft",
- "syn 2.0.119",
- "tenferro-ad",
- "tenferro-cpu",
- "tenferro-gpu",
- "tenferro-runtime",
- "tenferro-tensor",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2223,6 +2069,7 @@ version = "0.16.0"
 dependencies = [
  "colmat",
  "computegraph",
+ "cpueinsum",
  "criterion",
  "cudarc",
  "libloading 0.8.9",
@@ -2234,8 +2081,6 @@ dependencies = [
  "tcontract-exec",
  "tenferro-ad",
  "tenferro-cpu",
- "tenferro-einsum",
- "tenferro-fft",
  "tenferro-gpu",
  "tenferro-runtime",
  "tenferro-tensor",
@@ -2336,10 +2181,7 @@ dependencies = [
  "num-complex",
  "tenferro-ad",
  "tenferro-cpu",
- "tenferro-einsum",
  "tenferro-ext-sparse",
- "tenferro-ext-tropical",
- "tenferro-fft",
  "tenferro-gpu",
  "tenferro-internal-ops",
  "tenferro-linalg",
@@ -2355,7 +2197,6 @@ dependencies = [
  "computegraph",
  "libloading 0.8.9",
  "sha2",
- "tenferro-einsum",
  "tenferro-internal-ops",
  "tenferro-runtime",
  "tenferro-tensor",
@@ -2567,16 +2408,6 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-log",
-]
-
-[[package]]
-name = "transpose"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ad61aed86bc3faea4300c7aee358b4c6d0c8d6ccc36524c96e4c92ccf26e77e"
-dependencies = [
- "num-integer",
- "strength_reduce",
 ]
 
 [[package]]

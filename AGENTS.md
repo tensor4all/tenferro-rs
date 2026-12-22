@@ -5,7 +5,7 @@ Guidance for Claude Code (claude.ai/code) and other agents working in this repos
 ## Non-Negotiable: No Handwritten Contraction Kernels
 
 Contractions, GEMM, decompositions and solves must use the owning abstraction
-(`einsum_tensors`, `tcontract`, `tlinalg`, or the backend provider); never replace
+(`tcontract`, `cpueinsum`, `tlinalg`, or the backend provider); never replace
 them with a repository-local inner scalar-accumulate loop. Handwritten kernels
 bypass the tuned path, threading/SIMD policy and the abstractions' numeric
 contract. If a loop genuinely cannot be expressed through the abstraction, put
@@ -98,8 +98,6 @@ a violation.
 
 - `tenferro-linalg`: [`ai/crate-rules/tenferro-linalg.md`](ai/crate-rules/tenferro-linalg.md)
   (scale before multiplying; benchmark arms doing the same work)
-- `tenferro-fft`: [`ai/crate-rules/tenferro-fft.md`](ai/crate-rules/tenferro-fft.md)
-  (library-only CUDA tests are pinned in the GPU partition exceptions)
 - `tenferro-ad`: [`ai/crate-rules/tenferro-ad.md`](ai/crate-rules/tenferro-ad.md)
   (tests assert the changed property where it runs; per-call test counters)
 
@@ -159,7 +157,7 @@ or `no_run`. Crate-level docs (`//!`) include typical end-to-end examples.
 **tenferro-rs** is a general-purpose tensor computation library in Rust (`tenferro-*` crates):
 - Dense tensor types with CPU/GPU placement metadata
 - Graph-based traced execution via `TracedTensor` + `GraphCompiler` + `Runtime::prepare` / `Runtime::run` on caller-held engines
-- Extension crates for operation families such as einsum, linalg, and FFT
+- Extension crates for operation families such as linalg (einsum and FFT live in `tensor4all/tenferro-sci-rs`)
 - Automatic differentiation (VJP/JVP/HVP) for the standard dense numeric path
 - Runtime-owned execution preparation and backend/provider dispatch
 
@@ -296,7 +294,7 @@ from `main` as usual, which is what the rest of this section describes.
 
 Before pushing or creating a PR with code changes, run focused non-release
 verification through the local gate. The code-change path also runs CI-parity
-clippy for the root workspace and the tropical and sparse extension manifests:
+clippy for the root workspace and the sparse extension manifest:
 
 ```bash
 bash scripts/check-pr-fast.sh \
@@ -324,7 +322,6 @@ performance-sensitive, reproduces a release-only bug, touches unsafe or
 optimization-sensitive behavior, or a maintainer requests it.
 
 If formatting fails, run `cargo fmt --all`,
-`cargo fmt --manifest-path ext/tropical/Cargo.toml --all`, and
 `cargo fmt --manifest-path ext/sparse/Cargo.toml --all`. Run the repository-rules
 review on the committed PR head; the external LLM review is permanently
 disabled, so pass `--dry-run --llm-skipped-reason "local deterministic review"`.
@@ -395,8 +392,8 @@ Repository scripts require Python 3.11 or newer. Set `$PYTHON` to one executable
 
 Bare root `cargo build` / `cargo test` select only the default member,
 `tenferro-tensor`. Use `--workspace` for the root workspace. The excluded
-standalone extensions (`ext/tropical/Cargo.toml` and `ext/sparse/Cargo.toml`)
-need separate `--manifest-path` invocations; `--workspace` does not cover them.
+standalone extension (`ext/sparse/Cargo.toml`) needs a separate
+`--manifest-path` invocation; `--workspace` does not cover it.
 
 ```bash
 # Build entire root workspace
@@ -409,7 +406,7 @@ cargo build -p tenferro-tensor
 cargo test --workspace
 
 # Run tests for a specific crate
-cargo test -p tenferro-einsum
+cargo test -p tenferro-linalg
 
 # Run a single named test across the root workspace
 cargo test --workspace test_name
@@ -476,11 +473,8 @@ user-facing examples.
 Layer 4: tenferro-ad       - Eager runtime, eager tensors, traced AD extension traits
 Layer 3: tenferro-runtime  - Concrete tensor helpers, traced tensors, graph compile/exec,
                              extension runtime registration, extension cache storage
-         tenferro-einsum   - Subscripts, contraction planning, traced/eager einsum APIs,
-                             extension runtime, AD rule
          tenferro-linalg   - Linear algebra traced APIs, eager helpers, extension runtime,
                              optional linalg AD rules
-         tenferro-fft      - FFT extension runtime and public FFT APIs
 Layer 2: tenferro-tensor   - Dense runtime tensors, backend traits,
                              backend-independent contracts
          tenferro-cpu      - Caller-held CpuEngine, CPU kernels,
@@ -507,7 +501,7 @@ AD transforms, eager/traced AD surfaces, semantic extension dispatch, and
 context-owned AD transform caching; operation-family crates own their rules.
 
 There is intentionally no root `tenferro` facade crate; operation families stay
-separately imported (`tenferro_einsum`, `tenferro_linalg`, `tenferro_fft`).
+separately imported (such as `tenferro_linalg`).
 
 See `docs/architecture/tenferro-crates.md` for the full crate role table and
 dependency-boundary rules.
@@ -533,9 +527,8 @@ tenferro-tensor <---------------- tenferro-gpu
     |                                  ^
     |                                  |
     v                                  |
-tenferro-internal-ops <-------- tenferro-einsum
-    |                         \-- tenferro-linalg
-    |                         \-- tenferro-fft
+tenferro-internal-ops <-------- tenferro-linalg
+    |
     v
 tenferro-runtime
     |
@@ -546,7 +539,7 @@ tenferro-core-ops is internal metadata used by tensor, runtime, GPU, and ops.
 tenferro-internal-extension-macros is used by operation-family crates.
 
 tenferro-gpu              -> tenferro-cpu
-tenferro-fft              -> tenferro-cpu
+tenferro-linalg           -> tenferro-cpu
 ```
 
 See [the complete crate map](docs/architecture/tenferro-crates.md) for the

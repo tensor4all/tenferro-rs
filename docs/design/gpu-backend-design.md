@@ -61,7 +61,9 @@ crates/tenferro-gpu/src/cuda/
 ```
 
 `crates/tenferro-linalg/src/gpu/` owns cuSOLVER/cuBLAS linalg integration.
-`crates/tenferro-fft/src/cuda/` owns cuFFT loading, plans and execution. These
+`tenferro-fft`, in
+[tensor4all/tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs),
+owns cuFFT loading, plans and execution. These
 operation crates use the CUDA engine rather than owning another execution
 session or runtime.
 
@@ -163,7 +165,8 @@ by `tenferro-fft`. Its `cufft-plans` entries live in the executing engine's
 extension-cache store, not a caller-owned `FftExecutionCache`. The plan entry
 retains the required work-area byte size, while execution obtains fresh scratch
 through the raw scope and synchronizes before returning. See
-`crates/tenferro-fft/src/cuda/plan.rs` for lifecycle and error handling.
+[`tenferro-fft`'s `cuda/plan.rs`](https://github.com/tensor4all/tenferro-sci-rs/blob/main/crates/tenferro-fft/src/cuda/plan.rs)
+for lifecycle and error handling.
 
 The CUDA library path overrides are:
 

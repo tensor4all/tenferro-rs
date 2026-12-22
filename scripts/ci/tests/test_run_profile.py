@@ -42,7 +42,6 @@ class RunProfileTests(unittest.TestCase):
             "strip": "symbols",
         }
         for relative in (
-            "ext/tropical/Cargo.toml",
             "ext/sparse/Cargo.toml",
         ):
             manifest = tomllib.loads((ROOT / relative).read_text())
@@ -63,7 +62,6 @@ class RunProfileTests(unittest.TestCase):
             commands_for("fmt"),
             (
                 "cargo fmt --all --check",
-                "cargo fmt --manifest-path ext/tropical/Cargo.toml --all --check",
                 "cargo fmt --manifest-path ext/sparse/Cargo.toml --all --check",
             ),
         )
@@ -87,9 +85,6 @@ class RunProfileTests(unittest.TestCase):
                 "-D warnings -D clippy::missing_errors_doc -D clippy::missing_panics_doc",
                 "cargo clippy -p tenferro-linalg --features cuda,rocm --all-targets -- "
                 "-D warnings -D clippy::missing_errors_doc -D clippy::missing_panics_doc",
-                "cargo clippy --manifest-path ext/tropical/Cargo.toml --all-targets "
-                "-- -D warnings -D clippy::missing_errors_doc "
-                "-D clippy::missing_panics_doc",
                 "cargo clippy --manifest-path ext/sparse/Cargo.toml --all-targets "
                 "-- -D warnings -D clippy::missing_errors_doc "
                 "-D clippy::missing_panics_doc",
@@ -361,7 +356,7 @@ class RunProfileTests(unittest.TestCase):
         with patch("scripts.ci.run_profile.subprocess.run") as run:
             run_profiles(["extensions"], dry_run=True, output=output)
         run.assert_not_called()
-        self.assertIn("+ cargo test --manifest-path ext/tropical/Cargo.toml", output.getvalue())
+        self.assertIn("+ cargo test --manifest-path ext/sparse/Cargo.toml", output.getvalue())
 
     def test_python_children_use_selected_interpreter_not_path_python3(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

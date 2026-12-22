@@ -1,20 +1,19 @@
-//! `rocm_fft::fft` against the CPU FFT route, on a real AMD device.
+//! `rocm_fft::fft` against a CPU DFT, on a real AMD device.
 //!
 //! Every device test is `#[ignore]`d (run with `--ignored`) so a machine without ROCm reports
-//! "ignored", not a pass. Inputs are the generator of `tenferro-fft/tests/cuda_fft/common.rs`
-//! (`complex_f32(shape, 0.5)`) and the shapes `[4]` and `[3, 4]` of its CUDA tests, so the two
-//! providers can be compared by reading the same inputs. The oracle is the CPU `fft`/`ifft`/`fftn`.
+//! "ignored", not a pass. Inputs are deterministic
+//! (`complex_f32(n, 0.5)`). The oracle is the discrete Fourier transform by definition: one
+//! `Complex64` DFT matrix per axis, applied with the CPU matrix product.
 //!
 //! Metric: normwise error `max|a-b| / max|b|` over complex entries. Tolerance `1e-5` for f32
-//! (about 84 eps, eps = 1.19e-7): different implementations round differently (radix choice, twiddle
-//! tables, fused multiply-add), and a size-N transform accumulates O(log2 N) roundings, so f32
-//! results agree to a few eps times log2 N, not bitwise. The CUDA tests use the same `1e-5`.
+//! (about 84 eps, eps = 1.19e-7): a size-N f32 FFT accumulates O(log2 N) roundings, and the
+//! Complex64 oracle's own error is negligible at that scale.
 #![cfg(feature = "rocm")]
 
-use num_complex::Complex32;
+use num_complex::{Complex32, Complex64};
 use tenferro_cpu::CpuEngine;
-use tenferro_fft::{FftNorm, FftOps, FftOptions, FftnOptions};
 use tenferro_linalg::rocm_fft::{fft, Direction, Norm, RocmFftError};
+use tenferro_runtime::CoreOps;
 use tenferro_tensor::Tensor;
 
 const TOL: f64 = 1.0e-5;
@@ -39,27 +38,45 @@ fn err(a: &[Complex32], b: &[Complex32]) -> f64 {
     d / s
 }
 
-fn tensor(shape: &[usize], v: &[Complex32]) -> Tensor {
-    Tensor::from_vec_col_major(shape.to_vec(), v.to_vec()).unwrap()
+/// The `n x n` DFT matrix, scaled by `1/n` for the inverse (`Norm::Backward`).
+fn dft_matrix(n: usize, inverse: bool) -> Tensor {
+    let (sign, scale) = if inverse {
+        (1.0, 1.0 / n as f64)
+    } else {
+        (-1.0, 1.0)
+    };
+    let data: Vec<Complex64> = (0..n * n)
+        .map(|i| {
+            let turns = ((i % n) * (i / n) % n) as f64 / n as f64;
+            Complex64::from_polar(scale, sign * std::f64::consts::TAU * turns)
+        })
+        .collect();
+    Tensor::from_vec_col_major(vec![n, n], data).unwrap()
 }
 
+/// DFT over all axes of a column-major rank-1 or rank-2 array.
 fn cpu_fft(shape: &[usize], v: &[Complex32], inverse: bool) -> Vec<Complex32> {
     let mut cpu = CpuEngine::serial();
-    let t = tensor(shape, v);
-    let out = match (shape.len(), inverse) {
-        (1, false) => t.fft_with(
-            &FftOptions::default().axis(-1).norm(FftNorm::Backward),
-            &mut cpu,
-        ),
-        (1, true) => t.ifft_with(
-            &FftOptions::default().axis(-1).norm(FftNorm::Backward),
-            &mut cpu,
-        ),
-        (_, false) => t.fftn_with(&FftnOptions::default().norm(FftNorm::Backward), &mut cpu),
-        (_, true) => t.ifftn_with(&FftnOptions::default().norm(FftNorm::Backward), &mut cpu),
+    let (rows, cols) = match *shape {
+        [n] => (n, 1),
+        [n0, n1] => (n0, n1),
+        _ => panic!("unsupported oracle rank: {shape:?}"),
+    };
+    let wide: Vec<Complex64> = v
+        .iter()
+        .map(|z| Complex64::new(z.re.into(), z.im.into()))
+        .collect();
+    let x = Tensor::from_vec_col_major(vec![rows, cols], wide).unwrap();
+    let mut y = dft_matrix(rows, inverse).matmul(&x, &mut cpu).unwrap();
+    if shape.len() == 2 {
+        // The DFT matrix is symmetric, so the second axis is a right multiplication.
+        y = y.matmul(&dft_matrix(cols, inverse), &mut cpu).unwrap();
     }
-    .unwrap();
-    out.as_slice::<Complex32>().unwrap().to_vec()
+    y.as_slice::<Complex64>()
+        .unwrap()
+        .iter()
+        .map(|z| Complex32::new(z.re as f32, z.im as f32))
+        .collect()
 }
 
 fn case(shape: &[usize]) {

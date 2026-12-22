@@ -16,11 +16,6 @@ The short version is the five conventions every tenferro program must follow:
 - **Explicit backend.** Direct operations take an explicit backend argument;
   construct the backend/runtime once and reuse it — per-call construction
   discards the buffer pool.
-- **WARNING — einsum dialect.** Equations need the explicit arrow
-  (`"ij,jk->ik"`); omitting it returns `Error::InvalidSubscripts` during
-  parsing. Flat notation supports one right-aligned, broadcastable `...`
-  ellipsis per term; parenthesized ellipsis is also rejected during parsing.
-  Use `EinsumNotation` for programmatic notation.
 - **Result-returning operators.** Traced operators return `Result`; propagate
   with `?`.
 
@@ -53,7 +48,7 @@ smallest set of crates for your API tier directly:
 | Concrete `Tensor` / `TypedTensor` compute | `tenferro-runtime`, `tenferro-cpu` |
 | Eager forward / AD | `tenferro-ad`, `tenferro-cpu` |
 | Traced graph | `tenferro-runtime`, `tenferro-cpu` (+ `tenferro-ad` for graph transforms) |
-| Linear algebra / einsum / FFT | add `tenferro-linalg` / `tenferro-einsum` / `tenferro-fft` |
+| Linear algebra | add `tenferro-linalg` (einsum and FFT: [tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs)) |
 | CUDA | the value/op crates plus `tenferro-gpu` with the `cuda` feature |
 
 See the [crate selection reference](https://tensor4all.org/tenferro-rs/skill-references/crate-selection.md)
@@ -158,15 +153,12 @@ Pass the conjugation as an option instead:
 
 | Your prior | Tenferro (direct tier) |
 | --- | --- |
-| nalgebra `a.adjoint() * b`, NumPy `a.conj().T @ b`, PyTorch `a.mH @ b` | `a.dot_general_with(&b, rows_of_both, &DotGeneralOptions::default().lhs(Conj::Yes), &mut engine)?`, or `[&a, &b].einsum_with("ki,kj->ij", &conj_first, &mut engine)?` |
-| nalgebra `a * b.adjoint()`, NumPy `a @ b.conj().T`, PyTorch `a @ b.mH` | `a.dot_general_with(&b, columns_of_both, &DotGeneralOptions::default().rhs(Conj::Yes), &mut engine)?`, or `einsum_with("ik,jk->ij", ..)` with the second operand conjugated |
-| `d * diag(c) * d.adjoint()` | `[&d, &c, &d].einsum_with("ik,k,jk->ij", &conj_last, &mut engine)?` |
+| nalgebra `a.adjoint() * b`, NumPy `a.conj().T @ b`, PyTorch `a.mH @ b` | `a.dot_general_with(&b, rows_of_both, &DotGeneralOptions::default().lhs(Conj::Yes), &mut engine)?` |
+| nalgebra `a * b.adjoint()`, NumPy `a @ b.conj().T`, PyTorch `a @ b.mH` | `a.dot_general_with(&b, columns_of_both, &DotGeneralOptions::default().rhs(Conj::Yes), &mut engine)?` |
 
-`rows_of_both` contracts axis 0 of both operands and `columns_of_both` axis 1;
-`conj_first` and `conj_last` are `EinsumOptions::default().conj(ConjMask::new(..))`
-masks. The checked examples are in
-[Conjugated Products](../guides/linear-algebra.md#conjugated-products) and
-[Conjugated Operands](../guides/einsum.md#conjugated-operands).
+`rows_of_both` contracts axis 0 of both operands and `columns_of_both` axis 1.
+The checked examples are in
+[Conjugated Products](../guides/linear-algebra.md#conjugated-products).
 
 ## Tensor vs TypedTensor
 

@@ -272,7 +272,8 @@ product (HVP) across all differentiable operations.
 **Test ownership:**
 
 - Unit tests for each rule live in the crate that owns the rule:
-  - `crates/tenferro-einsum/tests/` — einsum AD tests
+  - `crates/tenferro-einsum/tests/` in
+    [tensor4all/tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs) — einsum AD tests
   - `crates/tenferro-linalg/tests/` — linalg AD tests
   - `crates/tenferro-ad/tests/` — eager/traced AD integration tests
   - `crates/tenferro-internal-ops/src/ad/tests/` — retained context, metadata,
@@ -308,7 +309,8 @@ Notes:
 #### Error path: `ModeNotSupported`
 
 These tests verify the explicit error contract for unsupported AD modes
-(issue #68). They live in `extension/tenferro-ext-tropical/tests/` and must not depend
+(issue #68). They live with `tenferro-ext-tropical` in
+[tensor4all/tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs) and must not depend
 on a full AD tape.
 
 | Test | Expected result |

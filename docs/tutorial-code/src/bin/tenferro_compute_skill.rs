@@ -52,10 +52,9 @@ assert_eq!(
 }
 
 #[rustfmt::skip]
-fn traced_operation_with_extension_registration() -> Result<(), Box<dyn std::error::Error>> {
-    // snippet-start:traced-extension-operation
-use tenferro_cpu::{runtime_engine_id, runtime_engine_registration, CpuEngine, Pool};
-use tenferro_einsum::TracedEinsumOps;
+fn traced_operation() -> Result<(), Box<dyn std::error::Error>> {
+    // snippet-start:traced-operation
+use tenferro_cpu::{runtime_engine_registration, CpuEngine, Pool};
 use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, Tensor, TraceContext};
 
 let a = Tensor::from_vec_col_major(
@@ -69,15 +68,12 @@ let b = Tensor::from_vec_col_major(
 let trace = TraceContext::new();
 let a_in = trace.input_concrete_shape(a.dtype(), &[2, 3])?;
 let b_in = trace.input_concrete_shape(b.dtype(), &[3, 2])?;
-let product = trace.einsum(&[&a_in, &b_in], "ij,jk->ik")?;
+let product = a_in.matmul(&b_in)?;
 let program = GraphCompiler::new().compile(&[&product], &[])?;
 
 let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
 let mut builder = Runtime::builder();
 builder.register_engine(runtime_engine_registration(&engine)?)?;
-builder.install_extension_module(tenferro_einsum::extension_module::<CpuEngine>(
-    runtime_engine_id()?,
-)?)?;
 let runtime = builder.build()?;
 let reads = [
     tenferro_runtime::TensorRead::from_tensor(&a),
@@ -87,31 +83,27 @@ let prepared = runtime.prepare(&program, &reads, &[engine.target()])?;
 let mut outputs = runtime.run(&mut [&mut engine], &prepared, &reads)?;
 let result = outputs.remove(0).into_tensor(&mut engine)?;
 assert_eq!(result.as_slice::<f64>()?, &[22.0, 28.0, 49.0, 64.0]);
-    // snippet-end:traced-extension-operation
+    // snippet-end:traced-operation
     Ok(())
 }
 
 #[rustfmt::skip]
 fn compile_once_run_many() -> Result<(), Box<dyn std::error::Error>> {
     // snippet-start:compile-once-run-many
-use tenferro_cpu::{runtime_engine_id, runtime_engine_registration, CpuEngine, Pool};
-use tenferro_einsum::TracedEinsumOps;
+use tenferro_cpu::{runtime_engine_registration, CpuEngine, Pool};
 use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, Tensor, TraceContext};
 
 let trace = TraceContext::new();
 let input = trace.input_concrete_shape(tenferro_runtime::DType::F64, &[2])?;
-let output = trace.einsum(&[&input], "i->i")?;
+let output = (&input + &input)?;
 // Compile the shape-specialized program once.
 let program = GraphCompiler::new().compile(&[&output], &[])?;
 
-// Reuse one engine, extension registration, runtime and prepared program for
+// Reuse one engine, runtime and prepared program for
 // repeated inputs: `prepare` runs once, `run` replays it.
 let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
 let mut builder = Runtime::builder();
 builder.register_engine(runtime_engine_registration(&engine)?)?;
-builder.install_extension_module(tenferro_einsum::extension_module::<CpuEngine>(
-    runtime_engine_id()?,
-)?)?;
 let runtime = builder.build()?;
 let target = engine.target();
 let first = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
@@ -121,8 +113,8 @@ let prepared = runtime.prepare(
     &[target],
 )?;
 for (input, expected) in [
-    (vec![1.0_f64, 2.0], vec![1.0, 2.0]),
-    (vec![3.0_f64, 4.0], vec![3.0, 4.0]),
+    (vec![1.0_f64, 2.0], vec![2.0, 4.0]),
+    (vec![3.0_f64, 4.0], vec![6.0, 8.0]),
 ] {
     let value = Tensor::from_vec_col_major(vec![2], input)?;
     let read = tenferro_runtime::TensorRead::from_tensor(&value);
@@ -164,42 +156,6 @@ assert_eq!(buffer[0], 7.0);
 }
 
 #[rustfmt::skip]
-fn ordinary_and_prepared_einsum() -> Result<(), Box<dyn std::error::Error>> {
-    // snippet-start:ordinary-and-prepared-einsum
-use tenferro_cpu::{CpuEngine, Pool};
-use tenferro_einsum::{ConcreteEinsumPlan, EinsumSubscripts, EinsumOps};
-use tenferro_tensor::Tensor;
-
-let lhs = Tensor::from_vec_col_major([2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
-let rhs = Tensor::from_vec_col_major([2, 2], vec![2.0_f64, 0.0, 1.0, 2.0])?;
-let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
-// Ordinary execution: no explicit preparation needed.
-let ordinary = [&lhs, &rhs].einsum("ij,jk->ik", &mut engine)?;
-assert_eq!(ordinary.as_slice::<f64>()?, &[2.0, 4.0, 7.0, 10.0]);
-
-// Strings are fine for one-time preparation. The plan does not retain inputs.
-let plan = ConcreteEinsumPlan::prepare(&[&lhs, &rhs], "ij,jk->ik", &tenferro_einsum::EinsumOptions::default())?;
-// Borrow the same engine for the whole batch. The engine holds the plan cache
-// and buffer pool, so reusing it is what makes the per-call cost the numerical
-// operation alone.
-for (data, expected) in [
-    (vec![1.0_f64, 2.0, 3.0, 4.0], [2.0, 4.0, 7.0, 10.0]),
-    (vec![2.0_f64, 4.0, 6.0, 8.0], [4.0, 8.0, 14.0, 20.0]),
-] {
-    let next_lhs = Tensor::from_vec_col_major([2, 2], data)?;
-    let result = plan.execute(&[&next_lhs, &rhs], &mut engine)?;
-    assert_eq!(result.as_slice::<f64>()?, &expected);
-}
-
-// Integer labels describe the equation; this ordinary call still plans.
-let equation = EinsumSubscripts::new(&[&[0, 1], &[1, 2]], &[0, 2]);
-let structured = [&lhs, &rhs].einsum(&equation, &mut engine)?;
-assert_eq!(structured.as_slice::<f64>()?, &[2.0, 4.0, 7.0, 10.0]);
-    // snippet-end:ordinary-and-prepared-einsum
-    Ok(())
-}
-
-#[rustfmt::skip]
 fn engine_reuse() -> Result<(), Box<dyn std::error::Error>> {
     // snippet-start:engine-reuse
 use tenferro_cpu::{CpuEngine, Pool};
@@ -223,7 +179,6 @@ fn conjugated_products() -> Result<(), Box<dyn std::error::Error>> {
     // snippet-start:conjugated-products
 use num_complex::Complex64 as C;
 use tenferro_cpu::{CpuEngine, Pool};
-use tenferro_einsum::{ConjMask, EinsumOps, EinsumOptions};
 use tenferro_runtime::{CoreOps, DotGeneralConfig, TypedTensor};
 use tenferro_tensor::{Conj, DotGeneralOptions};
 
@@ -251,13 +206,8 @@ let ah_b = a.dot_general_with(
     &DotGeneralOptions::default().lhs(Conj::Yes),
     &mut engine,
 )?;
-// The same product as einsum: the labels carry the transpose, the mask the
-// conjugation.
-let conj_lhs = EinsumOptions::default().conj(ConjMask::new([Conj::Yes, Conj::No]));
-let ah_b_einsum = [&a, &b].einsum_with("ki,kj->ij", &conj_lhs, &mut engine)?;
 let expected = [C::new(1.0, -5.0), C::new(5.0, 2.0), C::new(1.0, 1.0), C::new(0.0, 3.0)];
 assert_eq!(ah_b.host_data()?, &expected);
-assert_eq!(ah_b_einsum.host_data()?, &expected);
     // snippet-end:conjugated-products
     Ok(())
 }
@@ -266,8 +216,7 @@ assert_eq!(ah_b_einsum.host_data()?, &expected);
 fn owned_matrix_interop() -> Result<(), Box<dyn std::error::Error>> {
     // snippet-start:owned-matrix-interop
 use tenferro_cpu::{CpuEngine, Pool};
-use tenferro_einsum::{EinsumOps, EinsumOptions};
-use tenferro_runtime::TypedTensorView;
+use tenferro_runtime::{CoreOps, TypedTensorView};
 use tenferro_tensor::{Dest, TypedTensorViewMut};
 
 // A crate's own column-major matrix type, kept across calls.
@@ -283,14 +232,9 @@ for _step in 0..3 {
     let b_view = TypedTensorView::from_slice([b.rows, b.cols], [1, b.rows as isize], 0, &b.data)?;
     // Write into the caller's buffer instead of `as_slice()?.to_vec()`.
     let out_view = TypedTensorViewMut::from_slice([out.rows, out.cols], [1, out.rows as isize], 0, &mut out.data)?;
-    [&a_view, &b_view].einsum_into(
-        "ij,jk->ik",
-        &EinsumOptions::default(),
-        &mut engine,
-        Dest::overwrite(out_view),
-    )?;
+    a_view.add_into(&b_view, &mut engine, Dest::overwrite(out_view))?;
 }
-assert_eq!(out.data, [2.0, 4.0, 6.0, 8.0]);
+assert_eq!(out.data, [3.0, 2.0, 3.0, 6.0]);
     // snippet-end:owned-matrix-interop
     Ok(())
 }
@@ -299,10 +243,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     engine_reuse()?;
     conjugated_products()?;
     owned_matrix_interop()?;
-    ordinary_and_prepared_einsum()?;
     concrete_operation_and_column_major()?;
     eager_operation()?;
-    traced_operation_with_extension_registration()?;
+    traced_operation()?;
     compile_once_run_many()?;
     borrowing_external_memory()?;
     Ok(())

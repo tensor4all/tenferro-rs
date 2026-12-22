@@ -8,9 +8,7 @@ import sys
 CRATES = (
     "tenferro-tensor",
     "tenferro-runtime",
-    "tenferro-einsum",
     "tenferro-linalg",
-    "tenferro-fft",
     "tenferro-ad",
 )
 TRAIT_RE = re.compile(r"\bpub\s+trait\s+([A-Za-z_][A-Za-z0-9_]*Ext)\b")

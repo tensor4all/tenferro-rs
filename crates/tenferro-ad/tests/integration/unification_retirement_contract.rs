@@ -50,21 +50,15 @@ fn production_paths(root: &Path) -> Vec<String> {
         "Cargo.toml".to_string(),
         "crates/tenferro-ad/Cargo.toml".to_string(),
         "crates/tenferro-internal-ops/Cargo.toml".to_string(),
-        "crates/tenferro-einsum/Cargo.toml".to_string(),
-        "crates/tenferro-fft/Cargo.toml".to_string(),
         "crates/tenferro-linalg/Cargo.toml".to_string(),
         "ext/sparse/Cargo.toml".to_string(),
-        "ext/tropical/Cargo.toml".to_string(),
     ];
     for relative in [
         "crates/tenferro-ad/src",
         "crates/tenferro-internal-ops/src",
-        "crates/tenferro-einsum/src",
-        "crates/tenferro-fft/src",
         "crates/tenferro-linalg/src",
         "crates/tenferro-runtime/src",
         "ext/sparse/src",
-        "ext/tropical/src",
     ] {
         let path = root.join(relative);
         if path.exists() {

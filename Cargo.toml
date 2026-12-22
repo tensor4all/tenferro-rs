@@ -15,9 +15,7 @@ members = [
     "crates/tenferro-core-ops",
     "crates/cbrng",
     "crates/tenferro-internal-ops",
-    "crates/tenferro-einsum",
     "crates/tenferro-linalg",
-    "crates/tenferro-fft",
     # Optional adapters. Their default features select no system library, so the
     # root lanes can build them; the MPI/HDF5 backends are opt-in features.
     "crates/tenferro-mpi",
@@ -31,7 +29,6 @@ members = [
 ]
 exclude = [
     "ext/sparse",
-    "ext/tropical",
     # Standalone workspace: `cargo creusot` needs the proof crate to be its own
     # workspace root so its `why3find.json` applies (#2682).
     "ext/proofs/split-ranges",
@@ -57,7 +54,6 @@ repository = "https://github.com/tensor4all/tenferro-rs"
 homepage = "https://tensor4all.org/tenferro-rs/"
 
 [workspace.dependencies]
-rand = "0.8"
 # Host-owned tensor and CPU-pool buffers (#3204); public through tenferro-tensor::HostBuffer.
 # 0.1.1 adds `Pool::reclaim_with_retention` for capacity-based Global reclaim.
 hostbuf = "0.1.1"
@@ -92,7 +88,6 @@ syn = "2"
 # `strided-exec`) is the only crate that depends on Rayon (see `deny.toml`);
 # tenferro starts no task itself.
 strided-view = "0.19.0"
-strided-traits = "0.19.0"
 threadteam = "0.7.4"
 strided-perm = { version = "0.19.0", features = ["parallel"] }
 # The CPU stack resolves to one release train of the strided and tcontract families; one
@@ -151,7 +146,6 @@ t4a-metal-runtime = { version = "=0.1.2" }
 # (`t4a-caching-core` 0.1.0 and `t4a-hip-sys` 0.1.0 arrive transitively).
 t4a-hip-runtime = { version = "=0.1.0" }
 sha2 = "0.10"
-omeco = "0.2.4"
 computegraph = "0.1.0"
 # AD traversal (activity, absent vs zero, fan-in merge): tenferro-rs#2798, design D6.
 tidu = "0.3.0"

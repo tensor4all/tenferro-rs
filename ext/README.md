@@ -61,7 +61,6 @@ workspace excludes them and their tests run in the `extensions` profile.
 | Path | Package | Publish |
 | --- | --- | --- |
 | `ext/sparse` | `tenferro-ext-sparse` | `false` |
-| `ext/tropical` | `tenferro-ext-tropical` | `false` |
 
 `ext/tenferro-cpu-tblis/` currently contains only a stale `Cargo.lock`; it is not a
 manifest and not a workspace member.

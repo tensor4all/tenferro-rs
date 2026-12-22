@@ -68,8 +68,6 @@ def main() -> int:
             findings.append(f"crates/tenferro-linalg/src/lib.rs missing gated item: {needle!r}")
 
     operation_manifests = [
-        repo / "crates" / "tenferro-einsum" / "Cargo.toml",
-        repo / "crates" / "tenferro-fft" / "Cargo.toml",
         repo / "crates" / "tenferro-linalg" / "Cargo.toml",
     ]
     for manifest in operation_manifests:

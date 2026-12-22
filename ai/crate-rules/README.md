@@ -15,7 +15,6 @@ against the entries of every listed crate it touches.
 | Crate | File | Incidents it covers |
 |---|---|---|
 | `tenferro-linalg` | [`tenferro-linalg.md`](tenferro-linalg.md) | overflow before scaling; benchmark arms doing different work |
-| `tenferro-fft` | [`tenferro-fft.md`](tenferro-fft.md) | CUDA tests the device-open record cannot classify |
 | `tenferro-ad` | [`tenferro-ad.md`](tenferro-ad.md) | a test asserting a property the code does not have; a process-global counter in a test |
 
 A crate without a file has no crate-specific entries yet. That is not a
