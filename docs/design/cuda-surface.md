@@ -81,8 +81,8 @@ and still consumes four hooks. `CudaEngine::runtime_identity`,
 `CudaRuntime::with_current_context`, `CudaRuntimeIdentity` and `CudaEngine::scale_tensor_write` stay
 `workspace-internal` although their consumer is no longer a sibling crate. This holds for
 `runtime_identity` even though `docs/guides/custom-operations.md` names it for extension authors.
-The exception covers only these four items; it keeps their existing `pub` and `#[doc(hidden)]`
-marks and does not make `workspace-internal` a general verdict for external callers.
+The exception covers only these four items; all four remain `pub`, and **only `scale_tensor_write`
+retains `#[doc(hidden)]`**. It does not make `workspace-internal` a general verdict for external callers.
 
 | verdict | items | of the 130 hidden | what it means |
 |---|---:|---:|---|
