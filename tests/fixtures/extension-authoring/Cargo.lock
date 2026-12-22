@@ -913,6 +913,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "t4a-caching-core"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f0b5dbf3746d2921b22e501743ed38d05c915cd5cda9da22f9e36544bbc6f37"
+
+[[package]]
 name = "t4a-cost"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -926,11 +932,12 @@ checksum = "e49b037c9d3bfcb6c2c8cfa4037397ad4428ef359bb3420478c4b8087f498a00"
 
 [[package]]
 name = "t4a-cuda-runtime"
-version = "0.1.2"
+version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3bcea9fef4118fb53cb5104650d91da064806bb32c919a7f255738c6ec3267f"
+checksum = "4d6ee18b650df430b0c1f48ab0295915fdbcf1d42dc3567bb9d68a0615024953"
 dependencies = [
  "cudarc",
+ "t4a-caching-core",
  "thiserror 2.0.21",
 ]
 
