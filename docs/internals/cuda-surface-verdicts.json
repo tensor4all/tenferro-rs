@@ -80,7 +80,7 @@
     },
     "cuda::device::CudaDeviceId::ordinal": {
       "verdict": "public",
-      "reason": "the only way back to the ordinal; `tenferro-fft` calls it (verdict recorded before `tenferro-fft`/`tenferro-einsum` moved to tensor4all/tenferro-sci-rs)"
+      "reason": "the only way back to the ordinal; `tenferro-fft` calls it (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::device::CudaDeviceInfo": {
       "verdict": "public",
@@ -296,11 +296,11 @@
     },
     "cuda::engine::CudaEngine::runtime_engine_id": {
       "verdict": "workspace-internal",
-      "reason": "`tenferro-einsum`, `tenferro-fft` and `tenferro-linalg` tests key extension modules by it (verdict recorded before `tenferro-fft`/`tenferro-einsum` moved to tensor4all/tenferro-sci-rs)"
+      "reason": "`tenferro-einsum`, `tenferro-fft` and `tenferro-linalg` tests key extension modules by it (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::engine::CudaEngine::runtime_identity": {
       "verdict": "workspace-internal",
-      "reason": "`tenferro-fft` keys its cuFFT plan cache by it (verdict recorded before `tenferro-fft`/`tenferro-einsum` moved to tensor4all/tenferro-sci-rs)"
+      "reason": "`tenferro-fft` keys its cuFFT plan cache by it (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::engine::CudaEngine::vendor_resource_inits": {
       "verdict": "workspace-internal",
@@ -564,7 +564,7 @@
     },
     "cuda::raw::DeviceBytes": {
       "verdict": "public",
-      "reason": "returned by `Session::alloc_bytes`, named in a `tenferro-fft` signature (verdict recorded before `tenferro-fft`/`tenferro-einsum` moved to tensor4all/tenferro-sci-rs)"
+      "reason": "returned by `Session::alloc_bytes`, named in a `tenferro-fft` signature (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::raw::DeviceBytes::byte_len": {
       "verdict": "public",
@@ -572,7 +572,7 @@
     },
     "cuda::raw::DeviceBytes::with_ptr": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` and `tenferro-linalg` on a raw device allocation (verdict recorded before `tenferro-fft`/`tenferro-einsum` moved to tensor4all/tenferro-sci-rs)"
+      "reason": "called by `tenferro-fft` and `tenferro-linalg` on a raw device allocation (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::raw::PinnedStaging": {
       "verdict": "private",
@@ -596,7 +596,7 @@
     },
     "cuda::raw::Session::alloc_bytes": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` and `tenferro-linalg` inside the raw scope (`raw.alloc_bytes`) (verdict recorded before `tenferro-fft`/`tenferro-einsum` moved to tensor4all/tenferro-sci-rs)",
+      "reason": "called by `tenferro-fft` and `tenferro-linalg` inside the raw scope (`raw.alloc_bytes`) (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)",
       "evidence": [
         "crates/tenferro-linalg/src/gpu/linalg.rs:1465"
       ]
@@ -632,27 +632,27 @@
     },
     "cuda::raw::Session::retain_tensor": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` to keep an allocation alive (verdict recorded before `tenferro-fft`/`tenferro-einsum` moved to tensor4all/tenferro-sci-rs)"
+      "reason": "called by `tenferro-fft` to keep an allocation alive (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::raw::Session::stream": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` and `tenferro-linalg` (`raw.stream()`) (verdict recorded before `tenferro-fft`/`tenferro-einsum` moved to tensor4all/tenferro-sci-rs)"
+      "reason": "called by `tenferro-fft` and `tenferro-linalg` (`raw.stream()`) (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::raw::Session::synchronize": {
       "verdict": "public",
-      "reason": "called by the extension crates and their benches"
+      "reason": "called by the extension crates and their benches, including the external `tenferro-fft` (tensor4all/tenferro-sci-rs)"
     },
     "cuda::raw::Session::tensor": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` and `tenferro-linalg` (`raw.tensor(...)`) (verdict recorded before `tenferro-fft`/`tenferro-einsum` moved to tensor4all/tenferro-sci-rs)"
+      "reason": "called by `tenferro-fft` and `tenferro-linalg` (`raw.tensor(...)`) (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::raw::Session::tensor_mut": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` and `tenferro-linalg` (`raw.tensor_mut(...)`) (verdict recorded before `tenferro-fft`/`tenferro-einsum` moved to tensor4all/tenferro-sci-rs)"
+      "reason": "called by `tenferro-fft` and `tenferro-linalg` (`raw.tensor_mut(...)`) (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::raw::Session::tensor_write": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` for the span of a borrowed in-place destination (`raw.tensor_write(...)`, #3025) (verdict recorded before `tenferro-fft`/`tenferro-einsum` moved to tensor4all/tenferro-sci-rs)"
+      "reason": "called by `tenferro-fft` for the span of a borrowed in-place destination (`raw.tensor_write(...)`, #3025) (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::raw::Session::upload_bytes": {
       "verdict": "public",
@@ -695,7 +695,7 @@
     },
     "cuda::raw::StreamRef::raw_handle": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` and `tenferro-linalg` (`raw.stream().raw_handle()`) (verdict recorded before `tenferro-fft`/`tenferro-einsum` moved to tensor4all/tenferro-sci-rs)"
+      "reason": "called by `tenferro-fft` and `tenferro-linalg` (`raw.stream().raw_handle()`) (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::raw::TensorMut": {
       "verdict": "public",
@@ -707,7 +707,7 @@
     },
     "cuda::raw::TensorMut::raw_ptr": {
       "verdict": "public",
-      "reason": "called by the extension crates (`raw_ptr` on a raw tensor)"
+      "reason": "called by the extension crates (`raw_ptr` on a raw tensor), including the external `tenferro-fft` (tensor4all/tenferro-sci-rs)"
     },
     "cuda::raw::TensorMut::with_ptr": {
       "verdict": "public",
@@ -726,7 +726,7 @@
     },
     "cuda::raw::TensorRef::raw_ptr": {
       "verdict": "public",
-      "reason": "called by the extension crates (`raw_ptr` on a raw tensor)"
+      "reason": "called by the extension crates (`raw_ptr` on a raw tensor), including the external `tenferro-fft` (tensor4all/tenferro-sci-rs)"
     },
     "cuda::raw::TensorRef::with_ptr": {
       "verdict": "public",
@@ -734,7 +734,7 @@
     },
     "cuda::raw::with_cuda_engine": {
       "verdict": "public",
-      "reason": "the documented entry into the raw scope, used by `tenferro-fft` (verdict recorded before `tenferro-fft`/`tenferro-einsum` moved to tensor4all/tenferro-sci-rs)"
+      "reason": "the documented entry into the raw scope, used by `tenferro-fft` (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::runtime::ActivatedContext": {
       "verdict": "private",
@@ -742,7 +742,7 @@
     },
     "cuda::runtime::CudaRuntime": {
       "verdict": "public",
-      "reason": "the documented runtime: `engine.runtime()` returns it, `tenferro-fft` names it in a signature and the guides document its knobs (verdict recorded before `tenferro-fft`/`tenferro-einsum` moved to tensor4all/tenferro-sci-rs)"
+      "reason": "the documented runtime: `engine.runtime()` returns it, `tenferro-fft` names it in a signature and the guides document its knobs (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::runtime::CudaRuntime::alloc_pinned": {
       "verdict": "private",
@@ -797,7 +797,7 @@
     },
     "cuda::runtime::CudaRuntime::device_id": {
       "verdict": "workspace-internal",
-      "reason": "`tenferro-fft` reads the device ordinal through it (verdict recorded before `tenferro-fft`/`tenferro-einsum` moved to tensor4all/tenferro-sci-rs)"
+      "reason": "`tenferro-fft` reads the device ordinal through it (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::runtime::CudaRuntime::device_info": {
       "verdict": "private",
@@ -813,7 +813,7 @@
     },
     "cuda::runtime::CudaRuntime::identity": {
       "verdict": "private",
-      "reason": "`CudaEngine::runtime_identity` is what `tenferro-fft` keys its plan cache on; this accessor has no outside caller, only `cuda/engine.rs` and `cuda/runtime.rs` (verdict recorded before `tenferro-fft`/`tenferro-einsum` moved to tensor4all/tenferro-sci-rs)"
+      "reason": "`CudaEngine::runtime_identity` is what `tenferro-fft` keys its plan cache on; this accessor has no outside caller, only `cuda/engine.rs` and `cuda/runtime.rs` (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::runtime::CudaRuntime::module_loads": {
       "verdict": "private",
@@ -889,7 +889,7 @@
     },
     "cuda::runtime::CudaRuntime::with_current_context": {
       "verdict": "workspace-internal",
-      "reason": "`tenferro-fft` activates the context around its cuFFT calls (verdict recorded before `tenferro-fft`/`tenferro-einsum` moved to tensor4all/tenferro-sci-rs)"
+      "reason": "`tenferro-fft` activates the context around its cuFFT calls (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::runtime::CudaRuntime::with_raw_locked": {
       "verdict": "private",
@@ -897,7 +897,7 @@
     },
     "cuda::runtime::CudaRuntimeIdentity": {
       "verdict": "workspace-internal",
-      "reason": "`tenferro-fft` names it as its plan-cache key type (verdict recorded before `tenferro-fft`/`tenferro-einsum` moved to tensor4all/tenferro-sci-rs)"
+      "reason": "`tenferro-fft` names it as its plan-cache key type (external: `tenferro-fft`/`tenferro-einsum` are in tensor4all/tenferro-sci-rs, outside this workspace)"
     },
     "cuda::runtime::CudaRuntimeState": {
       "verdict": "private",
@@ -1107,7 +1107,7 @@
     },
     "cuda::structural::CudaEngine::scale_tensor_write": {
       "verdict": "workspace-internal",
-      "reason": "declared in `cuda::structural::CudaEngine::scale_tensor_write`; a sibling crate calls it today"
+      "reason": "called by the external `tenferro-fft` (tensor4all/tenferro-sci-rs, outside this workspace); in this workspace only `tenferro-gpu`'s own tests call it"
     },
     "cuda::structural::CudaEngine::to_contiguous_view": {
       "verdict": "workspace-internal",
