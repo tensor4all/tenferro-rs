@@ -29,7 +29,9 @@ fn run(engine: &mut CpuEngine, op: &str) {
         return;
     }
     if op == "softmax" {
-        let output = engine.softmax_row_read(TensorRead::from_tensor(&x), None, 0, false).unwrap();
+        let output = engine
+            .softmax_row_read(TensorRead::from_tensor(&x), None, 0, false)
+            .unwrap();
         assert!(output.is_some(), "{op} took its fused path on f64");
         return;
     }

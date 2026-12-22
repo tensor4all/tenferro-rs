@@ -664,7 +664,13 @@ impl<'a> EagerSession<'a> {
     /// `AxisOutOfBounds` validation error for an invalid axis,
     /// [`Error::ContextMismatch`] for a tensor from another runtime, or a backend error.
     pub fn log_softmax(&mut self, input: &EagerTensor, axis: isize) -> Result<EagerTensor> {
-        self.softmax_op("EagerSession::log_softmax", "log_softmax", input, axis, true)
+        self.softmax_op(
+            "EagerSession::log_softmax",
+            "log_softmax",
+            input,
+            axis,
+            true,
+        )
     }
 
     /// Softmax along `axis` over the entries where the `Bool` `mask` is true.

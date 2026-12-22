@@ -110,10 +110,7 @@ fn cases() -> Vec<Case> {
                 log: false,
             },
         ),
-        (
-            "softmax",
-            StdTensorOp::Softmax { axis: 0, log: true },
-        ),
+        ("softmax", StdTensorOp::Softmax { axis: 0, log: true }),
         ("transpose", StdTensorOp::Transpose { perm: vec![1, 0] }),
         (
             "reshape",

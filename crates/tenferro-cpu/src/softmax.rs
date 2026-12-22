@@ -64,9 +64,7 @@
 use std::mem::MaybeUninit;
 
 use strided_basic::execution::{parallel_map_reduce, tree_width, KernelClass, SendPtr};
-use strided_nn::{
-    softmax_axis_f32, softmax_axis_f64, softmax_axis_scratch_len, AxisShape,
-};
+use strided_nn::{softmax_axis_f32, softmax_axis_f64, softmax_axis_scratch_len, AxisShape};
 use tenferro_tensor::{DType, Error, Tensor, TensorRead, TensorScalar};
 use threadteam::Exec;
 

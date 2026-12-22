@@ -7,8 +7,7 @@
 
 use tenferro_core_ops::PrimitiveOpKind;
 use tenferro_tensor::{
-    Engine,
-    capability_output_dtype, ActivationOp, BackendId, CompareDir, DType, DotGeneralConfig,
+    capability_output_dtype, ActivationOp, BackendId, CompareDir, DType, DotGeneralConfig, Engine,
     OperationCapability, Result, Tensor, TensorAnalytic, TensorDot, TensorElementwise, TensorRead,
     TensorReduction,
 };

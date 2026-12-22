@@ -1907,10 +1907,7 @@ fn traced_composites_reject_symbolic_shapes_at_graph_build() {
     for softmax in [x.softmax(0), x.log_softmax(0)] {
         assert_eq!(softmax.unwrap().rank(), 2);
     }
-    for result in [
-        x.reduce_mean(None),
-        x.layer_norm(0, None, None, 1e-5),
-    ] {
+    for result in [x.reduce_mean(None), x.layer_norm(0, None, None, 1e-5)] {
         let err = result.unwrap_err();
         assert_eq!(
             err.kind(),

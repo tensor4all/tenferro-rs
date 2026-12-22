@@ -24,9 +24,7 @@ use crate::ad_emitter::AdEmitter;
 use crate::semantic_extension::{AdValue, SemanticAdError, SemanticExtensionRuleSet};
 use core_dynamic::{dynamic_shape_vjp, linearize_dynamic_shape};
 use core_indexing::{indexing_vjp, linearize_indexing};
-use core_reductions::{
-    linearize_nonlinear_reduction, nonlinear_reduction_vjp, softmax_derivative,
-};
+use core_reductions::{linearize_nonlinear_reduction, nonlinear_reduction_vjp, softmax_derivative};
 use core_structural::{concatenate_vjp, linearize_concatenate, pad_vjp, slice_vjp};
 
 /// Semantic AD transform role used by typed diagnostics.
