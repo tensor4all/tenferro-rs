@@ -289,8 +289,11 @@ def validate_no_guide_commit_checkout_hashes(root: pathlib.Path) -> None:
 
 def _git(*args: str, cwd: str | None = None) -> subprocess.CompletedProcess:
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    # `fetch` otherwise starts auto maintenance, which may detach and keep writing
+    # (e.g. commit-graphs) into a temporary repository that is being removed.
     return subprocess.run(
-        ["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=False
+        ["git", "-c", "maintenance.auto=false", "-c", "gc.auto=0", *args],
+        cwd=cwd, env=env, capture_output=True, text=True, check=False,
     )
 
 
