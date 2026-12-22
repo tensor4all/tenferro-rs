@@ -54,6 +54,15 @@ pub const K_DL_COMPLEX: u8 = 5;
 const MIN_ALIGNMENT: usize = 16;
 
 /// The version of the DLPack ABI a descriptor was written with.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_gpu::cuda::dlpack::*;
+///
+/// let version = DLPackVersion { major: DLPACK_MAJOR_VERSION, minor: DLPACK_MINOR_VERSION };
+/// assert_eq!((version.major, version.minor), (1, 0));
+/// ```
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DLPackVersion {
@@ -64,6 +73,15 @@ pub struct DLPackVersion {
 }
 
 /// The device a DLPack tensor lives on.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_gpu::cuda::dlpack::{DLDevice, K_DL_CUDA};
+///
+/// let first_gpu = DLDevice { device_type: K_DL_CUDA, device_id: 0 };
+/// assert_eq!(first_gpu.device_type, 2);
+/// ```
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DLDevice {
@@ -74,6 +92,16 @@ pub struct DLDevice {
 }
 
 /// The element type of a DLPack tensor.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_gpu::cuda::dlpack::{DLDataType, K_DL_COMPLEX};
+///
+/// // `Complex64` holds two 64-bit components.
+/// let complex64 = DLDataType { code: K_DL_COMPLEX, bits: 128, lanes: 1 };
+/// assert_eq!(complex64.bits / 8, 16);
+/// ```
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DLDataType {
@@ -86,6 +114,25 @@ pub struct DLDataType {
 }
 
 /// The plain DLPack tensor descriptor (`DLTensor`).
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_gpu::cuda::dlpack::*;
+///
+/// // A 2 x 3 column-major `f32` matrix, as CUDA.jl stores it.
+/// let (mut shape, mut strides) = ([2_i64, 3], [1_i64, 2]);
+/// let mut describe = |address: u64| DLTensor {
+///     data: address as usize as *mut std::ffi::c_void,
+///     device: DLDevice { device_type: K_DL_CUDA, device_id: 0 },
+///     ndim: 2,
+///     dtype: DLDataType { code: K_DL_FLOAT, bits: 32, lanes: 1 },
+///     shape: shape.as_mut_ptr(),
+///     strides: strides.as_mut_ptr(),
+///     byte_offset: 0,
+/// };
+/// assert_eq!(describe(0x1000).ndim, 2);
+/// ```
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct DLTensor {
@@ -106,6 +153,17 @@ pub struct DLTensor {
 }
 
 /// An owned DLPack tensor (`DLManagedTensorVersioned`).
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_gpu::cuda::dlpack::{DLManagedTensorVersioned, DLPACK_FLAG_BITMASK_READ_ONLY};
+///
+/// fn is_read_only(managed: &DLManagedTensorVersioned) -> bool {
+///     managed.flags & DLPACK_FLAG_BITMASK_READ_ONLY != 0
+/// }
+/// # let _ = is_read_only;
+/// ```
 #[repr(C)]
 #[derive(Debug)]
 pub struct DLManagedTensorVersioned {
@@ -218,6 +276,21 @@ pub enum DlpackImportError {
 ///
 /// Nothing was copied and the deleter was not called. Dropping `tensor` calls it; to keep the
 /// descriptor, take it back with [`DlpackTensor::into_raw`].
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_gpu::cuda::dlpack::{DlpackImportError, DlpackTensor, ImportRejected};
+///
+/// /// Keep a descriptor with an unsupported layout, to copy it explicitly instead.
+/// fn to_copy(rejected: ImportRejected) -> Option<DlpackTensor> {
+///     match rejected.error {
+///         DlpackImportError::NonCompactLayout { .. } => Some(rejected.tensor),
+///         _ => None,
+///     }
+/// }
+/// # let _ = to_copy;
+/// ```
 #[derive(Debug, thiserror::Error)]
 #[error("DLPack import rejected: {error}")]
 pub struct ImportRejected {
