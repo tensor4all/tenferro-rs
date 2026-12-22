@@ -24,6 +24,7 @@ fn f64_data(len: usize, seed: f64) -> Vec<f64> {
         .collect()
 }
 
+#[cfg(any(feature = "dtype-c64", feature = "dtype-f32"))]
 fn c64_data(len: usize, seed: f64) -> Vec<Complex64> {
     (0..len)
         .map(|i| {
@@ -49,6 +50,12 @@ fn general_into(
 ) {
     let view = match lhs.dtype() {
         tenferro_tensor::DType::F64 => TensorView::F64(lhs.as_typed::<f64>().unwrap().as_view()),
+        #[cfg(feature = "dtype-f32")]
+        tenferro_tensor::DType::F32 => TensorView::F32(lhs.as_typed::<f32>().unwrap().as_view()),
+        #[cfg(feature = "dtype-c32")]
+        tenferro_tensor::DType::C32 => {
+            TensorView::C32(lhs.as_typed::<num_complex::Complex32>().unwrap().as_view())
+        }
         _ => TensorView::C64(lhs.as_typed::<Complex64>().unwrap().as_view()),
     };
     engine
@@ -71,6 +78,7 @@ fn bits_f64(tensor: &Tensor) -> Vec<u64> {
         .collect()
 }
 
+#[cfg(feature = "dtype-c64")]
 fn bits_c64(tensor: &Tensor) -> Vec<(u64, u64)> {
     tensor
         .as_slice::<Complex64>()
@@ -153,6 +161,7 @@ fn rank2_results_are_bitwise_those_of_the_general_path() {
     assert!(fast.dot_l1.stats().hits > 0);
     assert_eq!(general.dot_l1.stats(), DotL1Stats::default());
 
+    #[cfg(feature = "dtype-c64")]
     for &(m, k, n) in &[(2, 2, 2), (3, 4, 5), (8, 8, 8)] {
         let a = Tensor::from_vec_col_major(vec![m, k], c64_data(m * k, 1.0)).unwrap();
         let b = Tensor::from_vec_col_major(vec![k, n], c64_data(k * n, 2.0)).unwrap();
@@ -396,6 +405,7 @@ fn direct_gemm_replay_is_bitwise_the_plan_replay() {
             }
         }
     }
+    #[cfg(feature = "dtype-c64")]
     for &(m, k, n) in &[
         (2, 2, 2),
         (3, 3, 3),
@@ -441,6 +451,98 @@ fn direct_gemm_replay_is_bitwise_the_plan_replay() {
     );
 }
 
+#[cfg(feature = "dtype-f32")]
+#[test]
+fn single_precision_direct_faer_matches_plan_bits() {
+    // Neither shape can use the 2..=5 square kernel, so a direct hit must be Faer.
+    for (m, k, n) in [(7, 9, 5), (16, 16, 16)] {
+        let replay = |a: &Tensor, b: &Tensor, acc, nan_output: &dyn Fn() -> Tensor| {
+            let mut fast = CpuEngine::serial();
+            let mut want = nan_output();
+            general_into(&mut CpuEngine::serial(), a, b, acc, &mut want);
+            let mut run = || {
+                let mut out = nan_output();
+                fast.dot_general_read_into_accum(
+                    TensorRead::from_tensor(a),
+                    TensorRead::from_tensor(b),
+                    &matmul_config(),
+                    acc,
+                    TensorWrite::from_tensor(&mut out),
+                )
+                .unwrap();
+                out
+            };
+            let _fill = run();
+            let got = run();
+            assert_eq!(fast.dot_l1.direct_runs(), 1);
+            (got, want)
+        };
+
+        let real = |len, seed| f64_data(len, seed).into_iter().map(|x| x as f32).collect();
+        let a = Tensor::from_vec_col_major(vec![m, k], real(m * k, 1.0)).unwrap();
+        let b = Tensor::from_vec_col_major(vec![k, n], real(k * n, 2.0)).unwrap();
+        let acc = DotGeneralAccumulation {
+            alpha: ContractionScalar::F32(-1.25),
+            ..DotGeneralAccumulation::overwrite(a.dtype()).unwrap()
+        };
+        let (got, want) = replay(&a, &b, acc, &|| {
+            Tensor::from_vec_col_major(vec![m, n], vec![f32::NAN; m * n]).unwrap()
+        });
+        for (x, y) in got
+            .as_slice::<f32>()
+            .unwrap()
+            .iter()
+            .zip(want.as_slice::<f32>().unwrap())
+        {
+            assert!(x.is_finite());
+            assert_eq!(x.to_bits(), y.to_bits());
+        }
+
+        #[cfg(feature = "dtype-c32")]
+        {
+            use num_complex::Complex32;
+            let complex = |len, seed| {
+                c64_data(len, seed)
+                    .into_iter()
+                    .map(|z| Complex32::new(z.re as f32, z.im as f32))
+                    .collect()
+            };
+            let a = Tensor::from_vec_col_major(vec![m, k], complex(m * k, 1.0)).unwrap();
+            let b = Tensor::from_vec_col_major(vec![k, n], complex(k * n, 2.0)).unwrap();
+            for (lhs_conj, rhs_conj) in [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let acc = DotGeneralAccumulation {
+                    lhs_conj,
+                    rhs_conj,
+                    alpha: ContractionScalar::C32(Complex32::new(0.5, -0.25)),
+                    ..DotGeneralAccumulation::overwrite(a.dtype()).unwrap()
+                };
+                let (got, want) = replay(&a, &b, acc, &|| {
+                    Tensor::from_vec_col_major(
+                        vec![m, n],
+                        vec![Complex32::new(f32::NAN, f32::NAN); m * n],
+                    )
+                    .unwrap()
+                });
+                for (x, y) in got
+                    .as_slice::<Complex32>()
+                    .unwrap()
+                    .iter()
+                    .zip(want.as_slice::<Complex32>().unwrap())
+                {
+                    assert!(x.is_finite());
+                    assert_eq!(
+                        (x.re.to_bits(), x.im.to_bits()),
+                        (y.re.to_bits(), y.im.to_bits()),
+                        "{m}x{k}x{n} conj {lhs_conj}{rhs_conj}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "dtype-c32")]
 #[test]
 fn single_precision_hits_are_bitwise_the_general_path() {
     use num_complex::Complex32;
@@ -533,7 +635,9 @@ fn pooled_engine(threads: usize) -> CpuEngine {
 
 #[test]
 fn small_kernel_hits_use_direct_replay_and_match_general_bitwise() {
+    #[cfg(feature = "dtype-c32")]
     use num_complex::Complex32;
+    #[cfg(any(feature = "dtype-c64", feature = "dtype-c32"))]
     use tenferro_tensor::DType;
 
     for threads in [1usize, 4] {
@@ -650,6 +754,7 @@ fn small_kernel_hits_use_direct_replay_and_match_general_bitwise() {
         }
 
         // c64 fixed-size kernels: n = 2, 3 with all conjugation flags.
+        #[cfg(feature = "dtype-c64")]
         for &n in &[2usize, 3] {
             let a = Tensor::from_vec_col_major(vec![n, n], c64_data(n * n, 1.0)).unwrap();
             let b = Tensor::from_vec_col_major(vec![n, n], c64_data(n * n, 2.0)).unwrap();
@@ -690,6 +795,7 @@ fn small_kernel_hits_use_direct_replay_and_match_general_bitwise() {
         }
 
         // f32 and c32 fixed-size kernels: n = 2, 3.
+        #[cfg(feature = "dtype-c32")]
         for &n in &[2usize, 3] {
             let a32 = Tensor::from_vec_col_major(
                 vec![n, n],
@@ -1018,7 +1124,9 @@ fn pooled_engine_direct_l1_hit_mints_no_token() {
 
 #[test]
 fn l1_direct_replay_is_bit_identical_for_n_2_to_13_f32_and_f64() {
+    #[cfg(feature = "dtype-c32")]
     use num_complex::Complex32;
+    #[cfg(any(feature = "dtype-c64", feature = "dtype-f32"))]
     use tenferro_tensor::DType;
 
     for threads in [1usize, 4] {
@@ -1073,8 +1181,10 @@ fn l1_direct_replay_is_bit_identical_for_n_2_to_13_f32_and_f64() {
                     "serial f64 n={n} must hit direct replay on warm calls"
                 );
             }
+        }
 
-            // f32
+        #[cfg(feature = "dtype-f32")]
+        for n in 2usize..=13 {
             let a32 = Tensor::from_vec_col_major(
                 vec![n, n],
                 f64_data(n * n, 1.25)
@@ -1147,8 +1257,10 @@ fn l1_direct_replay_is_bit_identical_for_n_2_to_13_f32_and_f64() {
                     "serial f32 n={n} must hit direct replay on warm calls"
                 );
             }
+        }
 
-            // c64 and c32
+        #[cfg(feature = "dtype-c64")]
+        for n in 2usize..=13 {
             let ac64 = Tensor::from_vec_col_major(vec![n, n], c64_data(n * n, 1.25)).unwrap();
             let bc64 = Tensor::from_vec_col_major(vec![n, n], c64_data(n * n, 2.75)).unwrap();
             let mut want_c64 = Tensor::from_vec_col_major(
@@ -1200,7 +1312,10 @@ fn l1_direct_replay_is_bit_identical_for_n_2_to_13_f32_and_f64() {
                     "serial c64 n={n} must hit direct replay on warm calls"
                 );
             }
+        }
 
+        #[cfg(feature = "dtype-c32")]
+        for n in 2usize..=13 {
             let to_c32 = |v: Vec<Complex64>| -> Vec<Complex32> {
                 v.into_iter()
                     .map(|z| Complex32::new(z.re as f32, z.im as f32))

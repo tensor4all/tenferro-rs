@@ -155,18 +155,19 @@ about the rustdoc mark, not about new documentation.
 
 ## 4. What stays `#[doc(hidden)]`, and why
 
-**The `workspace-internal` items.** Thirty-four of them are a contract *of the workspace*, not of
-the crate: another crate in the workspace calls them today. They are `CudaEngine::{runtime_engine_id,
-runtime_identity, vendor_resource_inits, alloc_output, ensure_gpu_resident,
-scale_tensor_write, to_contiguous_view}`, the 21 `linalg_*` auxiliaries and the `DeviceOperand` bound
-they take (called from `tenferro-linalg`), `CudaRuntime::{allocation_domain_id,
-with_current_context, stream_waits}` and `CudaRuntimeIdentity` (called from `tenferro-fft` and
-`tenferro-linalg`), and `CudaRuntime::host_uploads` (called from `tenferro-ad` and `tenferro-linalg`
-tests). They stay `pub` and stay hidden: `#[doc(hidden)]` is exactly the "narrow,
-owner-scoped hook" of R-api-design-09, and hiding them keeps `cargo doc` honest about what a user may
-rely on while the workspace still compiles. Each row's evidence names the call site the automatic count
-cannot see — for example, `runtime().stream_waits()` is a receiver call in files that
-never spell out `CudaRuntime`.
+**The `workspace-internal` items.** Thirty-four of them are hooks rather than user surface. They are
+`CudaEngine::{runtime_engine_id, runtime_identity, vendor_resource_inits, alloc_output,
+ensure_gpu_resident, scale_tensor_write, to_contiguous_view}`, the 21 `linalg_*` auxiliaries and the
+`DeviceOperand` bound they take, `CudaRuntime::{allocation_domain_id, with_current_context,
+stream_waits, host_uploads}` and `CudaRuntimeIdentity`. Thirty are used by another crate in the
+workspace (29 called, plus `DeviceOperand` as the `linalg_*` bound); `runtime_identity`,
+`with_current_context`, `CudaRuntimeIdentity` and `scale_tensor_write` have no caller here and are
+section 2's external-consumer exception. All 34 stay `pub`, and 30 are `#[doc(hidden)]`:
+`runtime_identity`, `with_current_context`, `CudaRuntimeIdentity` and `allocation_domain_id` are not.
+For the hidden ones, `#[doc(hidden)]` is exactly the "narrow, owner-scoped hook" of R-api-design-09,
+and hiding them keeps `cargo doc` honest about what a user may rely on while the workspace still
+compiles. Each row's evidence names the call site the automatic count cannot see — for example,
+`runtime().stream_waits()` is a receiver call in files that never spell out `CudaRuntime`.
 
 The other seven are the kernel-launch family — `KernelModules`, its `for_entries`, `function`, `launch`
 and `modules` methods, `device_buffer` and `layout_arg`. Nothing outside this crate names them today;

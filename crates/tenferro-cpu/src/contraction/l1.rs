@@ -25,8 +25,8 @@
 //! alpha != 0` hit skips acquiring a `threadteam::Exec` token and skips the
 //! plan's slice, mode and route checks:
 //!
-//! * `SmallGemm::General` calls `<T as FaerGemm>::matmul` with `Accum::Replace`
-//!   and `Par::Seq`, the exact call `tcontract`'s serial faer plan makes.
+//! * `SmallGemm::General` calls `faer::linalg::matmul::matmul_with_conj` with
+//!   `Accum::Replace` and `Par::Seq`, matching the serial `tcontract` plan.
 //! * `SmallGemm::Kernel { n }` (`n = 2..=5`) runs the exact same scalar `N x N`
 //!   IEEE evaluation order (`tcontract::strategy::small_gemm::matmul` is
 //!   `pub(crate)` in `tcontract 0.19`).
@@ -362,8 +362,7 @@ fn classify_direct<T: L1Scalar>(
 
 /// `d = alpha * op(a) * op(b)` on compact column-major operands: the call the
 /// serial faer plan makes (`Accum::Replace`, `Par::Seq`).
-#[allow(clippy::too_many_arguments)]
-fn run_direct_faer<T: L1Scalar>(
+fn run_direct_faer<T: L1Scalar + crate::faer::traits::ComplexField>(
     dims: &[usize; 6],
     conj: (bool, bool),
     alpha: T,
@@ -371,27 +370,20 @@ fn run_direct_faer<T: L1Scalar>(
     b: &[T],
     d: &mut [T],
 ) {
-    use cpueinsum::tcontract::api::FaerGemm;
+    use crate::faer::{linalg::matmul::matmul_with_conj, Accum, Conj, MatMut, MatRef, Par};
+
     let [m, k, _, n, _, _] = *dims;
-    // SAFETY: the tensors are compact column-major `m x k`, `k x n`, `m x n`
-    // (checked when the entry was filled), so the slices cover every element
-    // addressed; `d` is a unique borrow and cannot alias `a` or `b`.
-    unsafe {
-        <T as FaerGemm>::matmul(
-            false,
-            (m, n, k),
-            d.as_mut_ptr(),
-            (1, m as isize),
-            a.as_ptr(),
-            (1, m as isize),
-            conj.0,
-            b.as_ptr(),
-            (1, k as isize),
-            conj.1,
-            alpha,
-            faer::Par::Seq,
-        );
-    }
+    let conj_flag = |flag| if flag { Conj::Yes } else { Conj::No };
+    matmul_with_conj(
+        MatMut::from_column_major_slice_mut(d, m, n),
+        Accum::Replace,
+        MatRef::from_column_major_slice(a, m, k),
+        conj_flag(conj.0),
+        MatRef::from_column_major_slice(b, k, n),
+        conj_flag(conj.1),
+        alpha,
+        Par::Seq,
+    );
 }
 
 /// `d = alpha * op(a) * op(b)` for a compact column-major `N x N` product when
@@ -600,7 +592,7 @@ impl DotL1 {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run_typed<'r, T: L1Scalar>(
+    fn run_typed<'r, T: L1Scalar + crate::faer::traits::ComplexField>(
         &mut self,
         budget: usize,
         has_team: bool,

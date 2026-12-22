@@ -24,8 +24,7 @@ use tenferro_runtime::{
     ExtensionCacheStore, ExtensionEngine, ExtensionModule, ExtensionModuleId,
     ExtensionModuleRegistrar, ExtensionPlanningConfig, ExtensionPrepareRequest, PrepareCapability,
     PrepareError, PreparedOperation, PreparedOperationBinding, PreparedOperationExecutor,
-    PreparedOperationPlan, ProviderContractError, RuntimeConfigError, SpecializationProjection,
-    UnsupportedReason,
+    PreparedOperationPlan, ProviderContractError, RuntimeConfigError, UnsupportedReason,
 };
 use tenferro_runtime::{Error as RuntimeError, Result as RuntimeResult};
 use tenferro_tensor::{DType, Engine, Error, Result, Tensor, TensorRead};
@@ -172,7 +171,6 @@ struct SparseReferencePlanningConfig {
 struct SparseReferencePreparedOperation<B: Engine + 'static> {
     family_id: &'static str,
     binding: PreparedOperationBinding,
-    specialization: SpecializationProjection,
     op: Arc<dyn ExtensionOp>,
     _backend: PhantomData<fn() -> B>,
 }
@@ -260,7 +258,6 @@ impl<B: Engine + 'static> fmt::Debug for SparseReferencePreparedOperation<B> {
             .debug_struct("SparseReferencePreparedOperation")
             .field("family_id", &self.family_id)
             .field("binding", &self.binding)
-            .field("specialization", &self.specialization)
             .field("backend_type", &std::any::type_name::<B>())
             .finish_non_exhaustive()
     }
@@ -301,7 +298,6 @@ impl<B: Engine + 'static> ExtensionEngine for SparseReferenceEngine<B> {
         let prepared = Arc::new(SparseReferencePreparedOperation::<B> {
             family_id: self.family_id,
             binding: request.binding().clone(),
-            specialization: request.specialization().clone(),
             op: request.operation().clone_arc(),
             _backend: PhantomData,
         });
@@ -339,10 +335,6 @@ impl ExtensionPlanningConfig for SparseReferencePlanningConfig {
 impl<B: Engine + 'static> PreparedOperation for SparseReferencePreparedOperation<B> {
     fn binding(&self) -> &PreparedOperationBinding {
         &self.binding
-    }
-
-    fn specialization(&self) -> &SpecializationProjection {
-        &self.specialization
     }
 
     fn retained_bytes(&self) -> usize {

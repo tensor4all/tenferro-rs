@@ -5,7 +5,6 @@
 //! supplies this engine's context identity and an ingress that recognises this path's storage.
 
 use std::fmt;
-use std::mem::{size_of, size_of_val};
 use std::sync::Arc;
 
 use tenferro_runtime::program::{CoreSemanticOp, SemanticOpRef, SemanticOperationView};
@@ -14,13 +13,12 @@ use tenferro_runtime::{
     CorePrepareContext, DotGeneralPreparation, DotGeneralPrepareRequest, ElementwisePrepareRequest,
     ElementwiseRuntime, EngineId, EngineRegistration, ExecutableEngineRegistrationConfig,
     ExecutionContextIdentity, HardwareClassId, IndexingPrepareRequest, IndexingRuntime,
-    InputIngressContract, InputPlacementContract, InputSignature, InputSignatureContract,
-    InputSpecializationProjection, InputSpecializationRequirements, LayoutPrepareRequest,
-    LayoutProjection, LayoutRuntime, LayoutSpecialization, PrepareCapability, PrepareError,
+    InputIngressContract, InputPlacementContract, InputSignatureContract, LayoutPrepareRequest,
+    LayoutRuntime, LayoutSpecialization, MinimumInputRequirements, PrepareCapability, PrepareError,
     PreparedOperation, PreparedOperationBinding, PreparedOperationPlan, ProviderContractError,
     ProviderDeviceIdentity, ProviderId, ReductionPrepareRequest, ReductionRuntime,
-    ResidentOutputContract, RuntimeConfigError, RuntimeInputContract, SpecializationError,
-    SpecializationProjection, SpecializationRequirements, StorageClass, UnsupportedReason,
+    ResidentOutputContract, RuntimeConfigError, RuntimeInputContract, StorageClass,
+    UnsupportedReason,
 };
 use tenferro_tensor::{DeviceKind, GpuBackendKind, MemoryKind, Placement, TensorRead};
 
@@ -302,7 +300,6 @@ pub(crate) enum CudaPreparedKind {
 #[derive(Debug)]
 pub(crate) struct CudaPreparedOperation {
     binding: PreparedOperationBinding,
-    specialization: SpecializationProjection,
     #[allow(dead_code, reason = "bounded Debug records the selected CUDA family")]
     kind: CudaPreparedKind,
 }
@@ -312,12 +309,8 @@ impl PreparedOperation for CudaPreparedOperation {
         &self.binding
     }
 
-    fn specialization(&self) -> &SpecializationProjection {
-        &self.specialization
-    }
-
     fn retained_bytes(&self) -> usize {
-        checked_specialization_heap_retained_bytes(&self.specialization).unwrap_or(usize::MAX)
+        0
     }
 }
 
@@ -342,17 +335,13 @@ pub(crate) fn prepare_cuda(
         return Err(wrong_family_error(expected_kind, core_operation_name(op)));
     }
 
-    let minimum = minimum_specialization_requirements(actual_kind, context.inputs())?;
-    let merged =
-        merge_specialization_requirements(context.specialization().requirements(), &minimum);
-    if &merged != context.specialization().requirements() {
-        return Ok(PrepareCapability::NeedsSpecialization(merged));
+    if let Some(wider) = context.widen_for(minimum_input_requirements(actual_kind))? {
+        return Ok(PrepareCapability::NeedsSpecialization(wider));
     }
 
     Ok(PrepareCapability::Prepared(
         PreparedOperationPlan::metadata(Arc::new(CudaPreparedOperation {
             binding: context.binding().clone(),
-            specialization: context.specialization().clone(),
             kind: actual_kind,
         })),
     ))
@@ -453,92 +442,18 @@ pub(crate) fn cuda_operation_kind(op: &CoreSemanticOp) -> Option<CudaPreparedKin
     })
 }
 
-fn minimum_specialization_requirements(
-    kind: CudaPreparedKind,
-    inputs: &InputSignature,
-) -> Result<SpecializationRequirements, PrepareError> {
-    let mut requirements = Vec::with_capacity(inputs.entries().len());
-    for (input, entry) in inputs.entries().iter().enumerate() {
-        let mut builder = InputSpecializationRequirements::builder();
-        builder.dtype(true).rank(true);
-        match kind {
-            CudaPreparedKind::Indexing => {
-                builder.concrete_dimensions(concrete_axes_for_rank(input, entry.shape().len())?);
-            }
-            CudaPreparedKind::DotGeneral => {
-                builder
-                    .concrete_dimensions(concrete_axes_for_rank(input, entry.shape().len())?)
-                    .layout(LayoutSpecialization::Class);
-            }
-            CudaPreparedKind::Elementwise
-            | CudaPreparedKind::Reduction
-            | CudaPreparedKind::Layout => {}
-        }
-        requirements.push(
-            builder
-                .build()
-                .expect("CUDA minimum specialization requirements are internally valid"),
-        );
-    }
-    Ok(SpecializationRequirements::new(requirements))
-}
-
-fn concrete_axes_for_rank(input: usize, rank: usize) -> Result<Vec<u32>, PrepareError> {
-    if u32::try_from(rank).is_err() {
-        return Err(PrepareError::Specialization {
-            source: SpecializationError::ProjectionOverflow { input, rank },
-        });
-    }
-    Ok((0..rank)
-        .map(|axis| u32::try_from(axis).expect("rank precheck keeps axes encodable"))
-        .collect())
-}
-
-fn merge_specialization_requirements(
-    current: &SpecializationRequirements,
-    minimum: &SpecializationRequirements,
-) -> SpecializationRequirements {
-    debug_assert_eq!(current.inputs().len(), minimum.inputs().len());
-    let inputs = current
-        .inputs()
-        .iter()
-        .zip(minimum.inputs())
-        .map(|(current, minimum)| merge_input_requirements(current, minimum))
-        .collect::<Vec<_>>();
-    SpecializationRequirements::new(inputs)
-}
-
-fn merge_input_requirements(
-    current: &InputSpecializationRequirements,
-    minimum: &InputSpecializationRequirements,
-) -> InputSpecializationRequirements {
-    let mut axes = current.concrete_dimensions().to_vec();
-    for axis in minimum.concrete_dimensions() {
-        if !axes.contains(axis) {
-            axes.push(*axis);
+/// What this provider specializes every program input on.
+fn minimum_input_requirements(kind: CudaPreparedKind) -> MinimumInputRequirements {
+    let minimum = MinimumInputRequirements::new().with_dtype().with_rank();
+    match kind {
+        CudaPreparedKind::Indexing => minimum.with_concrete_dimensions(),
+        CudaPreparedKind::DotGeneral => minimum
+            .with_concrete_dimensions()
+            .with_layout(LayoutSpecialization::Class),
+        CudaPreparedKind::Elementwise | CudaPreparedKind::Reduction | CudaPreparedKind::Layout => {
+            minimum
         }
     }
-    let layout = current.layout().max(minimum.layout());
-    let rank = current.specializes_rank()
-        || minimum.specializes_rank()
-        || !axes.is_empty()
-        || layout == LayoutSpecialization::ExactStrides;
-    let alignment = match (current.alignment_log2(), minimum.alignment_log2()) {
-        (Some(left), Some(right)) => Some(left.max(right)),
-        (Some(value), None) | (None, Some(value)) => Some(value),
-        (None, None) => None,
-    };
-    let mut builder = InputSpecializationRequirements::builder();
-    builder
-        .dtype(current.specializes_dtype() || minimum.specializes_dtype())
-        .rank(rank)
-        .concrete_dimensions(axes)
-        .placement(current.placement().max(minimum.placement()))
-        .layout(layout)
-        .alignment_log2(alignment);
-    builder
-        .build()
-        .expect("merged CUDA specialization requirements preserve builder invariants")
 }
 
 fn wrong_family_error(expected_kind: CudaPreparedKind, operation: &'static str) -> PrepareError {
@@ -625,55 +540,6 @@ pub(crate) fn core_operation_name(op: &CoreSemanticOp) -> &'static str {
         CoreSemanticOp::ReduceMin { .. } => "reduce_min",
         _ => UNKNOWN_CORE_OPERATION,
     }
-}
-
-fn checked_specialization_heap_retained_bytes(
-    specialization: &SpecializationProjection,
-) -> Option<usize> {
-    let requirements = specialization.requirements();
-    checked_sum([
-        requirements
-            .inputs()
-            .len()
-            .checked_mul(size_of::<InputSpecializationRequirements>())?,
-        checked_sum(
-            requirements
-                .inputs()
-                .iter()
-                .map(|input| size_of_val(input.concrete_dimensions())),
-        )?,
-        specialization
-            .inputs()
-            .len()
-            .checked_mul(size_of::<InputSpecializationProjection>())?,
-        checked_sum_options(
-            specialization
-                .inputs()
-                .iter()
-                .map(input_projection_retained_bytes),
-        )?,
-    ])
-}
-
-fn input_projection_retained_bytes(projection: &InputSpecializationProjection) -> Option<usize> {
-    size_of_val(projection.concrete_dimensions()).checked_add(match projection.layout() {
-        Some(LayoutProjection::ExactStrides(strides)) if strides.is_heap() => {
-            size_of_val(strides.as_slice())
-        }
-        _ => 0,
-    })
-}
-
-fn checked_sum(values: impl IntoIterator<Item = usize>) -> Option<usize> {
-    values
-        .into_iter()
-        .try_fold(0usize, |sum, value| sum.checked_add(value))
-}
-
-fn checked_sum_options(values: impl IntoIterator<Item = Option<usize>>) -> Option<usize> {
-    values
-        .into_iter()
-        .try_fold(0usize, |sum, value| sum.checked_add(value?))
 }
 
 impl fmt::Display for CudaPreparedKind {

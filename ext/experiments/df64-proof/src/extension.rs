@@ -19,7 +19,6 @@ use tenferro_runtime::{
     ExtensionModuleRegistrar, ExtensionPlanningConfig, ExtensionPrepareRequest, PrepareCapability,
     PrepareError, PreparedOperation, PreparedOperationBinding, PreparedOperationExecutor,
     PreparedOperationExecutorHandle, PreparedOperationHandle, PreparedOperationPlan,
-    SpecializationProjection,
 };
 use tenferro_tensor::{DType, Tensor, TensorRead, TensorView};
 use tenferro_tensor::{DynRank, ErasedHostTensor, Host, TypedTensor};
@@ -2267,17 +2266,12 @@ impl Df64Body {
 #[derive(Debug)]
 struct Df64Prepared {
     binding: PreparedOperationBinding,
-    specialization: SpecializationProjection,
     body: Df64Body,
 }
 
 impl PreparedOperation for Df64Prepared {
     fn binding(&self) -> &PreparedOperationBinding {
         &self.binding
-    }
-
-    fn specialization(&self) -> &SpecializationProjection {
-        &self.specialization
     }
 
     fn retained_bytes(&self) -> usize {
@@ -2388,7 +2382,6 @@ impl ExtensionEngine for Df64Engine {
         };
         let prepared = Arc::new(Df64Prepared {
             binding: request.binding().clone(),
-            specialization: request.specialization().clone(),
             body,
         });
         let operation: PreparedOperationHandle = Arc::clone(&prepared) as PreparedOperationHandle;

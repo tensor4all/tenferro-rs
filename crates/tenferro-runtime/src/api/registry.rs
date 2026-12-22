@@ -1927,5 +1927,24 @@ assert_eq!(y.shape(), &[2, 2]);
             exit_condition: "kept while the extension cache limits and dropped-insertion counter are engine/store configuration";
             status: retained;
         }
+        E41 {
+            symbols: [
+                "tenferro_runtime::CorePrepareContext::widen_for",
+                "tenferro_runtime::MinimumInputRequirements::new",
+                "tenferro_runtime::MinimumInputRequirements::with_dtype",
+                "tenferro_runtime::MinimumInputRequirements::with_rank",
+                "tenferro_runtime::MinimumInputRequirements::with_concrete_dimensions",
+                "tenferro_runtime::MinimumInputRequirements::with_layout",
+                "tenferro_runtime::Prepared::retained_bytes"
+            ];
+            scope: "runtime preparation specialization widening (`CorePrepareContext::widen_for`, `MinimumInputRequirements` builder methods) and prepared-handle memory accounting (`Prepared::retained_bytes`)";
+            category: "provider contract | runtime observability";
+            owner_module: "tenferro_runtime::runtime::contract::capability, tenferro_runtime::runtime::contract::specialization, tenferro_runtime::runtime::machinery::execution";
+            distinct_from: "with_raw";
+            reason: "#3312: core adapters request widening of the single program-wide specialization projection via `CorePrepareContext::widen_for(MinimumInputRequirements)` instead of cloning a per-operation projection, and `Prepared::retained_bytes` reports the logical bytes a prepared handle keeps alive for cache accounting; these are runtime preparation contract and memory-accounting helpers, not tensor operations of the three-layer grammar, and `MinimumInputRequirements::with_rank` sets rank-specialization requirements rather than entering a CUDA raw session (`with_raw`)";
+            verification: "tenferro-runtime `runtime::tests::specialization`, `runtime::tests::engine::prepared_retained_bytes_counts_input_keys_projection_once_and_lazy_light_program`, `tests/preparation_scaling.rs`, tenferro-ad `eager::tests::eager_prepared_derivative_cache_*`, and the doctests of `MinimumInputRequirements`, `CorePrepareContext::widen_for`, and `Prepared::retained_bytes`";
+            exit_condition: "kept";
+            status: retained;
+        }
     }
 }

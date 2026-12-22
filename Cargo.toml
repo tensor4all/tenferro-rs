@@ -136,7 +136,10 @@ t4a-cuda-kernels = { version = "=0.7.0" }
 # The runtime-loaded cuSOLVER/cuBLAS/rocBLAS/rocSOLVER bindings that tenferro-linalg's GPU
 # paths call (tlinalg-rs#102, released as tlinalg-gpu 0.1.0, tracked in tenferro-rs#2835).
 # 0.1.1 adds the `rocm` feature (tlinalg-rs#128, tenferro-rs#2489 M3).
-tlinalg-gpu = { version = "=0.1.1", default-features = false }
+# Temporarily pinned to the merged tensor4all/tlinalg-rs#145 commit (gesvdjBatched FFI
+# bindings, tenferro-rs#3061) ahead of the next crates.io release; tracked in
+# scripts/git-pin-content-exceptions.toml.
+tlinalg-gpu = { version = "=0.1.1", git = "https://github.com/tensor4all/tlinalg-rs", rev = "2d785029e2bd2212c26920bc6fb57cf5e76e4bc7", default-features = false }
 t4a-metal-runtime = { version = "=0.1.2" }
 # The standalone HIP runtime the ROCm engine is built on (tenferro-rs#3013,
 # tenferro-rs#3030, tensor4all/t4a-gpu-backend v0.1.0), resolved from crates.io

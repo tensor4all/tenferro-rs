@@ -530,7 +530,7 @@ Implementation flow:
 1. Resolve input tensors and reads.
 2. Derive `InputSignature`.
 3. Call the crate-private options-aware preparation helper for `CompiledGraph`.
-4. Re-project `prepared.specialization().requirements().project(&signature)` and require equality with `prepared.specialization()`.
+4. Re-project `prepared.specialization().requirements().project(&signature)` and require equality with `prepared.specialization()`. _(Historical note: superseded by #3312 — `PreparedProgram` owns one `Arc<SpecializationProjection>` shared with its cache key, per-operation `specialization()` was removed, and `Prepared` validates inputs against its cached `InputSignature`.)_
 5. Look up the selected engine in the current snapshot.
 6. Require `execution_engine.is_some()`.
 7. Execute `prepared.root().staging()` through the bridge.

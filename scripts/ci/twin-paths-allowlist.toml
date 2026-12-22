@@ -225,12 +225,6 @@ reason = "Baseline when the check entered CI (#2943): per-dtype scalar table out
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-cpu/src/runtime_adapter.rs::merge_input_requirements"
-right = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::merge_input_requirements"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
 left = "crates/tenferro-cpu/src/structural.rs::cast_from"
 right = "crates/tenferro-cpu/src/structural.rs::cast_from"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
@@ -537,12 +531,6 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-cpu/src/runtime_adapter.rs::checked_specialization_heap_retained_bytes"
-right = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::checked_specialization_heap_retained_bytes"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
 left = "crates/tenferro-runtime/src/traced.rs::apply_binary"
 right = "crates/tenferro-runtime/src/traced.rs::try_apply_binary"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
@@ -605,12 +593,6 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 kind = "body"
 left = "crates/tenferro-gpu/src/cuda/dispatch.rs::clamp"
 right = "crates/tenferro-gpu/src/cuda/dispatch.rs::clamp_buffers"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-cpu/src/runtime_adapter.rs::merge_specialization_requirements"
-right = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::merge_specialization_requirements"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -695,12 +677,6 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 kind = "body"
 left = "crates/tenferro-linalg/src/options/gauge/svd.rs::max_abs_pivot_f32"
 right = "crates/tenferro-linalg/src/options/gauge/svd.rs::max_abs_pivot_f64"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-cpu/src/runtime_adapter.rs::concrete_axes_for_rank"
-right = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::concrete_axes_for_rank"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -809,12 +785,6 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 kind = "body"
 left = "crates/tenferro-ad/src/semantic_extension.rs::primal_output_value"
 right = "crates/tenferro-ad/src/semantic_extension.rs::primal_output_value"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-cpu/src/runtime_adapter.rs::input_projection_retained_bytes"
-right = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::input_projection_retained_bytes"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
