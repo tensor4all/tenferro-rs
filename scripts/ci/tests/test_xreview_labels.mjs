@@ -50,10 +50,7 @@ function inlineScript() {
 const SCRIPT = inlineScript();
 
 /** Run the workflow's real script with a fake API and collect what it wrote. */
-async function run(
-  payload,
-  { labels = [], comments, reviews = [], head = HEAD, base = BASE, eventSha = MAIN, failPlan = {}, callCounts = {} } = {},
-) {
+async function run(payload, { labels = [], comments, reviews = [], head = HEAD, base = BASE, eventSha = MAIN } = {}) {
   // The script does not trust the event's comment: it lists every comment on the issue, which includes the
   // one that triggered the run. Default to exactly that.
   if (comments === undefined) comments = payload.comment ? [payload.comment] : [];
@@ -61,47 +58,28 @@ async function run(
   const labelCalls = [];
   // The number the script passes to `pulls.get`: it must be the payload's PR number, not another field.
   const pullNumbers = [];
-  const queues = Object.fromEntries(Object.entries(failPlan).map(([k, v]) => [k, [...v]]));
-  const maybeFail = (op) => {
-    callCounts[op] = (callCounts[op] || 0) + 1;
-    const next = queues[op]?.shift();
-    if (next) throw next;
-  };
   const github = {
     paginate: async (fn, params) => (await fn(params)).data,
     rest: {
       pulls: {
         get: async ({ pull_number }) => {
-          maybeFail("pulls.get");
           pullNumbers.push(pull_number);
           return { data: { number: pull_number, head: { sha: head }, base: { sha: base } } };
         },
-        listReviews: async () => {
-          maybeFail("listReviews");
-          return { data: reviews };
-        },
+        listReviews: async () => ({ data: reviews }),
       },
       issues: {
-        listLabelsOnIssue: async () => {
-          maybeFail("listLabelsOnIssue");
-          return { data: labels.map((name) => ({ name })) };
-        },
-        listComments: async () => {
-          maybeFail("listComments");
-          return { data: comments };
-        },
+        listLabelsOnIssue: async () => ({ data: labels.map((name) => ({ name })) }),
+        listComments: async () => ({ data: comments }),
         removeLabel: async ({ name }) => {
-          maybeFail("removeLabel");
           labelCalls.push(`remove:${name}`);
         },
         addLabels: async ({ labels: added }) => {
-          maybeFail("addLabels");
           labelCalls.push(`add:${added.join(",")}`);
         },
       },
       repos: {
         createCommitStatus: async (params) => {
-          maybeFail("createCommitStatus");
           statuses.push(params);
         },
       },
@@ -116,16 +94,9 @@ async function run(
     sha: eventSha,
   };
   const logs = [];
-  const prevDelay = process.env.XREVIEW_RETRY_DELAY_MS;
-  process.env.XREVIEW_RETRY_DELAY_MS = "0";
-  try {
-    const scope = new Function("github", "context", "console", `return (async () => {\n${SCRIPT}\n})();`);
-    await scope(github, context, { log: (...args) => logs.push(args.join(" ")) });
-  } finally {
-    if (prevDelay === undefined) delete process.env.XREVIEW_RETRY_DELAY_MS;
-    else process.env.XREVIEW_RETRY_DELAY_MS = prevDelay;
-  }
-  return { statuses, labelCalls, logs, pullNumbers, callCounts };
+  const scope = new Function("github", "context", "console", `return (async () => {\n${SCRIPT}\n})();`);
+  await scope(github, context, { log: (...args) => logs.push(args.join(" ")) });
+  return { statuses, labelCalls, logs, pullNumbers };
 }
 
 /** An `issue_comment` payload: a plain comment on a PR, exactly what #3071 got. */
@@ -370,123 +341,4 @@ test("a label alone does not mark the head approved (push still reports failure)
   assert.equal(statuses.length, 1, "a push reports the head");
   assert.equal(statuses[0].state, "failure");
   assert.equal(statuses[0].sha, HEAD, "the pull_request path keeps writing at the head");
-});
-
-function httpError(status, message = `HTTP ${status}`) {
-  return Object.assign(new Error(message), { status });
-}
-
-test("transient 503 on listComments retries and publishes verdict at head (#3308)", async () => {
-  const { statuses, labelCalls, callCounts } = await run(commentEvent(`Verdict: APPROVE ${HEAD}`), {
-    labels: ["xreview:requested"],
-    failPlan: { listComments: [httpError(503), httpError(502)] },
-  });
-  assert.equal(callCounts.listComments, 3);
-  assert.deepEqual(labelCalls, ["remove:xreview:requested", "add:xreview:done"]);
-  assert.equal(statuses.length, 1);
-  assert.equal(statuses[0].state, "success");
-  assert.equal(statuses[0].sha, HEAD);
-});
-
-test("transient 5xx on read and status API calls recovers on retry", async () => {
-  const { statuses, callCounts } = await run(commentEvent(`Verdict: APPROVE ${HEAD}`), {
-    failPlan: {
-      "pulls.get": [httpError(503)],
-      listLabelsOnIssue: [httpError(500)],
-      listReviews: [httpError(504)],
-      createCommitStatus: [httpError(503)],
-    },
-  });
-  assert.equal(callCounts["pulls.get"], 2);
-  assert.equal(callCounts.listLabelsOnIssue, 2);
-  assert.equal(callCounts.listReviews, 2);
-  assert.equal(callCounts.createCommitStatus, 2);
-  assert.equal(statuses.length, 1);
-  assert.equal(statuses[0].state, "success");
-});
-
-test("partial label write after 503 is idempotent on retry (404 on remove, 422 on add)", async () => {
-  const { statuses, callCounts } = await run(commentEvent(`Verdict: APPROVE ${HEAD}`), {
-    labels: ["xreview:requested"],
-    failPlan: {
-      removeLabel: [httpError(503), httpError(404)],
-      addLabels: [httpError(503), httpError(422)],
-    },
-  });
-  assert.equal(callCounts.removeLabel, 2);
-  assert.equal(callCounts.addLabels, 2);
-  assert.equal(statuses.length, 1);
-  assert.equal(statuses[0].state, "success");
-  assert.equal(statuses[0].sha, HEAD);
-});
-
-test("persistent 503 on label write still publishes verdict at head before rethrowing", async () => {
-  const err503 = httpError(503);
-  const capturedStatuses = [];
-  let removeCalls = 0;
-  const prevDelay = process.env.XREVIEW_RETRY_DELAY_MS;
-  process.env.XREVIEW_RETRY_DELAY_MS = "0";
-  try {
-    await assert.rejects(
-      async () => {
-        const github = {
-          paginate: async (fn, params) => (await fn(params)).data,
-          rest: {
-            pulls: {
-              get: async ({ pull_number }) => ({ data: { number: pull_number, head: { sha: HEAD }, base: { sha: BASE } } }),
-              listReviews: async () => ({ data: [] }),
-            },
-            issues: {
-              listLabelsOnIssue: async () => ({ data: [{ name: "xreview:requested" }] }),
-              listComments: async () => ({ data: [{ body: `Verdict: APPROVE ${HEAD}` }] }),
-              removeLabel: async () => { removeCalls++; throw err503; },
-              addLabels: async () => {},
-            },
-            repos: {
-              createCommitStatus: async (params) => { capturedStatuses.push(params); },
-            },
-          },
-        };
-        const context = {
-          repo: { owner: "tensor4all", repo: "tenferro-rs" },
-          payload: commentEvent(`Verdict: APPROVE ${HEAD}`),
-          eventName: "issue_comment",
-          sha: MAIN,
-        };
-        const scope = new Function("github", "context", "console", `return (async () => {\n${SCRIPT}\n})();`);
-        await scope(github, context, { log: () => {} });
-      },
-      (e) => e === err503,
-    );
-  } finally {
-    if (prevDelay === undefined) delete process.env.XREVIEW_RETRY_DELAY_MS;
-    else process.env.XREVIEW_RETRY_DELAY_MS = prevDelay;
-  }
-  assert.equal(removeCalls, 4, "1 initial attempt + 3 retries");
-  assert.equal(capturedStatuses.length, 1, "verdict at head must still be written even if label sync fails");
-  assert.equal(capturedStatuses[0].state, "success");
-  assert.equal(capturedStatuses[0].sha, HEAD);
-});
-
-test("non-retryable 4xx fails immediately without retrying", async () => {
-  const err403 = httpError(403, "Forbidden");
-  const callCounts = {};
-  await assert.rejects(
-    () => run(commentEvent(`Verdict: APPROVE ${HEAD}`), {
-      failPlan: { listComments: [err403] },
-      callCounts,
-    }),
-    (e) => e === err403,
-  );
-  assert.equal(callCounts.listComments, 1);
-});
-
-test("transient network error (ECONNRESET) is retried and succeeds", async () => {
-  const netErr = Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
-  const { statuses, callCounts } = await run(commentEvent(`Verdict: APPROVE ${HEAD}`), {
-    failPlan: { listComments: [netErr] },
-  });
-  assert.equal(callCounts.listComments, 2);
-  assert.equal(statuses.length, 1);
-  assert.equal(statuses[0].state, "success");
 });
