@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Satisfy the required `CI GPU gate` from a maintainer's local GPU run.
+"""Publish a GPU pass from a local GPU run, as the swarm GitHub App.
+
+The pass predicate shared by tenferro-rs and tenferro-sci-rs is
+tensor4all-agent-rules `gates/gpu-pass.md`.
 
 A pull request labelled `gpu-validated-locally` gets no RunPod pod: the RunPod
 workflow skips every job for it and does not publish `CI GPU gate`. The gate is
-published instead from a run of the GPU lane on a maintainer's own GPU, bound to
-the exact head SHA that was tested (REPOSITORY_RULES.md, CI Cost Discipline).
+published instead from a run of the GPU lane on a local A100, bound to the exact
+head SHA that was tested (REPOSITORY_RULES.md, CI Cost Discipline). The only
+publisher is `agent-swarm-shinaoka[bot]`: `publish` must run with that App's
+installation token.
 
     python3 scripts/ci/local_gpu_gate.py run                 # on the GPU host, at the PR head
     python3 scripts/ci/local_gpu_gate.py publish --pr 1234   # after the head is pushed
@@ -15,12 +20,12 @@ PJRT) plus the CUDA tutorial, then writes an evidence record keyed by the commit
 The PJRT device lane needs the JAX CUDA plugin and the cuDNN/NVCC wheels the pod
 installs: point `--pjrt-root` (or `TENFERRO_LOCAL_PJRT_ROOT`) at a
 `site-packages` that holds `jax_plugins/xla_cuda12`, `nvidia/cudnn/lib` and
-`nvidia/cuda_nvcc`. `publish` posts that record as a PR
-comment and dispatches `local-gpu-gate.yml` on trusted `main`, whose `relay`
-step re-verifies everything and publishes the check. The publication has to come
-from an Actions run: branch protection pins `CI GPU gate` to the GitHub Actions
-app, and an account token can create neither a check run nor a status that
-satisfies an app-pinned check.
+`nvidia/cuda_nvcc`. `run` must be inside a Slurm allocation, because the
+published status names the job id and the host. `publish` posts that record as a
+PR comment, sets the `gpu-validated-locally` commit status on the head, and
+dispatches `local-gpu-gate.yml` on trusted `main`, whose `relay` step
+re-verifies everything and publishes the `CI GPU gate` check run that
+`CI_gpu.yml` waits for.
 
 A push moves the head, the published check stays on the old SHA, and the new head
 needs a new local run.
@@ -44,7 +49,11 @@ LABEL = "gpu-validated-locally"
 MARKER_PREFIX = "local-gpu-gate:v1"
 WORKFLOW = "local-gpu-gate.yml"
 CHECK_NAME = "CI GPU gate"
-ALLOWED_ROLES = ("admin", "maintain")
+# The only identity that may publish a GPU pass (gates/gpu-pass.md). It is not a
+# repository collaborator, so its `role_name` is empty: never check a role here.
+PUBLISHER_LOGIN = "agent-swarm-shinaoka[bot]"
+PUBLISHER_APP_ID = 6107529
+STATUS_CONTEXT = "gpu-validated-locally"
 SUMMARY_LIMIT = 60000
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -74,7 +83,6 @@ def relay_errors(
     ref: str,
     repository: str,
     actor: str,
-    actor_role: str,
     head_sha: str,
     pr: dict,
     labels: Sequence[str],
@@ -86,8 +94,8 @@ def relay_errors(
     errors = []
     if ref != "refs/heads/main":
         errors.append(f"the relay must run from trusted main, not {ref}")
-    if actor_role not in ALLOWED_ROLES:
-        errors.append(f"{actor} has role '{actor_role}' (requires admin or maintain)")
+    if actor != PUBLISHER_LOGIN:
+        errors.append(f"{actor} may not publish a GPU pass (only {PUBLISHER_LOGIN})")
     if not re.fullmatch(r"[0-9a-f]{40}", head_sha):
         errors.append(f"head_sha is not a full commit SHA: {head_sha!r}")
     if pr.get("state") != "open":
@@ -106,6 +114,9 @@ def relay_errors(
         errors.append(f"the evidence comment does not belong to PR #{pr_number}")
     if (comment.get("user") or {}).get("login") != actor:
         errors.append("the evidence comment was not written by the dispatching account")
+    app = comment.get("performed_via_github_app") or {}
+    if app.get("id") != PUBLISHER_APP_ID:
+        errors.append("the evidence comment was not posted through the publisher App")
     body = comment.get("body") or ""
     if body.splitlines()[:1] != [marker_line(head_sha)]:
         errors.append(f"the evidence comment does not record a pass on {head_sha}")
@@ -148,9 +159,16 @@ def gh_api(path: str, *, runner: Runner = subprocess.run, method: str = "GET",
     return json.loads(done.stdout) if done.stdout.strip() else None
 
 
-def role_of(repository: str, login: str, runner: Runner = subprocess.run) -> str:
-    data = gh_api(f"repos/{repository}/collaborators/{login}/permission", runner=runner)
-    return str((data or {}).get("role_name", "")) if isinstance(data, dict) else ""
+def viewer_login(runner: Runner = subprocess.run) -> str:
+    """The token's login. `GET /user` answers 403 to an App installation token."""
+
+    done = runner(
+        ["gh", "api", "graphql", "-f", "query=query { viewer { login } }"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return str(json.loads(done.stdout)["data"]["viewer"]["login"])
 
 
 def relay(env: dict[str, str], runner: Runner = subprocess.run) -> int:
@@ -176,7 +194,6 @@ def relay(env: dict[str, str], runner: Runner = subprocess.run) -> int:
         "ref": env["GITHUB_REF"],
         "repository": repository,
         "actor": actor,
-        "actor_role": role_of(repository, actor, runner),
         "head_sha": head_sha,
         "pr_number": pr_number,
     }
@@ -451,6 +468,8 @@ def run(args: argparse.Namespace) -> int:
     record = {
         "sha": sha,
         "passed": passed,
+        "job": os.environ.get("SLURM_JOB_ID", ""),
+        "host": socket.gethostname(),
         "body": body,
     }
     (out / f"{sha}.json").write_text(json.dumps(record, indent=2))
@@ -462,13 +481,17 @@ def run(args: argparse.Namespace) -> int:
 # --- publish (after the head is pushed) ----------------------------------------
 
 
-def publish_errors(*, record: dict, pr: dict, labels: Sequence[str], role: str,
+def publish_errors(*, record: dict, pr: dict, labels: Sequence[str],
                    login: str, repository: str) -> list[str]:
     """Every reason `publish` must not post this evidence to this PR."""
 
     errors = []
-    if role not in ALLOWED_ROLES:
-        errors.append(f"{login} has role '{role}' (requires admin or maintain)")
+    if login != PUBLISHER_LOGIN:
+        errors.append(f"{login} may not publish a GPU pass (only {PUBLISHER_LOGIN}); "
+                      "run `publish` with the App's installation token")
+    if not re.fullmatch(r"[0-9]+", record.get("job") or "") or not record.get("host"):
+        errors.append("the record names no Slurm job id and host; rerun `run` "
+                      "inside a Slurm allocation")
     if not record.get("passed"):
         errors.append("the recorded local run did not pass")
     if pr.get("state") != "open":
@@ -484,17 +507,27 @@ def publish_errors(*, record: dict, pr: dict, labels: Sequence[str], role: str,
     return errors
 
 
+def status_payload(*, record: dict, target_url: str) -> dict:
+    """The `gpu-validated-locally` commit status the App sets on the head."""
+
+    return {
+        "state": "success",
+        "context": STATUS_CONTEXT,
+        "description": f"job {record['job']} {record['host']}: local GPU gate passed"[:140],
+        "target_url": target_url,
+    }
+
+
 def publish(args: argparse.Namespace, runner: Runner = subprocess.run) -> int:
     repository = args.repo
     sha = args.sha or git("rev-parse", "HEAD")
     record = json.loads((evidence_dir() / f"{sha}.json").read_text())
-    login = str(gh_api("user", runner=runner)["login"])  # type: ignore[index]
+    login = viewer_login(runner)
     pr = gh_api(f"repos/{repository}/pulls/{args.pr}", runner=runner)
     labels = [label["name"] for label in
               gh_api(f"repos/{repository}/issues/{args.pr}/labels", runner=runner)]
     errors = publish_errors(record=record, pr=pr, labels=labels,
-                            role=role_of(repository, login, runner), login=login,
-                            repository=repository)
+                            login=login, repository=repository)
     if errors:
         for error in errors:
             print(f"error: {error}", file=sys.stderr)
@@ -502,11 +535,14 @@ def publish(args: argparse.Namespace, runner: Runner = subprocess.run) -> int:
     comment = gh_api(f"repos/{repository}/issues/{args.pr}/comments", runner=runner,
                      method="POST", payload={"body": record["body"]})
     comment_id = comment["id"]  # type: ignore[index]
+    gh_api(f"repos/{repository}/statuses/{sha}", runner=runner, method="POST",
+           payload=status_payload(record=record,
+                                  target_url=comment["html_url"]))  # type: ignore[index]
     runner(["gh", "workflow", "run", WORKFLOW, "--repo", repository, "--ref", "main",
             "-f", f"pr_number={args.pr}", "-f", f"head_sha={sha}",
             "-f", f"comment_id={comment_id}"], check=True, text=True)
-    print(f"Posted {comment['html_url']} and dispatched {WORKFLOW};"  # type: ignore[index]
-          f" `{CHECK_NAME}` appears on {sha} when it finishes.")
+    print(f"Posted {comment['html_url']}, set {STATUS_CONTEXT} on {sha} and "  # type: ignore[index]
+          f"dispatched {WORKFLOW}; `{CHECK_NAME}` appears when it finishes.")
     return 0
 
 

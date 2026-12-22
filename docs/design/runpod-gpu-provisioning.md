@@ -271,20 +271,19 @@ GPU policy.
 
 ## Local GPU validation instead of provisioning
 
-A maintainer with a local GPU can stand in for the pod: the PR carries the
+A run on a local A100 can stand in for the pod: the PR carries the
 `gpu-validated-locally` label, and `scripts/ci/local_gpu_gate.py` runs the GPU
 lane (the CUDA and PJRT host and device partitions plus the CUDA tutorial, from
 the same archives) at the commit that is pushed, posts the SHA-bound evidence as a
-PR comment, and dispatches `local-gpu-gate.yml` on `main`. That workflow holds no
-secret and runs no PR code; it re-verifies the dispatcher's role (admin or
-maintain, like `check_permission`), the PR's state, origin, label and head SHA,
-and the comment (author, PR, first-line marker for that SHA), reads the PR a
-second time, and publishes `CI GPU gate` on the head with external_id
+PR comment, sets the `gpu-validated-locally` commit status on the head, and
+dispatches `local-gpu-gate.yml` on `main`. That workflow holds no secret and runs
+no PR code; it requires `agent-swarm-shinaoka[bot]` (App ID 6107529) as
+dispatcher and comment author, re-verifies the PR's state, origin, label and head
+SHA and the comment (PR, first-line marker for that SHA), reads the PR a second
+time, and publishes `CI GPU gate` on the head with external_id
 `local-gpu-gate:v1:<sha>`, which `gpu_gate_reuse.py` never treats as reusable.
-
-The relay exists because branch protection pins `CI GPU gate` to the GitHub
-Actions app: an account token can create neither a check run nor a status that
-satisfies it.
+No collaborator role is checked: an App is not a collaborator, so its
+`role_name` is empty.
 
 For a labelled PR `authorize` publishes `local_gpu_validation`, every RunPod job
 after it is skipped, and `ci-gpu-gate` publishes nothing (it re-reads the label,

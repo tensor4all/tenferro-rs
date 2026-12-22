@@ -286,13 +286,16 @@ split, or check it locally first.
 
 ### Local GPU validation instead of the paid gate
 
-The `CI GPU gate` normally needs a RunPod pod. A repository admin or maintainer
-with a local NVIDIA GPU can satisfy it instead, with no pod at all:
+The `CI GPU gate` normally needs a RunPod pod. A run on a local A100 can satisfy
+it instead, with no pod at all. Only `agent-swarm-shinaoka[bot]` publishes that
+result; the predicate is
+[`gates/gpu-pass.md`](https://github.com/tensor4all/tensor4all-agent-rules/blob/main/gates/gpu-pass.md).
 
 1. Label the PR `gpu-validated-locally`. For a labelled same-repository PR the
    RunPod workflow runs no job and publishes no `CI GPU gate`, and the
    PR-attached gate waits for the local publication instead.
-2. At the exact commit you push, on the GPU host, with a clean worktree:
+2. At the exact commit you push, on the GPU host, inside a Slurm allocation, with
+   a clean worktree:
 
    ```bash
    CUDA_PATH=/usr/local/cuda-12.6 \
@@ -309,25 +312,25 @@ with a local NVIDIA GPU can satisfy it instead, with no pod at all:
    `target/local-gpu-gate/<sha>.json`. Do not touch the worktree while it runs: a
    changed HEAD or tree voids the evidence. The script refuses to start while
    another process uses the GPU (`--allow-busy-gpu` overrides).
-3. After the commit is the PR head:
+3. After the commit is the PR head, with the App's installation token as the
+   `gh` credential:
 
    ```bash
    python3 scripts/ci/local_gpu_gate.py publish --pr <number>
    ```
 
-   It posts the evidence as a PR comment and dispatches
+   It posts the evidence as a PR comment, sets the `gpu-validated-locally` commit
+   status on the head (description: Slurm job id and host) and dispatches
    `.github/workflows/local-gpu-gate.yml` on `main`. That workflow verifies that
-   the dispatching account is an admin or maintainer, the PR is open, from this
-   repository and labelled, its head is the tested SHA, and the comment is that
-   account's passing record for that SHA, then publishes `CI GPU gate` on the head
-   with the evidence as the check body.
+   the dispatcher is the App, the PR is open, from this repository and labelled,
+   its head is the tested SHA, and the comment is the App's passing record for
+   that SHA, then publishes `CI GPU gate` on the head with the evidence as the
+   check body.
 
 The gate is bound to the tested SHA: after any push, run and publish again. Fork
 PRs cannot use it; they take the approved RunPod run described above. Removing
 the label after a push leaves no publisher;
-recover through the paid gate with `scripts/ci/recover_runpod_pr.py`. The
-publication must come from an Actions run because branch protection pins
-`CI GPU gate` to the GitHub Actions app.
+recover through the paid gate with `scripts/ci/recover_runpod_pr.py`.
 
 ## Prototype code and provenance
 
