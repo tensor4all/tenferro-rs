@@ -46,6 +46,7 @@ WORKFLOW = "local-gpu-gate.yml"
 CHECK_NAME = "CI GPU gate"
 ALLOWED_ROLES = ("admin", "maintain")
 # The swarm App is not a collaborator (its role_name is empty): allowed by login.
+# The relay runs on the trusted `main` of tenferro-rs or tenferro-sci-rs (agent rules).
 ALLOWED_BOT = "agent-swarm-shinaoka[bot]"
 SUMMARY_LIMIT = 60000
 
