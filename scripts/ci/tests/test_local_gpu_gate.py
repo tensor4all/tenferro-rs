@@ -236,10 +236,6 @@ class PublishTests(unittest.TestCase):
     def test_a_passing_record_for_the_head_is_accepted(self) -> None:
         self.assertEqual(self.errors(), [])
 
-    def test_the_swarm_app_may_publish_without_a_role(self) -> None:
-        self.assertEqual(self.errors(login="agent-swarm-shinaoka[bot]", role=""), [])
-        self.assertNotEqual(self.errors(login="other[bot]", role=""), [])
-
     def test_refusals(self) -> None:
         cases = {
             "writer": {"role": "write"},

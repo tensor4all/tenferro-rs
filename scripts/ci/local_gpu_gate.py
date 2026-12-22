@@ -493,7 +493,7 @@ def publish_errors(*, record: dict, pr: dict, labels: Sequence[str], role: str,
     """Every reason `publish` must not post this evidence to this PR."""
 
     errors = []
-    if login != ALLOWED_BOT and role not in ALLOWED_ROLES:
+    if role not in ALLOWED_ROLES:
         errors.append(f"{login} has role '{role}' (requires admin or maintain)")
     if not record.get("passed"):
         errors.append("the recorded local run did not pass")
