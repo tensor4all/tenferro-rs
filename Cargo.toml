@@ -15,9 +15,7 @@ members = [
     "crates/tenferro-core-ops",
     "crates/cbrng",
     "crates/tenferro-internal-ops",
-    "crates/tenferro-einsum",
     "crates/tenferro-linalg",
-    "crates/tenferro-fft",
     # Optional adapters. Their default features select no system library, so the
     # root lanes can build them; the MPI/HDF5 backends are opt-in features.
     "crates/tenferro-mpi",
@@ -31,7 +29,6 @@ members = [
 ]
 exclude = [
     "ext/sparse",
-    "ext/tropical",
     # Standalone workspace: `cargo creusot` needs the proof crate to be its own
     # workspace root so its `why3find.json` applies (#2682).
     "ext/proofs/split-ranges",
