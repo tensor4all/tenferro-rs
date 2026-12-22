@@ -1946,5 +1946,23 @@ assert_eq!(y.shape(), &[2, 2]);
             exit_condition: "kept";
             status: retained;
         }
+        E42 {
+            symbols: [
+                "tenferro_gpu::cuda::CudaEngine::import_dlpack",
+                "tenferro_gpu::cuda::CudaEngine::import_dlpack_typed",
+                "tenferro_gpu::cuda::dlpack::DlpackTensor::from_raw",
+                "tenferro_gpu::cuda::dlpack::DlpackTensor::into_raw",
+                "tenferro_gpu::cuda::dlpack::ForeignLease::outstanding",
+                "tenferro_gpu::cuda::dlpack::ForeignLease::released"
+            ];
+            scope: "zero-copy import of a foreign CUDA allocation through DLPack (`CudaEngine::import_dlpack`/`import_dlpack_typed`), ownership of the producer's descriptor (`DlpackTensor::from_raw`/`into_raw`) and release observation (`ForeignLease::outstanding`/`released`)";
+            category: "device interop | foreign memory";
+            owner_module: "tenferro_gpu::cuda::dlpack";
+            distinct_from: "into_real";
+            reason: "#2815: a CUDA allocation owned by another library becomes a tenferro tensor without a device copy. Import, FFI descriptor ownership and producer release observation are interop and lifetime operations, not tensor operations of the three-layer grammar: they take no destination and no operation options. `DlpackTensor::into_raw` is the Rust raw-pointer handoff paired with `from_raw`, unrelated to the dtype conversion `into_real`";
+            verification: "tenferro-gpu `cuda::dlpack::tests` (host), `tests/seam_dlpack.rs` (CUDA device, ignored by default) and the doctests of the six functions";
+            exit_condition: "kept while tenferro-gpu imports foreign CUDA memory through DLPack";
+            status: retained;
+        }
     }
 }
