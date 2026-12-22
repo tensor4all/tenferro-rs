@@ -10,6 +10,7 @@
 //! function pointer during `run_direct`.
 
 use std::any::Any;
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -122,7 +123,22 @@ pub struct LightKernel {
 }
 
 impl LightKernel {
+    /// This kernel's metadata plus its plan.
+    #[cfg(test)]
     pub(crate) fn logical_retained_bytes(&self) -> Option<usize> {
+        self.metadata_retained_bytes()?
+            .checked_add(self.plan_retained_bytes()?)
+    }
+
+    /// The plan shell and the heap bytes the engine reported for it.
+    fn plan_retained_bytes(&self) -> Option<usize> {
+        self.plan.as_ref().map_or(Some(0), |plan| {
+            std::mem::size_of_val(plan.as_ref()).checked_add(self.plan_heap_bytes)
+        })
+    }
+
+    /// Heap bytes this kernel owns itself, excluding its possibly shared plan.
+    fn metadata_retained_bytes(&self) -> Option<usize> {
         let mut total = 0usize;
         if self.output_dims.is_heap() {
             total = total.checked_add(
@@ -161,11 +177,6 @@ impl LightKernel {
                         .checked_mul(std::mem::size_of::<isize>())?,
                 )?;
             }
-        }
-        if let Some(plan) = &self.plan {
-            total = total
-                .checked_add(std::mem::size_of_val(plan.as_ref()))?
-                .checked_add(self.plan_heap_bytes)?;
         }
         Some(total)
     }
@@ -231,8 +242,15 @@ impl LightProgram {
     pub(crate) fn logical_retained_bytes(&self) -> Option<usize> {
         let mut total = std::mem::size_of_val(self.entries.as_ref())
             .checked_add(std::mem::size_of_val(self.kinds.as_ref()))?;
+        // An engine may hand several kernels the same plan allocation.
+        let mut charged_plans = HashSet::new();
         for kernel in self.entries.iter().flatten() {
-            total = total.checked_add(kernel.logical_retained_bytes()?)?;
+            total = total.checked_add(kernel.metadata_retained_bytes()?)?;
+            if let Some(plan) = &kernel.plan {
+                if charged_plans.insert(Arc::as_ptr(plan).cast::<u8>()) {
+                    total = total.checked_add(kernel.plan_retained_bytes()?)?;
+                }
+            }
         }
         Some(total)
     }

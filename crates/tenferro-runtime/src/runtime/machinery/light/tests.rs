@@ -303,3 +303,50 @@ fn light_kernel_logical_retained_bytes_accounts_for_spilled_vecs_placement_and_p
         2 * size_of::<Option<LightKernel>>() + 2 * size_of::<LightEntryKind>() + expected_kernel;
     assert_eq!(program.logical_retained_bytes(), Some(expected_program));
 }
+
+#[test]
+fn light_program_logical_retained_bytes_charges_a_shared_plan_once() {
+    use std::any::Any;
+    use std::mem::size_of;
+    use std::sync::Arc;
+    use tenferro_tensor::{ShapeVec, StrideVec, Tensor, TensorRead};
+
+    use super::{LightEntryKind, LightKernel, LightProgram};
+
+    fn noop_call(
+        _engine: &mut dyn Any,
+        _kernel: &LightKernel,
+        _inputs: &[TensorRead<'_>],
+    ) -> crate::Result<Option<Tensor>> {
+        Ok(None)
+    }
+
+    // Rank 10 spills `ShapeVec`/`StrideVec`, so each kernel owns metadata bytes.
+    const RANK: usize = 10;
+    const PLAN_HEAP_BYTES: usize = 96;
+    let plan: Arc<dyn Any + Send + Sync> = Arc::new([0_u64; 4]);
+    let kernel = || LightKernel {
+        call: noop_call,
+        output_dims: [1usize; RANK].into_iter().collect::<ShapeVec>(),
+        output_strides: [1isize; RANK].into_iter().collect::<StrideVec>(),
+        output_len: 1,
+        output_byte_len: 8,
+        output_placement: Placement::default(),
+        inputs: Default::default(),
+        thread_budget: 1,
+        plan: Some(Arc::clone(&plan)),
+        plan_heap_bytes: PLAN_HEAP_BYTES,
+    };
+
+    let program = LightProgram {
+        entries: vec![Some(kernel()), Some(kernel())].into_boxed_slice(),
+        kinds: vec![LightEntryKind::Light; 2].into_boxed_slice(),
+    };
+    let metadata = RANK * size_of::<usize>() + RANK * size_of::<isize>();
+    let expected = 2 * size_of::<Option<LightKernel>>()
+        + 2 * size_of::<LightEntryKind>()
+        + 2 * metadata
+        + size_of::<[u64; 4]>()
+        + PLAN_HEAP_BYTES;
+    assert_eq!(program.logical_retained_bytes(), Some(expected));
+}
