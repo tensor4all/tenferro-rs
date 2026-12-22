@@ -319,7 +319,7 @@ SECTION_TRIGGERS: tuple[tuple[re.Pattern[str], frozenset[str]], ...] = (
         ),
     ),
     (
-        re.compile(r"tenferro-einsum/|tenferro-linalg/|tenferro-fft/|ext/"),
+        re.compile(r"tenferro-linalg/|ext/"),
         frozenset({"Standard Extension Boundary", "Wrapper DRY And Codegen"}),
     ),
     (

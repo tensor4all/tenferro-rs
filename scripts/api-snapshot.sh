@@ -28,7 +28,7 @@ fi
 toolchain="${API_SNAPSHOT_TOOLCHAIN:-nightly-2026-07-18}"
 
 # Every root-workspace package that is published (`publish = false` packages,
-# including the standalone ext/sparse and ext/tropical manifests, are excluded).
+# including the standalone ext/sparse manifest, are excluded).
 # tenferro-internal-extension-macros is a proc-macro crate, for which rustdoc
 # emits no JSON; its exported macros are reviewed through the crates using them.
 # Format: <crate> <file-suffix> <features ("-" for the default set)>.
@@ -56,14 +56,10 @@ COMBOS=(
     "tenferro-gpu metal metal"
     "tenferro-xla default -"
     "tenferro-xla pjrt pjrt"
-    "tenferro-einsum default -"
-    "tenferro-einsum autodiff-cuda autodiff,cuda"
     "tenferro-ad default -"
     "tenferro-ad cuda cuda"
     "tenferro-linalg default -"
     "tenferro-linalg autodiff-cuda autodiff,cuda"
-    "tenferro-fft default -"
-    "tenferro-fft autodiff-cuda-fftw autodiff,cuda,fftw"
     "tenferro-mpi default -"
     "tenferro-mpi runtime runtime"
     "tenferro-hdf5 default -"

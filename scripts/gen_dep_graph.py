@@ -53,9 +53,7 @@ _MEMBER_CLASSES = {
     "crates/tenferro-runtime": "runtime_ad",
     "crates/tenferro-xla": "runtime_ad",
     "crates/tenferro-ad": "runtime_ad",
-    "crates/tenferro-einsum": "extension",
     "crates/tenferro-linalg": "extension",
-    "crates/tenferro-fft": "extension",
     # The external-scalar contribution and the two consumer roles are extensions of
     # the documented surface rather than part of a layer: they add a scalar
     # tenferro does not declare and show how an application composes it.

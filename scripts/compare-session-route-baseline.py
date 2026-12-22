@@ -45,7 +45,6 @@ MICRO_THRESHOLD_PCT = 50.0
 DEFAULT_THRESHOLD_PCT = 5.0
 TEN_PERCENT_TARGETS = (
     "tenferro-ad|eager_backward_shape_churn",
-    "tenferro-einsum|changing_shape_prepare",
     "tenferro-linalg|linalg_vjp_gate",
 )
 
