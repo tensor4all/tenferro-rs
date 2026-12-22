@@ -46,8 +46,6 @@ WORKFLOW = "local-gpu-gate.yml"
 CHECK_NAME = "CI GPU gate"
 ALLOWED_ROLES = ("admin", "maintain")
 SUMMARY_LIMIT = 60000
-# Lines a bot-written evidence comment must carry: which Slurm job ran, and where.
-BOT_EVIDENCE_KEYS = ("slurm-job-id", "host")
 
 ROOT = Path(__file__).resolve().parents[2]
 CUDA_CRATES = ("tenferro-gpu", "tenferro-ad", "tenferro-linalg")
@@ -69,6 +67,10 @@ def gate_external_id(sha: str) -> str:
 
 
 # --- relay (runs in local-gpu-gate.yml on trusted main) ----------------------
+
+
+# Lines a bot-written evidence comment must carry: which Slurm job ran, and where.
+BOT_EVIDENCE_KEYS = ("slurm-job-id", "host")
 
 
 def bot_evidence_errors(comment: dict) -> list[str]:
