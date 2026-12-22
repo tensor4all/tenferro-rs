@@ -294,6 +294,12 @@ operation-family execution to it yet:
   deterministic failures within one epoch, rejects recursive distinct-key
   preparation before capacity waits, and reports exact logical retained bytes
   for runtime-owned roots without double-counting registered cache owners.
+- One specialization projection exists per prepared program, owned by the
+  program and shared with its cache key (#3312). `PreparedOperation` carries
+  none: it has one entry per program input, so a copy per operation made
+  preparation and retained memory grow with operations times inputs. A core
+  adapter states what it needs through `CorePrepareContext::widen_for`, which
+  costs no per-input work once the projection already covers it.
 - `tenferro-cpu` implements the CPU direct core preparation adapter through the
   approved CPU-to-runtime dependency edge. The adapter is metadata-only and
   attaches the CPU backend as the runtime cache owner; `tenferro-runtime`

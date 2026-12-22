@@ -122,7 +122,6 @@ esac
 BENCHMARKS=(
   "tenferro-ad|eager_dispatch_baseline||crates/tenferro-ad/benches/eager_dispatch_baseline.rs|eager small-op dispatch, including indexed slice"
   "tenferro-runtime|elementwise_fusion||crates/tenferro-runtime/benches/elementwise_fusion.rs|compiled graph steady-state execution"
-  "tenferro-einsum|changing_shape_prepare|autodiff|crates/tenferro-einsum/benches/changing_shape_prepare.rs|changing-shape einsum prepare throughput"
   "tenferro-ad|eager_backward_shape_churn||crates/tenferro-ad/benches/eager_backward_shape_churn.rs|eager backward under shape churn"
   "tenferro-linalg|linalg_vjp_gate|autodiff|crates/tenferro-linalg/benches/linalg_vjp_gate.rs|extension-bearing linalg VJP"
 )

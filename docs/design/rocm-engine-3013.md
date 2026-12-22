@@ -240,7 +240,7 @@ counters must not move during einsum, linalg or FFT calls (§8).
 - Placement vocabulary (`GpuBackendKind::Rocm`) and the capability-table types
   (`OperationCapability`, `SupportLevel`).
 - The contraction-tree planner in `tenferro-einsum` and the FFT plan descriptors of
-  [fft-backend-execution.md](./fft-backend-execution.md).
+  `fft-backend-execution.md` (now in [tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs)).
 
 **Shared, with a gate change only** (this is the whole of the CUDA-side diff the
 implementation may make): `src/event_domain_admission.rs` and `src/event_retirement.rs`

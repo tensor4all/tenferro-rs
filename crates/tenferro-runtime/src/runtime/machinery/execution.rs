@@ -122,6 +122,83 @@ impl Prepared {
         &self.targets
     }
 
+    /// Logical bytes this handle keeps alive: the prepared program with its
+    /// operations, shared root (including its semantic program) and its one
+    /// specialization projection, the cloned compiled-graph input keys (plus
+    /// the handle's own semantic program when preparation hit the cache via a
+    /// distinct, structurally equal graph), the input signature, the engine
+    /// targets, and any lazily built light program (kernel metadata, plan
+    /// shells, and engine-reported plan heap bytes; opaque third-party inner
+    /// allocations not reported by the engine are excluded).
+    ///
+    /// Each distinct allocation is counted once. A cache that stores prepared
+    /// handles charges this value against its byte limit. The count saturates
+    /// at [`usize::MAX`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::Prepared;
+    ///
+    /// fn fits(prepared: &Prepared, budget: usize) -> bool {
+    ///     prepared.retained_bytes() <= budget
+    /// }
+    /// ```
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        // When preparation hits the runtime cache by structural equality from a
+        // distinct `CompiledGraph`, this handle keeps both the cached root's
+        // `SemanticProgram` and `self.program`'s `SemanticProgram` alive.
+        let extra_semantic_bytes = if std::ptr::eq(
+            self.program.program(),
+            self.prepared.root().semantic().as_ref(),
+        ) {
+            0
+        } else {
+            self.program
+                .program()
+                .logical_retained_bytes()
+                .unwrap_or(usize::MAX)
+        };
+        std::mem::size_of::<Self>()
+            .saturating_add(std::mem::size_of_val(self.program.input_keys()))
+            .saturating_add(extra_semantic_bytes)
+            .saturating_add(self.prepared.logical_retained_bytes().unwrap_or(usize::MAX))
+            .saturating_add(std::mem::size_of::<crate::runtime::InputSignature>())
+            .saturating_add(
+                self.signature
+                    .logical_retained_bytes()
+                    .unwrap_or(usize::MAX),
+            )
+            .saturating_add(std::mem::size_of_val(self.targets.as_ref()))
+            .saturating_add(std::mem::size_of::<OnceLock<Option<LightProgram>>>())
+            .saturating_add(self.light_program_retained_bytes())
+    }
+
+    fn light_program_retained_bytes(&self) -> usize {
+        self.light
+            .get()
+            .and_then(Option::as_ref)
+            .map_or(0, |light| {
+                light.logical_retained_bytes().unwrap_or(usize::MAX)
+            })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn program_for_test(&self) -> &CompiledGraph {
+        &self.program
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prepared_for_test(&self) -> &PreparedProgram {
+        &self.prepared
+    }
+
+    #[cfg(test)]
+    pub(crate) fn signature_for_test(&self) -> &crate::runtime::InputSignature {
+        &self.signature
+    }
+
     /// How executions must treat this handle's retained inputs.
     ///
     /// Skipping the check is sound only when preparation itself ran it on those

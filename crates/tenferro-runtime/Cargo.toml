@@ -103,3 +103,7 @@ path = "tests/run_cached.rs"
 [[bench]]
 name = "extension_destination"
 harness = false
+
+[[test]]
+name = "preparation_scaling"
+path = "tests/preparation_scaling.rs"

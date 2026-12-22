@@ -24,6 +24,7 @@ jobs:
       - uses: actions/github-script@v7
         if: github.event_name != 'pull_request_review' || github.event.pull_request.head.repo.full_name == github.repository
         with:
+          retries: 3
           script: |
             const { owner, repo } = context.repo;
             const p = context.payload;
@@ -118,23 +119,27 @@ jobs:
             const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 });
             const commentVerdicts = comments.map((c) => {
               const v = verdictsOf(c.body).filter((m) => aboutHead(m)).pop();
-              return v ? { at: c.created_at, kind: v[1].toUpperCase() } : null;
+              return v ? { at: c.created_at, id: c.id, kind: v[1].toUpperCase() } : null;
             }).filter(Boolean);
             const reviewVerdicts = reviews.filter((r) => r.commit_id === head && r.state !== "DISMISSED" && r.state !== "PENDING").map((r) => {
               const bodyKind = verdictsOf(r.body).pop()?.[1].toUpperCase() || null;
               const k = r.state === "APPROVED" ? "APPROVE" : (r.state === "CHANGES_REQUESTED" ? "CHANGES_REQUESTED" : bodyKind);
-              return k ? { at: r.submitted_at, kind: k } : null;
+              return k ? { at: r.submitted_at, id: r.id, kind: k } : null;
             }).filter(Boolean);
-            const allVerdicts = [...commentVerdicts, ...reviewVerdicts];
-            const approved = allVerdicts.some((x) => x.kind === "APPROVE");
-            const lastVerdict = allVerdicts.sort((a, b) => String(a.at).localeCompare(String(b.at))).pop();
-            const kind = approved ? "APPROVE" : (lastVerdict ? lastVerdict.kind : null);
+            // The newest verdict at this head decides (#3320): by time, then by id. Comment and review ids are
+            // separate sequences, so when the newest of each share a timestamp the non-approval wins.
+            const byTime = (a, b) => String(a.at).localeCompare(String(b.at));
+            const newest = (list) => list.sort((a, b) => byTime(a, b) || a.id - b.id).pop();
+            const lastVerdict = [newest(commentVerdicts), newest(reviewVerdicts)].filter(Boolean)
+              .sort((a, b) => byTime(a, b) || (a.kind !== "APPROVE") - (b.kind !== "APPROVE")).pop();
+            const kind = lastVerdict ? lastVerdict.kind : null;
+            const approved = kind === "APPROVE";
             console.log(`#${number} event-sha ${String(context.sha).slice(0, 8)} head ${head.slice(0, 8)}: approved=${approved} lastVerdict=${kind}`);
             if (manages && kind) {
               const remove = async (name) => { try { await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name }); } catch (e) { if (e.status !== 404) throw e; } };
               const add = async (name) => { try { await github.rest.issues.addLabels({ owner, repo, issue_number: number, labels: [name] }); } catch (e) { if (e.status !== 422) throw e; } };
               await remove("xreview:requested");
-              if (approved || kind === "APPROVE") await add("xreview:done"); else await remove("xreview:done");
+              if (approved) await add("xreview:done"); else await remove("xreview:done");
             }
             // The status is about the head, not about who manages the PR: `manages` must not gate it, or an
             // approval without an xreview label leaves no `verdict at head` at all (#3071). When the fetched
@@ -142,7 +147,7 @@ jobs:
             // also writes failure if a review was dismissed and there is no remaining verdict.
             const comment = Boolean(p.comment);
             const refresh = p.comment?.body?.trim() === "/xreview-refresh";
-            const verdictAtHead = approved || Boolean(kind);
+            const verdictAtHead = Boolean(kind);
             if (verdictAtHead || !comment || refresh) {
               await github.rest.repos.createCommitStatus({ owner, repo, sha: head,
                 state: approved ? "success" : "failure",

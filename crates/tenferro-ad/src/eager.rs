@@ -4646,8 +4646,14 @@ impl PreparedDerivativeCache {
         value: Arc<PreparedDerivative>,
     ) {
         let kind = key.kind;
-        let retained_bytes = prepared_derivative_cache_entry_retained_bytes(&key, value.as_ref())
-            .saturating_add(semantic_program_retained_bytes(&source_program));
+        let mut retained_bytes =
+            prepared_derivative_cache_entry_retained_bytes(&key, value.as_ref());
+        if !std::ptr::eq(source_program.as_ref(), value.execution_program.program())
+            && !std::ptr::eq(source_program.as_ref(), value.program.program())
+        {
+            retained_bytes =
+                retained_bytes.saturating_add(semantic_program_retained_bytes(&source_program));
+        }
         let entry = PreparedDerivativeCacheEntry {
             source_program,
             value,
@@ -4724,39 +4730,48 @@ fn prepared_derivative_cache_entry_retained_bytes(
     key: &PreparedDerivativeCacheKey,
     value: &PreparedDerivative,
 ) -> usize {
-    size_of::<PreparedDerivativeCacheKey>()
+    // `value.prepared` was prepared from `value.execution_program`, so
+    // `value.prepared.retained_bytes()` already accounts for
+    // `value.execution_program.program()`'s `SemanticProgram` once when it
+    // shares the cached root's `Arc`, and charges both semantic allocations
+    // when preparation hit the runtime cache via a distinct, structurally
+    // equal graph—alongside `Prepared`'s own cloned `input_keys` and any
+    // lazily built light program. Charge only the `CompiledGraph` shell of
+    // `value.execution_program`, and charge `value.program` only when it is a
+    // distinct `Arc<CompiledGraph>` (saved residuals split the execution graph
+    // from the full derivative graph).
+    let mut retained_bytes = size_of::<PreparedDerivativeCacheKey>()
         .saturating_add(size_of_val(key.active_inputs.as_ref()))
         .saturating_add(size_of_val(key.staged_inputs.entries()))
-        .saturating_add(size_of_val(value.derivative_output_indices.as_ref()))
-        .saturating_add(size_of_val(value.saved_input_indices.as_slice()))
-        .saturating_add(compiled_graph_retained_bytes(
-            value.execution_program.as_ref(),
-        ))
         .saturating_add(
             key.input_metadata
                 .len()
                 .saturating_mul(size_of::<ProgramValueMetadata>()),
         )
         .saturating_add(size_of::<PreparedDerivative>())
-        .saturating_add(compiled_graph_retained_bytes(value.program.as_ref()))
-        .saturating_add(prepared_compiled_graph_retained_bytes(
-            value.prepared.as_ref(),
-            value.program.as_ref(),
-        ))
+        .saturating_add(size_of_val(value.derivative_output_indices.as_ref()))
+        .saturating_add(size_of_val(value.saved_input_indices.as_slice()))
+        .saturating_add(value.prepared.retained_bytes())
+        .saturating_add(compiled_graph_shell_retained_bytes(
+            value.execution_program.as_ref(),
+        ));
+
+    if !Arc::ptr_eq(&value.program, &value.execution_program) {
+        retained_bytes = retained_bytes
+            .saturating_add(compiled_graph_shell_retained_bytes(value.program.as_ref()));
+        if !std::ptr::eq(value.program.program(), value.execution_program.program()) {
+            retained_bytes = retained_bytes
+                .saturating_add(semantic_program_retained_bytes(value.program.program()));
+        }
+    }
+
+    retained_bytes
 }
 
-fn prepared_compiled_graph_retained_bytes(
-    prepared: &Prepared,
-    derivative_program: &CompiledGraph,
-) -> usize {
-    size_of_val(prepared).saturating_add(compiled_graph_retained_bytes(derivative_program))
-}
-
-fn compiled_graph_retained_bytes(program: &CompiledGraph) -> usize {
+fn compiled_graph_shell_retained_bytes(program: &CompiledGraph) -> usize {
     size_of::<CompiledGraph>()
         .saturating_add(size_of_val(program.input_keys()))
         .saturating_add(program.bindings().len().saturating_mul(size_of::<usize>()))
-        .saturating_add(semantic_program_retained_bytes(program.program()))
 }
 
 fn semantic_program_retained_bytes(program: &SemanticProgram) -> usize {
@@ -4958,14 +4973,21 @@ fn semantic_eager_vjp_many(
             .chain(std::iter::once(seed_input_index)),
         &staged_reads,
     )?;
+    let cache_hit = prepared_runtime.is_some();
     let prepared_runtime = if let Some(prepared_runtime) = prepared_runtime {
         prepared_runtime
     } else {
-        let prepared_runtime = Arc::new(ctx.runtime.prepare(
+        Arc::new(ctx.runtime.prepare(
             &execution_program,
             &input_reads,
             std::slice::from_ref(&target),
-        )?);
+        )?)
+    };
+    let mut outputs = run_prepared_on(&ctx.runtime, engine, &prepared_runtime, &input_reads)?
+        .into_iter()
+        .map(Some)
+        .collect::<Vec<_>>();
+    if !cache_hit {
         let entry = Arc::new(PreparedDerivative {
             program: Arc::clone(&derivative_program),
             execution_program: Arc::clone(&execution_program),
@@ -4979,12 +5001,7 @@ fn semantic_eager_vjp_many(
             Arc::clone(&source.frozen().program),
             entry,
         );
-        prepared_runtime
-    };
-    let mut outputs = run_prepared_on(&ctx.runtime, engine, &prepared_runtime, &input_reads)?
-        .into_iter()
-        .map(Some)
-        .collect::<Vec<_>>();
+    }
     let record = eager_grad_recording_enabled();
     let cotangent_semantic = record.then(|| {
         SemanticValue::leaf(
@@ -5233,14 +5250,20 @@ fn semantic_eager_jvp_whole_journal(
         (0..source.leaf_data().len()).chain(std::iter::once(seed_input_index)),
         &staged_reads,
     )?;
+    let cache_hit = prepared_runtime.is_some();
     let prepared_runtime = if let Some(prepared_runtime) = prepared_runtime {
         prepared_runtime
     } else {
-        let prepared_runtime = Arc::new(ctx.runtime.prepare(
+        Arc::new(ctx.runtime.prepare(
             &derivative_program,
             &input_reads,
             std::slice::from_ref(&target),
-        )?);
+        )?)
+    };
+    let outputs = run_prepared_on(&ctx.runtime, engine, &prepared_runtime, &input_reads)?;
+    // Inserted after execution so `Prepared::retained_bytes` includes what the
+    // first run built, as the VJP path does.
+    if !cache_hit {
         let entry = Arc::new(PreparedDerivative {
             program: Arc::clone(&derivative_program),
             execution_program: Arc::clone(&derivative_program),
@@ -5254,9 +5277,7 @@ fn semantic_eager_jvp_whole_journal(
             Arc::clone(&source.frozen().program),
             entry,
         );
-        prepared_runtime
-    };
-    let outputs = run_prepared_on(&ctx.runtime, engine, &prepared_runtime, &input_reads)?;
+    }
     let output_count = outputs.len();
     let Some(result) = outputs.into_iter().nth(derivative_output_index) else {
         return Err(Error::Internal(format!(

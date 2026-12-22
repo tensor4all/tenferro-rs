@@ -48,11 +48,8 @@ ALLOWED_ROLES = ("admin", "maintain")
 SUMMARY_LIMIT = 60000
 
 ROOT = Path(__file__).resolve().parents[2]
-CUDA_CRATES = ("tenferro-gpu", "tenferro-ad", "tenferro-linalg", "tenferro-fft",
-               "tenferro-einsum")
-# tenferro-einsum's CUDA tests are autodiff-gated (`cuda_eager_tensor.rs`), so the
-# archive selects that feature for it explicitly.
-CUDA_FEATURES = "cuda,tenferro-einsum/autodiff"
+CUDA_CRATES = ("tenferro-gpu", "tenferro-ad", "tenferro-linalg")
+CUDA_FEATURES = "cuda"
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 

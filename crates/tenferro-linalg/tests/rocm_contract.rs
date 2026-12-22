@@ -1,15 +1,14 @@
-//! `rocm_contract::contract` against the CPU einsum route, on a real AMD device.
+//! `rocm_contract::contract` against the CPU contraction engine, on a real AMD device.
 //!
 //! Every device test is `#[ignore]`d (run with `--ignored`) so a machine without ROCm reports
 //! "ignored", not a pass. Inputs are deterministic pseudo-random values; the oracle is
-//! `tenferro-einsum`'s CPU engine.
+//! `cpueinsum`, the CPU contraction engine.
 #![cfg(feature = "rocm")]
 
+use cpueinsum::strided_view::{StridedView, StridedViewMut};
+use cpueinsum::{einsum_into, EinsumSpec, Exec, Scalar};
 use num_complex::Complex64;
-use tenferro_cpu::CpuEngine;
-use tenferro_einsum::EinsumOps;
 use tenferro_linalg::rocm_contract::{contract, RocmContractError, RocmScalar};
-use tenferro_tensor::Tensor;
 
 fn fill(n: usize, seed: u64) -> Vec<f64> {
     let mut s = seed
@@ -25,6 +24,49 @@ fn fill(n: usize, seed: u64) -> Vec<f64> {
         .collect()
 }
 
+fn col_major_strides(shape: &[usize]) -> Vec<isize> {
+    shape
+        .iter()
+        .scan(1isize, |stride, &n| {
+            let current = *stride;
+            *stride *= n as isize;
+            Some(current)
+        })
+        .collect()
+}
+
+/// Column-major CPU oracle for a two-operand `spec`: the output shape and values.
+fn cpu_contract<T: Scalar + Default>(
+    spec: &str,
+    (ash, a): (&[usize], &[T]),
+    (bsh, b): (&[usize], &[T]),
+) -> (Vec<usize>, Vec<T>) {
+    let (inputs, output) = spec.split_once("->").unwrap();
+    let (lhs, rhs) = inputs.split_once(',').unwrap();
+    let labels = |s: &str| s.bytes().map(i64::from).collect::<Vec<_>>();
+    let shape: Vec<usize> = output
+        .chars()
+        .map(|c| match lhs.find(c) {
+            Some(i) => ash[i],
+            None => bsh[rhs.find(c).unwrap()],
+        })
+        .collect();
+    let spec = EinsumSpec::new(&[&labels(lhs), &labels(rhs)], &labels(output), &[[0, 1]]).unwrap();
+    let mut c = vec![T::default(); shape.iter().product()];
+    let (sa, sb, sc) = (
+        col_major_strides(ash),
+        col_major_strides(bsh),
+        col_major_strides(&shape),
+    );
+    let views = [
+        StridedView::new(a, ash, &sa, 0).unwrap(),
+        StridedView::new(b, bsh, &sb, 0).unwrap(),
+    ];
+    let mut out = StridedViewMut::new(&mut c, &shape, &sc, 0).unwrap();
+    einsum_into(&mut Exec::serial(), &spec, &views, &mut out).unwrap();
+    (shape, c)
+}
+
 /// Max |gpu - cpu| over entries, and the CPU max |entry| for scale.
 fn compare_f64(
     spec: &str,
@@ -34,11 +76,8 @@ fn compare_f64(
     let a = fill(ash.iter().product(), 1);
     let b = fill(bsh.iter().product(), 2);
     let gpu = contract(spec, (ash, &a), (bsh, &b)).expect("rocm contraction");
-    let ta = Tensor::from_vec_col_major(ash.to_vec(), a).unwrap();
-    let tb = Tensor::from_vec_col_major(bsh.to_vec(), b).unwrap();
-    let cpu = [&ta, &tb].einsum(spec, &mut CpuEngine::serial()).unwrap();
-    assert_eq!(cpu.shape(), gpu.shape.as_slice(), "{spec}");
-    let cpu = cpu.as_slice::<f64>().unwrap();
+    let (shape, cpu) = cpu_contract(spec, (ash, &a), (bsh, &b));
+    assert_eq!(shape, gpu.shape, "{spec}");
     let err = cpu
         .iter()
         .zip(&gpu.data)
@@ -98,15 +137,8 @@ fn f32_and_c64_match_cpu() {
     let a: Vec<f32> = fill(30, 3).iter().map(|&x| x as f32).collect();
     let b: Vec<f32> = fill(24, 4).iter().map(|&x| x as f32).collect();
     let gpu = contract("ij,jk->ik", (&ash, &a), (&bsh, &b)).unwrap();
-    let cpu = [
-        &Tensor::from_vec_col_major(ash.to_vec(), a).unwrap(),
-        &Tensor::from_vec_col_major(bsh.to_vec(), b).unwrap(),
-    ]
-    .einsum("ij,jk->ik", &mut CpuEngine::serial())
-    .unwrap();
+    let (_, cpu) = cpu_contract("ij,jk->ik", (&ash, &a), (&bsh, &b));
     let err = cpu
-        .as_slice::<f32>()
-        .unwrap()
         .iter()
         .zip(&gpu.data)
         .map(|(x, y)| (x - y).abs())
@@ -129,15 +161,8 @@ fn f32_and_c64_match_cpu() {
         .map(|(&r, &i)| Complex64::new(r, i))
         .collect();
     let gpu = contract("ij,jk->ik", (&ash, &a), (&bsh, &b)).unwrap();
-    let cpu = [
-        &Tensor::from_vec_col_major(ash.to_vec(), a).unwrap(),
-        &Tensor::from_vec_col_major(bsh.to_vec(), b).unwrap(),
-    ]
-    .einsum("ij,jk->ik", &mut CpuEngine::serial())
-    .unwrap();
+    let (_, cpu) = cpu_contract("ij,jk->ik", (&ash, &a), (&bsh, &b));
     let err = cpu
-        .as_slice::<Complex64>()
-        .unwrap()
         .iter()
         .zip(&gpu.data)
         .map(|(x, y)| (x - y).norm())

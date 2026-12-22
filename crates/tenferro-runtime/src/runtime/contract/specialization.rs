@@ -405,6 +405,156 @@ impl InputSpecializationRequirementsBuilder {
     }
 }
 
+/// What a provider needs every program input's specialization to cover.
+///
+/// A prepared provider specializes on facts of the whole program signature, not
+/// of one operation's operands. Stating them once here, instead of building
+/// per-input requirements in every operation, keeps preparation linear in
+/// operations plus inputs: [`crate::CorePrepareContext::widen_for`] answers
+/// from a summary of the current projection without visiting the inputs.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_runtime::{LayoutSpecialization, MinimumInputRequirements};
+///
+/// let minimum = MinimumInputRequirements::new()
+///     .with_dtype()
+///     .with_rank()
+///     .with_concrete_dimensions()
+///     .with_layout(LayoutSpecialization::Class);
+/// assert_ne!(minimum, MinimumInputRequirements::new());
+/// ```
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub struct MinimumInputRequirements {
+    dtype: bool,
+    rank: bool,
+    concrete_dimensions: bool,
+    layout: LayoutSpecialization,
+}
+
+impl MinimumInputRequirements {
+    /// Require nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::MinimumInputRequirements;
+    ///
+    /// assert_eq!(MinimumInputRequirements::new(), MinimumInputRequirements::default());
+    /// ```
+    #[must_use = "a requirement value has no effect until it is passed to `widen_for`"]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Require every input's dtype.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::MinimumInputRequirements;
+    ///
+    /// let minimum = MinimumInputRequirements::new().with_dtype();
+    /// assert_ne!(minimum, MinimumInputRequirements::new());
+    /// ```
+    #[must_use = "the updated requirement is returned by value"]
+    pub fn with_dtype(mut self) -> Self {
+        self.dtype = true;
+        self
+    }
+
+    /// Require every input's rank.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::MinimumInputRequirements;
+    ///
+    /// let minimum = MinimumInputRequirements::new().with_rank();
+    /// assert_ne!(minimum, MinimumInputRequirements::new());
+    /// ```
+    #[must_use = "the updated requirement is returned by value"]
+    pub fn with_rank(mut self) -> Self {
+        self.rank = true;
+        self
+    }
+
+    /// Require every axis extent of every input. This implies the rank.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::MinimumInputRequirements;
+    ///
+    /// let minimum = MinimumInputRequirements::new().with_concrete_dimensions();
+    /// assert_ne!(minimum, MinimumInputRequirements::new());
+    /// ```
+    #[must_use = "the updated requirement is returned by value"]
+    pub fn with_concrete_dimensions(mut self) -> Self {
+        self.rank = true;
+        self.concrete_dimensions = true;
+        self
+    }
+
+    /// Require at least this much layout metadata of every input. Exact strides
+    /// imply the rank.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::{LayoutSpecialization, MinimumInputRequirements};
+    ///
+    /// let minimum = MinimumInputRequirements::new().with_layout(LayoutSpecialization::Class);
+    /// assert_ne!(minimum, MinimumInputRequirements::new());
+    /// ```
+    #[must_use = "the updated requirement is returned by value"]
+    pub fn with_layout(mut self, layout: LayoutSpecialization) -> Self {
+        self.rank |= layout == LayoutSpecialization::ExactStrides;
+        self.layout = layout;
+        self
+    }
+}
+
+/// The facts every input of one projection specializes on.
+///
+/// Computed once per preparation attempt so that each operation's requirement
+/// check costs no per-input work.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InputCoverage(MinimumInputRequirements);
+
+impl InputCoverage {
+    pub(crate) fn new(projection: &SpecializationProjection, signature: &InputSignature) -> Self {
+        let mut covered = MinimumInputRequirements {
+            dtype: true,
+            rank: true,
+            concrete_dimensions: true,
+            layout: LayoutSpecialization::ExactStrides,
+        };
+        for (input, entry) in projection
+            .requirements()
+            .inputs()
+            .iter()
+            .zip(signature.entries())
+        {
+            covered.dtype &= input.dtype;
+            covered.rank &= input.rank;
+            // Axes are unique (builder) and inside the rank (projection), so a
+            // matching count means every axis is named.
+            covered.concrete_dimensions &= input.concrete_dimensions.len() == entry.shape().len();
+            covered.layout = covered.layout.min(input.layout);
+        }
+        Self(covered)
+    }
+
+    pub(crate) fn covers(&self, minimum: MinimumInputRequirements) -> bool {
+        (self.0.dtype || !minimum.dtype)
+            && (self.0.rank || !minimum.rank)
+            && (self.0.concrete_dimensions || !minimum.concrete_dimensions)
+            && self.0.layout >= minimum.layout
+    }
+}
+
 /// Aggregate specialization requirements for all inputs.
 ///
 /// # Examples
@@ -530,6 +680,48 @@ impl SpecializationRequirements {
             requirements: self.clone(),
             inputs,
         })
+    }
+
+    /// Return `self` widened so that every input meets `minimum`.
+    pub(crate) fn widened(
+        &self,
+        minimum: MinimumInputRequirements,
+        signature: &InputSignature,
+    ) -> Result<SpecializationRequirements, SpecializationError> {
+        let inputs = self
+            .inputs
+            .iter()
+            .zip(signature.entries())
+            .enumerate()
+            .map(|(input, (current, entry))| {
+                let mut widened = current.clone();
+                if minimum.concrete_dimensions {
+                    let rank = entry.shape().len();
+                    let rank_u32 = u32::try_from(rank)
+                        .map_err(|_| SpecializationError::ProjectionOverflow { input, rank })?;
+                    let mut named = vec![false; rank];
+                    for &axis in &current.concrete_dimensions {
+                        if let Some(seen) = named.get_mut(axis as usize) {
+                            *seen = true;
+                        }
+                    }
+                    widened.concrete_dimensions.extend(
+                        (0..rank_u32)
+                            .zip(named)
+                            .filter_map(|(axis, seen)| (!seen).then_some(axis)),
+                    );
+                }
+                widened.dtype |= minimum.dtype;
+                widened.layout = widened.layout.max(minimum.layout);
+                // INVARIANT: the builder's rule - named axes and exact strides
+                // require the rank - holds by construction here.
+                widened.rank |= minimum.rank
+                    || !widened.concrete_dimensions.is_empty()
+                    || widened.layout == LayoutSpecialization::ExactStrides;
+                Ok(widened)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self { inputs })
     }
 
     /// Return whether `self` is strictly wider than `other`.

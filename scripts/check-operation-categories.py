@@ -83,8 +83,6 @@ TRACED_SURFACE_FILES = [
 REMOVED_MODULE_FILES = [
     pathlib.Path("crates/tenferro-ad/src/eager_tensor.rs"),
     pathlib.Path("crates/tenferro-runtime/src/traced_tensor.rs"),
-    pathlib.Path("crates/tenferro-einsum/src/eager_tensor.rs"),
-    pathlib.Path("crates/tenferro-einsum/src/traced_tensor.rs"),
     pathlib.Path("crates/tenferro-linalg/src/eager_tensor.rs"),
     pathlib.Path("crates/tenferro-linalg/src/traced_tensor.rs"),
 ]
@@ -92,11 +90,8 @@ REMOVED_MODULE_FILES = [
 REMOVED_MODULE_EXPORTS = [
     (pathlib.Path("crates/tenferro-runtime/src"), "traced_tensor"),
     (pathlib.Path("crates/tenferro-ad/src"), "eager_tensor"),
-    (pathlib.Path("crates/tenferro-einsum/src"), "traced_tensor"),
-    (pathlib.Path("crates/tenferro-einsum/src"), "eager_tensor"),
     (pathlib.Path("crates/tenferro-linalg/src"), "traced_tensor"),
     (pathlib.Path("crates/tenferro-linalg/src"), "eager_tensor"),
-    (pathlib.Path("crates/tenferro-fft/src"), "traced_tensor"),
 ]
 
 REMOVED_PUBLIC_MODULE_EXPORTS = [
@@ -140,20 +135,14 @@ FORBIDDEN_TENSOR_MODULE_PATTERNS = [
     "tenferro_runtime::traced_tensor",
     "tenferro_runtime::tensor",
     "tenferro_runtime::typed_tensor",
-    "tenferro_einsum::eager_tensor",
-    "tenferro_einsum::traced_tensor",
     "tenferro_linalg::eager_tensor",
     "tenferro_linalg::traced_tensor",
-    "tenferro_fft::traced_tensor",
     "use tenferro_ad::{eager_tensor",
     "use tenferro_runtime::{traced_tensor",
     "use tenferro_runtime::{tensor",
     "use tenferro_runtime::{typed_tensor",
-    "use tenferro_einsum::{eager_tensor",
-    "use tenferro_einsum::{traced_tensor",
     "use tenferro_linalg::{eager_tensor",
     "use tenferro_linalg::{traced_tensor",
-    "use tenferro_fft::{traced_tensor",
 ]
 
 

@@ -1,10 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tenferro_einsum::TracedEinsumOps;
 
-use tenferro_ops::dim_expr::DimExpr;
-use tenferro_runtime::program::ProgramInputSpec;
 use tenferro_runtime::{DType, DotGeneralConfig, GraphCompiler, TraceContext};
 use tenferro_xla::lower_to_stablehlo;
 
@@ -18,9 +15,9 @@ fn xla_tool_modules_lower_to_stablehlo_without_tool() {
         .as_str()
         .contains("func.func @main(%arg0: tensor<2x3xf32>, %arg1: tensor<3x4xf32>)"));
 
-    let nary_einsum = stablehlo_nary_einsum_module();
+    let chained_matmul = stablehlo_chained_matmul_module();
     assert_eq!(
-        nary_einsum
+        chained_matmul
             .as_str()
             .matches("stablehlo.dot_general")
             .count(),
@@ -44,16 +41,15 @@ fn generated_stablehlo_executes_with_xla_run_hlo_module_when_configured() {
 }
 
 #[test]
-fn nary_einsum_extension_stablehlo_executes_with_xla_run_hlo_module_when_configured() {
+fn chained_matmul_stablehlo_executes_with_xla_run_hlo_module_when_configured() {
     let Some(config) = XlaToolConfig::from_env() else {
         return;
     };
-    let module = stablehlo_nary_einsum_module();
+    let module = stablehlo_chained_matmul_module();
     let text = module.as_str();
     assert_eq!(text.matches("stablehlo.dot_general").count(), 2);
-    assert!(!text.contains("tenferro.einsum"));
 
-    run_hlo_module(&config, "tenferro-xla-nary-einsum", &module);
+    run_hlo_module(&config, "tenferro-xla-chained-matmul", &module);
 }
 
 #[test]
@@ -150,30 +146,13 @@ fn stablehlo_dot_add_reduce_module() -> tenferro_xla::StableHloModule {
     lower_to_stablehlo(program.program()).unwrap()
 }
 
-fn stablehlo_nary_einsum_module() -> tenferro_xla::StableHloModule {
+fn stablehlo_chained_matmul_module() -> tenferro_xla::StableHloModule {
     let trace = TraceContext::new();
-    let lhs = trace
-        .input(ProgramInputSpec::new(
-            DType::F32,
-            DimExpr::from_concrete(&[2, 3]),
-        ))
-        .unwrap();
-    let mid = trace
-        .input(ProgramInputSpec::new(
-            DType::F32,
-            DimExpr::from_concrete(&[3, 4]),
-        ))
-        .unwrap();
-    let rhs = trace
-        .input(ProgramInputSpec::new(
-            DType::F32,
-            DimExpr::from_concrete(&[4, 2]),
-        ))
-        .unwrap();
-    let [lhs, mid, rhs] = [lhs, mid, rhs].map(|value| trace.derive_tensor(value).unwrap());
-    let product = trace.einsum(&[&lhs, &mid, &rhs], "ij,jk,kl->il").unwrap();
-    let graph = trace.finish(&[product.trace_value()]).unwrap();
-    let program = GraphCompiler::new().compile_traced_graph(&graph).unwrap();
+    let [lhs, mid, rhs] = [[2, 3], [3, 4], [4, 2]]
+        .map(|shape| trace.input_concrete_shape(DType::F32, &shape).unwrap());
+    let product = lhs.matmul(&mid).unwrap().matmul(&rhs).unwrap();
+    let mut compiler = GraphCompiler::new();
+    let program = compiler.compile(&[&product], &[&lhs, &mid, &rhs]).unwrap();
     lower_to_stablehlo(program.program()).unwrap()
 }
 

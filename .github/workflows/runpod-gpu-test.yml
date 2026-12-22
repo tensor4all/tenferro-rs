@@ -953,13 +953,9 @@ jobs:
           set -euo pipefail
           packages=()
           features=cuda
-          for crate in tenferro-gpu tenferro-ad tenferro-linalg tenferro-fft tenferro-einsum; do
+          for crate in tenferro-gpu tenferro-ad tenferro-linalg; do
             if [ -f "crates/${crate}/Cargo.toml" ]; then
               packages+=(-p "${crate}")
-              # einsum's CUDA tests are autodiff-gated (cuda_eager_tensor.rs).
-              if [ "${crate}" = tenferro-einsum ]; then
-                features+=,tenferro-einsum/autodiff
-              fi
             fi
           done
           if [ "${#packages[@]}" -eq 0 ]; then

@@ -18,7 +18,6 @@ def dependency_spec(value: object) -> dict[str, object]:
 CONSOLIDATED_CRATES = (
     "tenferro-ad",
     "tenferro-cpu",
-    "tenferro-einsum",
     "tenferro-gpu",
     "tenferro-linalg",
     "tenferro-runtime",
@@ -121,7 +120,6 @@ class BuildArtifactContracts(unittest.TestCase):
         # shape, not by number, so a bump does not edit this test.
         strided = (
             "strided-view",
-            "strided-traits",
             "strided-perm",
             "strided-basic",
             "strided-fused",

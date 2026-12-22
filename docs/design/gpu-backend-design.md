@@ -61,7 +61,9 @@ crates/tenferro-gpu/src/cuda/
 ```
 
 `crates/tenferro-linalg/src/gpu/` owns cuSOLVER/cuBLAS linalg integration.
-`crates/tenferro-fft/src/cuda/` owns cuFFT loading, plans and execution. These
+`tenferro-fft`, in
+[tensor4all/tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs),
+owns cuFFT loading, plans and execution. These
 operation crates use the CUDA engine rather than owning another execution
 session or runtime.
 
@@ -163,7 +165,8 @@ by `tenferro-fft`. Its `cufft-plans` entries live in the executing engine's
 extension-cache store, not a caller-owned `FftExecutionCache`. The plan entry
 retains the required work-area byte size, while execution obtains fresh scratch
 through the raw scope and synchronizes before returning. See
-`crates/tenferro-fft/src/cuda/plan.rs` for lifecycle and error handling.
+[`tenferro-fft`'s `cuda/plan.rs`](https://github.com/tensor4all/tenferro-sci-rs/blob/main/crates/tenferro-fft/src/cuda/plan.rs)
+for lifecycle and error handling.
 
 The CUDA library path overrides are:
 
@@ -542,6 +545,19 @@ has no execution implementation.
 
 ### CUDA linalg driver notes
 
+For CUDA SVD of square matrices of order 1 through 32, a product of trailing
+batch dimensions greater than one enables cuSOLVER `gesvdjBatched` (#3061).
+`Auto` batches `f64`, `f32` and `c64`, keeping `c32` on per-matrix `gesvd`.
+`Fast` and `Jacobi` batch all four dtypes. Explicit QR and polar requests
+remain per matrix. Empty inputs take the existing empty-output path.
+
+One solver call consumes the packed column-major batch and one status
+download checks convergence for every matrix. Thin and full square factors
+have the same shape. The backend forms Vᴴ on the device. `svd_values` shares
+the batch route with `NoVector` and one device element each for U and V,
+without forming Vᴴ.
+
+Single matrices, rectangles and orders above 32 keep per-matrix selection.
 CUDA SVD follows a per-dtype accuracy-preserving default driver selection when
 the caller leaves `SvdOptions::driver` at `SvdDriver::Auto` (#3056, #3058):
 cuSOLVER Jacobi `gesvdj` when `max(m, n) <= 512` for `f64` and `<= 64` for

@@ -25,7 +25,7 @@ backend and device choices remain explicit.
 | Transform AD | `torch.autograd.grad(...)`, `torch.func.jvp` | `jax.grad`, `jax.vjp`, `jax.jvp`, HVP via composition | `EagerRuntime::{grad,vjp,jvp}` or traced `.grad()?` / `.vjp()?` / `.jvp()?`; HVP via composition |
 | Device/runtime | Device is attached to tensors | Device is attached to arrays | Backend lives in direct tensor calls, `EagerRuntime`, or runtime engine registrations |
 | CUDA execution | `x.to("cuda")` | `jax.device_put(x)` | `tenferro_gpu::cuda::upload_tensor(...)` and `download_tensor(...)` |
-| Matrix contraction | `torch.einsum` | `jnp.einsum` | `trace.einsum(&[&a, &b], spec)` via `TracedEinsumOps` |
+| Matrix contraction | `torch.einsum` | `jnp.einsum` | `a.matmul(&b)` or `a.dot_general(&b, config)` |
 
 ## Function mapping
 
@@ -38,7 +38,6 @@ backend and device choices remain explicit.
 | Transpose | `x.transpose(0, 1)` | `jnp.transpose(x, axes)` | `x.transpose(&perm, &mut engine)?` via `CoreOps` | `x.transpose(&perm)` |
 | Broadcast | `x.expand(...)` / implicit broadcast | implicit broadcast in many ops | backend-level op | `x.broadcast_in_dim(&shape, &dims)` |
 | Reduce sum | `x.sum(dim=...)` | `jnp.sum(x, axis=...)` | `x.reduce_sum(Some(&axes), &mut engine)?` via `CoreOps` | `x.reduce_sum(Some(&axes))` |
-| Einsum | `torch.einsum(spec, ...)` | `jnp.einsum(spec, ...)` | `ctx.with_eager_session(&mut engine, \|s\| s.einsum(&[&a, &b], spec))` via `EagerEinsumOps` | `trace.einsum(&[&a, &b], spec)` via `TracedEinsumOps` plus extension module installation |
 | SVD | `torch.linalg.svd(x)` | `jnp.linalg.svd(x)` | `let Svd { u, s, vh } = x.svd(&mut engine)?` via `LinalgOps` | `x.svd()?` via `TracedLinalgOps` |
 | QR | `torch.linalg.qr(x)` | `jnp.linalg.qr(x)` | `x.qr(&mut engine)?` via `LinalgOps` | `x.qr()?` via `TracedLinalgOps` |
 | Cholesky | `torch.linalg.cholesky(x)` | `jnp.linalg.cholesky(x)` | `x.cholesky(&mut engine)?` via `LinalgOps` | `x.cholesky()?` via `TracedLinalgOps` |

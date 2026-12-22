@@ -306,3 +306,174 @@ fn store_limits_evict_least_recently_used_entries() {
     store.clear();
     assert!(store.is_empty());
 }
+
+#[test]
+fn over_limit_insertion_is_reported_and_counted() {
+    let mut store = ExtensionCacheStore::with_limits(limits_with_bytes(4, 64));
+    let kept = key(FAMILY_A, PLANS, 1);
+    let too_large = key(FAMILY_A, PLANS, 2);
+    let dynamic_too_large = key(FAMILY_A, PLANS, 3);
+
+    assert!(store.put(kept, 1_u64, 32));
+    assert!(!store.put(too_large, 2_u64, 65));
+    assert_eq!(store.over_limit_insertions(), 1);
+    assert!(store.get::<u64>(&too_large).is_none());
+    assert_eq!(
+        store.get::<u64>(&kept),
+        Some(&1),
+        "an over-limit insertion does not evict retained entries"
+    );
+
+    assert!(!store.put(kept, 99_u64, 65));
+    assert_eq!(
+        store.get::<u64>(&kept),
+        Some(&1),
+        "an over-limit replacement leaves the existing entry unchanged"
+    );
+    assert_eq!(store.over_limit_insertions(), 2);
+    let stats = store.stats(ExtensionCacheSelector::All);
+    assert_eq!(stats.entries, 1);
+    assert_eq!(stats.retained_bytes, 32);
+    assert_eq!(stats.evictions, 2);
+
+    assert!(!store.put_with_retained_bytes(dynamic_too_large, vec![0_u8; 65], Vec::len));
+    assert_eq!(store.over_limit_insertions(), 3);
+    assert_eq!(
+        store.stats(ExtensionCacheSelector::All).evictions,
+        3,
+        "each dropped insertion is counted as an eviction"
+    );
+    assert!(store.get::<Vec<u8>>(&dynamic_too_large).is_none());
+
+    let at_limit = key(FAMILY_A, PLANS, 4);
+    assert!(
+        store.put(at_limit, 4_u64, 64),
+        "an entry exactly at the byte limit is retained"
+    );
+    assert_eq!(store.over_limit_insertions(), 3);
+    assert_eq!(store.len(), 1);
+    assert_eq!(store.get::<u64>(&at_limit), Some(&4));
+}
+
+#[test]
+fn shrinking_the_byte_limit_evicts_immediately() {
+    let mut store = ExtensionCacheStore::with_limits(limits_with_bytes(4, 128));
+    let first = key(FAMILY_A, PLANS, 1);
+    let second = key(FAMILY_A, PLANS, 2);
+    assert!(store.put(first, 1_u64, 64));
+    assert!(store.put(second, 2_u64, 64));
+
+    store.set_limits(limits_with_bytes(4, 64));
+
+    assert_eq!(store.limits().max_retained_bytes().unwrap().get(), 64);
+    assert_eq!(store.len(), 1);
+    assert_eq!(store.stats(ExtensionCacheSelector::All).retained_bytes, 64);
+    assert!(store.get::<u64>(&first).is_none());
+    assert_eq!(store.get::<u64>(&second), Some(&2));
+}
+
+#[test]
+fn dynamic_insertion_samples_retained_bytes_once_at_admission() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    // Case 1: callback reports 64 at admission and 65 on later calls under a
+    // 64-byte limit; a 0-byte unrelated entry and the inserted entry both stay.
+    let mut store = ExtensionCacheStore::with_limits(limits_with_bytes(4, 64));
+    let unrelated = key(FAMILY_A, PLANS, 1);
+    let growing = key(FAMILY_A, PLANS, 2);
+
+    assert!(store.put(unrelated, 1_u64, 0));
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_in_cb = Arc::clone(&calls);
+    assert!(
+        store.put_with_retained_bytes(growing, 2_u64, move |_| {
+            if calls_in_cb.fetch_add(1, Ordering::Relaxed) == 0 {
+                64
+            } else {
+                65
+            }
+        }),
+        "an entry reporting 64 bytes at admission fits a 64-byte limit"
+    );
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        1,
+        "insertion must sample the dynamic size callback exactly once"
+    );
+    assert_eq!(
+        store.get::<u64>(&unrelated),
+        Some(&1),
+        "changing callback output after admission must not evict unrelated entries"
+    );
+    assert_eq!(
+        store.get::<u64>(&growing),
+        Some(&2),
+        "changing callback output after admission must not self-evict the inserted entry"
+    );
+    assert_eq!(store.over_limit_insertions(), 0);
+    assert_eq!(store.stats(ExtensionCacheSelector::All).evictions, 0);
+
+    // Case 2: even when eviction runs to make room for the 64-byte admission
+    // sample, the callback is not re-sampled and the new entry is not evicted.
+    let mut evict_store = ExtensionCacheStore::with_limits(limits_with_bytes(4, 64));
+    let displaced = key(FAMILY_A, PLANS, 3);
+    let fitted = key(FAMILY_A, PLANS, 4);
+    assert!(evict_store.put(displaced, 3_u64, 32));
+
+    let evict_calls = Arc::new(AtomicUsize::new(0));
+    let evict_calls_in_cb = Arc::clone(&evict_calls);
+    assert!(
+        evict_store.put_with_retained_bytes(fitted, 4_u64, move |_| {
+            if evict_calls_in_cb.fetch_add(1, Ordering::Relaxed) == 0 {
+                64
+            } else {
+                65
+            }
+        }),
+        "evicting older entries to fit the 64-byte sample retains the new entry"
+    );
+    assert_eq!(evict_calls.load(Ordering::Relaxed), 1);
+    assert!(evict_store.get::<u64>(&displaced).is_none());
+    assert_eq!(evict_store.get::<u64>(&fitted), Some(&4));
+    assert_eq!(evict_store.len(), 1);
+    assert_eq!(evict_store.stats(ExtensionCacheSelector::All).evictions, 1);
+
+    // Case 3: an entry reporting 65 bytes at admission under a 64-byte limit is
+    // rejected; unrelated entries and an existing same-key entry both survive.
+    let mut reject_store = ExtensionCacheStore::with_limits(limits_with_bytes(4, 64));
+    let kept_unrelated = key(FAMILY_A, PLANS, 10);
+    let same_key = key(FAMILY_A, PLANS, 11);
+    assert!(reject_store.put(kept_unrelated, 10_u64, 16));
+    assert!(reject_store.put(same_key, 11_u64, 16));
+
+    let reject_calls = Arc::new(AtomicUsize::new(0));
+    let reject_calls_in_cb = Arc::clone(&reject_calls);
+    assert!(
+        !reject_store.put_with_retained_bytes(same_key, 99_u64, move |_| {
+            if reject_calls_in_cb.fetch_add(1, Ordering::Relaxed) == 0 {
+                65
+            } else {
+                64
+            }
+        }),
+        "an entry reporting 65 bytes at admission must be rejected under a 64-byte limit"
+    );
+    assert_eq!(reject_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(reject_store.over_limit_insertions(), 1);
+    assert_eq!(
+        reject_store.get::<u64>(&kept_unrelated),
+        Some(&10),
+        "a rejected dynamic insertion must preserve unrelated entries"
+    );
+    assert_eq!(
+        reject_store.get::<u64>(&same_key),
+        Some(&11),
+        "a rejected dynamic insertion must preserve the existing same-key entry"
+    );
+    let stats = reject_store.stats(ExtensionCacheSelector::All);
+    assert_eq!(stats.entries, 2);
+    assert_eq!(stats.retained_bytes, 32);
+    assert_eq!(stats.evictions, 1);
+}

@@ -27,18 +27,12 @@ OWNER_ROLES = {"validation", "metadata", "planning", "admission", "execution", "
 ROUTE_SURFACES = {"concrete", "eager", "traced"}
 FAMILY_SPECS = {
     "core": ("crates/tenferro-core-ops/src/catalog.rs", "primitive_ops"),
-    "einsum": ("crates/tenferro-einsum/src/family.rs", "EINSUM_EXTENSION_FAMILY_ID"),
     "linalg": ("crates/tenferro-linalg/src/extension.rs", "LinalgOp"),
-    "fft": ("crates/tenferro-fft/src/spec.rs", "FftOperation"),
     "sparse": ("ext/sparse/src/extension.rs", "FAMILY_ID"),
-    "tropical": ("ext/tropical/src/extension.rs", "TROPICAL_EINSUM_FAMILY_ID"),
 }
 KNOWN_EXTENSION_DECLS = {
-    "crates/tenferro-einsum/src/family.rs": {"EINSUM_EXTENSION_FAMILY_ID"},
     "crates/tenferro-linalg/src/extension.rs": {"LINALG_EXTENSION_FAMILY_ID"},
-    "crates/tenferro-fft/src/lib.rs": {"FFT_EXTENSION_FAMILY_ID"},
     "ext/sparse/src/extension.rs": {"FAMILY_ID", "JVP_FAMILY_ID", "VJP_FAMILY_ID"},
-    "ext/tropical/src/extension.rs": {"TROPICAL_EINSUM_FAMILY_ID", "TROPICAL_EINSUM_JVP_FAMILY_ID", "TROPICAL_EINSUM_VJP_FAMILY_ID"},
 }
 KNOWN_EXTENSION_FILES = set(KNOWN_EXTENSION_DECLS)
 
@@ -156,20 +150,8 @@ def authorities(root: pathlib.Path = ROOT) -> dict[str, Authority]:
         elif family == "linalg":
             ops = _enum(path, "LinalgOp", root)
             categories = {op: "extension" for op in ops}
-        elif family == "fft":
-            ops = _enum(path, "FftOperation", root)
-            categories = {op: "extension" for op in ops}
-        elif family == "einsum":
-            text = _read(path, root)
-            if "EINSUM_EXTENSION_FAMILY_ID" not in text:
-                raise ValueError("einsum family identifier not found")
-            ops = ("einsum",)
-            categories = {"einsum": "extension"}
-        elif family == "sparse":
-            ops = _family_ids(path, "FAMILY_ID", root)
-            categories = {op: "extension" for op in ops}
         else:
-            ops = _family_ids(path, "TROPICAL_EINSUM_FAMILY_ID", root)
+            ops = _family_ids(path, "FAMILY_ID", root)
             categories = {op: "extension" for op in ops}
         result[family] = Authority(family, source, symbol, tuple(sorted(set(ops))), categories)
     return result

@@ -49,8 +49,8 @@ pub use contract::signature::{InputSignature, InputSignatureEntry, InputSignatur
 pub use contract::specialization::{
     InputSpecializationProjection, InputSpecializationRequirements,
     InputSpecializationRequirementsBuilder, InputSpecializationRequirementsError, LayoutProjection,
-    LayoutSpecialization, PlacementProjection, PlacementSpecialization, RankRequirement,
-    SpecializationError, SpecializationProjection, SpecializationRequirements,
+    LayoutSpecialization, MinimumInputRequirements, PlacementProjection, PlacementSpecialization,
+    RankRequirement, SpecializationError, SpecializationProjection, SpecializationRequirements,
 };
 pub use machinery::cache::{PreparedPlanCacheLimits, PreparedPlanCacheStats, RuntimeCacheStats};
 pub use machinery::engine::{EngineTarget, ExecutionEngine, Output};
