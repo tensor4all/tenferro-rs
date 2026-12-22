@@ -5,6 +5,34 @@ This page is the first stop when an older tenferro-rs example fails with
 The current public API uses one call grammar per operation family (0.12),
 fallible constructors, and caller-held engines. Historical worklogs are not API documentation.
 
+## Current: einsum, FFT and tropical moved to tenferro-sci-rs (#3107)
+
+`tenferro-einsum`, `tenferro-fft` and `tenferro-ext-tropical` are no longer part
+of this workspace. From version 0.17.0 they are published by
+[tensor4all/tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs).
+The package and Rust crate names are unchanged, so `use tenferro_einsum::...`
+and `use tenferro_fft::...` stay as they are; only the dependency changes:
+
+| Before | Current |
+| --- | --- |
+| `tenferro-einsum = "0.16"` | `tenferro-einsum = "0.17"` |
+| `tenferro-fft = "0.16"` | `tenferro-fft = "0.17"` |
+| `tenferro-ext-tropical` from this repository (path or git) | `tenferro-ext-tropical = "0.17"` |
+| a `git` or `path` dependency on any of the three that points at tenferro-rs | the crates.io releases above, or a `git` dependency on tenferro-sci-rs |
+
+tenferro-sci-rs 0.17.0 builds against tenferro 0.16. Keep `tenferro-tensor`,
+`tenferro-runtime` and the other tenferro crates on `0.16` with it; mixing in a
+different tenferro minor version gives two incompatible copies of the tensor and
+engine types. Keep the feature flags you already enable (`autodiff`, `cuda`, …).
+
+Matching versions is not enough: the shared tenferro crates must also come from
+the same **source**. The crates.io releases of tenferro-sci-rs depend on the
+registry `tenferro-*` crates, so a `git` or `path` dependency on `tenferro-tensor`
+or `tenferro-runtime` beside them builds a second copy with distinct types, even
+at the same version. Either take every shared tenferro crate from the registry, or
+point the registry dependencies at one checkout with `[patch.crates-io]`, listing
+each tenferro crate in the dependency graph.
+
 ## Current: hostbuf host storage (#3204)
 
 `tenferro_tensor::StorageBuffer::Host` now carries `HostBuffer<T>`, the public
@@ -57,6 +85,9 @@ traced.op_with(operands…, &opts)             // traced: no exec; run with prep
 - Multi-output results are structs with named fields.
 
 ### Traits
+
+The einsum and FFT rows of this page describe crates that are now published
+from [tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs).
 
 | Removed | 0.12 |
 | --- | --- |
@@ -345,12 +376,12 @@ no eager-runtime identity and follows the concrete grammar (`recv.op(exec)`).
 
 1. Choose the value tier: direct concrete tensor, eager tensor, or traced tensor.
 2. Import the operation trait owned by the operation crate (`LinalgOps`,
-   `EinsumOps`, `FftOps`, `CoreOps`, or their `Traced*` / `Eager*` forms), or
+   `CoreOps`, or their `Traced*` / `Eager*` forms), or
    the crate's `prelude`.
 3. Check the method's receiver and engine arity in the
    [API cheatsheet](https://tensor4all.org/tenferro-rs/skill-references/api-cheatsheet.md).
 4. Use the [linear algebra guide](../guides/linear-algebra.md),
-   [einsum guide](../guides/einsum.md), or
+   [einsum guide](https://github.com/tensor4all/tenferro-sci-rs/blob/main/docs/guides/einsum.md), or
    [custom operations guide](../guides/custom-operations.md) for the relevant
    workflow.
 

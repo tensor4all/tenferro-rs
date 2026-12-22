@@ -52,8 +52,7 @@ from a `tenferro-internal-*` crate: declare `autodiff = ["dep:tenferro-ad",
 `tenferro-gpu/cuda`, plus `tenferro-ad?/cuda` when the crate also takes
 `tenferro-ad`. `scripts/check-crate-boundaries.py` rejects an extension feature
 that forwards an internal crate's feature; it covers the standard families in
-this repository (`tenferro-einsum`, `tenferro-fft`, `tenferro-linalg`,
-`ext/sparse`, `ext/tropical`).
+this repository (`tenferro-linalg`, `ext/sparse`).
 
 ## Cache Ownership
 
@@ -266,17 +265,12 @@ crate, together with the `autodiff` and `cuda` feature forwarding above.
 
 ## Examples
 
-[FFT (extension)](tenferro-fft.md) provides Fourier transforms as tensor
+[FFT (extension)](https://github.com/tensor4all/tenferro-sci-rs/blob/main/docs/guides/tenferro-fft.md) provides Fourier transforms as tensor
 extension operations while keeping the runtime and tensor crates focused on the
 common dense operation set.
 
-The nested `ext/tropical` crate is a worked numeric-extension example for
-non-standard arithmetic. It exposes scalar tropical newtypes, traced
-composition helpers, fused binary tropical einsum extension ops, optional
-`tropical-gemm` CPU dispatch for matmul-shaped contractions, and optional
-traced AD rules for unique-winner tropical einsum paths. See the
-[tropical extension tutorial](../tutorials/tropical-extension.md) for the
-walkthrough.
+The [tropical semiring extension](https://github.com/tensor4all/tenferro-sci-rs/blob/main/docs/tutorials/tropical-extension.md)
+is a worked numeric-extension example for non-standard arithmetic.
 
 The nested `ext/sparse` crate is a worked sparse-representation example. It
 stores COO metadata and nonzero values with dense tenferro tensors, emits a

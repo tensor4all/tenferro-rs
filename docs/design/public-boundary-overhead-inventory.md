@@ -24,14 +24,14 @@ capabilities in `crates/tenferro-tensor/src/capability.rs`, primitive AD registr
 and support in `crates/tenferro-internal-ops/src/ad/`, and extension-owned operation
 kinds, capabilities and AD support (including
 `crates/tenferro-linalg/src/ad/support.rs`). These remain authorities for operation
-membership and semantic support. Audit einsum, linalg, FFT, sparse and tropical,
+membership and semantic support. Audit linalg and sparse,
 and host/dynamic/metadata routes, not merely the first CPU numerical examples.
 Inspect existing manifest tests and source-contract scripts before adding checks.
 Use a new sibling `scripts/check-public-boundary-inventory.py` as the inventory
 entry point. Reuse existing extraction utilities where applicable, but do not copy
 or extend `scripts/check-operation-categories.py`'s hardcoded operation lists.
-Discover and check `ext/sparse` and `ext/tropical` authorities explicitly, despite
-their exclusion from the root Cargo workspace. No new Rust AD-support manifests
+Discover and check `ext/sparse` authorities explicitly, despite
+its exclusion from the root Cargo workspace. No new Rust AD-support manifests
 are needed for this inventory.
 
 ## Maintained overlay and generated inventory

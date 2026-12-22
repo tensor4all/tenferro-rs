@@ -10,8 +10,8 @@
 //! [`TypedTensor`] when the scalar type is fixed in Rust, [`Tensor`] when dtype
 //! is selected at runtime, and [`TracedTensor`] plus [`GraphCompiler`] and
 //! [`Runtime`] when the same expression should be compiled once and run
-//! repeatedly. Operation-family crates such as `tenferro-einsum`,
-//! `tenferro-linalg`, and `tenferro-fft` register extension runtimes through
+//! repeatedly. Operation-family crates such as `tenferro-linalg`
+//! (and `tenferro-einsum` / `tenferro-fft` from tenferro-sci-rs) register extension runtimes through
 //! runtime engine registrations when compiled execution reaches those
 //! operations.
 //!
@@ -225,20 +225,20 @@ pub use runtime::{
     InputSignatureEntry, InputSignatureError, InputSpecializationProjection,
     InputSpecializationRequirements, InputSpecializationRequirementsBuilder,
     InputSpecializationRequirementsError, LayoutClass, LayoutPrepareRequest, LayoutProjection,
-    LayoutRuntime, LayoutSpecialization, Output, PlacementConstraintError, PlacementProjection,
-    PlacementSpecialization, PreparationKeySummary, PreparationOnlyEngineRegistrationConfig,
-    PrepareCapability, PrepareError, PrepareOptions, PrepareOptionsKey, Prepared,
-    PreparedExtensionDestination, PreparedOperation, PreparedOperationBinding,
-    PreparedOperationExecutor, PreparedOperationExecutorHandle, PreparedOperationHandle,
-    PreparedOperationPlan, PreparedPlanCacheLimits, PreparedPlanCacheStats,
-    ProgramPlacementConstraint, ProviderContractError, ProviderDeviceIdentity, ProviderId,
-    RankRequirement, ReductionPrepareRequest, ReductionRuntime, RegistrationIdentity,
-    RegistrationKey, ResidentOutputContract, ResolvedPlanningConfig, ResolvedPlanningKey,
-    ResolvedProgramPlacement, Runtime, RuntimeCacheError, RuntimeCacheOwner, RuntimeCacheStats,
-    RuntimeConfigBuilder, RuntimeConfigError, RuntimeConfigSnapshot, RuntimeEpoch, RuntimeId,
-    RuntimeInputContract, RuntimeReconfiguration, RuntimeReconfigureError, RuntimeStateError,
-    SpecializationError, SpecializationProjection, SpecializationRequirements, StorageClass,
-    TransferEndpoint, TransferError, TransferProvider, TransferProviderContractError,
+    LayoutRuntime, LayoutSpecialization, MinimumInputRequirements, Output,
+    PlacementConstraintError, PlacementProjection, PlacementSpecialization, PreparationKeySummary,
+    PreparationOnlyEngineRegistrationConfig, PrepareCapability, PrepareError, PrepareOptions,
+    PrepareOptionsKey, Prepared, PreparedExtensionDestination, PreparedOperation,
+    PreparedOperationBinding, PreparedOperationExecutor, PreparedOperationExecutorHandle,
+    PreparedOperationHandle, PreparedOperationPlan, PreparedPlanCacheLimits,
+    PreparedPlanCacheStats, ProgramPlacementConstraint, ProviderContractError,
+    ProviderDeviceIdentity, ProviderId, RankRequirement, ReductionPrepareRequest, ReductionRuntime,
+    RegistrationIdentity, RegistrationKey, ResidentOutputContract, ResolvedPlanningConfig,
+    ResolvedPlanningKey, ResolvedProgramPlacement, Runtime, RuntimeCacheError, RuntimeCacheOwner,
+    RuntimeCacheStats, RuntimeConfigBuilder, RuntimeConfigError, RuntimeConfigSnapshot,
+    RuntimeEpoch, RuntimeId, RuntimeInputContract, RuntimeReconfiguration, RuntimeReconfigureError,
+    RuntimeStateError, SpecializationError, SpecializationProjection, SpecializationRequirements,
+    StorageClass, TransferEndpoint, TransferError, TransferProvider, TransferProviderContractError,
     TransferRequest, UnsupportedReason,
 };
 #[doc(hidden)]

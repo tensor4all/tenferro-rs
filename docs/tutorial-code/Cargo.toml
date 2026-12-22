@@ -8,13 +8,10 @@ publish = false
 [features]
 default = ["xla-pjrt", "doc-snippets"]
 xla-pjrt = ["tenferro-xla/pjrt"]
-doc-snippets = ["dep:tenferro-fft", "dep:tenferro-gpu", "dep:tenferro-ext-sparse", "dep:tenferro-ext-tropical", "tenferro-fft/cuda", "tenferro-gpu/cuda", "tenferro-ext-sparse/autodiff", "tenferro-ext-tropical/autodiff"]
+doc-snippets = ["dep:tenferro-gpu", "dep:tenferro-ext-sparse", "tenferro-gpu/cuda", "tenferro-ext-sparse/autodiff"]
 cuda = [
-    "dep:tenferro-fft",
     "dep:tenferro-gpu",
-    "tenferro-fft/cuda",
     "tenferro-gpu/cuda",
-    "tenferro-einsum/cuda",
     "tenferro-linalg/cuda",
 ]
 
@@ -24,8 +21,6 @@ ndarray = "0.16"
 num-complex.workspace = true
 tenferro-ad = { path = "../../crates/tenferro-ad", default-features = false }
 tenferro-cpu = { path = "../../crates/tenferro-cpu", default-features = false, features = ["full"] }
-tenferro-einsum = { path = "../../crates/tenferro-einsum", default-features = false, features = ["autodiff"] }
-tenferro-fft = { path = "../../crates/tenferro-fft", default-features = false, optional = true }
 tenferro-gpu = { path = "../../crates/tenferro-gpu", default-features = false, optional = true }
 tenferro-linalg = { path = "../../crates/tenferro-linalg", default-features = false, features = ["autodiff", "full"] }
 tenferro-ops = { package = "tenferro-internal-ops", path = "../../crates/tenferro-internal-ops" }
@@ -33,7 +28,6 @@ tenferro-runtime = { path = "../../crates/tenferro-runtime", default-features = 
 tenferro-tensor = { path = "../../crates/tenferro-tensor" }
 tenferro-xla = { path = "../../crates/tenferro-xla", default-features = false }
 tenferro-ext-sparse = { package = "tenferro-ext-sparse", path = "../../ext/sparse", optional = true, features = ["autodiff"] }
-tenferro-ext-tropical = { package = "tenferro-ext-tropical", path = "../../ext/tropical", optional = true, features = ["autodiff"] }
 
 [[bin]]
 name = "typed_tensor_non_ad"
@@ -60,12 +54,8 @@ name = "traced_autodiff_jax_style"
 path = "src/bin/traced_autodiff_jax_style.rs"
 
 [[bin]]
-name = "einsum_subscripts_to_gradients"
-path = "src/bin/einsum_subscripts_to_gradients.rs"
-
-[[bin]]
-name = "xla_einsum_backend"
-path = "src/bin/xla_einsum_backend.rs"
+name = "xla_backend"
+path = "src/bin/xla_backend.rs"
 
 [[bin]]
 name = "xla_pjrt_execution"
@@ -103,11 +93,6 @@ required-features = ["doc-snippets"]
 name = "tenferro_compute_skill"
 path = "src/bin/tenferro_compute_skill.rs"
 required-features = ["doc-snippets"]
-
-[[bin]]
-name = "cuda_fft"
-path = "src/bin/cuda_fft.rs"
-required-features = ["cuda"]
 
 [[bin]]
 name = "cuda_tutorial"

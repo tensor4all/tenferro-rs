@@ -24,10 +24,8 @@ migration notes live under [Plans](../plans/), not this active design index.
 | [integer-semantics.md](./integer-semantics.md) | CPU/CUDA integer arithmetic semantics, wrapping behavior, and structured domain errors |
 | [output-modes.md](./output-modes.md) | Output-update vocabulary: `_into` with `Dest` modes, `_in_place`, and the provider `_read` / `_read_into_accum` hooks |
 | [algebra.md](./algebra.md) | Algebra boundary, external numeric extensions, tropical paths |
-| [einsum.md](./einsum.md) | Einsum public API, N-ary contraction tree, algebra dispatch |
 | [eager-extension-placement-dispatch.md](./eager-extension-placement-dispatch.md) | Runtime-targeted eager einsum/linalg extension registration with no backend fallback or transfer |
 | [eager-extension-recording.md](./eager-extension-recording.md) | Recording an eager extension op from caller-computed outputs for data-dependent extents (#3232): choice as an untracked input, caller contract, validation order |
-| [fft-backend-execution.md](./fft-backend-execution.md) | FFT backend capability, validated plan descriptors, no-fallback placement semantics, and backend-neutral cache ownership |
 | [contraction-pipeline.md](./contraction-pipeline.md) | Binary contraction pipeline, copy elision |
 | [dot-general-overhead.md](./dot-general-overhead.md) | Fixed-cost analysis for many small `dot_general` contractions |
 | [dynamic-symbolic-shapes.md](./dynamic-symbolic-shapes.md) | Dynamic and symbolic shape architecture. Covers `DynamicTruncate`, `transpose_scatter`, symbolic `slice_sizes`, the `Exact`/`UpperBound`/`Unknown` extent model, and extension equalities from graph-owned scopes through compiled guards. This is the key design doc for understanding how tenferro differs from XLA-style shape-specialized compilation. |

@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use std::error::Error as StdError;
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::mem::size_of;
+use std::mem::{size_of, size_of_val};
 use std::sync::Arc;
 
 use tenferro_ops::dim_expr::{DimExpr, DimExprEvalError};
@@ -24,6 +24,7 @@ use crate::program::{
 };
 
 use crate::runtime::contract::extension::ExtensionFamilyId;
+use crate::runtime::contract::specialization::InputCoverage;
 use crate::runtime::machinery::cache::{
     CacheLookup, CacheProduced, PreparedCacheKey, PreparedValue, RuntimeCacheSet, SharedRetention,
 };
@@ -181,11 +182,11 @@ pub(super) fn prepare_extension_in_snapshot(
         })
     })?;
     // Mirror `prepare_entry`: a returned prepared plan must carry the exact
-    // binding and specialization the request asked for, or the provider
+    // binding the request asked for, or the provider
     // violated its contract. `NeedsSpecialization`/`Unsupported` are returned
     // untouched so callers fall back to the compiled path.
     if let crate::runtime::PrepareCapability::Prepared(plan) = &capability {
-        validate_prepared_operation(plan.operation().as_ref(), &binding, &specialization)?;
+        validate_prepared_operation(plan.operation().as_ref(), &binding)?;
     }
     Ok(capability)
 }
@@ -289,19 +290,15 @@ impl PreparedRootKey {
 #[derive(Clone, Debug)]
 pub(crate) struct PreparedEntryKey {
     root: PreparedRootKey,
-    requirements: SpecializationRequirements,
-    specialization: SpecializationProjection,
+    /// Shared with the [`PreparedProgram`] this key produces; it carries its
+    /// own requirements.
+    specialization: Arc<SpecializationProjection>,
 }
 
 impl PreparedEntryKey {
-    fn new(
-        root: PreparedRootKey,
-        requirements: SpecializationRequirements,
-        specialization: SpecializationProjection,
-    ) -> Self {
+    fn new(root: PreparedRootKey, specialization: Arc<SpecializationProjection>) -> Self {
         Self {
             root,
-            requirements,
             specialization,
         }
     }
@@ -320,7 +317,6 @@ impl PreparedCacheKey for PreparedEntryKey {
     fn exact_eq(&self, other: &Self) -> bool {
         crate::prepare_counters::count_exact_eq();
         root_identity_exact_eq(self.root.identity(), other.root.identity())
-            && self.requirements == other.requirements
             && self.specialization == other.specialization
     }
 
@@ -328,7 +324,6 @@ impl PreparedCacheKey for PreparedEntryKey {
         checked_sum([
             size_of::<PreparedEntryKey>(),
             self.root.retained_bytes()?,
-            specialization_requirements_retained_bytes(&self.requirements)?,
             specialization_projection_retained_bytes(&self.specialization)?,
         ])
     }
@@ -549,6 +544,10 @@ impl PreparedProgramRoot {
         self.identity.epoch
     }
 
+    pub(crate) fn semantic(&self) -> &Arc<SemanticProgram> {
+        &self.semantic
+    }
+
     #[cfg(test)]
     pub(crate) fn semantic_for_test(&self) -> &Arc<SemanticProgram> {
         &self.semantic
@@ -603,14 +602,15 @@ pub(crate) struct PreparedProgram {
         reason = "Phase 5 execution validates runtime and epoch through the shared root"
     )]
     root: Arc<PreparedProgramRoot>,
-    specialization: SpecializationProjection,
+    /// The one projection of this preparation, shared with its cache key.
+    specialization: Arc<SpecializationProjection>,
     operations: Box<[PreparedOperationPlan]>,
 }
 
 impl PreparedProgram {
     fn new(
         root: Arc<PreparedProgramRoot>,
-        specialization: SpecializationProjection,
+        specialization: Arc<SpecializationProjection>,
         operations: Box<[PreparedOperationPlan]>,
     ) -> Self {
         Self {
@@ -644,20 +644,34 @@ impl PreparedProgram {
     }
 }
 
-impl PreparedValue for PreparedProgram {
-    fn retained_bytes(&self) -> Option<usize> {
+impl PreparedProgram {
+    /// Bytes this program owns exclusively: its operations. The projection is
+    /// shared with the cache key and charged there.
+    pub(crate) fn owned_retained_bytes(&self) -> Option<usize> {
         checked_sum([
             size_of::<PreparedProgram>(),
-            specialization_projection_retained_bytes(&self.specialization)?,
             self.operations
                 .len()
                 .checked_mul(size_of::<PreparedOperationPlan>())?,
-            checked_sum_options(
-                self.operations
-                    .iter()
-                    .map(|operation| Some(operation.retained_bytes())),
-            )?,
+            checked_sum_options(self.operations.iter().map(|operation| {
+                size_of_val(operation.operation().as_ref()).checked_add(operation.retained_bytes())
+            }))?,
         ])
+    }
+
+    /// Everything this program keeps alive, each shared part counted once.
+    pub(crate) fn logical_retained_bytes(&self) -> Option<usize> {
+        checked_sum([
+            self.owned_retained_bytes()?,
+            specialization_projection_retained_bytes(&self.specialization)?,
+            self.root.logical_retained_bytes?,
+        ])
+    }
+}
+
+impl PreparedValue for PreparedProgram {
+    fn retained_bytes(&self) -> Option<usize> {
+        self.owned_retained_bytes()
     }
 }
 
@@ -816,12 +830,12 @@ fn prepare_for_with_compiler_options(
     )?);
     let mut requirements = baked_shape_requirements(&context.staging, signature.entries().len())?;
     let retry_limit = specialization_retry_bound(&requirements, signature)?;
-    let mut specialization = project_requirements(&requirements, signature)?;
+    let mut specialization = Arc::new(project_requirements(&requirements, signature)?);
     let mut root = PreparedRootKey::Identity(Arc::clone(&context.root_identity));
     let mut redirects = 0usize;
 
     loop {
-        let key = PreparedEntryKey::new(root.clone(), requirements.clone(), specialization.clone());
+        let key = PreparedEntryKey::new(root.clone(), Arc::clone(&specialization));
         let producer_key = key.clone();
         let producer_context = Arc::clone(&context);
         let lookup = caches.prepared().get_or_prepare(
@@ -862,7 +876,7 @@ fn prepare_for_with_compiler_options(
                     }));
                 }
                 let shared = shared.ok_or_else(missing_shared_root_error)?;
-                specialization = project_requirements(&next, signature)?;
+                specialization = Arc::new(project_requirements(&next, signature)?);
                 requirements = next;
                 root = PreparedRootKey::Prepared(shared);
             }
@@ -1896,22 +1910,25 @@ fn prepare_entry(
 ) -> PreparedProgramResult<ProducedEntry> {
     let root = root_for_key(context, &key.root, signature)?;
     let mut operations = Vec::with_capacity(context.operation_dispatch.len());
+    let coverage = InputCoverage::new(&key.specialization, signature);
     for (operation, dispatch) in root
         .semantic
         .operations()
         .zip(context.operation_dispatch.iter())
     {
-        match prepare_operation(operation, dispatch, signature, &key.specialization)? {
+        match prepare_operation(
+            operation,
+            dispatch,
+            signature,
+            &key.specialization,
+            coverage,
+        )? {
             crate::runtime::PrepareCapability::Prepared(operation) => {
-                validate_prepared_operation(
-                    operation.operation().as_ref(),
-                    &dispatch.binding,
-                    &key.specialization,
-                )?;
+                validate_prepared_operation(operation.operation().as_ref(), &dispatch.binding)?;
                 operations.push(operation);
             }
             crate::runtime::PrepareCapability::NeedsSpecialization(next) => {
-                validate_widening(&key.requirements, &next)?;
+                validate_widening(key.specialization.requirements(), &next)?;
                 project_requirements(&next, signature)?;
                 return Ok(ProducedEntry::Redirect {
                     requirements: next,
@@ -1926,7 +1943,7 @@ fn prepare_entry(
     Ok(ProducedEntry::Ready {
         value: Arc::new(PreparedProgram::new(
             Arc::clone(&root),
-            key.specialization.clone(),
+            Arc::clone(&key.specialization),
             operations.into_boxed_slice(),
         )),
         root,
@@ -1983,6 +2000,7 @@ fn prepare_operation(
     dispatch: &OperationDispatch,
     signature: &InputSignature,
     specialization: &SpecializationProjection,
+    coverage: InputCoverage,
 ) -> Result<crate::runtime::PrepareCapability, PrepareError> {
     let core_context = CorePrepareContext::new(
         &dispatch.binding,
@@ -1991,6 +2009,7 @@ fn prepare_operation(
         &dispatch.planning,
         &dispatch.prepare_options_key,
         specialization,
+        coverage,
     );
     match (&dispatch.provider, operation.op()) {
         (OperationProvider::Elementwise(provider), SemanticOpRef::Core(_)) => {
@@ -2050,21 +2069,12 @@ fn provider_family_name(provider: &OperationProvider) -> &'static str {
 fn validate_prepared_operation(
     operation: &dyn crate::runtime::PreparedOperation,
     expected_binding: &PreparedOperationBinding,
-    expected_projection: &SpecializationProjection,
 ) -> PreparedProgramResult<()> {
     if operation.binding() != expected_binding {
         return Err(Arc::new(PrepareError::ProviderContract {
             source: ProviderContractError::BindingMismatch {
                 expected: Box::new(expected_binding.clone()),
                 actual: Box::new(operation.binding().clone()),
-            },
-        }));
-    }
-    if operation.specialization() != expected_projection {
-        return Err(Arc::new(PrepareError::ProviderContract {
-            source: ProviderContractError::ProjectionMismatch {
-                expected: Box::new(expected_projection.clone()),
-                actual: Box::new(operation.specialization().clone()),
             },
         }));
     }
@@ -2116,10 +2126,10 @@ pub(crate) fn validate_execution_signature(
         .requirements()
         .project(signature)
         .map_err(|source| Arc::new(PrepareError::Specialization { source }))?;
-    if actual != prepared.specialization {
+    if actual != *prepared.specialization {
         return Err(Arc::new(PrepareError::ProviderContract {
             source: ProviderContractError::ProjectionMismatch {
-                expected: Box::new(prepared.specialization.clone()),
+                expected: Box::new(prepared.specialization.as_ref().clone()),
                 actual: Box::new(actual),
             },
         }));
@@ -2352,7 +2362,6 @@ fn compact_digest_half(prefix: u64, key: &PreparedEntryKey) -> u64 {
     let mut hasher = DefaultHasher::new();
     hasher.write_u64(prefix);
     hasher.write_u128(key.root.identity().root_digest);
-    key.requirements.hash(&mut hasher);
     key.specialization.hash(&mut hasher);
     hasher.finish()
 }
@@ -2526,11 +2535,14 @@ fn input_requirements_retained_bytes(
     vec_bytes::<u32>(requirements.concrete_dimensions().len())
 }
 
-fn specialization_projection_retained_bytes(
+pub(crate) fn specialization_projection_retained_bytes(
     projection: &SpecializationProjection,
 ) -> Option<usize> {
     checked_sum([
         size_of::<SpecializationProjection>(),
+        // The struct size is already part of the projection's own size.
+        specialization_requirements_retained_bytes(projection.requirements())?
+            .checked_sub(size_of::<SpecializationRequirements>())?,
         projection
             .inputs()
             .len()

@@ -202,8 +202,6 @@ to run publication personally; agents never bypass a failed check with it.
    tenferro-gpu
    tenferro-xla
    tenferro-ad
-   tenferro-einsum
-   tenferro-fft
    tenferro-linalg
    ```
 

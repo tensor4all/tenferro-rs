@@ -10,6 +10,7 @@
 //! function pointer during `run_direct`.
 
 use std::any::Any;
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -17,7 +18,7 @@ use tenferro_core_ops::PrimitiveOpKind;
 use tenferro_ops::dim_expr::DimExpr;
 use tenferro_ops::shape_extent::ShapeExtent;
 use tenferro_ops::std_tensor_op::StdTensorOp;
-use tenferro_tensor::{DType, Placement, ShapeVec, StrideVec, Tensor, TensorRead};
+use tenferro_tensor::{DType, MemoryKind, Placement, ShapeVec, StrideVec, Tensor, TensorRead};
 use tinyvec::TinyVec;
 
 use crate::exec::{ExecInstruction, ExecOp, InputView};
@@ -116,6 +117,69 @@ pub struct LightKernel {
     /// Engine-owned immutable prevalidated plan/token (e.g., `ValidatedDestinationLayout`,
     /// `CopyPlan`, or fused traversal plan).
     pub plan: Option<Arc<dyn Any + Send + Sync>>,
+    /// Logical heap bytes owned by `plan` beyond `size_of_val(plan.as_ref())`
+    /// (for example, spilled shape/stride vectors inside an engine's plan struct).
+    pub plan_heap_bytes: usize,
+}
+
+impl LightKernel {
+    /// This kernel's metadata plus its plan.
+    #[cfg(test)]
+    pub(crate) fn logical_retained_bytes(&self) -> Option<usize> {
+        self.metadata_retained_bytes()?
+            .checked_add(self.plan_retained_bytes()?)
+    }
+
+    /// The plan shell and the heap bytes the engine reported for it.
+    fn plan_retained_bytes(&self) -> Option<usize> {
+        self.plan.as_ref().map_or(Some(0), |plan| {
+            std::mem::size_of_val(plan.as_ref()).checked_add(self.plan_heap_bytes)
+        })
+    }
+
+    /// Heap bytes this kernel owns itself, excluding its possibly shared plan.
+    fn metadata_retained_bytes(&self) -> Option<usize> {
+        let mut total = 0usize;
+        if self.output_dims.is_heap() {
+            total = total.checked_add(
+                self.output_dims
+                    .len()
+                    .checked_mul(std::mem::size_of::<usize>())?,
+            )?;
+        }
+        if self.output_strides.is_heap() {
+            total = total.checked_add(
+                self.output_strides
+                    .len()
+                    .checked_mul(std::mem::size_of::<isize>())?,
+            )?;
+        }
+        if let MemoryKind::Other(label) = &self.output_placement.memory_kind {
+            total = total.checked_add(label.len())?;
+        }
+        if self.inputs.is_heap() {
+            total = total.checked_add(
+                self.inputs
+                    .len()
+                    .checked_mul(std::mem::size_of::<LightInputSpec>())?,
+            )?;
+        }
+        for input in &self.inputs {
+            if input.dims.is_heap() {
+                total = total
+                    .checked_add(input.dims.len().checked_mul(std::mem::size_of::<usize>())?)?;
+            }
+            if input.strides.is_heap() {
+                total = total.checked_add(
+                    input
+                        .strides
+                        .len()
+                        .checked_mul(std::mem::size_of::<isize>())?,
+                )?;
+            }
+        }
+        Some(total)
+    }
 }
 
 impl fmt::Debug for LightKernel {
@@ -175,6 +239,22 @@ impl SlotLayout {
 }
 
 impl LightProgram {
+    pub(crate) fn logical_retained_bytes(&self) -> Option<usize> {
+        let mut total = std::mem::size_of_val(self.entries.as_ref())
+            .checked_add(std::mem::size_of_val(self.kinds.as_ref()))?;
+        // An engine may hand several kernels the same plan allocation.
+        let mut charged_plans = HashSet::new();
+        for kernel in self.entries.iter().flatten() {
+            total = total.checked_add(kernel.metadata_retained_bytes()?)?;
+            if let Some(plan) = &kernel.plan
+                && charged_plans.insert(Arc::as_ptr(plan).cast::<u8>())
+            {
+                total = total.checked_add(kernel.plan_retained_bytes()?)?;
+            }
+        }
+        Some(total)
+    }
+
     /// Attempt to build a [`LightProgram`] for `root` and `signature` on `engine`.
     ///
     /// Returns `None` when the program is ineligible (extension instructions,

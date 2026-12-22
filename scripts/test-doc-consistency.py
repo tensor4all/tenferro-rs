@@ -268,15 +268,15 @@ def test_dependency_overview_matches_metadata_for_published_crates() -> None:
         for source, targets in expected_edges.items()
         for target in targets
     }
-    expected_gpu_fft_edges = {
+    expected_cpu_edges = {
         ("tenferro-gpu", "tenferro-cpu"),
-        ("tenferro-fft", "tenferro-cpu"),
+        ("tenferro-linalg", "tenferro-cpu"),
     }
-    assert expected_gpu_fft_edges <= production_edges
+    assert expected_cpu_edges <= production_edges
 
     overview_start = read("AGENTS.md").index("### Dependency Graph")
     overview = read("AGENTS.md")[overview_start:]
-    for source, target in expected_gpu_fft_edges:
+    for source, target in expected_cpu_edges:
         assert re.search(rf"{source}\s*->\s*{target}", overview)
     assert "docs/architecture/tenferro-crates.md" in overview
 
@@ -321,7 +321,6 @@ def test_ci_enforces_public_error_docs_and_extension_clippy() -> None:
     assert "python3 scripts/ci/run_profile.py fmt" in text
     assert "-D clippy::missing_errors_doc" in text
     assert "-D clippy::missing_panics_doc" in text
-    assert "cargo clippy --manifest-path ext/tropical/Cargo.toml" in text
     assert "cargo clippy --manifest-path ext/sparse/Cargo.toml" in text
 
 
@@ -483,9 +482,7 @@ def test_removed_tensor_module_paths_do_not_compile() -> None:
                 [dependencies]
                 tenferro-runtime = {{ path = "{ROOT / 'crates/tenferro-runtime'}" }}
                 tenferro-ad = {{ path = "{ROOT / 'crates/tenferro-ad'}" }}
-                tenferro-einsum = {{ path = "{ROOT / 'crates/tenferro-einsum'}", features = ["autodiff"] }}
                 tenferro-linalg = {{ path = "{ROOT / 'crates/tenferro-linalg'}", features = ["autodiff"] }}
-                tenferro-fft = {{ path = "{ROOT / 'crates/tenferro-fft'}", features = ["autodiff"] }}
                 """
             ).strip()
             + "\n",
@@ -498,11 +495,8 @@ def test_removed_tensor_module_paths_do_not_compile() -> None:
                 use tenferro_runtime::traced_tensor as runtime_traced_tensor;
                 use tenferro_runtime::tensor as runtime_tensor;
                 use tenferro_runtime::typed_tensor as runtime_typed_tensor;
-                use tenferro_einsum::eager_tensor as einsum_eager_tensor;
-                use tenferro_einsum::traced_tensor as einsum_traced_tensor;
                 use tenferro_linalg::eager_tensor as linalg_eager_tensor;
                 use tenferro_linalg::traced_tensor as linalg_traced_tensor;
-                use tenferro_fft::traced_tensor as fft_traced_tensor;
 
                 fn main() {
                     let _ = (
@@ -510,11 +504,8 @@ def test_removed_tensor_module_paths_do_not_compile() -> None:
                         runtime_traced_tensor::add,
                         runtime_tensor::matmul,
                         runtime_typed_tensor::add,
-                        einsum_eager_tensor::einsum,
-                        einsum_traced_tensor::einsum,
                         linalg_eager_tensor::svd,
                         linalg_traced_tensor::svd,
-                        fft_traced_tensor::fft,
                     );
                 }
                 """

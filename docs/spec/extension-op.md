@@ -8,6 +8,10 @@
 
 ## 1. Scope and Status
 
+The einsum, FFT and tropical crates that this document uses as examples now live
+in [tensor4all/tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs); `ext/tropical` and
+`tenferro_einsum` paths below refer to that repository.
+
 This document is the normative specification for the `ExtensionOp` contract
 implemented by the traced `StdTensorOp` graph. `ExtensionOp` enables out-of-tree
 extension primitives (e.g. `tenferro-ext-tropical.einsum.v1`) to participate in the

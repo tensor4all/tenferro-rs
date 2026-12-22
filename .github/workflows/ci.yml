@@ -75,7 +75,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Placement ledger (live tasks within budget, no pool entry for small work, global pool unstarted)
-        run: cargo test -p tenferro-cpu -p tenferro-linalg -p tenferro-einsum --features ledger --no-fail-fast
+        run: cargo test -p tenferro-cpu -p tenferro-linalg --features ledger --no-fail-fast
 
   fmt:
     name: rustfmt
@@ -154,9 +154,6 @@ jobs:
       - name: Test must-use guard lint policy
         if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
         run: python3 -m unittest discover -s scripts/ci/tests -p test_must_use_lint_policy.py -v
-      - name: Run tropical extension clippy
-        if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
-        run: cargo clippy --manifest-path ext/tropical/Cargo.toml --all-targets -- -D warnings -D clippy::missing_errors_doc -D clippy::missing_panics_doc
       - name: Run sparse extension clippy
         if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
         run: cargo clippy --manifest-path ext/sparse/Cargo.toml --all-targets -- -D warnings -D clippy::missing_errors_doc -D clippy::missing_panics_doc
@@ -202,34 +199,6 @@ jobs:
         run: |
           if [ "${POLICY_RESULT}" != success ]; then echo "Change classification failed"; exit 1; fi
           if [ "${REQUIRED}" != true ]; then echo "clippy not required: ${REASON}"; fi
-
-  fftw:
-    name: FFTW runtime provider
-    needs: policy
-    if: needs.policy.outputs.run_rust == 'true'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v1-rust-ubuntu24-fftw
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Refuse build-time ISA flags (AGENTS.md)
-        run: python3 scripts/ci/check_build_env.py --workflow ci.yml --job fftw
-      - name: Check FFTW dependencies are opt-in
-        run: |
-          set -o pipefail
-          cargo tree --locked -p tenferro-fft --no-default-features --edges normal > fft-dependencies.txt
-          if grep -E '(^|[[:space:]])(fftw[^[:space:]]*|libloading) v' fft-dependencies.txt; then exit 1; fi
-      - name: Install FFTW runtime
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libfftw3-double3 libfftw3-single3
-      - name: Run tenferro-fft tests with FFTW
-        env:
-          TENFERRO_TEST_REQUIRE_FFTW: '1'
-        run: cargo test --locked -p tenferro-fft --features fftw,autodiff
 
   hdf5-adapter:
     name: hdf5 adapter

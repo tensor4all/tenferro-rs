@@ -6,7 +6,10 @@ use tenferro_linalg::{
     NormOrd, PinvOptions, Qr, QrOptions, RankRevealingQrOptions, Slogdet, Svd, SvdOptions,
     TriangularSolveOptions, Uplo,
 };
-use tenferro_tensor::{AxisVec, DType, Dest, Tensor, TensorRead, TensorScalar, TypedTensor};
+use tenferro_tensor::{
+    AxisVec, DType, Dest, StridedSliceSpec, Tensor, TensorRead, TensorReduction, TensorScalar,
+    TypedTensor,
+};
 
 #[test]
 fn cpu_execution_session_implements_linalg_backend() {
@@ -805,6 +808,195 @@ fn concrete_norm_covers_orders_axis_permutation_and_validation() {
             .norm_with(&NormOptions::default().ord(NormOrd::Zero), &mut host)
             .is_ok());
     };
+}
+
+#[test]
+fn concrete_spectral_norm_avoids_retaining_singular_vector_buffers() {
+    let n = 96;
+    let input = Tensor::from_vec_col_major(
+        [n, n],
+        (0..n * n)
+            .map(|i| ((i * 13 + i / n) % 127) as f64 / 127.0)
+            .collect(),
+    )
+    .unwrap();
+    let options = NormOptions::default()
+        .ord(NormOrd::P(2.0))
+        .axes(Some([0, 1].into_iter().collect::<AxisVec>()));
+    // Use the documented 100 MiB default regardless of the process's pool setting.
+    let retention_limit = 100 * 1024 * 1024;
+    let mut norm_host = CpuEngine::serial();
+    norm_host.set_buffer_pool_limit_bytes(retention_limit);
+    let mut full_host = CpuEngine::serial();
+    full_host.set_buffer_pool_limit_bytes(retention_limit);
+    let actual = {
+        let out = input.norm_with(&options, &mut norm_host).unwrap();
+        out.as_slice::<f64>().unwrap()[0]
+    };
+    let expected = {
+        let s = LinalgBackend::svd(&mut full_host, &input).unwrap().s;
+        let out = full_host
+            .reduce_max_read(TensorRead::from_tensor(&s), &[0])
+            .unwrap();
+        out.as_slice::<f64>().unwrap()[0]
+    };
+    assert!(
+        (actual - expected).abs() <= 1e-10 + 1e-10 * expected.abs(),
+        "spectral norm {actual}, full SVD reference {expected}"
+    );
+    // All outputs have been dropped, so their leases count toward retained capacity.
+    let norm_pool = norm_host.buffer_pool_stats().capacity_bytes;
+    let full_pool = full_host.buffer_pool_stats().capacity_bytes;
+    assert!(
+        norm_pool < full_pool,
+        "norm pool {norm_pool}, full SVD pool {full_pool}"
+    );
+}
+
+#[test]
+fn concrete_spectral_norm_handles_repeated_and_rank_deficient_spectra() {
+    let mut host = CpuEngine::serial();
+    let options = NormOptions::default()
+        .ord(NormOrd::P(2.0))
+        .axes(Some([0, 1].into_iter().collect::<AxisVec>()));
+    let rank_deficient =
+        Tensor::from_vec_col_major([2, 3], vec![3.0_f64, 0.0, 0.0, 0.0, 0.0, 0.0]).unwrap();
+    let repeated =
+        Tensor::from_vec_col_major([2, 3], vec![3.0_f64, 0.0, 0.0, 3.0, 0.0, 0.0]).unwrap();
+    for input in [&repeated, &rank_deficient] {
+        let norm = input.norm_with(&options, &mut host).unwrap();
+        let s = LinalgBackend::svd(&mut host, input).unwrap().s;
+        let expected = host
+            .reduce_max_read(TensorRead::from_tensor(&s), &[0])
+            .unwrap();
+        assert!(norm.shape().is_empty());
+        assert_eq!(norm.dtype(), DType::F64);
+        let norm = norm.as_slice::<f64>().unwrap()[0];
+        let expected = expected.as_slice::<f64>().unwrap()[0];
+        assert!(
+            (norm - expected).abs() <= 1e-10 + 1e-10 * expected.abs(),
+            "spectral norm {norm}, full SVD reference {expected}"
+        );
+        assert!((norm - 3.0).abs() <= 4e-10, "spectral norm {norm}");
+    }
+    let minimum = rank_deficient
+        .norm_with(&options.ord(NormOrd::P(-2.0)), &mut host)
+        .unwrap();
+    let minimum = minimum.as_slice::<f64>().unwrap()[0];
+    assert!(minimum.abs() <= 1e-10, "smallest singular value {minimum}");
+}
+
+#[test]
+fn concrete_spectral_norm_keeps_complex_batch_axis_order_and_real_dtype() {
+    let batch_entries = [Complex64::new(3.0, 4.0), Complex64::new(0.0, 6.0)];
+    let mut data = vec![Complex64::new(0.0, 0.0); 12];
+    data[..2].copy_from_slice(&batch_entries);
+    let mut padded = vec![Complex64::new(100.0, 0.0); 18];
+    let (padded_batches, _) = padded.as_chunks_mut::<3>();
+    let (batches, _) = data.as_chunks::<2>();
+    for (padded_batch, batch) in padded_batches.iter_mut().zip(batches) {
+        padded_batch[1..].copy_from_slice(batch);
+    }
+    let input = Tensor::from_vec_col_major([2, 2, 3], data).unwrap();
+    let padded = TypedTensor::<Complex64>::from_vec_col_major([3, 2, 3], padded).unwrap();
+    let transposed = padded
+        .as_view()
+        .slice_axis_view(0, StridedSliceSpec::new(1, Some(3), 1))
+        .unwrap()
+        .transpose_view([1, 2, 0])
+        .unwrap();
+
+    let mut host = CpuEngine::serial();
+    // Build the full-SVD input directly in [column, row, batch] order.
+    let mut packed = vec![Complex64::new(0.0, 0.0); 12];
+    let (matrices, _) = packed.as_chunks_mut::<6>();
+    for (matrix, entry) in matrices.iter_mut().zip(batch_entries) {
+        matrix[0] = entry;
+    }
+    let packed = Tensor::from_vec_col_major([3, 2, 2], packed).unwrap();
+    let s = LinalgBackend::svd(&mut host, &packed).unwrap().s;
+    let reference = host
+        .reduce_max_read(TensorRead::from_tensor(&s), &[0])
+        .unwrap();
+    assert_eq!(reference.shape(), &[2]);
+    let reference = reference.as_slice::<f64>().unwrap();
+
+    let options = NormOptions::default()
+        .ord(NormOrd::P(2.0))
+        .keep_dims(KeepDims::Yes);
+    for (input, axes, shape) in [
+        (TensorRead::from_tensor(&input), [2, 1], [2, 1, 1]),
+        (
+            TensorRead::from_view(Complex64::tensor_view(transposed)),
+            [1, 0],
+            [1, 1, 2],
+        ),
+    ] {
+        let norm = input
+            .norm_with(
+                &options.clone().axes(Some(axes.into_iter().collect())),
+                &mut host,
+            )
+            .unwrap();
+        assert_eq!(norm.shape(), shape);
+        assert_eq!(norm.dtype(), DType::F64);
+        let actual = norm.as_slice::<f64>().unwrap();
+        for ((&actual, &reference), expected) in actual.iter().zip(reference).zip([5.0_f64, 6.0]) {
+            assert!(
+                (actual - expected).abs() <= 1e-10 + 1e-10 * expected.abs(),
+                "spectral norm with axes {axes:?}: {actual}, expected {expected}"
+            );
+            assert!(
+                (actual - reference).abs() <= 1e-10 + 1e-10 * reference.abs(),
+                "spectral norm with axes {axes:?}: {actual}, full SVD reference {reference}"
+            );
+        }
+    }
+}
+
+#[test]
+fn concrete_spectral_norm_matches_full_svd_for_an_empty_matrix() {
+    let input = Tensor::from_vec_col_major([0, 2], Vec::<f64>::new()).unwrap();
+    let options = NormOptions::default()
+        .ord(NormOrd::P(2.0))
+        .axes(Some([0, 1].into_iter().collect::<AxisVec>()));
+    let mut host = CpuEngine::serial();
+    let actual = input.norm_with(&options, &mut host);
+    let expected = LinalgBackend::svd(&mut host, &input)
+        .and_then(|svd| host.reduce_max_read(TensorRead::from_tensor(&svd.s), &[0]));
+    match (actual, expected) {
+        (Ok(actual), Ok(expected)) => {
+            assert_eq!(actual.shape(), expected.shape());
+            assert_eq!(actual.dtype(), expected.dtype());
+            assert_eq!(
+                actual.as_slice::<f64>().unwrap(),
+                expected.as_slice::<f64>().unwrap()
+            );
+        }
+        (Err(actual), Err(expected)) => assert_eq!(actual.kind(), expected.kind()),
+        (actual, expected) => panic!("empty spectral norm {actual:?}, full SVD {expected:?}"),
+    }
+}
+
+#[test]
+fn concrete_spectral_norm_returns_the_full_svd_error_on_numerical_failure() {
+    let input = Tensor::from_vec_col_major([2, 2], vec![f64::NAN, 0.0, 0.0, 1.0]).unwrap();
+    let options = NormOptions::default()
+        .ord(NormOrd::P(2.0))
+        .axes(Some([0, 1].into_iter().collect::<AxisVec>()));
+    let mut host = CpuEngine::serial();
+    let values_error = LinalgBackend::svd_values(&mut host, &input).unwrap_err();
+    assert_eq!(
+        values_error.kind(),
+        tenferro_tensor::ErrorKind::NumericalFailure
+    );
+    let full_svd_error = LinalgBackend::svd(&mut host, &input).unwrap_err();
+    let norm_error = input.norm_with(&options, &mut host).unwrap_err();
+    assert_eq!(norm_error.kind(), full_svd_error.kind());
+    assert!(matches!(
+        norm_error,
+        tenferro_tensor::Error::Extension { op: "svd", .. }
+    ));
 }
 
 #[test]

@@ -299,12 +299,43 @@ test("merged #10 commit-bound review fixtures", async (t) => {
   }
 });
 
-test("existing approval in another comment keeps upstream precedence", async () => {
-  const { statuses } = await run(commentEvent("thanks"), { comments: [
-    { body: `Verdict: APPROVE ${HEAD}`, created_at: "2026-01-01T00:00:00Z" },
-    { body: `Verdict: REJECT ${HEAD}`, created_at: "2026-01-02T00:00:00Z" },
-  ] });
-  assert.deepEqual(statuses.map((s) => s.state), ["success"]);
+test("the newest verdict at the head decides", async (t) => {
+  const other = HEAD.slice(0, -1) + (HEAD.endsWith("0") ? "1" : "0");
+  const T1 = "2026-01-01T00:00:00Z";
+  const T2 = "2026-01-02T00:00:00Z";
+  const note = (kind, created_at, id, sha = HEAD) => ({ id, created_at, body: `Verdict: ${kind} ${sha}` });
+  const review = (state, submitted_at, id) => ({ id, submitted_at, state, commit_id: HEAD, body: "" });
+  // Arrays are deliberately not always in time order: the order must come from the timestamps and ids.
+  for (const [name, comments, reviews, expected] of [
+    ["APPROVE then CHANGES_REQUESTED", [note("APPROVE", T1, 1), note("CHANGES_REQUESTED", T2, 2)], [], "failure"],
+    ["APPROVE then REJECT", [note("APPROVE", T1, 1), note("REJECT", T2, 2)], [], "failure"],
+    ["CHANGES_REQUESTED then APPROVE", [note("CHANGES_REQUESTED", T1, 1), note("APPROVE", T2, 2)], [], "success"],
+    ["APPROVE only", [note("APPROVE", T1, 1)], [], "success"],
+    ["APPROVE at an older head only", [note("APPROVE", T1, 1, other)], [], null],
+    ["listed newest first", [note("CHANGES_REQUESTED", T2, 2), note("APPROVE", T1, 1)], [], "failure"],
+    ["same second, higher id is CHANGES_REQUESTED", [note("CHANGES_REQUESTED", T1, 2), note("APPROVE", T1, 1)], [], "failure"],
+    ["same second, higher id is APPROVE", [note("APPROVE", T1, 2), note("CHANGES_REQUESTED", T1, 1)], [], "success"],
+    ["comment APPROVE, later CHANGES_REQUESTED review", [note("APPROVE", T1, 1)], [review("CHANGES_REQUESTED", T2, 2)], "failure"],
+    ["CHANGES_REQUESTED review, later comment APPROVE", [note("APPROVE", T2, 1)], [review("CHANGES_REQUESTED", T1, 2)], "success"],
+    ["approving review, later comment CHANGES_REQUESTED", [note("CHANGES_REQUESTED", T2, 1)], [review("APPROVED", T1, 2)], "failure"],
+    ["comment CHANGES_REQUESTED, later approving review", [note("CHANGES_REQUESTED", T1, 1)], [review("APPROVED", T2, 2)], "success"],
+    ["comment and review in the same second fail closed", [note("APPROVE", T1, 9)], [review("CHANGES_REQUESTED", T1, 1)], "failure"],
+    ["same second, the other way round", [note("CHANGES_REQUESTED", T1, 1)], [review("APPROVED", T1, 9)], "failure"],
+  ]) {
+    await t.test(name, async () => {
+      const { statuses, labelCalls } = await run(commentEvent("/xreview-refresh"), {
+        comments, reviews, labels: ["xreview:done"],
+      });
+      assert.deepEqual(statuses.map((s) => s.state), [expected ?? "failure"]);
+      assert.deepEqual(labelCalls, expected === null ? []
+        : ["remove:xreview:requested", expected === "success" ? "add:xreview:done" : "remove:xreview:done"]);
+    });
+  }
+});
+
+test("no verdict at the head is never green", async () => {
+  const { statuses } = await run({ action: "synchronize", pull_request: { number: 3071 } }, { comments: [] });
+  assert.deepEqual(statuses.map((s) => s.state), ["failure"]);
 });
 
 test("(f) issue_comment at main's SHA writes the status at the PR head, not main or the base", async () => {

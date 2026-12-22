@@ -1,19 +1,10 @@
-use std::mem::{size_of, size_of_val};
-
 use tenferro_runtime::program::CoreSemanticOp;
 use tenferro_runtime::{
-    CompareDir, DType, DotGeneralConfig, InputSignature, InputSignatureEntry,
-    InputSpecializationProjection, InputSpecializationRequirements, LayoutClass,
-    LayoutSpecialization, PlacementSpecialization, SpecializationError, SpecializationRequirements,
+    CompareDir, DType, DotGeneralConfig, LayoutSpecialization, MinimumInputRequirements,
 };
-use tenferro_tensor::{
-    GatherConfig, PadConfig, Placement, ScatterConfig, ShapeVec, SliceConfig, StrideVec,
-};
+use tenferro_tensor::{GatherConfig, PadConfig, Placement, ScatterConfig, SliceConfig};
 
-use super::{
-    checked_specialization_heap_retained_bytes, concrete_axes_for_rank, cpu_operation_kind,
-    minimum_specialization_requirements, CpuPreparedKind,
-};
+use super::{cpu_operation_kind, minimum_input_requirements, CpuPreparedKind};
 
 #[test]
 fn managed_ingress_requires_a_registered_matching_allocation_domain() {
@@ -131,75 +122,20 @@ fn public_cpu_runtime_registration_uses_the_compiled_provider_under_caller_engin
 
 #[test]
 fn cpu_family_minimum_specialization_matches_adapter_contract() {
-    let signature = two_input_signature();
-
-    assert_minimum_requirements(
-        &minimum_specialization_requirements(CpuPreparedKind::Elementwise, &signature)
-            .expect("elementwise requirements"),
-        &[&[], &[]],
-        LayoutSpecialization::None,
-    );
-    assert_minimum_requirements(
-        &minimum_specialization_requirements(CpuPreparedKind::Reduction, &signature)
-            .expect("reduction requirements"),
-        &[&[], &[]],
-        LayoutSpecialization::None,
-    );
-    assert_minimum_requirements(
-        &minimum_specialization_requirements(CpuPreparedKind::Indexing, &signature)
-            .expect("indexing requirements"),
-        &[&[0, 1], &[0]],
-        LayoutSpecialization::None,
-    );
-    assert_minimum_requirements(
-        &minimum_specialization_requirements(CpuPreparedKind::DotGeneral, &signature)
-            .expect("dot requirements"),
-        &[&[0, 1], &[0]],
-        LayoutSpecialization::Class,
-    );
-    assert_minimum_requirements(
-        &minimum_specialization_requirements(CpuPreparedKind::Layout, &signature)
-            .expect("layout requirements"),
-        &[&[], &[]],
-        LayoutSpecialization::None,
-    );
-}
-
-#[test]
-fn cpu_specialization_projection_retained_bytes_count_owned_heap_payloads() {
-    let signature = two_input_signature();
-    let requirements = minimum_specialization_requirements(CpuPreparedKind::DotGeneral, &signature)
-        .expect("dot requirements");
-    let projection = requirements.project(&signature).expect("projection");
-
-    let expected = size_of_val(requirements.inputs())
-        + (2 + 1) * size_of::<u32>()
-        + size_of_val(projection.inputs())
-        + (2 + 1) * size_of::<(u32, usize)>();
-    assert_eq!(
-        checked_specialization_heap_retained_bytes(&projection),
-        Some(expected)
-    );
-}
-
-#[test]
-fn cpu_specialization_projection_retained_bytes_count_spilled_exact_strides() {
-    let signature = high_rank_signature();
-    let mut builder = InputSpecializationRequirements::builder();
-    builder
-        .rank(true)
-        .layout(LayoutSpecialization::ExactStrides);
-    let requirements =
-        SpecializationRequirements::new(vec![builder.build().expect("requirements")]);
-    let projection = requirements.project(&signature).expect("projection");
-
-    let expected = size_of::<InputSpecializationRequirements>()
-        + size_of::<InputSpecializationProjection>()
-        + 9 * size_of::<isize>();
-    assert_eq!(
-        checked_specialization_heap_retained_bytes(&projection),
-        Some(expected)
-    );
+    let metadata = MinimumInputRequirements::new().with_dtype().with_rank();
+    let shapes = metadata.with_concrete_dimensions();
+    for (kind, expected) in [
+        (CpuPreparedKind::Elementwise, metadata),
+        (CpuPreparedKind::Reduction, metadata),
+        (CpuPreparedKind::Indexing, shapes),
+        (
+            CpuPreparedKind::DotGeneral,
+            shapes.with_layout(LayoutSpecialization::Class),
+        ),
+        (CpuPreparedKind::Layout, metadata),
+    ] {
+        assert_eq!(minimum_input_requirements(kind), expected, "{kind}");
+    }
 }
 
 #[test]
@@ -212,76 +148,6 @@ fn current_core_vocabulary_has_explicit_cpu_family_classification() {
             Some(expected),
             "{operation:?}"
         );
-    }
-}
-
-#[test]
-fn concrete_axis_projection_overflow_is_reported_before_allocation() {
-    let error = concrete_axes_for_rank(3, usize::MAX).expect_err("rank too large");
-
-    assert!(matches!(
-        error,
-        tenferro_runtime::PrepareError::Specialization {
-            source: SpecializationError::ProjectionOverflow {
-                input: 3,
-                rank: usize::MAX
-            }
-        }
-    ));
-}
-
-fn two_input_signature() -> InputSignature {
-    InputSignature::new(vec![
-        InputSignatureEntry::new(
-            DType::F64,
-            vec![2, 3].into_iter().collect::<ShapeVec>(),
-            Placement::default(),
-            layout_class(),
-            vec![1, 2].into_iter().collect::<StrideVec>(),
-            Some(4),
-        )
-        .expect("lhs signature"),
-        InputSignatureEntry::new(
-            DType::F64,
-            vec![5].into_iter().collect::<ShapeVec>(),
-            Placement::default(),
-            layout_class(),
-            vec![1].into_iter().collect::<StrideVec>(),
-            Some(4),
-        )
-        .expect("rhs signature"),
-    ])
-}
-
-fn high_rank_signature() -> InputSignature {
-    InputSignature::new(vec![InputSignatureEntry::new(
-        DType::F64,
-        vec![1; 9].into_iter().collect::<ShapeVec>(),
-        Placement::default(),
-        layout_class(),
-        vec![1; 9].into_iter().collect::<StrideVec>(),
-        None,
-    )
-    .expect("high-rank signature")])
-}
-
-fn layout_class() -> LayoutClass {
-    LayoutClass::new("tenferro.layout.compact-col-major.v1").expect("layout class")
-}
-
-fn assert_minimum_requirements(
-    requirements: &SpecializationRequirements,
-    expected_axes: &[&[u32]],
-    expected_layout: LayoutSpecialization,
-) {
-    assert_eq!(requirements.inputs().len(), expected_axes.len());
-    for (input, axes) in requirements.inputs().iter().zip(expected_axes) {
-        assert!(input.specializes_dtype());
-        assert!(input.specializes_rank());
-        assert_eq!(input.concrete_dimensions(), *axes);
-        assert_eq!(input.placement(), PlacementSpecialization::None);
-        assert_eq!(input.layout(), expected_layout);
-        assert_eq!(input.alignment_log2(), None);
     }
 }
 

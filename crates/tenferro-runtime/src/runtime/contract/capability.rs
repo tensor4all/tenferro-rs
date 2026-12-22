@@ -3,13 +3,15 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::program::SemanticOperationView;
+use crate::runtime::contract::specialization::InputCoverage;
 use crate::ExtensionCacheStore;
 use tenferro_tensor::{Dest, DestMode, Engine, Tensor, TensorRead, TensorWrite};
 
 use crate::runtime::{
-    ExecutionContextIdentity, ExecutionContextMismatch, InputSignature, PrepareError,
-    PrepareOptionsKey, PreparedOperationBinding, ResolvedPlanningConfig, ResolvedProgramPlacement,
-    SpecializationProjection, SpecializationRequirements, UnsupportedReason,
+    ExecutionContextIdentity, ExecutionContextMismatch, InputSignature, MinimumInputRequirements,
+    PrepareError, PrepareOptionsKey, PreparedOperationBinding, ResolvedPlanningConfig,
+    ResolvedProgramPlacement, SpecializationProjection, SpecializationRequirements,
+    UnsupportedReason,
 };
 
 /// Immutable metadata for a prepared provider operation.
@@ -25,9 +27,10 @@ use crate::runtime::{
 pub trait PreparedOperation: fmt::Debug + Send + Sync + 'static {
     /// Return the runtime-created binding carried by this operation.
     fn binding(&self) -> &PreparedOperationBinding;
-    /// Return the specialization projection this operation depends on.
-    fn specialization(&self) -> &SpecializationProjection;
     /// Return logical heap bytes owned exclusively by this operation.
+    ///
+    /// The specialization projection belongs to the prepared program, not to
+    /// its operations: do not keep a copy, and do not count it here.
     fn retained_bytes(&self) -> usize;
 }
 
@@ -39,7 +42,7 @@ pub trait PreparedOperation: fmt::Debug + Send + Sync + 'static {
 /// extensions get an implementation from `define_extension_runtime!`
 /// (re-exported as `tenferro_runtime::extension::define_extension_runtime`),
 /// and implement the trait by hand only when they need control the macro does
-/// not give, as `tenferro-ext-tropical` and `tenferro-ext-sparse` do.
+/// not give, as `tenferro-ext-sparse` does.
 ///
 /// Metadata stays on [`PreparedOperation`]; this trait carries only
 /// execution. Inputs are borrowed [`TensorRead`]s that live for the call, and
@@ -372,27 +375,6 @@ impl PreparedOperationPlan {
         self.operation.binding()
     }
 
-    /// Return the specialization projection carried by the metadata operation.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use tenferro_runtime::{PreparedOperationHandle, PreparedOperationPlan};
-    ///
-    /// fn provider_handle() -> PreparedOperationHandle {
-    ///     unreachable!("example is type-checked but not executed")
-    /// }
-    ///
-    /// if false {
-    ///     let plan = PreparedOperationPlan::metadata(provider_handle());
-    ///     let _specialization = plan.specialization();
-    /// }
-    /// ```
-    #[must_use]
-    pub fn specialization(&self) -> &SpecializationProjection {
-        self.operation.specialization()
-    }
-
     /// Return logical heap bytes owned by metadata and executor handles.
     ///
     /// # Examples
@@ -575,6 +557,7 @@ pub struct CorePrepareContext<'a> {
     planning: &'a ResolvedPlanningConfig,
     prepare_options_key: &'a PrepareOptionsKey,
     specialization: &'a SpecializationProjection,
+    coverage: InputCoverage,
 }
 
 impl<'a> CorePrepareContext<'a> {
@@ -586,6 +569,7 @@ impl<'a> CorePrepareContext<'a> {
         planning: &'a ResolvedPlanningConfig,
         prepare_options_key: &'a PrepareOptionsKey,
         specialization: &'a SpecializationProjection,
+        coverage: InputCoverage,
     ) -> Self {
         Self {
             binding,
@@ -594,6 +578,7 @@ impl<'a> CorePrepareContext<'a> {
             planning,
             prepare_options_key,
             specialization,
+            coverage,
         }
     }
 
@@ -625,6 +610,48 @@ impl<'a> CorePrepareContext<'a> {
     /// Return the concrete specialization projection.
     pub fn specialization(&self) -> &'a SpecializationProjection {
         self.specialization
+    }
+
+    /// Return the wider requirements a provider must ask for when some input
+    /// does not meet `minimum`, or `None` when every input already does.
+    ///
+    /// A provider returns `Some` requirements as
+    /// [`PrepareCapability::NeedsSpecialization`]. The `None` answer costs no
+    /// per-input work, so it is the call every operation can afford.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::{
+    ///     CorePrepareContext, MinimumInputRequirements, PrepareCapability, PrepareError,
+    /// };
+    ///
+    /// fn needs_dtypes(
+    ///     context: &CorePrepareContext<'_>,
+    /// ) -> Result<Option<PrepareCapability>, PrepareError> {
+    ///     let minimum = MinimumInputRequirements::new().with_dtype();
+    ///     Ok(context
+    ///         .widen_for(minimum)?
+    ///         .map(PrepareCapability::NeedsSpecialization))
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PrepareError::Specialization`] when an input's rank does not
+    /// fit the axis type of the widened requirements.
+    pub fn widen_for(
+        &self,
+        minimum: MinimumInputRequirements,
+    ) -> Result<Option<SpecializationRequirements>, PrepareError> {
+        if self.coverage.covers(minimum) {
+            return Ok(None);
+        }
+        self.specialization
+            .requirements()
+            .widened(minimum, self.inputs)
+            .map(Some)
+            .map_err(|source| PrepareError::Specialization { source })
     }
 }
 

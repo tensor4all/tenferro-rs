@@ -2717,3 +2717,23 @@ fn read_only_write_targets_are_refused_for_owners_and_views() {
     assert!(!write.is_read_only());
     write.ensure_writable("copy_read_into").unwrap();
 }
+
+#[test]
+fn host_write_guard_copy_writes_exact_length_and_rejects_others() {
+    let mut written = Vec::new();
+    let mut guard = HostWriteGuard::new(2, |source: &[f32]| {
+        written.push(source.to_vec());
+        Ok(())
+    });
+
+    guard.copy_from_slice(&[1.0, 2.0]).unwrap();
+    assert!(matches!(
+        guard.copy_from_slice(&[3.0]),
+        Err(HostAccessError::LengthMismatch {
+            expected: 2,
+            actual: 1
+        })
+    ));
+    drop(guard);
+    assert_eq!(written, vec![vec![1.0, 2.0]]);
+}

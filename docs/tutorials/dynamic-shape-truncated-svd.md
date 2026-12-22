@@ -92,16 +92,11 @@ fn run_case(
     Ok(())
 }
 
-fn cpu_runtime_with_linalg_and_einsum(
-    engine: &CpuEngine,
-) -> Result<Runtime, Box<dyn std::error::Error>> {
+fn cpu_runtime_with_linalg(engine: &CpuEngine) -> Result<Runtime, Box<dyn std::error::Error>> {
     let mut builder = Runtime::builder();
     builder.register_engine(tenferro_cpu::runtime_engine_registration(engine)?)?;
     let engine_id = tenferro_cpu::runtime_engine_id()?;
-    builder.install_extension_module(tenferro_linalg::extension_module::<CpuEngine>(
-        engine_id.clone(),
-    )?)?;
-    builder.install_extension_module(tenferro_einsum::extension_module::<CpuEngine>(engine_id)?)?;
+    builder.install_extension_module(tenferro_linalg::extension_module::<CpuEngine>(engine_id)?)?;
     Ok(builder.build()?)
 }
 
@@ -135,7 +130,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let singular_values_program = compiler.compile(&[&s_truncated], &[&x])?;
 
     let mut engine = CpuEngine::serial();
-    let runtime = cpu_runtime_with_linalg_and_einsum(&engine)?;
+    let runtime = cpu_runtime_with_linalg(&engine)?;
 
     let threshold_input = Tensor::from_vec_col_major(vec![], vec![0.5_f64])?;
     let rank2 = diagonal_matrix(&[4.0, 3.0, 0.1, 0.01])?;

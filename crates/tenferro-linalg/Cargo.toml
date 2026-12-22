@@ -83,12 +83,10 @@ thiserror.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
-# The CPU einsum route is the oracle of tests/rocm_contract.rs.
-tenferro-einsum = { path = "../tenferro-einsum", default-features = false }
+# The CPU contraction engine is the oracle of tests/rocm_contract.rs.
+cpueinsum = { workspace = true, features = ["dtype-all"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-# The CPU FFT route is the oracle of tests/rocm_fft.rs.
-tenferro-fft = { path = "../tenferro-fft", default-features = false }
 
 [[example]]
 name = "lstsq_rank_deficient_diag"
@@ -128,6 +126,11 @@ harness = false
 required-features = ["autodiff"]
 
 [[bench]]
+name = "cuda_svd_batched"
+harness = false
+required-features = ["cuda"]
+
+[[bench]]
 name = "cuda_svd_driver"
 harness = false
 required-features = ["cuda"]
@@ -140,6 +143,10 @@ required-features = ["cuda"]
 [[test]]
 name = "integration"
 path = "tests/integration.rs"
+
+[[test]]
+name = "reduced_dtype_features"
+path = "tests/reduced_dtype_features.rs"
 
 [[test]]
 name = "rocm_contract"

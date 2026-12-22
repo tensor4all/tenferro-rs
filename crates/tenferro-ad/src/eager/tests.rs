@@ -400,7 +400,6 @@ impl ExtensionEngine for ReadPathFallbackEngine {
     ) -> Result<PrepareCapability, PrepareError> {
         let prepared = Arc::new(ReadPathFallbackPrepared {
             binding: request.binding().clone(),
-            specialization: request.specialization().clone(),
         });
         let operation: tenferro_runtime::PreparedOperationHandle =
             Arc::clone(&prepared) as tenferro_runtime::PreparedOperationHandle;
@@ -415,16 +414,11 @@ impl ExtensionEngine for ReadPathFallbackEngine {
 #[derive(Debug)]
 struct ReadPathFallbackPrepared {
     binding: tenferro_runtime::PreparedOperationBinding,
-    specialization: tenferro_runtime::SpecializationProjection,
 }
 
 impl PreparedOperation for ReadPathFallbackPrepared {
     fn binding(&self) -> &tenferro_runtime::PreparedOperationBinding {
         &self.binding
-    }
-
-    fn specialization(&self) -> &tenferro_runtime::SpecializationProjection {
-        &self.specialization
     }
 
     fn retained_bytes(&self) -> usize {
@@ -1213,6 +1207,243 @@ fn eager_prepared_derivative_cache_limit_evicts_lru_entries() {
     let stats = ctx.cache_stats().unwrap().prepared_derivatives;
     assert_eq!(stats.entries, 1);
     assert_eq!(stats.evictions, 1);
+}
+
+#[test]
+fn eager_prepared_derivative_cache_empty_saved_charges_graph_and_semantic_once() {
+    use std::mem::{size_of, size_of_val};
+    use tenferro_runtime::program::ProgramValueMetadata;
+
+    let ctx = EagerRuntime::new().unwrap();
+    let x = ctx
+        .variable_from(Tensor::from_vec_col_major(vec![2], vec![2.0_f64, 3.0]).unwrap())
+        .unwrap();
+    let seed = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 1.0]).unwrap())
+        .unwrap();
+    let y = ctx
+        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.mul(&x, &x))
+        .unwrap();
+
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    let grad = super::semantic_eager_vjp_many(&ctx, &mut engine, &y, &[&x], &seed)
+        .unwrap()
+        .pop()
+        .flatten()
+        .unwrap();
+    assert_eq!(
+        grad.value().unwrap().as_slice::<f64>().unwrap(),
+        &[4.0, 6.0]
+    );
+
+    let cache = ctx.lock_prepared_derivative_cache().unwrap();
+    assert_eq!(cache.entries.len(), 1);
+    let (key, entry) = cache.entries.iter().next().unwrap();
+    let value = entry.value.as_ref();
+    assert!(value.saved_input_indices.is_empty());
+    assert!(
+        Arc::ptr_eq(&value.program, &value.execution_program),
+        "empty-saved prepared derivative shares one CompiledGraph Arc"
+    );
+    assert!(
+        value.prepared.has_light_program(),
+        "prepared derivative should include the lazily built light program once executed"
+    );
+
+    let graph_shell_bytes = super::compiled_graph_shell_retained_bytes(&value.execution_program);
+    let semantic_bytes = super::semantic_program_retained_bytes(value.execution_program.program());
+    assert!(graph_shell_bytes > 0);
+    assert!(semantic_bytes > 0);
+
+    let expected = size_of::<super::PreparedDerivativeCacheKey>()
+        + size_of_val(key.active_inputs.as_ref())
+        + key.input_metadata.len() * size_of::<ProgramValueMetadata>()
+        + size_of::<super::PreparedDerivative>()
+        + size_of_val(value.derivative_output_indices.as_ref())
+        + size_of_val(value.saved_input_indices.as_slice())
+        + value.prepared.retained_bytes()
+        + graph_shell_bytes
+        + super::semantic_program_retained_bytes(&entry.source_program);
+
+    assert_eq!(entry.retained_bytes, expected);
+    assert_eq!(cache.stats().retained_bytes, expected);
+    // Neither the shared CompiledGraph nor its SemanticProgram is double-counted.
+    assert!(entry.retained_bytes < expected + graph_shell_bytes);
+    assert!(entry.retained_bytes < expected + semantic_bytes);
+}
+
+#[test]
+fn eager_prepared_derivative_cache_with_saved_residual_charges_distinct_graphs_once_each() {
+    use std::mem::{size_of, size_of_val};
+    use tenferro_runtime::program::ProgramValueMetadata;
+
+    let ctx = EagerRuntime::new().unwrap();
+    let x = ctx
+        .variable_from(Tensor::from_vec_col_major(vec![2], vec![0.3_f64, -0.4]).unwrap())
+        .unwrap();
+    let seed = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 1.0]).unwrap())
+        .unwrap();
+    let y = ctx
+        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.exp(&x))
+        .unwrap();
+
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    let grad = super::semantic_eager_vjp_many(&ctx, &mut engine, &y, &[&x], &seed)
+        .unwrap()
+        .pop()
+        .flatten()
+        .unwrap();
+    let actual = grad.value().unwrap().as_slice::<f64>().unwrap();
+    assert!((actual[0] - 0.3_f64.exp()).abs() < 1e-12);
+    assert!((actual[1] - (-0.4_f64).exp()).abs() < 1e-12);
+
+    let cache = ctx.lock_prepared_derivative_cache().unwrap();
+    assert_eq!(cache.entries.len(), 1);
+    let (key, entry) = cache.entries.iter().next().unwrap();
+    let value = entry.value.as_ref();
+    assert!(!value.saved_input_indices.is_empty());
+    assert!(!Arc::ptr_eq(&value.program, &value.execution_program));
+    assert!(!std::ptr::eq(
+        value.program.program(),
+        value.execution_program.program()
+    ));
+
+    let expected = size_of::<super::PreparedDerivativeCacheKey>()
+        + size_of_val(key.active_inputs.as_ref())
+        + key.input_metadata.len() * size_of::<ProgramValueMetadata>()
+        + size_of::<super::PreparedDerivative>()
+        + size_of_val(value.derivative_output_indices.as_ref())
+        + size_of_val(value.saved_input_indices.as_slice())
+        + value.prepared.retained_bytes()
+        + super::compiled_graph_shell_retained_bytes(&value.execution_program)
+        + super::compiled_graph_shell_retained_bytes(&value.program)
+        + super::semantic_program_retained_bytes(value.program.program())
+        + super::semantic_program_retained_bytes(&entry.source_program);
+
+    assert_eq!(entry.retained_bytes, expected);
+    assert_eq!(cache.stats().retained_bytes, expected);
+}
+
+#[test]
+fn eager_prepared_derivative_cache_charges_both_semantics_on_runtime_structural_cache_hit() {
+    use std::mem::{size_of, size_of_val};
+    use tenferro_runtime::program::ProgramValueMetadata;
+    use tenferro_tensor::TensorRead;
+
+    // 1. Run an unprimed VJP to obtain a baseline entry and a `CompiledGraph`
+    //    whose `SemanticProgram` we can use to prime a second runtime's cache.
+    let ctx_unprimed = EagerRuntime::new().unwrap();
+    let x1 = ctx_unprimed
+        .variable_from(Tensor::from_vec_col_major(vec![2], vec![2.0_f64, 3.0]).unwrap())
+        .unwrap();
+    let seed1 = ctx_unprimed
+        .constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 1.0]).unwrap())
+        .unwrap();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    let y1 = ctx_unprimed
+        .with_eager_session(&mut engine, |s| s.mul(&x1, &x1))
+        .unwrap();
+    let _ =
+        super::semantic_eager_vjp_many(&ctx_unprimed, &mut engine, &y1, &[&x1], &seed1).unwrap();
+
+    let (prime_graph, unprimed_prepared_bytes, unprimed_entry_bytes) = {
+        let cache = ctx_unprimed.lock_prepared_derivative_cache().unwrap();
+        assert_eq!(cache.entries.len(), 1);
+        let (_key, entry) = cache.entries.iter().next().unwrap();
+        assert!(entry.value.saved_input_indices.is_empty());
+        (
+            Arc::clone(&entry.value.execution_program),
+            entry.value.prepared.retained_bytes(),
+            entry.retained_bytes,
+        )
+    };
+
+    // 2. Prime a fresh `EagerRuntime`'s runtime preparation cache with
+    //    `prime_graph` (holding `S_1`), then run an eager VJP on a freshly
+    //    traced `x2 * x2` so eager AD compiles a distinct, structurally equal
+    //    execution graph (`S_2`) that hits the runtime preparation cache.
+    let ctx_primed = EagerRuntime::new().unwrap();
+    let target = ctx_primed.ensure_engine(&mut engine).unwrap();
+    let prime_tensors: Vec<Tensor> = (0..prime_graph.input_count())
+        .map(|_| Tensor::from_vec_col_major(vec![2], vec![2.0_f64, 3.0]).unwrap())
+        .collect();
+    let prime_reads: Vec<TensorRead<'_>> =
+        prime_tensors.iter().map(TensorRead::from_tensor).collect();
+    let _primed = ctx_primed
+        .runtime
+        .prepare(&prime_graph, &prime_reads, std::slice::from_ref(&target))
+        .unwrap();
+    let stats_after_prime = ctx_primed.runtime.cache_stats().unwrap().prepared_plans;
+    assert!(stats_after_prime.misses >= 1);
+
+    let x2 = ctx_primed
+        .variable_from(Tensor::from_vec_col_major(vec![2], vec![2.0_f64, 3.0]).unwrap())
+        .unwrap();
+    let seed2 = ctx_primed
+        .constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 1.0]).unwrap())
+        .unwrap();
+    let y2 = ctx_primed
+        .with_eager_session(&mut engine, |s| s.mul(&x2, &x2))
+        .unwrap();
+    let grad2 = super::semantic_eager_vjp_many(&ctx_primed, &mut engine, &y2, &[&x2], &seed2)
+        .unwrap()
+        .pop()
+        .flatten()
+        .unwrap();
+    assert_eq!(
+        grad2.value().unwrap().as_slice::<f64>().unwrap(),
+        &[4.0, 6.0]
+    );
+
+    // Confirm the derivative preparation hit the runtime cache rather than
+    // preparing a second root.
+    let stats_after_vjp = ctx_primed.runtime.cache_stats().unwrap().prepared_plans;
+    assert!(
+        stats_after_vjp.hits > stats_after_prime.hits,
+        "expected a runtime preparation-cache hit from the primed graph"
+    );
+    assert_eq!(stats_after_vjp.misses, stats_after_prime.misses);
+
+    let cache = ctx_primed.lock_prepared_derivative_cache().unwrap();
+    assert_eq!(cache.entries.len(), 1);
+    let (key, entry) = cache.entries.iter().next().unwrap();
+    let value = entry.value.as_ref();
+    assert!(value.saved_input_indices.is_empty());
+    assert!(Arc::ptr_eq(&value.program, &value.execution_program));
+    assert!(prime_graph
+        .program()
+        .semantic_eq(value.execution_program.program()));
+    assert!(
+        !std::ptr::eq(prime_graph.program(), value.execution_program.program()),
+        "primed graph and freshly compiled derivative graph must be distinct allocations"
+    );
+
+    // Because `value.prepared` retains both the cached root's `SemanticProgram`
+    // (`S_1`) and its own cloned `CompiledGraph`'s `SemanticProgram` (`S_2`),
+    // both `Prepared::retained_bytes()` and the eager cache entry must charge
+    // the second semantic allocation.
+    let extra_semantic_bytes = value.prepared.retained_bytes() - unprimed_prepared_bytes;
+    assert!(
+        extra_semantic_bytes >= super::semantic_program_retained_bytes(value.execution_program.program()),
+        "expected structural cache hit to charge the second SemanticProgram allocation (delta={extra_semantic_bytes})"
+    );
+    assert_eq!(
+        entry.retained_bytes,
+        unprimed_entry_bytes + extra_semantic_bytes
+    );
+
+    let expected = size_of::<super::PreparedDerivativeCacheKey>()
+        + size_of_val(key.active_inputs.as_ref())
+        + key.input_metadata.len() * size_of::<ProgramValueMetadata>()
+        + size_of::<super::PreparedDerivative>()
+        + size_of_val(value.derivative_output_indices.as_ref())
+        + size_of_val(value.saved_input_indices.as_slice())
+        + value.prepared.retained_bytes()
+        + super::compiled_graph_shell_retained_bytes(&value.execution_program)
+        + super::semantic_program_retained_bytes(&entry.source_program);
+    assert_eq!(entry.retained_bytes, expected);
+    assert_eq!(cache.stats().retained_bytes, expected);
 }
 
 #[test]

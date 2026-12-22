@@ -1,6 +1,4 @@
-use tenferro_einsum::TracedEinsumOps;
-use tenferro_ops::dim_expr::DimExpr;
-use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
+use tenferro_runtime::program::SemanticProgramBuilder;
 use tenferro_runtime::{DType, DotGeneralConfig, GraphCompiler, TraceContext};
 use tenferro_xla::lower_to_stablehlo;
 
@@ -142,47 +140,19 @@ fn lowers_unbatched_dot_general() {
 }
 
 #[test]
-fn lowers_concrete_nary_einsum_via_standard_ops() {
-    let program = compile_nary_einsum();
-
-    let module = lower_to_stablehlo(program.program()).unwrap();
-    let text = module.as_str();
-
-    assert!(text.contains("stablehlo.dot_general"));
-    assert_eq!(text.matches("stablehlo.dot_general").count(), 2);
-    assert!(!text.contains("tenferro.einsum"));
-    assert!(text.contains("-> tensor<2x2xf64>"));
-}
-
-#[test]
-fn lowers_static_symbolic_nary_einsum_extension_via_standard_ops() {
-    let program = compile_nary_einsum();
-
-    let module = lower_to_stablehlo(program.program()).unwrap();
-    let text = module.as_str();
-
-    assert!(text.contains("stablehlo.dot_general"));
-    assert_eq!(text.matches("stablehlo.dot_general").count(), 2);
-    assert!(!text.contains("tenferro.einsum"));
-    assert!(text.contains("-> tensor<2x2xf64>"));
-}
-
-fn compile_nary_einsum() -> tenferro_runtime::CompiledGraph {
+fn lowers_chained_matmul_as_two_dot_generals() {
     let trace = TraceContext::new();
-    let inputs = [[2, 3], [3, 4], [4, 2]].map(|shape| {
-        trace
-            .input(ProgramInputSpec::new(
-                DType::F64,
-                DimExpr::from_concrete(&shape),
-            ))
-            .unwrap()
-    });
-    let inputs = inputs.map(|value| trace.derive_tensor(value).unwrap());
-    let product = trace
-        .einsum(&[&inputs[0], &inputs[1], &inputs[2]], "ij,jk,kl->il")
-        .unwrap();
-    let graph = trace.finish(&[product.trace_value()]).unwrap();
-    GraphCompiler::new().compile_traced_graph(&graph).unwrap()
+    let [lhs, mid, rhs] = [[2, 3], [3, 4], [4, 2]]
+        .map(|shape| trace.input_concrete_shape(DType::F64, &shape).unwrap());
+    let product = lhs.matmul(&mid).unwrap().matmul(&rhs).unwrap();
+    let mut compiler = GraphCompiler::new();
+    let program = compiler.compile(&[&product], &[&lhs, &mid, &rhs]).unwrap();
+
+    let module = lower_to_stablehlo(program.program()).unwrap();
+    let text = module.as_str();
+
+    assert_eq!(text.matches("stablehlo.dot_general").count(), 2);
+    assert!(text.contains("-> tensor<2x2xf64>"));
 }
 
 #[test]
@@ -282,7 +252,7 @@ fn lowers_f32_scalar_constant() {
     let module = lower_to_stablehlo(program.program()).unwrap();
     let text = module.as_str();
 
-    assert!(text.contains("stablehlo.constant dense<2.50000000e0> : tensor<f32>"));
+    assert!(text.contains("stablehlo.constant dense<2.5e0> : tensor<f32>"));
     assert!(text.contains("stablehlo.multiply"));
 }
 
@@ -360,11 +330,11 @@ fn lowers_stable_softmax_through_standard_ops() {
     assert!(text.contains("stablehlo.divide"));
     assert!(text.contains("stablehlo.constant dense<0xfff0000000000000> : tensor<f64>"));
     assert!(text.contains(&format!(
-        "stablehlo.constant dense<{:.8e}> : tensor<f64>",
+        "stablehlo.constant dense<{:e}> : tensor<f64>",
         f64::MIN
     )));
     assert!(text.contains(&format!(
-        "stablehlo.constant dense<{:.8e}> : tensor<f64>",
+        "stablehlo.constant dense<{:e}> : tensor<f64>",
         f64::MIN_POSITIVE
     )));
 }
@@ -392,6 +362,16 @@ fn lowers_sigmoid_silu_and_gelu_tanh_as_single_semantic_ops() {
         std::f64::consts::FRAC_2_SQRT_PI * std::f64::consts::FRAC_1_SQRT_2
     )));
     assert!(text.contains("dense<4.4715e-2> : tensor<3xf64>"));
+    // The StableHLO parser needs a decimal point in a float literal (`1.0e0`, not `1e0`).
+    for literal in text.split("dense<").skip(1) {
+        let (literal, _) = literal.split_once('>').unwrap();
+        assert!(
+            literal.contains('.'),
+            "unparsable literal {literal} in:\n{text}"
+        );
+    }
+    assert!(text.contains("dense<1.0e0> : tensor<3xf64>"));
+    assert!(text.contains("dense<5.0e-1> : tensor<3xf64>"));
     // No compare/select: the activations are not decomposed by the trace.
     assert!(!text.contains("stablehlo.compare"));
     assert!(!text.contains("stablehlo.select"));

@@ -132,7 +132,6 @@ fn prepared_operation_has_bounded_execution_contract() {
 
     for required in [
         "fn binding(&self) -> &PreparedOperationBinding",
-        "fn specialization(&self) -> &SpecializationProjection",
         "fn retained_bytes(&self) -> usize",
     ] {
         assert!(

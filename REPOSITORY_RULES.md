@@ -432,7 +432,7 @@ constraints.
 - Cross-layer tests may use path-only (unversioned) dev-dependencies on
   publishable crates: dev-dependencies are stripped from published manifests
   and never registry-resolve for consumers, so an unversioned path dev-edge is
-  safe even when it points forward (`tenferro-xla` -> `tenferro-einsum`) or
+  safe even when it points forward (`tenferro-ad` -> `tenferro-linalg`) or
   closes a cycle (`tenferro-runtime` -> `tenferro-cpu`). A declared dev
   version must still match the workspace version.
 - The complete dependency graph among publishable crates, including dev and
@@ -464,15 +464,14 @@ constraints.
 
 ## Standard Extension Boundary
 
-- Standard operation families (`tenferro-einsum`, `tenferro-linalg`,
-  `tenferro-fft`, and future peers) are first-class crates, not modules of a
-  `tenferro` facade.
+- Standard operation families (`tenferro-linalg` here; `tenferro-einsum` and
+  `tenferro-fft` in `tensor4all/tenferro-sci-rs`; and future peers) are
+  first-class crates, not modules of a `tenferro` facade.
 - There is intentionally no root `tenferro` facade crate. Do not add facade
   paths such as `tenferro::einsum`, `tenferro::linalg`, or `tenferro::fft`.
 - Users import operation crates directly, bring their extension traits into
   scope, and register runtimes explicitly when graph execution reaches an
-  extension family: for example `tenferro_einsum::TracedEinsumOps` /
-  `tenferro_einsum::TracedTensordotOps` plus
+  extension family: for example `tenferro_linalg::TracedLinalgOps` plus
   `Runtime::builder().install_extension_module(...)` after registering the
   target engine.
 - Extension runtime dispatch fails explicitly when a runtime owner exists but
@@ -620,7 +619,7 @@ checking where it lives.
   kernels, thread affinity, and buffer pools (`tenferro-linalg`,
   `tenferro-cpu`, `tenferro-gpu`).
 - **Keep the higher layers unsafe-free.** `tenferro-runtime`,
-  `tenferro-einsum`, `tenferro-ad`, and the graph/AD logic in
+  `tenferro-ad`, and the graph/AD logic in
   `tenferro-tensor` are ~zero `unsafe` by design. A needed kernel or FFI call
   belongs behind the backend/FFI seam, not in graph or rule code.
 - **Document each block.** Keep the validation invariant next to the `unsafe`
@@ -886,8 +885,8 @@ inline `#[cfg(test)]` restriction from it.
 ### User-Facing Docs
 
 - User docs target PyTorch/JAX users of public direct crates such as
-  `tenferro-runtime`, `tenferro-ad`, `tenferro-gpu`, `tenferro-einsum`,
-  `tenferro-linalg`, and `tenferro-fft`.
+  `tenferro-runtime`, `tenferro-ad`, `tenferro-gpu`, and
+  `tenferro-linalg`.
 - Imports use public direct crates such as `tenferro_runtime`, `tenferro_ad`,
   `tenferro_gpu`, and standard extension crates. Do not reference internal
   crates (`tenferro-internal-ops`, `computegraph`, etc.) in user-facing docs.

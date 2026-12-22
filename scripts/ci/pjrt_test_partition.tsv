@@ -23,15 +23,16 @@ host	tenferro-xla	lowering::program::tests::lowering_helpers_reject_invalid_inte
 host	tenferro-xla	lowering::program::tests::special_float_literals_preserve_dtype_width_and_nan_payload
 host	tenferro-xla	pjrt::device_record::tests::client_line_names_the_nextest_identity
 host	tenferro-xla	pjrt::execute::tests::compile_options_proto_sets_column_major_result_layout
+host	tenferro-xla::integration	extension_lowering::lowers_extension_through_its_standard_ops
 host	tenferro-xla::integration	pjrt_env::empty_plugin_env_var_is_treated_as_missing
 host	tenferro-xla::integration	pjrt_env::env_restore_handles_non_utf8_values
 host	tenferro-xla::integration	pjrt_env::pjrt_plugin_reports_dynamic_load_errors
 host	tenferro-xla::integration	pjrt_env::plugin_path_from_env_accepts_gpu_specific_env_var
 host	tenferro-xla::integration	pjrt_env::plugin_path_from_env_requires_explicit_env_var
 host	tenferro-xla::integration	pjrt_env::xla_executor_from_env_loads_only_through_configured_path
+gpu	tenferro-xla::integration	pjrt_execution::pjrt_executes_chained_matmul_from_rust_when_configured
+gpu	tenferro-xla::integration	pjrt_execution::pjrt_executes_chained_matmul_plus_elementwise_from_rust_when_configured
 gpu	tenferro-xla::integration	pjrt_execution::pjrt_executes_maximum_and_stable_softmax_nan_cases_when_configured
-gpu	tenferro-xla::integration	pjrt_execution::pjrt_executes_nary_einsum_from_rust_when_configured
-gpu	tenferro-xla::integration	pjrt_execution::pjrt_executes_nary_einsum_plus_elementwise_from_rust_when_configured
 gpu	tenferro-xla::integration	pjrt_execution::pjrt_executes_phase_one_elementwise_from_rust_when_configured
 host	tenferro-xla::integration	pjrt_execution::pjrt_programs_lower_to_stablehlo_without_plugin
 host	tenferro-xla::integration	public_api::stablehlo_module_fingerprint_is_deterministic_and_hex_encoded
@@ -47,7 +48,7 @@ host	tenferro-xla::integration	source_contract::xla_sources_depend_only_on_seman
 host	tenferro-xla::integration	source_contract::xla_tensor_errors_preserve_kind_and_source_chain
 host	tenferro-xla::integration	stablehlo_lowering::batched_dot_general_transposes_stablehlo_batch_first_result
 host	tenferro-xla::integration	stablehlo_lowering::equal_extent_batched_dot_general_still_transposes_batch_last_result
-host	tenferro-xla::integration	stablehlo_lowering::lowers_concrete_nary_einsum_via_standard_ops
+host	tenferro-xla::integration	stablehlo_lowering::lowers_chained_matmul_as_two_dot_generals
 host	tenferro-xla::integration	stablehlo_lowering::lowers_elementwise_reduce_and_static_shapes
 host	tenferro-xla::integration	stablehlo_lowering::lowers_empty_output_program_to_unit_return
 host	tenferro-xla::integration	stablehlo_lowering::lowers_f32_reduce_max_with_f32_negative_infinity_identity
@@ -56,7 +57,6 @@ host	tenferro-xla::integration	stablehlo_lowering::lowers_multi_output_program_a
 host	tenferro-xla::integration	stablehlo_lowering::lowers_phase_one_real_elementwise_ops
 host	tenferro-xla::integration	stablehlo_lowering::lowers_sigmoid_silu_and_gelu_tanh_as_single_semantic_ops
 host	tenferro-xla::integration	stablehlo_lowering::lowers_stable_softmax_through_standard_ops
-host	tenferro-xla::integration	stablehlo_lowering::lowers_static_symbolic_nary_einsum_extension_via_standard_ops
 host	tenferro-xla::integration	stablehlo_lowering::lowers_structural_ops_and_convert
 host	tenferro-xla::integration	stablehlo_lowering::lowers_sub_maximum_and_reduce_max_as_standard_ops
 host	tenferro-xla::integration	stablehlo_lowering::lowers_sum_squares_to_multiply_then_reduce
@@ -69,7 +69,7 @@ host	tenferro-xla::integration	unsupported::rejects_i64_dtype_before_emitting_ml
 host	tenferro-xla::integration	unsupported::rejects_softplus_and_gelu_explicitly
 host	tenferro-xla::integration	unsupported::rejects_unsupported_static_op
 host	tenferro-xla::integration	unsupported::rejects_xlogy_explicitly
+external-tool	tenferro-xla::integration	xla_tool_execution::chained_matmul_stablehlo_executes_with_xla_run_hlo_module_when_configured
 external-tool	tenferro-xla::integration	xla_tool_execution::generated_stablehlo_executes_with_xla_run_hlo_module_when_configured
-external-tool	tenferro-xla::integration	xla_tool_execution::nary_einsum_extension_stablehlo_executes_with_xla_run_hlo_module_when_configured
 external-tool	tenferro-xla::integration	xla_tool_execution::phase_one_elementwise_stablehlo_executes_with_xla_run_hlo_module_when_configured
 host	tenferro-xla::integration	xla_tool_execution::xla_tool_modules_lower_to_stablehlo_without_tool

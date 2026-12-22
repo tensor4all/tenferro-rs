@@ -133,8 +133,8 @@ PR #2802):
 | A `Prepared` made at 8×8, run at another shape | rejected (`prepared specialization projection mismatch`) | runs, bit-identical to a fresh prepare |
 
 - The CPU provider specializes elementwise, reduction and layout kernels on dtype and rank only, but
-  `dot_general` and indexing ops on every extent (`minimum_specialization_requirements` in
-  `tenferro-cpu/src/runtime_adapter.rs`). A derivative program that contains a contraction needs a `Prepared`
+  `dot_general` and indexing ops on every extent (`minimum_input_requirements` in
+  `tenferro-cpu/src/runtime_adapter.rs`, renamed from `minimum_specialization_requirements` in #3312). A derivative program that contains a contraction needs a `Prepared`
   per shape.
 - Lowering and optimization (`stage_semantic_program`) work on symbolic shapes, so an optimized derivative graph
   does not depend on extents, only on rank.

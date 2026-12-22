@@ -1,6 +1,6 @@
 ---
 name: tenferro-compute
-description: Write Rust programs that use tenferro for tensor computation, autodiff, einsum, linear algebra, and explicit backend execution.
+description: Write Rust programs that use tenferro for tensor computation, autodiff, linear algebra, and explicit backend execution.
 ---
 
 # tenferro-compute
@@ -13,13 +13,13 @@ not when changing tenferro itself.
 1. Choose the API tier: direct concrete tensors, eager tensors, or traced
    graphs. The same operation has different receivers and arities at each tier.
 2. Add the direct crates for that tier. There is no root `tenferro` facade;
-   import operation families such as `tenferro-einsum` and `tenferro-linalg`
-   directly.
+   import operation families such as `tenferro-linalg` directly. Einsum, FFT
+   and the tropical extension are published from
+   [tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs), not from this
+   repository.
 3. Bring the family's operation trait into scope: `CoreOps` (from
-   `tenferro-runtime`), `LinalgOps`, `EinsumOps` / `TensordotOps`, `FftOps` on
-   concrete tensors; `TracedLinalgOps`, `TracedEinsumOps`, `TracedFftOps` on
-   traced values; `EagerLinalgOps`, `EagerEinsumOps`, `EagerFftOps` on an
-   `EagerSession`. An E0599 saying that a method does not exist usually means
+   `tenferro-runtime`) and `LinalgOps` on concrete tensors; `TracedLinalgOps` on
+   traced values; `EagerLinalgOps` on an `EagerSession`. An E0599 saying that a method does not exist usually means
    the right operation trait is missing. Every family follows one grammar:
    `x.op(…, exec)`, `x.op_with(…, &opts, exec)` (only for an operation with
    options) and, where declared, `x.op_into(…, &opts, exec, dest)` (no `&opts`
@@ -34,7 +34,7 @@ not when changing tenferro itself.
 | Crates, features, CPU providers, scratch crates | [crate selection](references/crate-selection.md) |
 | Call grammar, tier arities and operation-trait imports | [API cheatsheet](references/api-cheatsheet.md) |
 | Per-call dispatch cost, batching, engine reuse and compile-once/run-many | [performance idioms](references/performance-idioms.md) |
-| Column-major data, einsum syntax, registration, threading, copies and setup traps | [pitfalls](references/pitfalls.md) |
+| Column-major data, registration, threading, copies and setup traps | [pitfalls](references/pitfalls.md) |
 
 ## Non-negotiable defaults
 
@@ -77,17 +77,9 @@ not when changing tenferro itself.
   Name the pool and token through `tenferro_cpu::Pool` and
   `tenferro_cpu::threadteam`; do not add your own `threadteam` dependency.
 - **No hand-built adjoints.** Write `A^H B`, `A B^H` and `D diag(c) D^H` with
-  `DotGeneralOptions::lhs`/`rhs(Conj::Yes)` or `EinsumOptions::conj`, not a
+  `DotGeneralOptions::lhs`/`rhs(Conj::Yes)`, not a
   conjugate-transpose copy followed by `matmul`; see the [API
   cheatsheet](references/api-cheatsheet.md#conjugated-products).
-- **Representation is not reuse.** Integer einsum labels still plan. For a
-  repeated compatible equation/input count/dtype/shape, prepare a
-  `ConcreteEinsumPlan` once, even from a string; see
-  [performance idioms](references/performance-idioms.md). Do not flatten
-  parenthesized contraction order into label arrays.
-- **Einsum dialect.** Equations need the explicit arrow (`"ij,jk->ik"`).
-  Flat notation supports one right-aligned, broadcastable `...` ellipsis per
-  term; `EinsumNotation` provides the programmatic form.
 - **Result-returning operators.** Traced operators return `Result`; propagate
   with `?`.
 - **No `Clone` on tensors.** `Tensor` and the dynamic `TypedTensor` do not

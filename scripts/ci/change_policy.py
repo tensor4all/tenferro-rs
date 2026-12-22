@@ -120,7 +120,7 @@ _MACOS_CONTROL_FILES = frozenset(
 # November 2026, 57% of Actions cost; five concurrent macOS jobs for the whole organization),
 # and this job alone was 62% of the per-PR macOS minutes because every code change selected it.
 # It now runs for what the `macos` profile exercises (`scripts/ci/run_profile.py`): the
-# `tenferro-gpu` (Metal), `tenferro-fft` and `tenferro-linalg` (Accelerate) crates and the
+# `tenferro-gpu` (Metal) and `tenferro-linalg` (Accelerate) crates and the
 # framework-link check. Everything else is covered by the Linux lanes, which run the same Rust on
 # the same faer CPU stack; `tenferro-gpu/src/cuda/` is behind the `cuda` feature, which the macOS
 # profile never builds. Root `Cargo.toml`/`Cargo.lock` churn (new crates, version bumps) is not
@@ -128,7 +128,6 @@ _MACOS_CONTROL_FILES = frozenset(
 # every fail-closed path (an empty diff, an unresolvable merge base), still runs it.
 _MACOS_SENSITIVE_PREFIXES = (
     "crates/tenferro-gpu/",
-    "crates/tenferro-fft/",
     "crates/tenferro-linalg/",
     ".cargo/",
 )
@@ -137,7 +136,6 @@ _MACOS_INSENSITIVE_PREFIXES = ("crates/tenferro-gpu/src/cuda/",)
 # the paid CUDA pod. Shared seam files and every unknown path still do.
 _ROCM_PREFIXES = (
     "crates/tenferro-gpu/src/rocm/",
-    "crates/tenferro-fft/src/rocm/",
     "crates/tenferro-linalg/src/gpu/rocm/",
 )
 _MACOS_SENSITIVE_FILES = frozenset(

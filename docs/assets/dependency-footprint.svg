@@ -146,23 +146,11 @@
 <path fill="none" stroke="#546e7a" d="M1070,-219.67C1070,-167.68 1070,-23 1070,-23 1070,-23 187.66,-23 187.66,-23"/>
 <polygon fill="#546e7a" stroke="#546e7a" points="187.66,-20.2 179.66,-23 187.66,-25.8 187.66,-20.2"/>
 </g>
-<!-- tenferro&#45;ad&#45;&gt;tenferro&#45;einsum -->
-<g id="edge16" class="edge">
-<title>tenferro&#45;ad&#45;&gt;tenferro&#45;einsum</title>
-<path fill="none" stroke="#546e7a" d="M931.76,-222C875.27,-222 780.75,-222 780.75,-222 780.75,-222 780.75,-128.23 780.75,-128.23"/>
-<polygon fill="#546e7a" stroke="#546e7a" points="783.55,-128.23 780.75,-120.23 777.95,-128.23 783.55,-128.23"/>
-</g>
 <!-- tenferro&#45;ad&#45;&gt;tenferro&#45;linalg -->
 <g id="edge17" class="edge">
 <title>tenferro&#45;ad&#45;&gt;tenferro&#45;linalg</title>
 <path fill="none" stroke="#546e7a" d="M973,-219.94C973,-182.95 973,-102 973,-102 973,-102 924.28,-102 924.28,-102"/>
 <polygon fill="#546e7a" stroke="#546e7a" points="924.28,-99.2 916.28,-102 924.28,-104.8 924.28,-99.2"/>
-</g>
-<!-- tenferro&#45;ad&#45;&gt;tenferro&#45;fft -->
-<g id="edge18" class="edge">
-<title>tenferro&#45;ad&#45;&gt;tenferro&#45;fft</title>
-<path fill="none" stroke="#546e7a" d="M952.5,-219.76C952.5,-190.43 952.5,-136 952.5,-136 952.5,-136 640,-136 640,-136 640,-136 640,-128.19 640,-128.19"/>
-<polygon fill="#546e7a" stroke="#546e7a" points="642.8,-128.19 640,-120.19 637.2,-128.19 642.8,-128.19"/>
 </g>
 <!-- tenferro&#45;ad&#45;&gt;tenferro&#45;df64&#45;proof -->
 <g id="edge27" class="edge">
@@ -176,23 +164,11 @@
 <path fill="none" stroke="#546e7a" d="M931.94,-225C855.44,-225 698.75,-225 698.75,-225 698.75,-225 698.75,-196.01 698.75,-196.01"/>
 <polygon fill="#546e7a" stroke="#546e7a" points="701.55,-196.01 698.75,-188.01 695.95,-196.01 701.55,-196.01"/>
 </g>
-<!-- tenferro&#45;einsum&#45;&gt;tenferro&#45;tutorial&#45;code -->
-<g id="edge22" class="edge">
-<title>tenferro&#45;einsum&#45;&gt;tenferro&#45;tutorial&#45;code</title>
-<path fill="none" stroke="#546e7a" d="M749,-83.89C749,-64.66 749,-37 749,-37 749,-37 187.63,-37 187.63,-37"/>
-<polygon fill="#546e7a" stroke="#546e7a" points="187.63,-34.2 179.63,-37 187.63,-39.8 187.63,-34.2"/>
-</g>
 <!-- tenferro&#45;linalg&#45;&gt;tenferro&#45;tutorial&#45;code -->
 <g id="edge24" class="edge">
 <title>tenferro&#45;linalg&#45;&gt;tenferro&#45;tutorial&#45;code</title>
 <path fill="none" stroke="#546e7a" d="M867,-83.83C867,-62.5 867,-30 867,-30 867,-30 187.63,-30 187.63,-30"/>
 <polygon fill="#546e7a" stroke="#546e7a" points="187.63,-27.2 179.63,-30 187.63,-32.8 187.63,-27.2"/>
-</g>
-<!-- tenferro&#45;fft&#45;&gt;tenferro&#45;tutorial&#45;code -->
-<g id="edge23" class="edge">
-<title>tenferro&#45;fft&#45;&gt;tenferro&#45;tutorial&#45;code</title>
-<path fill="none" stroke="#546e7a" d="M640,-83.97C640,-66.94 640,-44 640,-44 640,-44 187.51,-44 187.51,-44"/>
-<polygon fill="#546e7a" stroke="#546e7a" points="187.51,-41.2 179.51,-44 187.51,-46.8 187.51,-41.2"/>
 </g>
 <!-- tenferro&#45;mpi&#45;&gt;tenferro&#45;mpi&#45;capi -->
 <g id="edge20" class="edge">
@@ -352,30 +328,12 @@
 <title>cluster_title_extension</title>
 <text text-anchor="middle" x="523" y="-234.3" font-family="IBM Plex Sans" font-size="14.00">Standard operation extensions</text>
 </g>
-<!-- tenferro&#45;einsum -->
-<g id="node19" class="node">
-<title>tenferro&#45;einsum</title>
-<g id="a_node19"><a xlink:href="index.html#tenferro-einsum" xlink:title="tenferro&#45;einsum" target="_parent">
-<path fill="#e0f2fe" stroke="black" d="M792,-120C792,-120 706,-120 706,-120 700,-120 694,-114 694,-108 694,-108 694,-96 694,-96 694,-90 700,-84 706,-84 706,-84 792,-84 792,-84 798,-84 804,-90 804,-96 804,-96 804,-108 804,-108 804,-114 798,-120 792,-120"/>
-<text text-anchor="middle" x="749" y="-98.9" font-family="IBM Plex Sans" font-size="12.00">tenferro&#45;einsum</text>
-</a>
-</g>
-</g>
 <!-- tenferro&#45;linalg -->
 <g id="node20" class="node">
 <title>tenferro&#45;linalg</title>
 <g id="a_node20"><a xlink:href="index.html#tenferro-linalg" xlink:title="tenferro&#45;linalg" target="_parent">
 <path fill="#e0f2fe" stroke="black" d="M904,-120C904,-120 830,-120 830,-120 824,-120 818,-114 818,-108 818,-108 818,-96 818,-96 818,-90 824,-84 830,-84 830,-84 904,-84 904,-84 910,-84 916,-90 916,-96 916,-96 916,-108 916,-108 916,-114 910,-120 904,-120"/>
 <text text-anchor="middle" x="867" y="-98.9" font-family="IBM Plex Sans" font-size="12.00">tenferro&#45;linalg</text>
-</a>
-</g>
-</g>
-<!-- tenferro&#45;fft -->
-<g id="node21" class="node">
-<title>tenferro&#45;fft</title>
-<g id="a_node21"><a xlink:href="index.html#tenferro-fft" xlink:title="tenferro&#45;fft" target="_parent">
-<path fill="#e0f2fe" stroke="black" d="M668,-120C668,-120 612,-120 612,-120 606,-120 600,-114 600,-108 600,-108 600,-96 600,-96 600,-90 606,-84 612,-84 612,-84 668,-84 668,-84 674,-84 680,-90 680,-96 680,-96 680,-108 680,-108 680,-114 674,-120 668,-120"/>
-<text text-anchor="middle" x="640" y="-98.9" font-family="IBM Plex Sans" font-size="12.00">tenferro&#45;fft</text>
 </a>
 </g>
 </g>

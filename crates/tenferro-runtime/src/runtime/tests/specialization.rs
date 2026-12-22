@@ -1,6 +1,8 @@
+use crate::runtime::contract::specialization::InputCoverage;
 use crate::runtime::{
     InputSignature, InputSignatureEntry, InputSpecializationRequirements, LayoutClass,
-    PlacementProjection, PlacementSpecialization, SpecializationRequirements,
+    LayoutSpecialization, MinimumInputRequirements, PlacementProjection, PlacementSpecialization,
+    SpecializationRequirements,
 };
 use tenferro_tensor::{DType, MemoryKind, Placement, ShapeVec, StrideVec};
 
@@ -100,4 +102,51 @@ fn specialization_rank_zero_through_sixty_four_finite_chains_terminate() {
 
     assert_eq!(edges, usize::BITS);
     assert!(!previous.strictly_widens(&previous));
+}
+
+#[test]
+fn widening_adds_only_what_the_minimum_asks_for() {
+    let entry = |values: &[usize]| {
+        InputSignatureEntry::new(
+            DType::F64,
+            shape(values),
+            Placement {
+                memory_kind: MemoryKind::UnpinnedHost,
+                device: None,
+                cpu_affinity: None,
+            },
+            LayoutClass::new("tenferro.layout.compact-col-major.v1").unwrap(),
+            strides(&vec![1; values.len()]),
+            None,
+        )
+        .unwrap()
+    };
+    let signature = InputSignature::new(vec![entry(&[2, 3]), entry(&[5])]);
+    let current = SpecializationRequirements::new(vec![
+        requirements(vec![1], None),
+        requirements(Vec::new(), None),
+    ]);
+    let minimum = MinimumInputRequirements::new()
+        .with_dtype()
+        .with_concrete_dimensions()
+        .with_layout(LayoutSpecialization::Class);
+
+    let widened = current.widened(minimum, &signature).unwrap();
+
+    // The already named axis stays first; only the missing one is appended.
+    assert_eq!(widened.inputs()[0].concrete_dimensions(), [1, 0]);
+    assert_eq!(widened.inputs()[1].concrete_dimensions(), [0]);
+    for input in widened.inputs() {
+        assert!(input.specializes_dtype());
+        assert!(input.specializes_rank());
+        assert_eq!(input.layout(), LayoutSpecialization::Class);
+    }
+    assert!(current.strictly_widens(&widened));
+
+    let covered = InputCoverage::new(&widened.project(&signature).unwrap(), &signature);
+    assert!(covered.covers(minimum));
+    assert!(!covered.covers(minimum.with_layout(LayoutSpecialization::ExactStrides)));
+    let uncovered = InputCoverage::new(&current.project(&signature).unwrap(), &signature);
+    assert!(!uncovered.covers(minimum));
+    assert!(uncovered.covers(MinimumInputRequirements::new()));
 }

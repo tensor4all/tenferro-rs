@@ -16,7 +16,7 @@ use tenferro_runtime::{
     ExtensionPlanningConfig, ExtensionPrepareRequest, PrepareCapability, PrepareError,
     PreparedOperation, PreparedOperationBinding, PreparedOperationExecutor,
     PreparedOperationExecutorHandle, PreparedOperationHandle, PreparedOperationPlan, Runtime,
-    RuntimeConfigError, RuntimeReconfigureError, SpecializationProjection, UnsupportedReason,
+    RuntimeConfigError, RuntimeReconfigureError, UnsupportedReason,
 };
 #[cfg(feature = "cuda")]
 use tenferro_tensor::MemoryKind;
@@ -146,7 +146,6 @@ impl ExtensionEngine for BridgeEngine {
         // compiled-program fallback.
         let prepared = Arc::new(BridgePrepared {
             binding: request.binding().clone(),
-            specialization: request.specialization().clone(),
             borrowed_engine_capable: self.borrowed_engine_capable,
         });
         let operation: PreparedOperationHandle = Arc::clone(&prepared) as PreparedOperationHandle;
@@ -160,17 +159,12 @@ impl ExtensionEngine for BridgeEngine {
 #[derive(Debug)]
 struct BridgePrepared {
     binding: PreparedOperationBinding,
-    specialization: SpecializationProjection,
     borrowed_engine_capable: bool,
 }
 
 impl PreparedOperation for BridgePrepared {
     fn binding(&self) -> &PreparedOperationBinding {
         &self.binding
-    }
-
-    fn specialization(&self) -> &SpecializationProjection {
-        &self.specialization
     }
 
     fn retained_bytes(&self) -> usize {
@@ -1480,17 +1474,12 @@ fn eval_power_read(
 #[derive(Debug)]
 struct PowerPrepared {
     binding: PreparedOperationBinding,
-    specialization: SpecializationProjection,
     power: usize,
 }
 
 impl PreparedOperation for PowerPrepared {
     fn binding(&self) -> &PreparedOperationBinding {
         &self.binding
-    }
-
-    fn specialization(&self) -> &SpecializationProjection {
-        &self.specialization
     }
 
     fn retained_bytes(&self) -> usize {
@@ -1567,7 +1556,6 @@ impl ExtensionEngine for PowerEngine {
         self.prepare_calls.fetch_add(1, Ordering::SeqCst);
         let prepared = Arc::new(PowerPrepared {
             binding: request.binding().clone(),
-            specialization: request.specialization().clone(),
             power: self.power,
         });
         let operation: PreparedOperationHandle = Arc::clone(&prepared) as PreparedOperationHandle;

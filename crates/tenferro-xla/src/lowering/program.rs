@@ -783,12 +783,12 @@ fn lower_unary(
 
 /// A constant of `output_ty`'s shape and dtype with every element `value` (a splat).
 ///
-/// The literal is Rust's shortest round-trip form, so the constant is the same `f64` (or the
-/// same rounded `f32`) the CPU and CUDA kernels use.
+/// The literal round-trips exactly, so the constant is the same `f64` (or the same rounded
+/// `f32`) the CPU and CUDA kernels use.
 fn splat_constant(value: f64, output_ty: &TensorType, emitter: &mut Emitter) -> Result<Value> {
     let literal = match output_ty.dtype {
-        DType::F32 => format!("{:e}", value as f32),
-        DType::F64 => format!("{value:e}"),
+        DType::F32 => format_f32(value as f32),
+        DType::F64 => format_f64(value),
         other => {
             return Err(Error::UnsupportedDType {
                 dtype: other,
@@ -943,7 +943,7 @@ fn lower_reduce_sum(
 ) -> Result<Value> {
     lower_reduce(
         "stablehlo.add",
-        &format_float(0.0),
+        &format_f64(0.0),
         axes,
         inputs,
         output_ty,
@@ -1140,22 +1140,23 @@ fn require_input_count(op: &'static str, inputs: &[Value], expected: usize) -> R
     })
 }
 
-fn format_float(value: f64) -> String {
-    if value.is_finite() {
-        format!("{value:.8e}")
-    } else if value.is_nan() {
-        "0x7ff8000000000000".to_string()
-    } else if value.is_sign_negative() {
-        // MLIR hex float literals encode the sign bit and reject a leading minus.
-        "0xfff0000000000000".to_string()
-    } else {
-        "0x7ff0000000000000".to_string()
+/// MLIR float literal for a finite value, from Rust's `{:e}` form of it.
+///
+/// `{:e}` without a precision is the shortest text that parses back to the same bits, but it
+/// omits the decimal point for a one-digit mantissa (`1e0`). MLIR requires the point: it
+/// lexes `1e0` as the integer `1` followed by an identifier.
+fn mlir_float_literal(mut scientific: String) -> String {
+    if !scientific.contains('.') {
+        if let Some(exponent) = scientific.find('e') {
+            scientific.insert_str(exponent, ".0");
+        }
     }
+    scientific
 }
 
 fn format_f32(value: f32) -> String {
     if value.is_finite() {
-        format!("{value:.8e}")
+        mlir_float_literal(format!("{value:e}"))
     } else if value.is_nan() {
         format!("0x{:08x}", value.to_bits())
     } else if value.is_sign_negative() {
@@ -1167,7 +1168,7 @@ fn format_f32(value: f32) -> String {
 
 fn format_f64(value: f64) -> String {
     if value.is_finite() {
-        format!("{value:.8e}")
+        mlir_float_literal(format!("{value:e}"))
     } else if value.is_nan() {
         format!("0x{:016x}", value.to_bits())
     } else if value.is_sign_negative() {

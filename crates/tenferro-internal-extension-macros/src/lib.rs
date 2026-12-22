@@ -426,7 +426,6 @@ fn expand_extension_runtime(args: RuntimeArgs) -> syn::Result<proc_macro2::Token
 
         pub(crate) struct #prepared_operation<B: #backend_bound + 'static> {
             binding: tenferro_runtime::PreparedOperationBinding,
-            specialization: tenferro_runtime::SpecializationProjection,
             op: #op_type,
             _backend: std::marker::PhantomData<fn() -> B>,
         }
@@ -459,7 +458,6 @@ fn expand_extension_runtime(args: RuntimeArgs) -> syn::Result<proc_macro2::Token
                     .debug_struct(stringify!(#prepared_operation))
                     .field("family_id", &#family_id)
                     .field("binding", &self.binding)
-                    .field("specialization", &self.specialization)
                     .field("backend_type", &std::any::type_name::<B>())
                     .finish_non_exhaustive()
             }
@@ -498,7 +496,6 @@ fn expand_extension_runtime(args: RuntimeArgs) -> syn::Result<proc_macro2::Token
                     })?;
                 let prepared = std::sync::Arc::new(#prepared_operation::<B> {
                     binding: request.binding().clone(),
-                    specialization: request.specialization().clone(),
                     op,
                     _backend: std::marker::PhantomData,
                 });
@@ -536,10 +533,6 @@ fn expand_extension_runtime(args: RuntimeArgs) -> syn::Result<proc_macro2::Token
         {
             fn binding(&self) -> &tenferro_runtime::PreparedOperationBinding {
                 &self.binding
-            }
-
-            fn specialization(&self) -> &tenferro_runtime::SpecializationProjection {
-                &self.specialization
             }
 
             fn retained_bytes(&self) -> usize {

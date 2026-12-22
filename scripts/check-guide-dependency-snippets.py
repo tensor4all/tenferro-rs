@@ -34,53 +34,6 @@ class GuideCase:
     source: str
 
 
-EINSUM_SOURCE = r"""
-use tenferro_ad::{EagerRuntime, Tensor};
-use tenferro_cpu::{runtime_engine_id, runtime_engine_registration, CpuEngine};
-use tenferro_einsum::{EagerEinsumOps, TracedEinsumOps};
-use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext};
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let a = Tensor::from_vec_col_major(
-        vec![2, 3],
-        vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0],
-    )?;
-    let b = Tensor::from_vec_col_major(
-        vec![3, 2],
-        vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0],
-    )?;
-
-    let trace = TraceContext::new();
-    let a_in = trace.input_concrete_shape(a.dtype(), &[2, 3])?;
-    let b_in = trace.input_concrete_shape(b.dtype(), &[3, 2])?;
-    let c = trace.einsum(&[&a_in, &b_in], "ij,jk->ik")?;
-    let program = GraphCompiler::new().compile(&[&c], &[])?;
-    let mut engine = CpuEngine::serial();
-    let mut runtime_builder = Runtime::builder();
-    runtime_builder.register_engine(runtime_engine_registration(&engine)?)?;
-    runtime_builder.install_extension_module(tenferro_einsum::extension_module::<CpuEngine>(
-        runtime_engine_id()?,
-    )?)?;
-    let runtime = runtime_builder.build()?;
-    let reads = [
-        tenferro_runtime::TensorRead::from_tensor(&a),
-        tenferro_runtime::TensorRead::from_tensor(&b),
-    ];
-    let prepared = runtime.prepare(&program, &reads, &[engine.target()])?;
-    let mut outputs = runtime.run(&mut [&mut engine], &prepared, &reads)?;
-    assert_eq!(outputs.remove(0).into_tensor(&mut engine)?.shape(), &[2, 2]);
-
-    let ctx = EagerRuntime::new()?;
-    let u = ctx.variable_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?)?;
-    let v = ctx.variable_from(Tensor::from_vec_col_major(vec![3], vec![3.0_f64, 4.0, 5.0])?)?;
-    let outer = ctx.with_eager_session(&mut engine, |s| s.einsum(&[&u, &v], "i,j->ij"))?;
-    assert_eq!(outer.shape(), &[2, 3]);
-
-    Ok(())
-}
-"""
-
-
 LINALG_SOURCE = r"""
 use tenferro_ad::AdContext;
 use tenferro_cpu::CpuEngine;
@@ -164,58 +117,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 """
 
 
-FFT_SOURCE = r"""
-use num_complex::Complex64;
-use tenferro_ad::AdContext;
-use tenferro_cpu::{runtime_engine_id, runtime_engine_registration, CpuEngine};
-use tenferro_fft::TracedFftOps;
-use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext};
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ad = AdContext::builder().build()?;
-    let trace = TraceContext::new();
-    let x = trace.from_vec_col_major(
-        vec![4],
-        vec![
-            Complex64::new(1.0, 0.0),
-            Complex64::new(2.0, 0.0),
-            Complex64::new(3.0, 0.0),
-            Complex64::new(4.0, 0.0),
-        ],
-    )?;
-    let y = x.fft()?;
-
-    let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&[&y], &[])?;
-    let mut engine = CpuEngine::serial();
-    let engine_id = runtime_engine_id()?;
-    let mut runtime_builder = Runtime::builder();
-    runtime_builder.register_engine(runtime_engine_registration(&engine)?)?;
-    runtime_builder
-        .install_extension_module(tenferro_fft::extension_module::<CpuEngine>(engine_id)?)?;
-    let runtime = runtime_builder.build()?;
-    let prepared = runtime.prepare(&program, &[], &[engine.target()])?;
-    let mut outputs = runtime.run(&mut [&mut engine], &prepared, &[])?;
-    assert_eq!(outputs.remove(0).into_tensor(&mut engine)?.shape(), &[4]);
-
-    Ok(())
-}
-"""
-
-
 CASES = (
-    GuideCase(
-        name="einsum",
-        guide_path="docs/guides/einsum.md",
-        required_deps=(
-            "tenferro-runtime",
-            "tenferro-cpu",
-            "tenferro-ad",
-            "tenferro-einsum",
-        ),
-        required_features={"tenferro-einsum": ("autodiff",)},
-        source=EINSUM_SOURCE,
-    ),
     GuideCase(
         name="linear-algebra",
         guide_path="docs/guides/linear-algebra.md",
@@ -229,13 +131,6 @@ CASES = (
         required_deps=("tenferro-runtime", "tenferro-cpu", "tenferro-tensor", "tenferro-ad"),
         required_features={},
         source=TENSOR_SOURCE,
-    ),
-    GuideCase(
-        name="tenferro-fft",
-        guide_path="docs/guides/tenferro-fft.md",
-        required_deps=("num-complex", "tenferro-runtime", "tenferro-cpu", "tenferro-ad", "tenferro-fft"),
-        required_features={"tenferro-fft": ("autodiff",)},
-        source=FFT_SOURCE,
     ),
 )
 
@@ -289,8 +184,11 @@ def validate_no_guide_commit_checkout_hashes(root: pathlib.Path) -> None:
 
 def _git(*args: str, cwd: str | None = None) -> subprocess.CompletedProcess:
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    # `fetch` otherwise starts auto maintenance, which may detach and keep writing
+    # (e.g. commit-graphs) into a temporary repository that is being removed.
     return subprocess.run(
-        ["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=False
+        ["git", "-c", "maintenance.auto=false", "-c", "gc.auto=0", *args],
+        cwd=cwd, env=env, capture_output=True, text=True, check=False,
     )
 
 
