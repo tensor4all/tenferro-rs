@@ -146,9 +146,9 @@ t4a-cuda-kernels = { version = "=0.7.0" }
 tlinalg-gpu = { version = "=0.1.1", default-features = false }
 t4a-metal-runtime = { version = "=0.1.2" }
 # The standalone HIP runtime the ROCm engine is built on (tenferro-rs#3013,
-# tenferro-rs#3030, tensor4all/t4a-gpu-backend v0.1.0), resolved from crates.io
-# (`t4a-caching-core` 0.1.0 and `t4a-hip-sys` 0.1.0 arrive transitively).
-t4a-hip-runtime = { version = "=0.1.0" }
+# tenferro-rs#3030, tensor4all/t4a-gpu-backend), resolved from crates.io
+# (`t4a-caching-core` 0.1.1 and `t4a-hip-sys` 0.1.0 arrive transitively).
+t4a-hip-runtime = { version = "=0.1.1" }
 sha2 = "0.10"
 omeco = "0.2.4"
 computegraph = "0.1.0"
