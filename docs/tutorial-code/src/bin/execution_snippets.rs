@@ -81,20 +81,17 @@ let runtime = builder.build()?;
         // snippet-start:parallelism_and_caching_5
 use std::num::NonZeroUsize;
 use tenferro_cpu::CpuEngine;
-use tenferro_runtime::extension::ExtensionCacheLimits;
-use tenferro_runtime::ExecutionEngine;
+use tenferro_runtime::ExtensionCacheLimits;
 
 let mut engine = CpuEngine::serial();
-let mut caches = engine.take_extension_caches();
-caches.set_limits(
-    ExtensionCacheLimits::new(
-        NonZeroUsize::new(128).ok_or("positive cache-entry limit")?,
-    )
-    .with_max_retained_bytes(
-        NonZeroUsize::new(64 * 1024 * 1024).ok_or("positive cache-byte limit")?,
-    ),
+let limits = ExtensionCacheLimits::new(
+    NonZeroUsize::new(128).ok_or("positive cache-entry limit")?,
+)
+.with_max_retained_bytes(
+    NonZeroUsize::new(64 * 1024 * 1024).ok_or("positive cache-byte limit")?,
 );
-engine.restore_extension_caches(caches);
+engine.set_extension_cache_limits(limits);
+assert_eq!(engine.extension_cache_limits(), limits);
         // snippet-end:parallelism_and_caching_5
         Ok(())
     }

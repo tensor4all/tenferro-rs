@@ -447,6 +447,81 @@ fn engine_wide_cache_controls_cover_the_extension_store() {
 }
 
 #[test]
+fn extension_cache_limits_shrink_evicts_immediately() {
+    use std::num::NonZeroUsize;
+    use tenferro_runtime::{ExecutionEngine, ExtensionCacheKey, ExtensionCacheLimits};
+
+    let mut engine = CpuEngine::serial();
+    let first = ExtensionCacheKey::new("tenferro-cpu.test.limits.v1", "entries", 1);
+    let second = ExtensionCacheKey::new("tenferro-cpu.test.limits.v1", "entries", 2);
+    let mut caches = engine.take_extension_caches();
+    assert!(caches.put(first, 1_u64, 48));
+    assert!(caches.put(second, 2_u64, 48));
+    engine.restore_extension_caches(caches);
+
+    assert_eq!(
+        engine.extension_cache_limits(),
+        ExtensionCacheLimits::default()
+    );
+    assert_eq!(engine.runtime_cache_stats().entries, 2);
+
+    let limits =
+        ExtensionCacheLimits::default().with_max_retained_bytes(NonZeroUsize::new(48).unwrap());
+    engine.set_extension_cache_limits(limits);
+
+    assert_eq!(engine.extension_cache_limits(), limits);
+    let stats = engine.runtime_cache_stats();
+    assert_eq!(stats.entries, 1);
+    assert_eq!(stats.retained_bytes, 48);
+
+    let mut caches = engine.take_extension_caches();
+    assert!(caches.get::<u64>(&first).is_none());
+    assert_eq!(caches.get::<u64>(&second), Some(&2));
+    engine.restore_extension_caches(caches);
+}
+
+#[test]
+fn extension_cache_limits_set_while_lent_apply_on_restore() {
+    use std::num::NonZeroUsize;
+    use tenferro_runtime::{ExecutionEngine, ExtensionCacheKey, ExtensionCacheLimits};
+
+    let mut engine = CpuEngine::serial();
+    let configured =
+        ExtensionCacheLimits::default().with_max_retained_bytes(NonZeroUsize::new(96).unwrap());
+    engine.set_extension_cache_limits(configured);
+
+    let first = ExtensionCacheKey::new("tenferro-cpu.test.pending.v1", "entries", 1);
+    let second = ExtensionCacheKey::new("tenferro-cpu.test.pending.v1", "entries", 2);
+    let mut caches = engine.take_extension_caches();
+    assert_eq!(
+        engine.extension_cache_limits(),
+        configured,
+        "lending keeps reporting the store's active limits"
+    );
+    assert!(caches.put(first, 1_u64, 48));
+    assert!(caches.put(second, 2_u64, 48));
+
+    let limits =
+        ExtensionCacheLimits::default().with_max_retained_bytes(NonZeroUsize::new(48).unwrap());
+    engine.set_extension_cache_limits(limits);
+    assert_eq!(engine.extension_cache_limits(), limits);
+
+    engine.restore_extension_caches(caches);
+    assert_eq!(engine.extension_cache_limits(), limits);
+    let stats = engine.runtime_cache_stats();
+    assert_eq!(stats.entries, 1);
+    assert_eq!(stats.retained_bytes, 48);
+
+    let caches = engine.take_extension_caches();
+    assert_eq!(
+        engine.extension_cache_limits(),
+        limits,
+        "a later lend keeps reporting the restored limits"
+    );
+    engine.restore_extension_caches(caches);
+}
+
+#[test]
 fn dispatch_costs_price_every_width_as_the_engines_token_does() {
     use std::num::NonZeroUsize;
     use threadteam::DispatchKind;
