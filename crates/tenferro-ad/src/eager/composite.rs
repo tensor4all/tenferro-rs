@@ -620,22 +620,12 @@ impl<'a> EagerSession<'a> {
             input.shape().len(),
         )?;
         self.ensure_runtime(input)?;
-        if super::ops::untracked_fast_path_allowed(&[input]) {
-            if let Some(output) =
+        if super::ops::untracked_fast_path_allowed(&[input])
+            && let Some(output) =
                 self.engine
                     .softmax_row_read(input.tensor_read(), None, axis, false)?
-            {
-                return EagerTensor::new_untracked_result(
-                    std::sync::Arc::clone(&input.ctx),
-                    output,
-                );
-            }
-            if let Some(output) = self.engine.softmax_read(input.tensor_read(), axis)? {
-                return EagerTensor::new_untracked_result(
-                    std::sync::Arc::clone(&input.ctx),
-                    output,
-                );
-            }
+        {
+            return EagerTensor::new_untracked_result(std::sync::Arc::clone(&input.ctx), output);
         }
         self.run_composite(|ops| composite::softmax(ops, &EagerValue::from(input), axis))
     }

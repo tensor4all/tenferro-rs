@@ -65,8 +65,7 @@ use std::mem::MaybeUninit;
 
 use strided_basic::execution::{parallel_map_reduce, tree_width, KernelClass, SendPtr};
 use strided_nn::{
-    scratch_len, softmax_axis0_f32, softmax_axis0_f64, softmax_axis_f32, softmax_axis_f64,
-    softmax_axis_scratch_len, AxisShape,
+    softmax_axis_f32, softmax_axis_f64, softmax_axis_scratch_len, AxisShape,
 };
 use tenferro_tensor::{DType, Error, Tensor, TensorRead, TensorScalar};
 use threadteam::Exec;
@@ -2503,86 +2502,5 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
         });
     })
 }
-// ---------------------------------------------------------------------------
-// Legacy axis-0 `Engine::softmax_read` entry (kept unchanged for existing callers)
-// ---------------------------------------------------------------------------
-
-/// Fused softmax over axis 0 for a host `F32`/`F64` tensor, if supported.
-///
-/// The output is a pooled, recycled tensor: a caller that holds many outputs
-/// and drops them together (a benchmark, a batch loop) gets its storage back
-/// from the pool instead of fresh pages from the allocator.
-pub(crate) fn softmax_read_with_pool(
-    buffers: &mut BufferPool,
-    input: TensorRead<'_>,
-    axis: usize,
-    mut exec: Exec<'_>,
-) -> crate::Result<Option<Tensor>> {
-    let shape = input.shape().to_vec();
-    if axis != 0 || shape.is_empty() || shape[0] == 0 {
-        return Ok(None);
-    }
-    let workers = exec.budget().get();
-    match input.dtype() {
-        #[cfg(feature = "dtype-f32")]
-        DType::F32 => {
-            if let Ok(data) = input.as_slice::<f32>() {
-                return softmax_f32(workers, buffers, &shape, data, exec).map(Some);
-            }
-            let tensor = materialize_tensor_read(buffers, "softmax", input, exec.reborrow())?;
-            softmax_f32(workers, buffers, &shape, tensor.as_slice::<f32>()?, exec).map(Some)
-        }
-        #[cfg(feature = "dtype-f64")]
-        DType::F64 => {
-            if let Ok(data) = input.as_slice::<f64>() {
-                return softmax_f64(workers, buffers, &shape, data, exec).map(Some);
-            }
-            let tensor = materialize_tensor_read(buffers, "softmax", input, exec.reborrow())?;
-            softmax_f64(workers, buffers, &shape, tensor.as_slice::<f64>()?, exec).map(Some)
-        }
-        _ => Ok(None),
-    }
-}
-
-/// Run the `f32` axis-0 kernel into a pooled output of `shape`.
-fn softmax_f32(
-    workers: usize,
-    buffers: &mut BufferPool,
-    shape: &[usize],
-    data: &[f32],
-    exec: Exec<'_>,
-) -> crate::Result<Tensor> {
-    let scratch_len = if data.is_empty() {
-        0
-    } else {
-        scratch_len::<f32>(shape[0], data.len(), workers)
-    };
-    let mut scratch = PooledScratch::<f32>::acquire_zeroed(buffers, scratch_len);
-    fill_pooled(scratch.pool, shape, |out| {
-        softmax_axis0_f32(shape[0], data, out, &mut scratch.buf, exec)
-            .expect("validated softmax contract");
-    })
-}
-
-/// Run the `f64` axis-0 kernel into a pooled output of `shape`.
-fn softmax_f64(
-    workers: usize,
-    buffers: &mut BufferPool,
-    shape: &[usize],
-    data: &[f64],
-    exec: Exec<'_>,
-) -> crate::Result<Tensor> {
-    let scratch_len = if data.is_empty() {
-        0
-    } else {
-        scratch_len::<f64>(shape[0], data.len(), workers)
-    };
-    let mut scratch = PooledScratch::<f64>::acquire_zeroed(buffers, scratch_len);
-    fill_pooled(scratch.pool, shape, |out| {
-        softmax_axis0_f64(shape[0], data, out, &mut scratch.buf, exec)
-            .expect("validated softmax contract");
-    })
-}
-
 #[cfg(test)]
 mod tests;

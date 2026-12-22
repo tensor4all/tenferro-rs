@@ -1160,26 +1160,6 @@ impl Engine for CpuEngine {
         self.run_native_with_exec(|exec, buffers| reduction::norm_read(buffers, input, exec))
     }
 
-    fn softmax_read(
-        &mut self,
-        input: TensorRead<'_>,
-        axis: usize,
-    ) -> crate::Result<Option<Tensor>> {
-        crate::blas1::validate_cpu_read("softmax", &input)?;
-        // Without `nn` there is no fused softmax kernel: `Ok(None)` keeps the composite softmax.
-        #[cfg(feature = "nn")]
-        {
-            self.run_native_with_exec(|exec, buffers| {
-                softmax::softmax_read_with_pool(buffers, input, axis, exec)
-            })
-        }
-        #[cfg(not(feature = "nn"))]
-        {
-            let _ = (input, axis);
-            Ok(None)
-        }
-    }
-
     fn softmax_row_read(
         &mut self,
         input: TensorRead<'_>,

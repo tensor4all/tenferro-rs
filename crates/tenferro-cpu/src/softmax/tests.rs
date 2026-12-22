@@ -166,7 +166,7 @@ fn softmax_covers_the_f32_and_f64_paths() {
     let mut engine = cpu_engine(1).unwrap();
     let input = Tensor::from_vec_col_major(vec![3, 3], values.clone()).unwrap();
     let output = engine
-        .softmax_read(TensorRead::from_tensor(&input), 0)
+        .softmax_row_read(TensorRead::from_tensor(&input), None, 0, false)
         .unwrap()
         .unwrap();
     for (got, &want) in output.as_slice::<f64>().unwrap().iter().zip(&want) {
@@ -176,7 +176,7 @@ fn softmax_covers_the_f32_and_f64_paths() {
     let values32: Vec<f32> = values.iter().map(|&value| value as f32).collect();
     let input = Tensor::from_vec_col_major(vec![3, 3], values32).unwrap();
     let output = engine
-        .softmax_read(TensorRead::from_tensor(&input), 0)
+        .softmax_row_read(TensorRead::from_tensor(&input), None, 0, false)
         .unwrap()
         .unwrap();
     for (got, &want) in output.as_slice::<f32>().unwrap().iter().zip(&want) {
@@ -199,11 +199,11 @@ fn a_pooled_engine_matches_the_serial_result_on_a_ragged_tensor() {
     let mut serial = cpu_engine(1).unwrap();
     let mut pooled = cpu_engine(4).unwrap();
     let a = serial
-        .softmax_read(TensorRead::from_tensor(&input), 0)
+        .softmax_row_read(TensorRead::from_tensor(&input), None, 0, false)
         .unwrap()
         .unwrap();
     let b = pooled
-        .softmax_read(TensorRead::from_tensor(&input), 0)
+        .softmax_row_read(TensorRead::from_tensor(&input), None, 0, false)
         .unwrap()
         .unwrap();
     assert_eq!(a.as_slice::<f64>().unwrap(), b.as_slice::<f64>().unwrap());
@@ -223,34 +223,13 @@ fn a_nan_column_stays_nan_and_leaves_the_others_alone() {
     let input = Tensor::from_vec_col_major(vec![3, 2], values).unwrap();
     let mut engine = cpu_engine(1).unwrap();
     let output = engine
-        .softmax_read(TensorRead::from_tensor(&input), 0)
+        .softmax_row_read(TensorRead::from_tensor(&input), None, 0, false)
         .unwrap()
         .unwrap();
     let got = output.as_slice::<f64>().unwrap();
     assert!(got[..3].iter().all(|value| value.is_nan()));
     let sum: f64 = got[3..].iter().sum();
     assert!((sum - 1.0).abs() < 1e-12);
-}
-
-#[test]
-fn declined_shapes_and_dtypes_keep_the_composite_path() {
-    let mut engine = cpu_engine(2).unwrap();
-    // A non-axis-0 reduction, an empty axis and a non-float dtype decline.
-    let matrix = Tensor::from_vec_col_major(vec![2, 3], vec![1.0f64; 6]).unwrap();
-    assert!(engine
-        .softmax_read(TensorRead::from_tensor(&matrix), 1)
-        .unwrap()
-        .is_none());
-    let empty = Tensor::from_vec_col_major(vec![0, 3], Vec::<f64>::new()).unwrap();
-    assert!(engine
-        .softmax_read(TensorRead::from_tensor(&empty), 0)
-        .unwrap()
-        .is_none());
-    let ints = Tensor::from_vec_col_major(vec![3], vec![1i32, 2, 3]).unwrap();
-    assert!(engine
-        .softmax_read(TensorRead::from_tensor(&ints), 0)
-        .unwrap()
-        .is_none());
 }
 
 // ---------------------------------------------------------------------------

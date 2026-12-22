@@ -282,9 +282,6 @@ pub(crate) fn softmax(a: R<'_>, axis: usize, e: &mut dyn Engine) -> Result<Tenso
     if let Some(out) = e.softmax_row_read(a.clone(), None, axis, false)? {
         return Ok(out);
     }
-    if let Some(out) = e.softmax_read(a.clone(), axis)? {
-        return Ok(out);
-    }
     run_session_composite(e, |ops| composite::softmax(ops, &input(a), axis))
 }
 

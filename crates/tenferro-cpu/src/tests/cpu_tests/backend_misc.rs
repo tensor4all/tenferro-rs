@@ -2474,12 +2474,12 @@ fn activation_read_refuses_dtypes_other_than_real_floats() {
 }
 
 #[test]
-fn softmax_read_matches_a_scalar_oracle() {
+fn softmax_row_read_matches_a_scalar_oracle() {
     let xs: Vec<f32> = (0..12).map(|i| i as f32 * 0.75 - 4.0).collect();
     let input = Tensor::from_vec_col_major(vec![4, 3], xs.clone()).unwrap();
     let mut backend = crate::test_support::cpu_engine(2).unwrap();
     let out = crate::test_support::on_engine(&mut backend, |session| {
-        session.softmax_read(TensorRead::from_tensor(&input), 0)
+        session.softmax_row_read(TensorRead::from_tensor(&input), None, 0, false)
     })
     .unwrap()
     .unwrap()
@@ -2501,12 +2501,12 @@ fn softmax_read_matches_a_scalar_oracle() {
 }
 
 #[test]
-fn softmax_read_preserves_masked_and_nan_semantics() {
+fn softmax_row_read_preserves_masked_and_nan_semantics() {
     let masked =
         Tensor::from_vec_col_major(vec![2], vec![f64::NEG_INFINITY, f64::NEG_INFINITY]).unwrap();
     let mut backend = crate::test_support::cpu_engine(1).unwrap();
     let out = crate::test_support::on_engine(&mut backend, |session| {
-        session.softmax_read(TensorRead::from_tensor(&masked), 0)
+        session.softmax_row_read(TensorRead::from_tensor(&masked), None, 0, false)
     })
     .unwrap()
     .unwrap()
@@ -2515,7 +2515,7 @@ fn softmax_read_preserves_masked_and_nan_semantics() {
 
     let nan = Tensor::from_vec_col_major(vec![2], vec![f64::NAN, 1.0]).unwrap();
     let out = crate::test_support::on_engine(&mut backend, |session| {
-        session.softmax_read(TensorRead::from_tensor(&nan), 0)
+        session.softmax_row_read(TensorRead::from_tensor(&nan), None, 0, false)
     })
     .unwrap()
     .unwrap()
@@ -2524,19 +2524,11 @@ fn softmax_read_preserves_masked_and_nan_semantics() {
 }
 
 #[test]
-fn softmax_read_declines_other_axes_and_dtypes() {
-    let input = Tensor::from_vec_col_major(vec![2, 2], vec![1.0f32, 2.0, 3.0, 4.0]).unwrap();
+fn softmax_row_read_declines_other_dtypes() {
+    let integer = Tensor::from_vec_col_major(vec![2], vec![1_i32, 2]).unwrap();
     let mut backend = crate::test_support::cpu_engine(1).unwrap();
     let out = crate::test_support::on_engine(&mut backend, |session| {
-        session.softmax_read(TensorRead::from_tensor(&input), 1)
-    })
-    .unwrap()
-    .unwrap();
-    assert!(out.is_none(), "axis 1 falls back to the composite");
-
-    let integer = Tensor::from_vec_col_major(vec![2], vec![1_i32, 2]).unwrap();
-    let out = crate::test_support::on_engine(&mut backend, |session| {
-        session.softmax_read(TensorRead::from_tensor(&integer), 0)
+        session.softmax_row_read(TensorRead::from_tensor(&integer), None, 0, false)
     })
     .unwrap()
     .unwrap();

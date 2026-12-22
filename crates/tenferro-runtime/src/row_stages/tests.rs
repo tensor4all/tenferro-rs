@@ -123,7 +123,7 @@ impl RowKernel for Softmax {
         engine: &mut dyn Engine,
         input: TensorRead<'_>,
     ) -> tenferro_tensor::Result<Tensor> {
-        engine.softmax_read(input, 0)?.ok_or_else(|| {
+        engine.softmax_row_read(input, None, 0, false)?.ok_or_else(|| {
             tenferro_tensor::Error::unsupported("softmax", "engine declined softmax")
         })
     }
