@@ -1903,8 +1903,11 @@ fn traced_composites_reject_symbolic_shapes_at_graph_build() {
         assert_eq!(activation.rank(), 2);
         assert_eq!(activation.dtype(), DType::F64);
     }
+    // So is unmasked (log-)softmax.
+    for softmax in [x.softmax(0), x.log_softmax(0)] {
+        assert_eq!(softmax.unwrap().rank(), 2);
+    }
     for result in [
-        x.softmax(0),
         x.reduce_mean(None),
         x.layer_norm(0, None, None, 1e-5),
     ] {

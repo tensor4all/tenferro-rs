@@ -7,6 +7,7 @@
 
 use tenferro_core_ops::PrimitiveOpKind;
 use tenferro_tensor::{
+    Engine,
     capability_output_dtype, ActivationOp, BackendId, CompareDir, DType, DotGeneralConfig,
     OperationCapability, Result, Tensor, TensorAnalytic, TensorDot, TensorElementwise, TensorRead,
     TensorReduction,
@@ -131,7 +132,8 @@ pub fn run_case<E, P>(
     place: &mut P,
 ) -> Result<Tensor>
 where
-    E: TensorElementwise
+    E: Engine
+        + TensorElementwise
         + TensorAnalytic
         + TensorReduction
         + TensorDot
@@ -291,6 +293,18 @@ where
         }
         PrimitiveOpKind::ReduceMax => engine.reduce_max_read(TensorRead::from_tensor(&left), &[0]),
         PrimitiveOpKind::ReduceMin => engine.reduce_min_read(TensorRead::from_tensor(&left), &[0]),
+        // An engine without a row kernel runs softmax as the runtime's composite
+        // over these operations, so those are what its entry vouches for.
+        PrimitiveOpKind::Softmax => {
+            match Engine::softmax_row_read(engine, TensorRead::from_tensor(&left), None, 0, false) {
+                Ok(Some(output)) => Ok(output),
+                Ok(None) => engine
+                    .reduce_max_read(TensorRead::from_tensor(&left), &[0])
+                    .and_then(|_| engine.reduce_sum_read(TensorRead::from_tensor(&left), &[0]))
+                    .and_then(|_| engine.exp_read(TensorRead::from_tensor(&left))),
+                Err(error) => Err(error),
+            }
+        }
         PrimitiveOpKind::DotGeneral => engine.dot_general_read(
             TensorRead::from_tensor(&left),
             TensorRead::from_tensor(&left),

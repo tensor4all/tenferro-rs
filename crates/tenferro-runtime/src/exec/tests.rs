@@ -458,6 +458,13 @@ fn backend_dispatch_cases() -> Vec<(ExecOp, PrimitiveOpKind)> {
             PrimitiveOpKind::ReduceMin,
         ),
         (
+            ExecOp::Softmax {
+                axis: 0,
+                log: false,
+            },
+            PrimitiveOpKind::Softmax,
+        ),
+        (
             ExecOp::RngSplit {
                 algorithm: tenferro_core_ops::RngAlgorithm::Philox4x32_10,
                 shape: vec![DimExpr::Const(2), DimExpr::Const(2)],

@@ -103,6 +103,17 @@ fn cases() -> Vec<Case> {
         ("reduce_prod", StdTensorOp::ReduceProd { axes: vec![0] }),
         ("reduce_max", StdTensorOp::ReduceMax { axes: vec![0] }),
         ("reduce_min", StdTensorOp::ReduceMin { axes: vec![0] }),
+        (
+            "softmax",
+            StdTensorOp::Softmax {
+                axis: 0,
+                log: false,
+            },
+        ),
+        (
+            "softmax",
+            StdTensorOp::Softmax { axis: 0, log: true },
+        ),
         ("transpose", StdTensorOp::Transpose { perm: vec![1, 0] }),
         (
             "reshape",
