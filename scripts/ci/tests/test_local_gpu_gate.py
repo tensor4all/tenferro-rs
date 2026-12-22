@@ -64,6 +64,18 @@ class RelayVerificationTests(unittest.TestCase):
         self.assertEqual(relay_errors(), [])
         self.assertEqual(relay_errors(actor_role="admin"), [])
 
+    def test_the_swarm_app_is_accepted_without_a_role(self) -> None:
+        bot = "agent-swarm-shinaoka[bot]"
+        self.assertEqual(
+            relay_errors(actor=bot, actor_role="", comment=comment(user={"login": bot})),
+            [],
+        )
+        self.assertNotEqual(
+            relay_errors(actor="other[bot]", actor_role="",
+                         comment=comment(user={"login": "other[bot]"})),
+            [],
+        )
+
     def test_every_broken_premise_is_refused(self) -> None:
         cases = {
             "untrusted ref": {"ref": "refs/heads/feature"},
