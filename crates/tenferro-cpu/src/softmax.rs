@@ -64,7 +64,10 @@
 use std::mem::MaybeUninit;
 
 use strided_basic::execution::{parallel_map_reduce, tree_width, KernelClass, SendPtr};
-use strided_nn::{softmax_axis_f32, softmax_axis_f64, softmax_axis_scratch_len, AxisShape};
+use strided_nn::row::{
+    softmax_row_forward, softmax_row_scratch_len, softmax_row_vjp, SoftmaxEntry, SoftmaxRow,
+};
+use strided_nn::AxisShape;
 use tenferro_tensor::{DType, Error, Tensor, TensorRead, TensorScalar};
 use threadteam::Exec;
 
@@ -233,14 +236,22 @@ trait SoftmaxFloat: Copy + Send + Sync + PoolScalar + TensorScalar + Into<f64> +
     fn div(self, other: Self) -> Self;
     fn ln(self) -> Self;
     fn exp_slice(src: &[Self], dst: &mut [MaybeUninit<Self>]);
-    fn strided_nn_softmax_axis(
+    fn row_scratch_len(shape: AxisShape, entry: SoftmaxEntry, budget: usize) -> usize;
+    fn row_forward(
         shape: AxisShape,
-        input: &[Self],
-        output: &mut [MaybeUninit<Self>],
-        scratch: &mut [Self],
+        x: &[Self],
+        y: &mut [MaybeUninit<Self>],
+        scratch: &mut [MaybeUninit<Self>],
         exec: Exec<'_>,
-    );
-    fn strided_nn_scratch_len(shape: AxisShape, budget: usize) -> usize;
+    ) -> Result<(), strided_nn::SoftmaxError>;
+    fn row_vjp(
+        shape: AxisShape,
+        y: &[Self],
+        dy: &[Self],
+        dx: &mut [MaybeUninit<Self>],
+        scratch: &mut [MaybeUninit<Self>],
+        exec: Exec<'_>,
+    ) -> Result<(), strided_nn::SoftmaxError>;
 }
 
 impl SoftmaxFloat for f32 {
@@ -316,18 +327,29 @@ impl SoftmaxFloat for f32 {
         }
     }
 
-    fn strided_nn_softmax_axis(
-        shape: AxisShape,
-        input: &[Self],
-        output: &mut [MaybeUninit<Self>],
-        scratch: &mut [Self],
-        exec: Exec<'_>,
-    ) {
-        softmax_axis_f32(shape, input, output, scratch, exec).expect("validated softmax contract");
+    fn row_scratch_len(shape: AxisShape, entry: SoftmaxEntry, budget: usize) -> usize {
+        softmax_row_scratch_len::<Self>(PLAIN_ROW, shape, entry, budget)
     }
 
-    fn strided_nn_scratch_len(shape: AxisShape, budget: usize) -> usize {
-        softmax_axis_scratch_len::<f32>(shape, budget)
+    fn row_forward(
+        shape: AxisShape,
+        x: &[Self],
+        y: &mut [MaybeUninit<Self>],
+        scratch: &mut [MaybeUninit<Self>],
+        exec: Exec<'_>,
+    ) -> Result<(), strided_nn::SoftmaxError> {
+        softmax_row_forward(PLAIN_ROW, shape, x, None, y, scratch, exec)
+    }
+
+    fn row_vjp(
+        shape: AxisShape,
+        y: &[Self],
+        dy: &[Self],
+        dx: &mut [MaybeUninit<Self>],
+        scratch: &mut [MaybeUninit<Self>],
+        exec: Exec<'_>,
+    ) -> Result<(), strided_nn::SoftmaxError> {
+        softmax_row_vjp(PLAIN_ROW, shape, y, None, dy, dx, scratch, exec)
     }
 }
 
@@ -404,18 +426,29 @@ impl SoftmaxFloat for f64 {
         }
     }
 
-    fn strided_nn_softmax_axis(
-        shape: AxisShape,
-        input: &[Self],
-        output: &mut [MaybeUninit<Self>],
-        scratch: &mut [Self],
-        exec: Exec<'_>,
-    ) {
-        softmax_axis_f64(shape, input, output, scratch, exec).expect("validated softmax contract");
+    fn row_scratch_len(shape: AxisShape, entry: SoftmaxEntry, budget: usize) -> usize {
+        softmax_row_scratch_len::<Self>(PLAIN_ROW, shape, entry, budget)
     }
 
-    fn strided_nn_scratch_len(shape: AxisShape, budget: usize) -> usize {
-        softmax_axis_scratch_len::<f64>(shape, budget)
+    fn row_forward(
+        shape: AxisShape,
+        x: &[Self],
+        y: &mut [MaybeUninit<Self>],
+        scratch: &mut [MaybeUninit<Self>],
+        exec: Exec<'_>,
+    ) -> Result<(), strided_nn::SoftmaxError> {
+        softmax_row_forward(PLAIN_ROW, shape, x, None, y, scratch, exec)
+    }
+
+    fn row_vjp(
+        shape: AxisShape,
+        y: &[Self],
+        dy: &[Self],
+        dx: &mut [MaybeUninit<Self>],
+        scratch: &mut [MaybeUninit<Self>],
+        exec: Exec<'_>,
+    ) -> Result<(), strided_nn::SoftmaxError> {
+        softmax_row_vjp(PLAIN_ROW, shape, y, None, dy, dx, scratch, exec)
     }
 }
 
@@ -917,7 +950,38 @@ fn softmax_row_forward_typed<T: SoftmaxFloat>(
     }
 }
 
-/// Unmasked `log == false` short-row forward delegated to `strided-nn` with pooled scratch.
+/// Unmasked `log == false` short rows, the only form delegated to `strided_nn::row`.
+const PLAIN_ROW: SoftmaxRow = SoftmaxRow { log: false };
+
+/// Run one `strided_nn::row` entry with a pooled output and pooled scratch.
+fn run_strided_row<T: SoftmaxFloat>(
+    buffers: &mut BufferPool,
+    shape: &[usize],
+    axis_shape: AxisShape,
+    entry: SoftmaxEntry,
+    exec: Exec<'_>,
+    call: impl FnOnce(
+        &mut [MaybeUninit<T>],
+        &mut [MaybeUninit<T>],
+        Exec<'_>,
+    ) -> Result<(), strided_nn::SoftmaxError>,
+) -> crate::Result<Tensor> {
+    let len = T::row_scratch_len(axis_shape, entry, exec.budget().get());
+    let mut scratch = PooledScratch::<T>::acquire_zeroed(buffers, len);
+    // SAFETY: `MaybeUninit<T>` has the layout of `T`, the row entries only store initialized
+    // values, and `scratch` is not read through its own type while this view lives.
+    let scratch_slots = unsafe {
+        core::slice::from_raw_parts_mut(
+            scratch.buf.as_mut_ptr().cast::<MaybeUninit<T>>(),
+            scratch.buf.len(),
+        )
+    };
+    fill_pooled(scratch.pool, shape, |out| {
+        call(out, scratch_slots, exec).expect("validated softmax contract");
+    })
+}
+
+/// Unmasked `log == false` short-row forward through `strided_nn::row`.
 fn softmax_forward_strided_nn<T: SoftmaxFloat>(
     buffers: &mut BufferPool,
     shape: &[usize],
@@ -925,11 +989,35 @@ fn softmax_forward_strided_nn<T: SoftmaxFloat>(
     x: &[T],
     exec: Exec<'_>,
 ) -> crate::Result<Tensor> {
-    let scratch_len = T::strided_nn_scratch_len(axis_shape, exec.budget().get());
-    let mut scratch = PooledScratch::<T>::acquire_zeroed(buffers, scratch_len);
-    fill_pooled(scratch.pool, shape, |out| {
-        T::strided_nn_softmax_axis(axis_shape, x, out, &mut scratch.buf, exec);
-    })
+    let entry = SoftmaxEntry::Forward;
+    run_strided_row(
+        buffers,
+        shape,
+        axis_shape,
+        entry,
+        exec,
+        |y, scratch, exec| T::row_forward(axis_shape, x, y, scratch, exec),
+    )
+}
+
+/// Unmasked `log == false` short-row VJP through `strided_nn::row`.
+fn softmax_vjp_strided_nn<T: SoftmaxFloat>(
+    buffers: &mut BufferPool,
+    shape: &[usize],
+    axis_shape: AxisShape,
+    y: &[T],
+    dy: &[T],
+    exec: Exec<'_>,
+) -> crate::Result<Tensor> {
+    let entry = SoftmaxEntry::Vjp;
+    run_strided_row(
+        buffers,
+        shape,
+        axis_shape,
+        entry,
+        exec,
+        |dx, scratch, exec| T::row_vjp(axis_shape, y, dy, dx, scratch, exec),
+    )
 }
 
 /// One task of [`softmax_forward_contiguous_short`]: a run of cache-sized row groups.
@@ -1926,9 +2014,13 @@ fn softmax_row_vjp_typed<T: SoftmaxFloat>(
     if axis_shape.inner == 1 {
         if is_long_contiguous_row::<T>(axis_shape.axis_len) {
             softmax_vjp_contiguous_long(buffers, shape, axis_shape, y, dy, mask, log, exec)
+        } else if !log && mask.is_none() {
+            softmax_vjp_strided_nn(buffers, shape, axis_shape, y, dy, exec)
         } else {
             softmax_vjp_contiguous_short(buffers, shape, axis_shape, y, dy, mask, log, exec)
         }
+    } else if !log && mask.is_none() && !is_long_tiled_row(axis_shape.axis_len) {
+        softmax_vjp_strided_nn(buffers, shape, axis_shape, y, dy, exec)
     } else {
         softmax_vjp_tiled(buffers, shape, axis_shape, y, dy, mask, log, exec)
     }
