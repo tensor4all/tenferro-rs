@@ -39,6 +39,7 @@ use crate::buffer_pool::{BufferPool, PoolScalar};
 use crate::materialize_tensor_read;
 use crate::softmax::{
     empty_tensor, fan_out, plan_tiled_split, split_axis_shape, validate_axis, PooledScratch,
+    MIN_BLOCK,
 };
 
 /// Lane accumulators of the contiguous row reductions.
@@ -394,7 +395,13 @@ fn forward_tiled<T: NormFloat>(
     let rows = inner * outer;
     let width = tree_width(&exec, KernelClass::Reduce, args.x.len());
     let exec = exec.limit(width);
-    let split = plan_tiled_split(shape, size_of::<T>(), width.get(), exec.budget().get());
+    let split = plan_tiled_split(
+        shape,
+        size_of::<T>(),
+        width.get(),
+        exec.budget().get(),
+        MIN_BLOCK,
+    );
     fan_out(split.tasks, exec, |task| {
         let u0 = task * split.per_task;
         let u1 = (u0 + split.per_task).min(split.units);
@@ -623,7 +630,13 @@ fn vjp_input_typed<T: NormFloat>(
             });
         });
     }
-    let split = plan_tiled_split(shape, size_of::<T>(), width.get(), exec.budget().get());
+    let split = plan_tiled_split(
+        shape,
+        size_of::<T>(),
+        width.get(),
+        exec.budget().get(),
+        MIN_BLOCK,
+    );
     let mut scratch = PooledScratch::<T>::acquire_zeroed(buffers, split.tasks * 2 * split.block);
     let scratch_ptr = SendPtr(scratch.as_mut_slice().as_mut_ptr());
     let inner = shape.inner;

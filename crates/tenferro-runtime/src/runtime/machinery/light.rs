@@ -765,6 +765,16 @@ fn exec_op_to_std_for_shape(
         ExecOp::ReduceProd { axes } => StdTensorOp::ReduceProd { axes: axes.clone() },
         ExecOp::ReduceMax { axes } => StdTensorOp::ReduceMax { axes: axes.clone() },
         ExecOp::ReduceMin { axes } => StdTensorOp::ReduceMin { axes: axes.clone() },
+        ExecOp::Softmax { axis, log, masked } => StdTensorOp::Softmax {
+            axis: *axis,
+            log: *log,
+            masked: *masked,
+        },
+        ExecOp::SoftmaxVjp { axis, log, masked } => StdTensorOp::SoftmaxVjp {
+            axis: *axis,
+            log: *log,
+            masked: *masked,
+        },
         ExecOp::ExtractDiag { axis_a, axis_b } => StdTensorOp::ExtractDiag {
             axis_a: *axis_a,
             axis_b: *axis_b,

@@ -96,8 +96,9 @@ contracts: `Compare`, `Select`, `Minimum`, `Clamp`, `Sign`, and
 complex-oriented `Conj`. `Maximum` lowers to `stablehlo.maximum` (IEEE-754
 maximum, which propagates NaN), and `ReduceMax` lowers to a
 `stablehlo.reduce` with `stablehlo.maximum` and a `-inf` identity, so the
-unmasked softmax and log-softmax composites (which use `ReduceMax`, `Maximum`
-and `Subtract`) lower through standard ops. The masked softmax variants still
+unmasked `Softmax` semantic op (softmax and log-softmax, which use `ReduceMax`,
+`Maximum` and `Subtract`) lowers through standard ops, and so does its row VJP
+`SoftmaxVjp`. The masked forms are refused at their `Bool` mask; they still
 need `Compare`/`Select` lowering. `Erf` and `Erfc` are rejected with an explicit
 `UnsupportedOp` until the emitter produces the CHLO ops `chlo.erf`/`chlo.erfc`,
 and `Xlogy` is rejected explicitly until `Compare`/`Select` lowering lands. The

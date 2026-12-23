@@ -3,7 +3,7 @@
 
 - Baseline revision: `0457a2ed0aeea21b14f4297f7f4731e09b3a0507`
 - Generation provenance: `source-derived from the current checkout; overlay/source digest is the freshness key`
-- Overlay/source digest: `32c53b354021e19941600c06d299840e30c24a8960d1f52d4ec9e3b300f4fc33`
+- Overlay/source digest: `cbf5284c406ab38fe5f1e71984c9d9ac10eff317b36653c00833ddd5130a441e`
 
 | Family | Operation | Category | Surfaces (disposition) | Case contracts |
 |---|---|---|---|---|
@@ -120,6 +120,10 @@
 | core | `sin` | analytic | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.sin.prepared.traced |
 | core | `slice` | indexing | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.slice.ordinary.concrete |
 | core | `slice` | indexing | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.slice.prepared.traced |
+| core | `softmax` | reduction | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.softmax.ordinary.concrete |
+| core | `softmax` | reduction | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.softmax.prepared.traced |
+| core | `softmax_vjp` | reduction | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.softmax_vjp.ordinary.concrete |
+| core | `softmax_vjp` | reduction | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.softmax_vjp.prepared.traced |
 | core | `softplus` | analytic | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.softplus.ordinary.concrete |
 | core | `softplus` | analytic | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.softplus.prepared.traced |
 | core | `sqrt` | analytic | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.sqrt.ordinary.concrete |

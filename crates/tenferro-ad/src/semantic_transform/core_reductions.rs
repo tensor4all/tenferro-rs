@@ -131,7 +131,7 @@ fn reduction_axes(op: &CoreSemanticOp) -> Result<&[usize], SemanticAdTransformEr
     }
 }
 
-fn broadcast_reduction_output<E: AdEmitter>(
+pub(super) fn broadcast_reduction_output<E: AdEmitter>(
     builder: &mut E,
     output: E::Value,
     input: E::Value,

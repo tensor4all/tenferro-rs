@@ -1822,7 +1822,9 @@ fn required_core_capability(op: &CoreSemanticOp) -> CoreCapabilityKind {
         | CoreSemanticOp::ReduceSumSquares { .. }
         | CoreSemanticOp::ReduceProd { .. }
         | CoreSemanticOp::ReduceMax { .. }
-        | CoreSemanticOp::ReduceMin { .. } => CoreCapabilityKind::Reduction,
+        | CoreSemanticOp::ReduceMin { .. }
+        | CoreSemanticOp::Softmax { .. }
+        | CoreSemanticOp::SoftmaxVjp { .. } => CoreCapabilityKind::Reduction,
         CoreSemanticOp::Gather(_)
         | CoreSemanticOp::GatherDynamicSliceSizes { .. }
         | CoreSemanticOp::Scatter(_)

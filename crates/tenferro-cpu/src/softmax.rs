@@ -46,13 +46,13 @@
 //!     in ascending chunk order, bounding scratch to `O(tasks * LONG_ROW_CHUNK_ELEMS)`
 //!     and keeping results bitwise invariant across thread counts.
 //! - **Tiled schedule (`inner > 1`)**:
-//!   - Threshold: [`TILED_BLOCK_BYTES`] (`2 MiB` column-block budget, [`MIN_BLOCK`] = 16
-//!     columns, [`PAR_BLOCK_BYTES`] = 512 bytes) and [`LONG_ROW_CHUNK_ELEMS`] along
-//!     `axis_len`.
+//!   - Threshold: [`TILED_BLOCK_BYTES`] (`2 MiB` column-block budget, never cut below
+//!     [`SOFTMAX_ROW_BYTES`] = `8 KiB` of a row except to give each thread a block of at least
+//!     [`PAR_BLOCK_BYTES`] = 512 bytes) and [`LONG_ROW_CHUNK_ELEMS`] along `axis_len`.
 //!   - Short/medium rows (`axis_len <= LONG_ROW_CHUNK_ELEMS`): unmasked `log == false`
 //!     delegates to `strided-nn`'s tiled `softmax_axis_*` with pooled scratch; `log` and
 //!     `masked` run the pooled tiled kernel with bounded block-sized scratch per task.
-//!   - Long tiled rows (`axis_len > LONG_ROW_CHUNK_ELEMS`): even a `MIN_BLOCK`-column
+//!   - Long tiled rows (`axis_len > LONG_ROW_CHUNK_ELEMS`): even a narrow column
 //!     block exceeds cache; the tiled kernel keeps bounded block-sized scratch per task
 //!     and walks `axis_len` in ascending strips (multi-pass over memory, zero transpose,
 //!     bitwise thread-count invariant).
@@ -64,10 +64,7 @@
 use std::mem::MaybeUninit;
 
 use strided_basic::execution::{parallel_map_reduce, tree_width, KernelClass, SendPtr};
-use strided_nn::{
-    scratch_len, softmax_axis0_f32, softmax_axis0_f64, softmax_axis_f32, softmax_axis_f64,
-    softmax_axis_scratch_len, AxisShape,
-};
+use strided_nn::{softmax_axis_f32, softmax_axis_f64, softmax_axis_scratch_len, AxisShape};
 use tenferro_tensor::{DType, Error, Tensor, TensorRead, TensorScalar};
 use threadteam::Exec;
 
@@ -91,7 +88,14 @@ pub(crate) const LONG_ROW_CHUNK_ELEMS: usize = 16_384;
 const TILED_BLOCK_BYTES: usize = 2 * 1024 * 1024;
 
 /// Minimum column-block width in the tiled schedule (one 64-byte cache line of `f32`).
-const MIN_BLOCK: usize = 16;
+pub(crate) const MIN_BLOCK: usize = 16;
+
+/// Narrowest row slice, in bytes, that the softmax column blocks are cut to for cache reasons.
+///
+/// The passes stream rows that lie `inner` elements apart. Below this width the shorter runs cost
+/// more (hardware prefetch, and set conflicts when the stride is a power of two) than the reuse of
+/// a [`TILED_BLOCK_BYTES`] block gains; above it the per-column scratch rows leave L1.
+const SOFTMAX_ROW_BYTES: usize = 8 * 1024;
 
 /// Minimum bytes of a row slice per parallel tiled task (avoids over-splitting small `inner`).
 const PAR_BLOCK_BYTES: usize = 512;
@@ -217,6 +221,9 @@ trait SoftmaxFloat: Copy + Send + Sync + PoolScalar + TensorScalar + Into<f64> +
 
     /// Branchless IEEE max (auto-vectorizable). Any participating `NaN` still propagates
     /// through `x[k] - safe_max = NaN -> exp(NaN) = NaN -> sum = NaN` across the whole row.
+    ///
+    /// `self` is an accumulator seeded with `-inf`, so it is never `NaN` and one ordered compare
+    /// (a single `maxps`/`maxpd`) skips a `NaN` in `other` exactly like `max`.
     fn fast_max(self, other: Self) -> Self;
     fn clamp_max(self) -> Self;
     fn clamp_sum(self) -> Self;
@@ -246,7 +253,11 @@ impl SoftmaxFloat for f32 {
 
     #[inline(always)]
     fn fast_max(self, other: Self) -> Self {
-        f32::max(self, other)
+        if other > self {
+            other
+        } else {
+            self
+        }
     }
 
     #[inline(always)]
@@ -330,7 +341,11 @@ impl SoftmaxFloat for f64 {
 
     #[inline(always)]
     fn fast_max(self, other: Self) -> Self {
-        f64::max(self, other)
+        if other > self {
+            other
+        } else {
+            self
+        }
     }
 
     #[inline(always)]
@@ -408,46 +423,47 @@ impl SoftmaxFloat for f64 {
 // Fixed-8-lane vectorizable reductions (deterministic across thread counts)
 // ---------------------------------------------------------------------------
 
-#[inline]
+/// Lanes of the maximum reductions: several vectors at every level, so the loop is bound by
+/// throughput and not by the latency of one compare. `max` gives the same value in any order.
+const MAX_LANES: usize = 32;
+
+#[inline(always)]
+fn merge_max<T: SoftmaxFloat>(acc: [T; MAX_LANES]) -> T {
+    acc.into_iter().fold(T::NEG_INF, T::fast_max)
+}
+
+#[inline(always)]
 fn max_slice_lanes<T: SoftmaxFloat>(xs: &[T]) -> T {
-    let mut acc = [T::NEG_INF; 8];
-    let (chunks, rem) = xs.as_chunks::<8>();
+    let mut acc = [T::NEG_INF; MAX_LANES];
+    let (chunks, rem) = xs.as_chunks::<MAX_LANES>();
     for c in chunks {
-        for i in 0..8 {
+        for i in 0..MAX_LANES {
             acc[i] = acc[i].fast_max(c[i]);
         }
     }
-    let m0 = acc[0].fast_max(acc[1]).fast_max(acc[2].fast_max(acc[3]));
-    let m1 = acc[4].fast_max(acc[5]).fast_max(acc[6].fast_max(acc[7]));
-    let mut m = m0.fast_max(m1);
-    for &v in rem {
-        m = m.fast_max(v);
-    }
-    m
+    rem.iter().fold(merge_max(acc), |m, &v| m.fast_max(v))
 }
 
-#[inline]
+#[inline(always)]
 fn masked_max_slice_lanes<T: SoftmaxFloat>(xs: &[T], ms: &[bool]) -> T {
-    let mut acc = [T::NEG_INF; 8];
-    let (x_chunks, x_rem) = xs.as_chunks::<8>();
-    let (m_chunks, m_rem) = ms.as_chunks::<8>();
+    let mut acc = [T::NEG_INF; MAX_LANES];
+    let (x_chunks, x_rem) = xs.as_chunks::<MAX_LANES>();
+    let (m_chunks, m_rem) = ms.as_chunks::<MAX_LANES>();
     for (xc, mc) in x_chunks.iter().zip(m_chunks) {
-        for i in 0..8 {
+        for i in 0..MAX_LANES {
             let v = if mc[i] { xc[i] } else { T::NEG_INF };
             acc[i] = acc[i].fast_max(v);
         }
     }
-    let m0 = acc[0].fast_max(acc[1]).fast_max(acc[2].fast_max(acc[3]));
-    let m1 = acc[4].fast_max(acc[5]).fast_max(acc[6].fast_max(acc[7]));
-    let mut m = m0.fast_max(m1);
-    for (&xv, &kept) in x_rem.iter().zip(m_rem) {
-        let v = if kept { xv } else { T::NEG_INF };
-        m = m.fast_max(v);
-    }
-    m
+    x_rem
+        .iter()
+        .zip(m_rem)
+        .fold(merge_max(acc), |m, (&xv, &kept)| {
+            m.fast_max(if kept { xv } else { T::NEG_INF })
+        })
 }
 
-#[inline]
+#[inline(always)]
 fn sum_slice_lanes<T: SoftmaxFloat>(xs: &[T]) -> f64 {
     let mut acc = [0.0_f64; 8];
     let (chunks, rem) = xs.as_chunks::<8>();
@@ -581,6 +597,35 @@ pub(crate) fn fan_out<F: Fn(usize) + Sync>(tasks: usize, exec: Exec<'_>, body: F
     );
 }
 
+/// Loop body of one fan-out task, compiled once per SIMD level by [`fan_out_simd`].
+///
+/// `run` and every helper that holds a loop must be `#[inline(always)]`: a function left out of
+/// line is compiled for the baseline target (SSE2 on `x86_64`), whatever level was dispatched.
+trait TaskBody: Copy + Sync {
+    fn run(self, task: usize);
+}
+
+struct AtTask<B>(B, usize);
+
+impl<B: TaskBody> pulp::WithSimd for AtTask<B> {
+    type Output = ();
+
+    #[inline(always)]
+    fn with_simd<S: pulp::Simd>(self, _simd: S) {
+        self.0.run(self.1);
+    }
+}
+
+/// [`fan_out`] with each task inside one runtime SIMD dispatch (AVX-512, AVX2, NEON or baseline).
+///
+/// The level changes the vector width only: the bodies use fixed lanes, source-order sums and no
+/// fused multiply-add, so their own arithmetic has the same bits at every level.
+fn fan_out_simd<B: TaskBody>(tasks: usize, exec: Exec<'_>, body: B) {
+    fan_out(tasks, exec, |task| {
+        pulp::Arch::new().dispatch(AtTask(body, task));
+    });
+}
+
 /// Reinterpret an initialized `MaybeUninit<T>` span as `&mut [T]`.
 ///
 /// # Safety
@@ -648,11 +693,11 @@ pub(crate) fn split_axis_shape(shape: &[usize], axis: usize) -> AxisShape {
     }
 }
 
-/// Column block width for the tiled (`inner > 1`) schedule.
-fn tiled_block_width(inner: usize, axis_len: usize, size: usize) -> usize {
+/// Column block width for the tiled (`inner > 1`) schedule, at least `min_cols` wide.
+fn tiled_block_width(inner: usize, axis_len: usize, size: usize, min_cols: usize) -> usize {
     let per_col = axis_len.saturating_mul(size).max(1);
     let by_cache = (TILED_BLOCK_BYTES / per_col) / MIN_BLOCK * MIN_BLOCK;
-    by_cache.max(MIN_BLOCK).min(inner)
+    by_cache.max(min_cols).min(inner)
 }
 
 /// Column block width narrowed for `budget` while respecting [`PAR_BLOCK_BYTES`].
@@ -662,8 +707,9 @@ fn tiled_block_for_budget(
     outer: usize,
     size: usize,
     budget: usize,
+    min_cols: usize,
 ) -> usize {
-    let cache = tiled_block_width(inner, axis_len, size);
+    let cache = tiled_block_width(inner, axis_len, size, min_cols);
     if budget <= 1 {
         return cache;
     }
@@ -677,6 +723,7 @@ fn tiled_block_for_budget(
 }
 
 /// Tiled task split descriptor.
+#[derive(Clone, Copy)]
 pub(crate) struct TiledSplit {
     pub(crate) block: usize,
     pub(crate) blocks: usize,
@@ -685,13 +732,22 @@ pub(crate) struct TiledSplit {
     pub(crate) tasks: usize,
 }
 
+/// Split a tiled call into column blocks and tasks; `min_cols` is the narrowest cache block.
 pub(crate) fn plan_tiled_split(
     shape: AxisShape,
     size: usize,
     width: usize,
     budget: usize,
+    min_cols: usize,
 ) -> TiledSplit {
-    let block = tiled_block_for_budget(shape.inner, shape.axis_len, shape.outer, size, budget);
+    let block = tiled_block_for_budget(
+        shape.inner,
+        shape.axis_len,
+        shape.outer,
+        size,
+        budget,
+        min_cols,
+    );
     let blocks = shape.inner.div_ceil(block);
     let units = blocks.saturating_mul(shape.outer);
     let cap = width.min(units).max(1);
@@ -876,6 +932,149 @@ fn softmax_forward_strided_nn<T: SoftmaxFloat>(
     })
 }
 
+/// One task of [`softmax_forward_contiguous_short`]: a run of cache-sized row groups.
+#[derive(Clone, Copy)]
+struct ShortForward<'a, T> {
+    x: &'a [T],
+    mask: Option<&'a MaskRef<'a>>,
+    log: bool,
+    axis_len: usize,
+    outer: usize,
+    rows_per_group: usize,
+    group_elems: usize,
+    groups: usize,
+    groups_per_task: usize,
+    scratch_ptr: SendPtr<T>,
+    out_ptr: SendPtr<MaybeUninit<T>>,
+}
+
+impl<T: SoftmaxFloat> TaskBody for ShortForward<'_, T> {
+    #[inline(always)]
+    fn run(self, task: usize) {
+        let Self {
+            x,
+            mask,
+            log,
+            axis_len,
+            outer,
+            rows_per_group,
+            group_elems,
+            groups,
+            groups_per_task,
+            scratch_ptr,
+            out_ptr,
+        } = self;
+        let g_start = task * groups_per_task;
+        let g_end = (g_start + groups_per_task).min(groups);
+        // SAFETY: `task < tasks`, scratch has `tasks * group_elems` initialized elements,
+        // and distinct tasks access disjoint `group_elems` slices.
+        let temp_buf = unsafe {
+            core::slice::from_raw_parts_mut(
+                scratch_ptr.as_ptr().add(task * group_elems),
+                group_elems,
+            )
+        };
+
+        for g in g_start..g_end {
+            let r_start = g * rows_per_group;
+            let r_end = (r_start + rows_per_group).min(outer);
+            let n_rows = r_end - r_start;
+            let elem_start = r_start * axis_len;
+            let elem_len = n_rows * axis_len;
+
+            let temp = &mut temp_buf[..elem_len];
+            // R1 + E1: per-row max, clamp, and shift into `temp`.
+            for local_r in 0..n_rows {
+                let o = r_start + local_r;
+                let row_x = &x[(o * axis_len)..((o + 1) * axis_len)];
+                let row_t = &mut temp[(local_r * axis_len)..((local_r + 1) * axis_len)];
+                if let Some(m) = mask {
+                    let base_m = m.inner.offset(0) + m.outer.offset(o);
+                    if m.axis_stride == 0 {
+                        if m.data[base_m] {
+                            shift_unmasked_row(row_x, row_t);
+                        } else {
+                            row_t.fill(T::NEG_INF);
+                        }
+                    } else if m.axis_stride == 1 {
+                        let row_m = &m.data[base_m..base_m + axis_len];
+                        let safe_max = masked_max_slice_lanes(row_x, row_m).clamp_max();
+                        for ((dst, &val), &kept) in row_t.iter_mut().zip(row_x).zip(row_m.iter()) {
+                            let v = if kept { val } else { T::NEG_INF };
+                            *dst = v.sub(safe_max);
+                        }
+                    } else {
+                        let mut max = T::NEG_INF;
+                        for (j, &val) in row_x.iter().enumerate() {
+                            let v = if m.data[base_m + j * m.axis_stride] {
+                                val
+                            } else {
+                                T::NEG_INF
+                            };
+                            max = max.fast_max(v);
+                        }
+                        let safe_max = max.clamp_max();
+                        for (j, (dst, &val)) in row_t.iter_mut().zip(row_x).enumerate() {
+                            let v = if m.data[base_m + j * m.axis_stride] {
+                                val
+                            } else {
+                                T::NEG_INF
+                            };
+                            *dst = v.sub(safe_max);
+                        }
+                    }
+                } else {
+                    shift_unmasked_row(row_x, row_t);
+                }
+            }
+
+            // SAFETY: `elem_start + elem_len <= x.len() == out.len()`, and groups partition
+            // `0..outer`, so distinct tasks own disjoint spans of `out`.
+            let out_group = unsafe {
+                core::slice::from_raw_parts_mut(out_ptr.as_ptr().add(elem_start), elem_len)
+            };
+            // Vectorized `exp` straight into `out_group` (reused as staging for `log = true`).
+            T::exp_slice(temp, out_group);
+            // SAFETY: `exp_slice` initialized every slot in `out_group`.
+            let out_group = unsafe { assume_init_slice_mut(out_group) };
+
+            // R2 + E2: sum each row (8-lane deterministic), clamp, and finalize.
+            for local_r in 0..n_rows {
+                let row_o = &mut out_group[(local_r * axis_len)..((local_r + 1) * axis_len)];
+                let safe_sum = T::from_f64(sum_slice_lanes(row_o)).clamp_sum();
+                if let Some(m) = mask.filter(|_| is_nan(safe_sum)) {
+                    let base = m.inner.offset(0) + m.outer.offset(r_start + local_r);
+                    let row_t = &temp[(local_r * axis_len)..((local_r + 1) * axis_len)];
+                    let stat = if log { safe_sum.ln() } else { safe_sum };
+                    for (j, (dst, &shifted)) in row_o.iter_mut().zip(row_t).enumerate() {
+                        *dst = if !m.data[base + j * m.axis_stride] {
+                            if log {
+                                T::NEG_INF
+                            } else {
+                                T::ZERO
+                            }
+                        } else if log {
+                            shifted.sub(stat)
+                        } else {
+                            dst.div(stat)
+                        };
+                    }
+                } else if log {
+                    let log_sum = safe_sum.ln();
+                    let row_t = &temp[(local_r * axis_len)..((local_r + 1) * axis_len)];
+                    for (dst, &s) in row_o.iter_mut().zip(row_t) {
+                        *dst = s.sub(log_sum);
+                    }
+                } else {
+                    for dst in row_o.iter_mut() {
+                        *dst = dst.div(safe_sum);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Contiguous short-row forward (`inner == 1`, `axis_len * size <= SHORT_ROW_BYTES`)
 /// for `log` and/or `masked` variants: L1-resident cache-sized groups, pooled scratch.
 fn softmax_forward_contiguous_short<T: SoftmaxFloat>(
@@ -905,122 +1104,62 @@ fn softmax_forward_contiguous_short<T: SoftmaxFloat>(
 
     fill_pooled(scratch.pool, shape, |out| {
         let out_ptr = SendPtr(out.as_mut_ptr());
-        fan_out(tasks, exec, |task| {
-            let g_start = task * groups_per_task;
-            let g_end = (g_start + groups_per_task).min(groups);
-            // SAFETY: `task < tasks`, scratch has `tasks * group_elems` initialized elements,
-            // and distinct tasks access disjoint `group_elems` slices.
-            let temp_buf = unsafe {
-                core::slice::from_raw_parts_mut(
-                    scratch_ptr.as_ptr().add(task * group_elems),
-                    group_elems,
-                )
-            };
-
-            for g in g_start..g_end {
-                let r_start = g * rows_per_group;
-                let r_end = (r_start + rows_per_group).min(outer);
-                let n_rows = r_end - r_start;
-                let elem_start = r_start * axis_len;
-                let elem_len = n_rows * axis_len;
-
-                let temp = &mut temp_buf[..elem_len];
-                // R1 + E1: per-row max, clamp, and shift into `temp`.
-                for local_r in 0..n_rows {
-                    let o = r_start + local_r;
-                    let row_x = &x[(o * axis_len)..((o + 1) * axis_len)];
-                    let row_t = &mut temp[(local_r * axis_len)..((local_r + 1) * axis_len)];
-                    if let Some(m) = mask {
-                        let base_m = m.inner.offset(0) + m.outer.offset(o);
-                        if m.axis_stride == 0 {
-                            if m.data[base_m] {
-                                shift_unmasked_row(row_x, row_t);
-                            } else {
-                                row_t.fill(T::NEG_INF);
-                            }
-                        } else if m.axis_stride == 1 {
-                            let row_m = &m.data[base_m..base_m + axis_len];
-                            let safe_max = masked_max_slice_lanes(row_x, row_m).clamp_max();
-                            for ((dst, &val), &kept) in
-                                row_t.iter_mut().zip(row_x).zip(row_m.iter())
-                            {
-                                let v = if kept { val } else { T::NEG_INF };
-                                *dst = v.sub(safe_max);
-                            }
-                        } else {
-                            let mut max = T::NEG_INF;
-                            for (j, &val) in row_x.iter().enumerate() {
-                                let v = if m.data[base_m + j * m.axis_stride] {
-                                    val
-                                } else {
-                                    T::NEG_INF
-                                };
-                                max = max.fast_max(v);
-                            }
-                            let safe_max = max.clamp_max();
-                            for (j, (dst, &val)) in row_t.iter_mut().zip(row_x).enumerate() {
-                                let v = if m.data[base_m + j * m.axis_stride] {
-                                    val
-                                } else {
-                                    T::NEG_INF
-                                };
-                                *dst = v.sub(safe_max);
-                            }
-                        }
-                    } else {
-                        shift_unmasked_row(row_x, row_t);
-                    }
-                }
-
-                // SAFETY: `elem_start + elem_len <= x.len() == out.len()`, and groups partition
-                // `0..outer`, so distinct tasks own disjoint spans of `out`.
-                let out_group = unsafe {
-                    core::slice::from_raw_parts_mut(out_ptr.as_ptr().add(elem_start), elem_len)
-                };
-                // Vectorized `exp` straight into `out_group` (reused as staging for `log = true`).
-                T::exp_slice(temp, out_group);
-                // SAFETY: `exp_slice` initialized every slot in `out_group`.
-                let out_group = unsafe { assume_init_slice_mut(out_group) };
-
-                // R2 + E2: sum each row (8-lane deterministic), clamp, and finalize.
-                for local_r in 0..n_rows {
-                    let row_o = &mut out_group[(local_r * axis_len)..((local_r + 1) * axis_len)];
-                    let safe_sum = T::from_f64(sum_slice_lanes(row_o)).clamp_sum();
-                    if let Some(m) = mask {
-                        let base = m.inner.offset(0) + m.outer.offset(r_start + local_r);
-                        let row_t = &temp[(local_r * axis_len)..((local_r + 1) * axis_len)];
-                        let stat = if log { safe_sum.ln() } else { safe_sum };
-                        for (j, (dst, &shifted)) in row_o.iter_mut().zip(row_t).enumerate() {
-                            *dst = if !m.data[base + j * m.axis_stride] {
-                                if log {
-                                    T::NEG_INF
-                                } else {
-                                    T::ZERO
-                                }
-                            } else if log {
-                                shifted.sub(stat)
-                            } else {
-                                dst.div(stat)
-                            };
-                        }
-                    } else if log {
-                        let log_sum = safe_sum.ln();
-                        let row_t = &temp[(local_r * axis_len)..((local_r + 1) * axis_len)];
-                        for (dst, &s) in row_o.iter_mut().zip(row_t) {
-                            *dst = s.sub(log_sum);
-                        }
-                    } else {
-                        for dst in row_o.iter_mut() {
-                            *dst = dst.div(safe_sum);
-                        }
-                    }
-                }
-            }
-        });
+        let body = ShortForward {
+            x,
+            mask,
+            log,
+            axis_len,
+            outer,
+            rows_per_group,
+            group_elems,
+            groups,
+            groups_per_task,
+            scratch_ptr,
+            out_ptr,
+        };
+        fan_out_simd(tasks, exec, body);
     })
 }
 
-#[inline]
+/// Whether a row statistic is `NaN`, the only case where finalizing must read the mask again.
+///
+/// E1 writes `-inf` at masked entries, so `exp` leaves `+0` there, and finalizing with any other
+/// statistic (a clamped sum is positive and finite) keeps `0 / sum = 0` and `-inf - ln(sum) = -inf`.
+#[inline(always)]
+fn is_nan<T: SoftmaxFloat>(stat: T) -> bool {
+    <T as Into<f64>>::into(stat).is_nan()
+}
+
+/// E1 for one cache-sized run: evaluate `exp(shifted)` and return the exponentials to sum.
+///
+/// `out` keeps what the finalizing pass needs, so that pass reads neither `x` nor the mask:
+/// the exponentials for `log == false`, the shifted values for `log == true`.
+#[inline(always)]
+fn exp_stage<'a, T: SoftmaxFloat>(
+    shifted: &'a mut [T],
+    out: &'a mut [MaybeUninit<T>],
+    log: bool,
+) -> &'a [T] {
+    if log {
+        let kept: &[T] = out.write_copy_of_slice(shifted);
+        // SAFETY: `MaybeUninit<T>` has the layout of `T`, and `exp_slice` only writes initialized
+        // values, so `shifted` stays initialized.
+        let exps = unsafe {
+            core::slice::from_raw_parts_mut(
+                shifted.as_mut_ptr().cast::<MaybeUninit<T>>(),
+                shifted.len(),
+            )
+        };
+        T::exp_slice(kept, exps);
+        shifted
+    } else {
+        T::exp_slice(shifted, out);
+        // SAFETY: `exp_slice` initialized every slot in `out`.
+        unsafe { assume_init_slice_mut(out) }
+    }
+}
+
+#[inline(always)]
 fn shift_unmasked_row<T: SoftmaxFloat>(row_x: &[T], row_t: &mut [T]) {
     let safe_max = max_slice_lanes(row_x).clamp_max();
     for (dst, &v) in row_t.iter_mut().zip(row_x) {
@@ -1028,34 +1167,32 @@ fn shift_unmasked_row<T: SoftmaxFloat>(row_x: &[T], row_t: &mut [T]) {
     }
 }
 
-/// Contiguous long-row forward (`inner == 1`, `axis_len * size > SHORT_ROW_BYTES`):
-/// fixed [`LONG_ROW_CHUNK_ELEMS`] chunks combined in ascending chunk order so scratch is
-/// `O(tasks * LONG_ROW_CHUNK_ELEMS)` and results are bitwise invariant across thread counts.
-fn softmax_forward_contiguous_long<T: SoftmaxFloat>(
-    buffers: &mut BufferPool,
-    shape: &[usize],
-    axis_shape: AxisShape,
-    x: &[T],
-    mask: Option<&MaskRef<'_>>,
-    log: bool,
-    exec: Exec<'_>,
-) -> crate::Result<Tensor> {
-    let axis_len = axis_shape.axis_len;
-    let outer = axis_shape.outer;
-    let chunk_elems = LONG_ROW_CHUNK_ELEMS;
-    let n_chunks = axis_len.div_ceil(chunk_elems);
-    let total_units = outer * n_chunks;
+/// Pass 1 (R1) of [`softmax_forward_contiguous_long`]: one maximum per chunk.
+#[derive(Clone, Copy)]
+struct LongMax<'a, T> {
+    x: &'a [T],
+    mask: Option<&'a MaskRef<'a>>,
+    axis_len: usize,
+    chunk_elems: usize,
+    n_chunks: usize,
+    total_units: usize,
+    units_per_task: usize,
+    chunk_max_ptr: SendPtr<T>,
+}
 
-    let width = tree_width(&exec, KernelClass::Transcendental, x.len());
-    let mut exec = exec.limit(width);
-    let tasks = total_units.min(width.get()).max(1);
-    let units_per_task = total_units.div_ceil(tasks);
-    let tasks = total_units.div_ceil(units_per_task);
-
-    // Pass 1 (R1): per-chunk max (8-lane), merged in ascending chunk order.
-    let mut chunk_max = vec![T::NEG_INF; total_units];
-    let chunk_max_ptr = SendPtr(chunk_max.as_mut_ptr());
-    fan_out(tasks, exec.reborrow(), |task| {
+impl<T: SoftmaxFloat> TaskBody for LongMax<'_, T> {
+    #[inline(always)]
+    fn run(self, task: usize) {
+        let Self {
+            x,
+            mask,
+            axis_len,
+            chunk_elems,
+            n_chunks,
+            total_units,
+            units_per_task,
+            chunk_max_ptr,
+        } = self;
         let u_start = task * units_per_task;
         let u_end = (u_start + units_per_task).min(total_units);
         for u in u_start..u_end {
@@ -1095,7 +1232,214 @@ fn softmax_forward_contiguous_long<T: SoftmaxFloat>(
                 *chunk_max_ptr.as_ptr().add(u) = mval;
             }
         }
-    });
+    }
+}
+
+/// Pass 2 (E1 + R2) of [`softmax_forward_contiguous_long`]: shift, `exp` and sum per chunk.
+#[derive(Clone, Copy)]
+struct LongExpSum<'a, T> {
+    x: &'a [T],
+    mask: Option<&'a MaskRef<'a>>,
+    log: bool,
+    axis_len: usize,
+    chunk_elems: usize,
+    n_chunks: usize,
+    total_units: usize,
+    units_per_task: usize,
+    row_max: &'a [T],
+    scratch_ptr: SendPtr<T>,
+    chunk_sum_ptr: SendPtr<T>,
+    out_ptr: SendPtr<MaybeUninit<T>>,
+}
+
+impl<T: SoftmaxFloat> TaskBody for LongExpSum<'_, T> {
+    #[inline(always)]
+    fn run(self, task: usize) {
+        let Self {
+            x,
+            mask,
+            log,
+            axis_len,
+            chunk_elems,
+            n_chunks,
+            total_units,
+            units_per_task,
+            row_max,
+            scratch_ptr,
+            chunk_sum_ptr,
+            out_ptr,
+        } = self;
+        let u_start = task * units_per_task;
+        let u_end = (u_start + units_per_task).min(total_units);
+        // SAFETY: `task < tasks`; each task owns its disjoint `chunk_elems` scratch slice.
+        let temp_buf = unsafe {
+            core::slice::from_raw_parts_mut(
+                scratch_ptr.as_ptr().add(task * chunk_elems),
+                chunk_elems,
+            )
+        };
+        for u in u_start..u_end {
+            let o = u / n_chunks;
+            let c = u % n_chunks;
+            let j0 = c * chunk_elems;
+            let j1 = (j0 + chunk_elems).min(axis_len);
+            let len = j1 - j0;
+            let row_base = o * axis_len;
+            let safe_max = row_max[o];
+            let cx = &x[row_base + j0..row_base + j1];
+            let temp = &mut temp_buf[..len];
+
+            if let Some(m) = mask {
+                let base_m = m.inner.offset(0) + m.outer.offset(o);
+                if m.axis_stride == 0 {
+                    if m.data[base_m] {
+                        for (dst, &v) in temp.iter_mut().zip(cx) {
+                            *dst = v.sub(safe_max);
+                        }
+                    } else {
+                        temp.fill(T::NEG_INF);
+                    }
+                } else if m.axis_stride == 1 {
+                    let cm = &m.data[base_m + j0..base_m + j1];
+                    for ((dst, &v), &kept) in temp.iter_mut().zip(cx).zip(cm) {
+                        let val = if kept { v } else { T::NEG_INF };
+                        *dst = val.sub(safe_max);
+                    }
+                } else {
+                    for (k, (dst, &xv)) in temp.iter_mut().zip(cx).enumerate() {
+                        let v = if m.data[base_m + (j0 + k) * m.axis_stride] {
+                            xv
+                        } else {
+                            T::NEG_INF
+                        };
+                        *dst = v.sub(safe_max);
+                    }
+                }
+            } else {
+                for (dst, &v) in temp.iter_mut().zip(cx) {
+                    *dst = v.sub(safe_max);
+                }
+            }
+
+            // SAFETY: `(o, c)` chunks partition `0..out.len()` without overlap.
+            let out_chunk = unsafe {
+                core::slice::from_raw_parts_mut(out_ptr.as_ptr().add(row_base + j0), len)
+            };
+            let sum = T::from_f64(sum_slice_lanes(exp_stage(temp, out_chunk, log)));
+            // SAFETY: `u < total_units == chunk_sum.len()` and each `u` is written once.
+            unsafe {
+                *chunk_sum_ptr.as_ptr().add(u) = sum;
+            }
+        }
+    }
+}
+
+/// Pass 3 (E2) of [`softmax_forward_contiguous_long`]: finalize each chunk.
+#[derive(Clone, Copy)]
+struct LongFinish<'a, T> {
+    mask: Option<&'a MaskRef<'a>>,
+    log: bool,
+    axis_len: usize,
+    chunk_elems: usize,
+    n_chunks: usize,
+    total_units: usize,
+    units_per_task: usize,
+    row_stat: &'a [T],
+    out_ptr: SendPtr<MaybeUninit<T>>,
+}
+
+impl<T: SoftmaxFloat> TaskBody for LongFinish<'_, T> {
+    #[inline(always)]
+    fn run(self, task: usize) {
+        let Self {
+            mask,
+            log,
+            axis_len,
+            chunk_elems,
+            n_chunks,
+            total_units,
+            units_per_task,
+            row_stat,
+            out_ptr,
+        } = self;
+        let u_start = task * units_per_task;
+        let u_end = (u_start + units_per_task).min(total_units);
+        for u in u_start..u_end {
+            let o = u / n_chunks;
+            let c = u % n_chunks;
+            let j0 = c * chunk_elems;
+            let j1 = (j0 + chunk_elems).min(axis_len);
+            let len = j1 - j0;
+            let row_base = o * axis_len;
+            let stat = row_stat[o];
+            // SAFETY: every slot of `out` was initialized in Pass 2 and chunks are disjoint.
+            let out_chunk = unsafe {
+                assume_init_slice_mut(core::slice::from_raw_parts_mut(
+                    out_ptr.as_ptr().add(row_base + j0),
+                    len,
+                ))
+            };
+            if let Some(m) = mask.filter(|_| is_nan(stat)) {
+                let base = m.inner.offset(0) + m.outer.offset(o);
+                for (k, dst) in out_chunk.iter_mut().enumerate() {
+                    *dst = match (m.data[base + (j0 + k) * m.axis_stride], log) {
+                        (true, true) => dst.sub(stat),
+                        (true, false) => dst.div(stat),
+                        (false, true) => T::NEG_INF,
+                        (false, false) => T::ZERO,
+                    };
+                }
+            } else if log {
+                for dst in out_chunk.iter_mut() {
+                    *dst = dst.sub(stat);
+                }
+            } else {
+                for dst in out_chunk.iter_mut() {
+                    *dst = dst.div(stat);
+                }
+            }
+        }
+    }
+}
+
+/// Contiguous long-row forward (`inner == 1`, `axis_len * size > SHORT_ROW_BYTES`):
+/// fixed [`LONG_ROW_CHUNK_ELEMS`] chunks combined in ascending chunk order so scratch is
+/// `O(tasks * LONG_ROW_CHUNK_ELEMS)` and results are bitwise invariant across thread counts.
+fn softmax_forward_contiguous_long<T: SoftmaxFloat>(
+    buffers: &mut BufferPool,
+    shape: &[usize],
+    axis_shape: AxisShape,
+    x: &[T],
+    mask: Option<&MaskRef<'_>>,
+    log: bool,
+    exec: Exec<'_>,
+) -> crate::Result<Tensor> {
+    let axis_len = axis_shape.axis_len;
+    let outer = axis_shape.outer;
+    let chunk_elems = LONG_ROW_CHUNK_ELEMS;
+    let n_chunks = axis_len.div_ceil(chunk_elems);
+    let total_units = outer * n_chunks;
+
+    let width = tree_width(&exec, KernelClass::Transcendental, x.len());
+    let mut exec = exec.limit(width);
+    let tasks = total_units.min(width.get()).max(1);
+    let units_per_task = total_units.div_ceil(tasks);
+    let tasks = total_units.div_ceil(units_per_task);
+
+    // Pass 1 (R1): per-chunk max (8-lane), merged in ascending chunk order.
+    let mut chunk_max = vec![T::NEG_INF; total_units];
+    let chunk_max_ptr = SendPtr(chunk_max.as_mut_ptr());
+    let body = LongMax {
+        x,
+        mask,
+        axis_len,
+        chunk_elems,
+        n_chunks,
+        total_units,
+        units_per_task,
+        chunk_max_ptr,
+    };
+    fan_out_simd(tasks, exec.reborrow(), body);
 
     let mut row_max = vec![T::NEG_INF; outer];
     for (o, dst) in row_max.iter_mut().enumerate() {
@@ -1114,74 +1458,21 @@ fn softmax_forward_contiguous_long<T: SoftmaxFloat>(
 
     fill_pooled(scratch.pool, shape, |out| {
         let out_ptr = SendPtr(out.as_mut_ptr());
-        fan_out(tasks, exec.reborrow(), |task| {
-            let u_start = task * units_per_task;
-            let u_end = (u_start + units_per_task).min(total_units);
-            // SAFETY: `task < tasks`; each task owns its disjoint `chunk_elems` scratch slice.
-            let temp_buf = unsafe {
-                core::slice::from_raw_parts_mut(
-                    scratch_ptr.as_ptr().add(task * chunk_elems),
-                    chunk_elems,
-                )
-            };
-            for u in u_start..u_end {
-                let o = u / n_chunks;
-                let c = u % n_chunks;
-                let j0 = c * chunk_elems;
-                let j1 = (j0 + chunk_elems).min(axis_len);
-                let len = j1 - j0;
-                let row_base = o * axis_len;
-                let safe_max = row_max[o];
-                let cx = &x[row_base + j0..row_base + j1];
-                let temp = &mut temp_buf[..len];
-
-                if let Some(m) = mask {
-                    let base_m = m.inner.offset(0) + m.outer.offset(o);
-                    if m.axis_stride == 0 {
-                        if m.data[base_m] {
-                            for (dst, &v) in temp.iter_mut().zip(cx) {
-                                *dst = v.sub(safe_max);
-                            }
-                        } else {
-                            temp.fill(T::NEG_INF);
-                        }
-                    } else if m.axis_stride == 1 {
-                        let cm = &m.data[base_m + j0..base_m + j1];
-                        for ((dst, &v), &kept) in temp.iter_mut().zip(cx).zip(cm) {
-                            let val = if kept { v } else { T::NEG_INF };
-                            *dst = val.sub(safe_max);
-                        }
-                    } else {
-                        for (k, (dst, &xv)) in temp.iter_mut().zip(cx).enumerate() {
-                            let v = if m.data[base_m + (j0 + k) * m.axis_stride] {
-                                xv
-                            } else {
-                                T::NEG_INF
-                            };
-                            *dst = v.sub(safe_max);
-                        }
-                    }
-                } else {
-                    for (dst, &v) in temp.iter_mut().zip(cx) {
-                        *dst = v.sub(safe_max);
-                    }
-                }
-
-                // SAFETY: `(o, c)` chunks partition `0..out.len()` without overlap.
-                let out_chunk = unsafe {
-                    core::slice::from_raw_parts_mut(out_ptr.as_ptr().add(row_base + j0), len)
-                };
-                T::exp_slice(temp, out_chunk);
-                // SAFETY: `exp_slice` initialized every slot in `out_chunk`.
-                let out_chunk = unsafe { assume_init_slice_mut(out_chunk) };
-
-                let sum = T::from_f64(sum_slice_lanes(out_chunk));
-                // SAFETY: `u < total_units == chunk_sum.len()` and each `u` is written once.
-                unsafe {
-                    *chunk_sum_ptr.as_ptr().add(u) = sum;
-                }
-            }
-        });
+        let body = LongExpSum {
+            x,
+            mask,
+            log,
+            axis_len,
+            chunk_elems,
+            n_chunks,
+            total_units,
+            units_per_task,
+            row_max: &row_max,
+            scratch_ptr,
+            chunk_sum_ptr,
+            out_ptr,
+        };
+        fan_out_simd(tasks, exec.reborrow(), body);
 
         let mut row_stat = vec![T::ZERO; outer];
         for (o, dst) in row_stat.iter_mut().enumerate() {
@@ -1194,77 +1485,250 @@ fn softmax_forward_contiguous_long<T: SoftmaxFloat>(
         }
 
         // Pass 3 (E2): finalize each chunk.
-        fan_out(tasks, exec, |task| {
-            let u_start = task * units_per_task;
-            let u_end = (u_start + units_per_task).min(total_units);
-            for u in u_start..u_end {
-                let o = u / n_chunks;
-                let c = u % n_chunks;
-                let j0 = c * chunk_elems;
-                let j1 = (j0 + chunk_elems).min(axis_len);
-                let len = j1 - j0;
-                let row_base = o * axis_len;
-                let stat = row_stat[o];
-                // SAFETY: every slot of `out` was initialized in Pass 2 and chunks are disjoint.
-                let out_chunk = unsafe {
-                    assume_init_slice_mut(core::slice::from_raw_parts_mut(
-                        out_ptr.as_ptr().add(row_base + j0),
-                        len,
-                    ))
-                };
-                if log {
-                    let safe_max = row_max[o];
-                    let cx = &x[row_base + j0..row_base + j1];
-                    if let Some(m) = mask {
-                        let base_m = m.inner.offset(0) + m.outer.offset(o);
-                        if m.axis_stride == 0 {
-                            if m.data[base_m] {
-                                for (dst, &v) in out_chunk.iter_mut().zip(cx) {
-                                    *dst = v.sub(safe_max).sub(stat);
+        let body = LongFinish {
+            mask,
+            log,
+            axis_len,
+            chunk_elems,
+            n_chunks,
+            total_units,
+            units_per_task,
+            row_stat: &row_stat,
+            out_ptr,
+        };
+        fan_out_simd(tasks, exec, body);
+    })
+}
+
+/// One task of [`softmax_forward_tiled`]: a run of column blocks.
+#[derive(Clone, Copy)]
+struct TiledForward<'a, T> {
+    x: &'a [T],
+    mask: Option<&'a MaskRef<'a>>,
+    log: bool,
+    inner: usize,
+    axis_len: usize,
+    plan: TiledSplit,
+    scratch_ptr: SendPtr<T>,
+    wide_ptr: SendPtr<f64>,
+    out_ptr: SendPtr<MaybeUninit<T>>,
+}
+
+impl<T: SoftmaxFloat> TaskBody for TiledForward<'_, T> {
+    #[inline(always)]
+    fn run(self, task: usize) {
+        let Self {
+            x,
+            mask,
+            log,
+            inner,
+            axis_len,
+            plan,
+            scratch_ptr,
+            wide_ptr,
+            out_ptr,
+        } = self;
+        // SAFETY: each task owns its own block of the wide accumulator.
+        let wide = unsafe {
+            core::slice::from_raw_parts_mut(wide_ptr.as_ptr().add(task * plan.block), plan.block)
+        };
+        // SAFETY: `task < plan.tasks`, scratch holds `plan.tasks * 3 * plan.block` elements,
+        // and distinct tasks access disjoint regions.
+        let region = unsafe {
+            core::slice::from_raw_parts_mut(
+                scratch_ptr.as_ptr().add(task * 3 * plan.block),
+                3 * plan.block,
+            )
+        };
+        let (max_buf, rest) = region.split_at_mut(plan.block);
+        let (sum_buf, temp_buf) = rest.split_at_mut(plan.block);
+
+        let first = task * plan.per_task;
+        let last = (first + plan.per_task).min(plan.units);
+        for unit in first..last {
+            let slab = unit / plan.blocks;
+            let block_idx = unit % plan.blocks;
+            let col = block_idx * plan.block;
+            let w = plan.block.min(inner - col);
+            let base = slab * inner * axis_len + col;
+            let (max, sum, temp) = (&mut max_buf[..w], &mut sum_buf[..w], &mut temp_buf[..w]);
+
+            let outer_off = mask.map_or(0, |m| m.outer.offset(slab));
+
+            // R1: running max per column across `j = 0..axis_len` (branchless vectorizable).
+            max.fill(T::NEG_INF);
+            for j in 0..axis_len {
+                let at = base + j * inner;
+                let row_x = &x[at..at + w];
+                if let Some(m) = mask {
+                    let axis_off = j * m.axis_stride + outer_off;
+                    match &m.inner {
+                        MaskMap::Linear(1) => {
+                            let row_m = &m.data[col + axis_off..col + axis_off + w];
+                            for ((mval, &xv), &kept) in max.iter_mut().zip(row_x).zip(row_m.iter())
+                            {
+                                let v = if kept { xv } else { T::NEG_INF };
+                                *mval = mval.fast_max(v);
+                            }
+                        }
+                        MaskMap::Linear(0) => {
+                            if m.data[axis_off] {
+                                for (mval, &xv) in max.iter_mut().zip(row_x) {
+                                    *mval = mval.fast_max(xv);
                                 }
-                            } else {
-                                out_chunk.fill(T::NEG_INF);
                             }
-                        } else if m.axis_stride == 1 {
-                            let cm = &m.data[base_m + j0..base_m + j1];
-                            for ((dst, &v), &kept) in out_chunk.iter_mut().zip(cx).zip(cm) {
-                                *dst = if kept {
-                                    v.sub(safe_max).sub(stat)
+                        }
+                        MaskMap::Linear(s) => {
+                            for (k, (mval, &xv)) in max.iter_mut().zip(row_x).enumerate() {
+                                let v = if m.data[(col + k) * s + axis_off] {
+                                    xv
                                 } else {
                                     T::NEG_INF
                                 };
+                                *mval = mval.fast_max(v);
                             }
-                        } else {
-                            for (k, (dst, &xv)) in out_chunk.iter_mut().zip(cx).enumerate() {
-                                *dst = if m.data[base_m + (j0 + k) * m.axis_stride] {
-                                    xv.sub(safe_max).sub(stat)
+                        }
+                        MaskMap::Table(table) => {
+                            let t_slice = &table[col..col + w];
+                            for ((mval, &xv), &ti) in max.iter_mut().zip(row_x).zip(t_slice.iter())
+                            {
+                                let v = if m.data[ti + axis_off] {
+                                    xv
                                 } else {
                                     T::NEG_INF
                                 };
+                                *mval = mval.fast_max(v);
                             }
                         }
-                    } else {
-                        for (dst, &v) in out_chunk.iter_mut().zip(cx) {
-                            *dst = v.sub(safe_max).sub(stat);
-                        }
-                    }
-                } else if let Some(m) = mask {
-                    let base = m.inner.offset(0) + m.outer.offset(o);
-                    for (k, dst) in out_chunk.iter_mut().enumerate() {
-                        *dst = if m.data[base + (j0 + k) * m.axis_stride] {
-                            dst.div(stat)
-                        } else {
-                            T::ZERO
-                        };
                     }
                 } else {
-                    for dst in out_chunk.iter_mut() {
-                        *dst = dst.div(stat);
+                    for (mval, &xv) in max.iter_mut().zip(row_x) {
+                        *mval = mval.fast_max(xv);
                     }
                 }
             }
-        });
-    })
+            for mval in max.iter_mut() {
+                *mval = mval.clamp_max();
+            }
+
+            // E1 + R2: shift into `temp`, vectorized `exp` into `out`, accumulate `sum`.
+            // In f32, individually tiny terms can all round away after the maximum's 1.
+            let wide = &mut wide[..w];
+            wide.fill(0.0);
+            for j in 0..axis_len {
+                let at = base + j * inner;
+                let row_x = &x[at..at + w];
+                if let Some(m) = mask {
+                    let axis_off = j * m.axis_stride + outer_off;
+                    match &m.inner {
+                        MaskMap::Linear(1) => {
+                            let row_m = &m.data[col + axis_off..col + axis_off + w];
+                            for (((tv, &xv), &mv), &kept) in
+                                temp.iter_mut().zip(row_x).zip(max.iter()).zip(row_m.iter())
+                            {
+                                let v = if kept { xv } else { T::NEG_INF };
+                                *tv = v.sub(mv);
+                            }
+                        }
+                        MaskMap::Linear(0) => {
+                            if m.data[axis_off] {
+                                for ((tv, &xv), &mv) in temp.iter_mut().zip(row_x).zip(max.iter()) {
+                                    *tv = xv.sub(mv);
+                                }
+                            } else {
+                                temp.fill(T::NEG_INF);
+                            }
+                        }
+                        MaskMap::Linear(s) => {
+                            for (k, ((tv, &xv), &mv)) in
+                                temp.iter_mut().zip(row_x).zip(max.iter()).enumerate()
+                            {
+                                let v = if m.data[(col + k) * s + axis_off] {
+                                    xv
+                                } else {
+                                    T::NEG_INF
+                                };
+                                *tv = v.sub(mv);
+                            }
+                        }
+                        MaskMap::Table(table) => {
+                            let t_slice = &table[col..col + w];
+                            for (((tv, &xv), &mv), &ti) in temp
+                                .iter_mut()
+                                .zip(row_x)
+                                .zip(max.iter())
+                                .zip(t_slice.iter())
+                            {
+                                let v = if m.data[ti + axis_off] {
+                                    xv
+                                } else {
+                                    T::NEG_INF
+                                };
+                                *tv = v.sub(mv);
+                            }
+                        }
+                    }
+                } else {
+                    for ((tv, &xv), &mv) in temp.iter_mut().zip(row_x).zip(max.iter()) {
+                        *tv = xv.sub(mv);
+                    }
+                }
+                // SAFETY: `(slab, col..col+w, j)` lies inside `out` and distinct units own
+                // disjoint `(slab, col)` blocks.
+                let row_out =
+                    unsafe { core::slice::from_raw_parts_mut(out_ptr.as_ptr().add(at), w) };
+                let exps = exp_stage(temp, row_out, log);
+                for (sv, &ev) in wide.iter_mut().zip(exps) {
+                    *sv += ev.into();
+                }
+            }
+
+            for (sv, &acc) in sum.iter_mut().zip(wide.iter()) {
+                *sv = if log && acc > 0.0 {
+                    T::from_f64(acc.ln())
+                } else {
+                    let safe_sum = T::from_f64(acc).clamp_sum();
+                    if log {
+                        safe_sum.ln()
+                    } else {
+                        safe_sum
+                    }
+                };
+            }
+
+            // E2: divide by `sum'` (`log = false`) or subtract `ln(sum')` (`log = true`).
+            let nan_mask = mask.filter(|_| sum.iter().any(|&sv| is_nan(sv)));
+            for j in 0..axis_len {
+                let at = base + j * inner;
+                // SAFETY: every slot was initialized in E1+R2 above and units are disjoint.
+                let row_out = unsafe {
+                    assume_init_slice_mut(core::slice::from_raw_parts_mut(
+                        out_ptr.as_ptr().add(at),
+                        w,
+                    ))
+                };
+                if let Some(m) = nan_mask {
+                    let axis_off = j * m.axis_stride + outer_off;
+                    for (k, (ov, &sv)) in row_out.iter_mut().zip(sum.iter()).enumerate() {
+                        *ov = match (m.data[m.inner.offset(col + k) + axis_off], log) {
+                            (true, true) => ov.sub(sv),
+                            (true, false) => ov.div(sv),
+                            (false, true) => T::NEG_INF,
+                            (false, false) => T::ZERO,
+                        };
+                    }
+                } else if log {
+                    for (ov, &sv) in row_out.iter_mut().zip(sum.iter()) {
+                        *ov = ov.sub(sv);
+                    }
+                } else {
+                    for (ov, &sv) in row_out.iter_mut().zip(sum.iter()) {
+                        *ov = ov.div(sv);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Tiled forward (`inner > 1`) for `log`, `masked`, and long tiled rows (`axis_len > 16_384`).
@@ -1287,7 +1751,13 @@ fn softmax_forward_tiled<T: SoftmaxFloat>(
         outer: _,
     } = axis_shape;
     let width = tree_width(&exec, KernelClass::Transcendental, x.len());
-    let plan = plan_tiled_split(axis_shape, size_of::<T>(), width.get(), exec.budget().get());
+    let plan = plan_tiled_split(
+        axis_shape,
+        size_of::<T>(),
+        width.get(),
+        exec.budget().get(),
+        SOFTMAX_ROW_BYTES / size_of::<T>(),
+    );
     let exec = exec.limit(width);
 
     let mut scratch = PooledScratch::<T>::acquire_zeroed(buffers, plan.tasks * 3 * plan.block);
@@ -1297,288 +1767,18 @@ fn softmax_forward_tiled<T: SoftmaxFloat>(
 
     fill_pooled(wide.pool, shape, |out| {
         let out_ptr = SendPtr(out.as_mut_ptr());
-        fan_out(plan.tasks, exec, |task| {
-            // SAFETY: each task owns its own block of the wide accumulator.
-            let wide = unsafe {
-                core::slice::from_raw_parts_mut(
-                    wide_ptr.as_ptr().add(task * plan.block),
-                    plan.block,
-                )
-            };
-            // SAFETY: `task < plan.tasks`, scratch holds `plan.tasks * 3 * plan.block` elements,
-            // and distinct tasks access disjoint regions.
-            let region = unsafe {
-                core::slice::from_raw_parts_mut(
-                    scratch_ptr.as_ptr().add(task * 3 * plan.block),
-                    3 * plan.block,
-                )
-            };
-            let (max_buf, rest) = region.split_at_mut(plan.block);
-            let (sum_buf, temp_buf) = rest.split_at_mut(plan.block);
-
-            let first = task * plan.per_task;
-            let last = (first + plan.per_task).min(plan.units);
-            for unit in first..last {
-                let slab = unit / plan.blocks;
-                let block_idx = unit % plan.blocks;
-                let col = block_idx * plan.block;
-                let w = plan.block.min(inner - col);
-                let base = slab * inner * axis_len + col;
-                let (max, sum, temp) = (&mut max_buf[..w], &mut sum_buf[..w], &mut temp_buf[..w]);
-
-                let outer_off = mask.map_or(0, |m| m.outer.offset(slab));
-
-                // R1: running max per column across `j = 0..axis_len` (branchless vectorizable).
-                max.fill(T::NEG_INF);
-                for j in 0..axis_len {
-                    let at = base + j * inner;
-                    let row_x = &x[at..at + w];
-                    if let Some(m) = mask {
-                        let axis_off = j * m.axis_stride + outer_off;
-                        match &m.inner {
-                            MaskMap::Linear(1) => {
-                                let row_m = &m.data[col + axis_off..col + axis_off + w];
-                                for ((mval, &xv), &kept) in
-                                    max.iter_mut().zip(row_x).zip(row_m.iter())
-                                {
-                                    let v = if kept { xv } else { T::NEG_INF };
-                                    *mval = mval.fast_max(v);
-                                }
-                            }
-                            MaskMap::Linear(0) => {
-                                if m.data[axis_off] {
-                                    for (mval, &xv) in max.iter_mut().zip(row_x) {
-                                        *mval = mval.fast_max(xv);
-                                    }
-                                }
-                            }
-                            MaskMap::Linear(s) => {
-                                for (k, (mval, &xv)) in max.iter_mut().zip(row_x).enumerate() {
-                                    let v = if m.data[(col + k) * s + axis_off] {
-                                        xv
-                                    } else {
-                                        T::NEG_INF
-                                    };
-                                    *mval = mval.fast_max(v);
-                                }
-                            }
-                            MaskMap::Table(table) => {
-                                let t_slice = &table[col..col + w];
-                                for ((mval, &xv), &ti) in
-                                    max.iter_mut().zip(row_x).zip(t_slice.iter())
-                                {
-                                    let v = if m.data[ti + axis_off] {
-                                        xv
-                                    } else {
-                                        T::NEG_INF
-                                    };
-                                    *mval = mval.fast_max(v);
-                                }
-                            }
-                        }
-                    } else {
-                        for (mval, &xv) in max.iter_mut().zip(row_x) {
-                            *mval = mval.fast_max(xv);
-                        }
-                    }
-                }
-                for mval in max.iter_mut() {
-                    *mval = mval.clamp_max();
-                }
-
-                // E1 + R2: shift into `temp`, vectorized `exp` into `out`, accumulate `sum`.
-                // In f32, individually tiny terms can all round away after the maximum's 1.
-                let wide = &mut wide[..w];
-                wide.fill(0.0);
-                for j in 0..axis_len {
-                    let at = base + j * inner;
-                    let row_x = &x[at..at + w];
-                    if let Some(m) = mask {
-                        let axis_off = j * m.axis_stride + outer_off;
-                        match &m.inner {
-                            MaskMap::Linear(1) => {
-                                let row_m = &m.data[col + axis_off..col + axis_off + w];
-                                for (((tv, &xv), &mv), &kept) in
-                                    temp.iter_mut().zip(row_x).zip(max.iter()).zip(row_m.iter())
-                                {
-                                    let v = if kept { xv } else { T::NEG_INF };
-                                    *tv = v.sub(mv);
-                                }
-                            }
-                            MaskMap::Linear(0) => {
-                                if m.data[axis_off] {
-                                    for ((tv, &xv), &mv) in
-                                        temp.iter_mut().zip(row_x).zip(max.iter())
-                                    {
-                                        *tv = xv.sub(mv);
-                                    }
-                                } else {
-                                    temp.fill(T::NEG_INF);
-                                }
-                            }
-                            MaskMap::Linear(s) => {
-                                for (k, ((tv, &xv), &mv)) in
-                                    temp.iter_mut().zip(row_x).zip(max.iter()).enumerate()
-                                {
-                                    let v = if m.data[(col + k) * s + axis_off] {
-                                        xv
-                                    } else {
-                                        T::NEG_INF
-                                    };
-                                    *tv = v.sub(mv);
-                                }
-                            }
-                            MaskMap::Table(table) => {
-                                let t_slice = &table[col..col + w];
-                                for (((tv, &xv), &mv), &ti) in temp
-                                    .iter_mut()
-                                    .zip(row_x)
-                                    .zip(max.iter())
-                                    .zip(t_slice.iter())
-                                {
-                                    let v = if m.data[ti + axis_off] {
-                                        xv
-                                    } else {
-                                        T::NEG_INF
-                                    };
-                                    *tv = v.sub(mv);
-                                }
-                            }
-                        }
-                    } else {
-                        for ((tv, &xv), &mv) in temp.iter_mut().zip(row_x).zip(max.iter()) {
-                            *tv = xv.sub(mv);
-                        }
-                    }
-                    // SAFETY: `(slab, col..col+w, j)` lies inside `out` and distinct units own
-                    // disjoint `(slab, col)` blocks.
-                    let row_out =
-                        unsafe { core::slice::from_raw_parts_mut(out_ptr.as_ptr().add(at), w) };
-                    T::exp_slice(temp, row_out);
-                    // SAFETY: `exp_slice` initialized every slot in `row_out`.
-                    let row_out = unsafe { assume_init_slice_mut(row_out) };
-                    for (sv, &ev) in wide.iter_mut().zip(row_out.iter()) {
-                        *sv += ev.into();
-                    }
-                }
-
-                for (sv, &acc) in sum.iter_mut().zip(wide.iter()) {
-                    *sv = if log && acc > 0.0 {
-                        T::from_f64(acc.ln())
-                    } else {
-                        let safe_sum = T::from_f64(acc).clamp_sum();
-                        if log {
-                            safe_sum.ln()
-                        } else {
-                            safe_sum
-                        }
-                    };
-                }
-
-                // E2: divide by `sum'` (`log = false`) or compute `(x' - max') - ln(sum')`.
-                for j in 0..axis_len {
-                    let at = base + j * inner;
-                    // SAFETY: every slot was initialized in E1+R2 above and units are disjoint.
-                    let row_out = unsafe {
-                        assume_init_slice_mut(core::slice::from_raw_parts_mut(
-                            out_ptr.as_ptr().add(at),
-                            w,
-                        ))
-                    };
-                    if log {
-                        let row_x = &x[at..at + w];
-                        if let Some(m) = mask {
-                            let axis_off = j * m.axis_stride + outer_off;
-                            match &m.inner {
-                                MaskMap::Linear(1) => {
-                                    let row_m = &m.data[col + axis_off..col + axis_off + w];
-                                    for ((((ov, &xv), &mv), &lsv), &kept) in row_out
-                                        .iter_mut()
-                                        .zip(row_x)
-                                        .zip(max.iter())
-                                        .zip(sum.iter())
-                                        .zip(row_m.iter())
-                                    {
-                                        *ov = if kept {
-                                            xv.sub(mv).sub(lsv)
-                                        } else {
-                                            T::NEG_INF
-                                        };
-                                    }
-                                }
-                                MaskMap::Linear(0) => {
-                                    if m.data[axis_off] {
-                                        for (((ov, &xv), &mv), &lsv) in row_out
-                                            .iter_mut()
-                                            .zip(row_x)
-                                            .zip(max.iter())
-                                            .zip(sum.iter())
-                                        {
-                                            *ov = xv.sub(mv).sub(lsv);
-                                        }
-                                    } else {
-                                        row_out.fill(T::NEG_INF);
-                                    }
-                                }
-                                MaskMap::Linear(s) => {
-                                    for (k, (((ov, &xv), &mv), &lsv)) in row_out
-                                        .iter_mut()
-                                        .zip(row_x)
-                                        .zip(max.iter())
-                                        .zip(sum.iter())
-                                        .enumerate()
-                                    {
-                                        *ov = if m.data[(col + k) * s + axis_off] {
-                                            xv.sub(mv).sub(lsv)
-                                        } else {
-                                            T::NEG_INF
-                                        };
-                                    }
-                                }
-                                MaskMap::Table(table) => {
-                                    let t_slice = &table[col..col + w];
-                                    for ((((ov, &xv), &mv), &lsv), &ti) in row_out
-                                        .iter_mut()
-                                        .zip(row_x)
-                                        .zip(max.iter())
-                                        .zip(sum.iter())
-                                        .zip(t_slice.iter())
-                                    {
-                                        *ov = if m.data[ti + axis_off] {
-                                            xv.sub(mv).sub(lsv)
-                                        } else {
-                                            T::NEG_INF
-                                        };
-                                    }
-                                }
-                            }
-                        } else {
-                            for (((ov, &xv), &mv), &lsv) in row_out
-                                .iter_mut()
-                                .zip(row_x)
-                                .zip(max.iter())
-                                .zip(sum.iter())
-                            {
-                                *ov = xv.sub(mv).sub(lsv);
-                            }
-                        }
-                    } else if let Some(m) = mask {
-                        let axis_off = j * m.axis_stride + outer_off;
-                        for (k, (ov, &sv)) in row_out.iter_mut().zip(sum.iter()).enumerate() {
-                            *ov = if m.data[m.inner.offset(col + k) + axis_off] {
-                                ov.div(sv)
-                            } else {
-                                T::ZERO
-                            };
-                        }
-                    } else {
-                        for (ov, &sv) in row_out.iter_mut().zip(sum.iter()) {
-                            *ov = ov.div(sv);
-                        }
-                    }
-                }
-            }
-        });
+        let body = TiledForward {
+            x,
+            mask,
+            log,
+            inner,
+            axis_len,
+            plan,
+            scratch_ptr,
+            wide_ptr,
+            out_ptr,
+        };
+        fan_out_simd(plan.tasks, exec, body);
     })
 }
 
@@ -2185,7 +2385,13 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
         KernelClass::Map
     };
     let width = tree_width(&exec, class, y.len());
-    let plan = plan_tiled_split(axis_shape, size_of::<T>(), width.get(), exec.budget().get());
+    let plan = plan_tiled_split(
+        axis_shape,
+        size_of::<T>(),
+        width.get(),
+        exec.budget().get(),
+        SOFTMAX_ROW_BYTES / size_of::<T>(),
+    );
     let exec = exec.limit(width);
 
     let scratch_len = if log { plan.tasks * plan.block } else { 0 };
@@ -2503,86 +2709,5 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
         });
     })
 }
-// ---------------------------------------------------------------------------
-// Legacy axis-0 `Engine::softmax_read` entry (kept unchanged for existing callers)
-// ---------------------------------------------------------------------------
-
-/// Fused softmax over axis 0 for a host `F32`/`F64` tensor, if supported.
-///
-/// The output is a pooled, recycled tensor: a caller that holds many outputs
-/// and drops them together (a benchmark, a batch loop) gets its storage back
-/// from the pool instead of fresh pages from the allocator.
-pub(crate) fn softmax_read_with_pool(
-    buffers: &mut BufferPool,
-    input: TensorRead<'_>,
-    axis: usize,
-    mut exec: Exec<'_>,
-) -> crate::Result<Option<Tensor>> {
-    let shape = input.shape().to_vec();
-    if axis != 0 || shape.is_empty() || shape[0] == 0 {
-        return Ok(None);
-    }
-    let workers = exec.budget().get();
-    match input.dtype() {
-        #[cfg(feature = "dtype-f32")]
-        DType::F32 => {
-            if let Ok(data) = input.as_slice::<f32>() {
-                return softmax_f32(workers, buffers, &shape, data, exec).map(Some);
-            }
-            let tensor = materialize_tensor_read(buffers, "softmax", input, exec.reborrow())?;
-            softmax_f32(workers, buffers, &shape, tensor.as_slice::<f32>()?, exec).map(Some)
-        }
-        #[cfg(feature = "dtype-f64")]
-        DType::F64 => {
-            if let Ok(data) = input.as_slice::<f64>() {
-                return softmax_f64(workers, buffers, &shape, data, exec).map(Some);
-            }
-            let tensor = materialize_tensor_read(buffers, "softmax", input, exec.reborrow())?;
-            softmax_f64(workers, buffers, &shape, tensor.as_slice::<f64>()?, exec).map(Some)
-        }
-        _ => Ok(None),
-    }
-}
-
-/// Run the `f32` axis-0 kernel into a pooled output of `shape`.
-fn softmax_f32(
-    workers: usize,
-    buffers: &mut BufferPool,
-    shape: &[usize],
-    data: &[f32],
-    exec: Exec<'_>,
-) -> crate::Result<Tensor> {
-    let scratch_len = if data.is_empty() {
-        0
-    } else {
-        scratch_len::<f32>(shape[0], data.len(), workers)
-    };
-    let mut scratch = PooledScratch::<f32>::acquire_zeroed(buffers, scratch_len);
-    fill_pooled(scratch.pool, shape, |out| {
-        softmax_axis0_f32(shape[0], data, out, &mut scratch.buf, exec)
-            .expect("validated softmax contract");
-    })
-}
-
-/// Run the `f64` axis-0 kernel into a pooled output of `shape`.
-fn softmax_f64(
-    workers: usize,
-    buffers: &mut BufferPool,
-    shape: &[usize],
-    data: &[f64],
-    exec: Exec<'_>,
-) -> crate::Result<Tensor> {
-    let scratch_len = if data.is_empty() {
-        0
-    } else {
-        scratch_len::<f64>(shape[0], data.len(), workers)
-    };
-    let mut scratch = PooledScratch::<f64>::acquire_zeroed(buffers, scratch_len);
-    fill_pooled(scratch.pool, shape, |out| {
-        softmax_axis0_f64(shape[0], data, out, &mut scratch.buf, exec)
-            .expect("validated softmax contract");
-    })
-}
-
 #[cfg(test)]
 mod tests;

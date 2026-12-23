@@ -339,6 +339,63 @@ fn lowers_stable_softmax_through_standard_ops() {
     )));
 }
 
+/// The gradient of (log-)softmax records one `SoftmaxVjp` node and lowers through
+/// standard ops; the masked form is refused at its `Bool` mask, before any op is emitted.
+#[test]
+fn lowers_softmax_vjp_through_standard_ops_and_refuses_masks() {
+    use tenferro_runtime::program::{CoreSemanticOp, ProgramInputSpec};
+
+    let lower = |log: bool, masked: bool| {
+        let mut builder = SemanticProgramBuilder::new();
+        let mut inputs = Vec::new();
+        for _ in 0..2 {
+            inputs.push(add_input(&mut builder, DType::F64));
+        }
+        if masked {
+            inputs.push(add_input(&mut builder, DType::Bool));
+        }
+        let op = CoreSemanticOp::SoftmaxVjp {
+            axis: 1,
+            log,
+            masked,
+        };
+        let outputs = builder.add_op(op, &inputs).unwrap().to_vec();
+        let program = builder.finish(&outputs).unwrap();
+        lower_to_stablehlo(&program.program).map(|module| module.as_str().to_string())
+    };
+    fn add_input(
+        builder: &mut SemanticProgramBuilder,
+        dtype: DType,
+    ) -> tenferro_runtime::program::ProgramValue {
+        builder
+            .input(ProgramInputSpec::new(dtype, vec![2.into(), 3.into()]))
+            .unwrap()
+    }
+
+    let softmax = lower(false, false).unwrap();
+    assert!(softmax.contains("applies stablehlo.add across dimensions = [1]"));
+    assert_eq!(softmax.matches("stablehlo.multiply").count(), 2);
+    assert_eq!(softmax.matches("stablehlo.subtract").count(), 1);
+    assert!(!softmax.contains("stablehlo.exponential"));
+
+    let log_softmax = lower(true, false).unwrap();
+    assert!(log_softmax.contains("applies stablehlo.add across dimensions = [1]"));
+    assert_eq!(log_softmax.matches("stablehlo.multiply").count(), 1);
+    assert_eq!(log_softmax.matches("stablehlo.exponential").count(), 1);
+
+    let masked = lower(false, true).unwrap_err();
+    assert!(
+        matches!(
+            masked,
+            tenferro_xla::Error::UnsupportedDType {
+                dtype: DType::Bool,
+                ..
+            }
+        ),
+        "{masked:?}"
+    );
+}
+
 #[test]
 fn lowers_sigmoid_silu_and_gelu_tanh_as_single_semantic_ops() {
     let trace = tenferro_runtime::TraceContext::new();

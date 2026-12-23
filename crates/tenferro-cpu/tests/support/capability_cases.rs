@@ -7,7 +7,7 @@
 
 use tenferro_core_ops::PrimitiveOpKind;
 use tenferro_tensor::{
-    capability_output_dtype, ActivationOp, BackendId, CompareDir, DType, DotGeneralConfig,
+    capability_output_dtype, ActivationOp, BackendId, CompareDir, DType, DotGeneralConfig, Engine,
     OperationCapability, Result, Tensor, TensorAnalytic, TensorDot, TensorElementwise, TensorRead,
     TensorReduction,
 };
@@ -131,7 +131,8 @@ pub fn run_case<E, P>(
     place: &mut P,
 ) -> Result<Tensor>
 where
-    E: TensorElementwise
+    E: Engine
+        + TensorElementwise
         + TensorAnalytic
         + TensorReduction
         + TensorDot
@@ -291,6 +292,25 @@ where
         }
         PrimitiveOpKind::ReduceMax => engine.reduce_max_read(TensorRead::from_tensor(&left), &[0]),
         PrimitiveOpKind::ReduceMin => engine.reduce_min_read(TensorRead::from_tensor(&left), &[0]),
+        // Route through the runtime's row-family dispatchers so an engine with a
+        // fused row kernel exercises it and an engine without one (CUDA, or CPU
+        // built without `nn`) runs the shared composite reference and returns
+        // the true softmax / softmax VJP values for cross-backend parity.
+        PrimitiveOpKind::Softmax => tenferro_runtime::composite::softmax_row_read(
+            engine,
+            TensorRead::from_tensor(&left),
+            None,
+            0,
+            false,
+        ),
+        PrimitiveOpKind::SoftmaxVjp => tenferro_runtime::composite::softmax_row_vjp_read(
+            engine,
+            TensorRead::from_tensor(&left),
+            TensorRead::from_tensor(&left),
+            None,
+            0,
+            false,
+        ),
         PrimitiveOpKind::DotGeneral => engine.dot_general_read(
             TensorRead::from_tensor(&left),
             TensorRead::from_tensor(&left),
