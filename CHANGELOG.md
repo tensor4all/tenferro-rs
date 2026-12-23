@@ -114,6 +114,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and runtime-resolved extents, and invalid epsilon is rejected in XLA
   lowering even when the program bypasses eager validation. Positive axis
   lengths retain the same denominator.
+- **CPU dtype refusals name the unsupported dtype**: `clamp`, `div` and `pow` on
+  a dtype they have no kernel for reported a mismatch between two equal dtypes
+  (`expected I64, actual I64`), and `matmul` / `dot_general` on integers or
+  `Bool` reported `ContractionScalar::one: ... actual F32`. They now return
+  `Error::Unsupported` or `Error::UnsupportedDType` with the supported dtypes,
+  instead of `Error::Validation` with `DTypeMismatch`. The message of `erf`,
+  `erfc` and `xlogy` on complex input no longer lists the complex dtypes as
+  supported. Operands of two different dtypes are still a `DTypeMismatch`.
 
 ### Documentation
 
