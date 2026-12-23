@@ -17,18 +17,25 @@
 //!
 //! # Schedules
 //!
-//! - `inner == 1` (contiguous axis): one task owns whole rows; each row is reduced with
-//!   eight fixed lane accumulators, so the summation order depends on the row length only.
-//! - `inner > 1` (strided axis): column blocks of the tiled softmax split, accumulated in
-//!   ascending axis order across the contiguous `inner` dimension (no transpose).
+//! [`RowPlan`] holds the schedule of the forward and of `vjp_input`:
+//!
+//! - `inner == 1` (contiguous axis): each row is reduced with eight fixed lane accumulators.
+//! - `inner > 1` (strided axis): accumulated in ascending axis order across the contiguous
+//!   `inner` dimension (no transpose), over the column blocks of the tiled softmax split.
 //!
 //! # Long-row policy
 //!
-//! A contiguous row above `SHORT_ROW_BYTES` (32 KiB) is always reduced in chunks of
-//! `LONG_ROW_CHUNK_ELEMS` elements whose lane sums merge in ascending order, at every thread
-//! count. The passes stay the exact ones (layer_norm: mean, squares, write; rms_norm: squares,
-//! write), each reading the row again from memory. When there are too few rows to occupy the
-//! engine's threads, tasks own single chunks instead of whole rows; the bits are the same.
+//! These axes are always reduced in fixed chunks whose partial sums merge in ascending order, at
+//! every thread count:
+//!
+//! - a contiguous row above `SHORT_ROW_BYTES` (32 KiB), in chunks of `LONG_ROW_CHUNK_ELEMS`;
+//! - a strided axis with `inner` up to [`SLAB_CHUNK_INNER`], in chunks of about
+//!   [`SLAB_CHUNK_ELEMS`] elements. Cutting so narrow a slab into column blocks for the threads
+//!   leaves runs too short for the prefetcher, `inner` elements apart.
+//!
+//! The passes stay the exact ones (layer_norm: mean, squares, write; rms_norm: squares, write),
+//! each reading the row again. When there are too few rows to occupy the engine's threads, tasks
+//! own single chunks instead of whole rows; the bits are the same.
 //!
 //! Every reduction order is a function of the shape, so outputs are bitwise invariant
 //! across thread counts. Task bodies run inside one runtime SIMD dispatch each, with fixed
@@ -50,12 +57,19 @@ use crate::buffer_pool::{BufferPool, PoolScalar};
 use crate::materialize_tensor_read;
 use crate::softmax::{
     assume_init_slice_mut, empty_tensor, fan_out_simd, is_long_contiguous_row, plan_tiled_split,
-    split_axis_shape, validate_axis, PooledScratch, TaskBody, TiledSplit, LONG_ROW_CHUNK_ELEMS,
-    MIN_BLOCK,
+    split_axis_shape, validate_axis, PooledScratch, TaskBody, LONG_ROW_CHUNK_ELEMS, MIN_BLOCK,
 };
 
 /// Lane accumulators of the contiguous row reductions.
 const LANES: usize = 8;
+
+/// Widest `inner` whose strided axis is reduced in fixed chunks. A chunk then has at least
+/// `SLAB_CHUNK_ELEMS / SLAB_CHUNK_INNER` = 32 entries, which bounds the partial sums to 1/32 of
+/// the input.
+const SLAB_CHUNK_INNER: usize = 2048;
+
+/// Elements per axis chunk of such a slab.
+const SLAB_CHUNK_ELEMS: usize = 1 << 16;
 
 /// Elements per fixed `vjp_params` row chunk (shape-only, so thread-count invariant).
 const PARAMS_CHUNK_ELEMS: usize = 1 << 16;
@@ -254,53 +268,87 @@ unsafe fn finish_output<T: NormFloat>(
         .transpose()
 }
 
-/// The contiguous (`inner == 1`) schedule of one call.
+/// The schedule of one forward or input-VJP call over `[inner, axis_len, outer]`.
 ///
-/// `chunk` and `per_row` depend on the row length and dtype alone and fix the summation order: a
-/// row statistic is the ascending sum of the lane sums of its chunks. A short row is one chunk.
-/// Whether tasks own whole rows or single chunks (`by_chunk`) changes no bit of the result.
+/// `chunk` and `chunks` depend on the shape and dtype alone and fix the summation order: a row
+/// statistic is the ascending sum, over the axis chunks, of each chunk's own sum. Everything else
+/// only decides who computes what:
+///
+/// - whole units (`by_chunk == false`): a task owns `block` rows of one `o` and runs every pass
+///   over them;
+/// - chunk units (`by_chunk`): a task owns one axis chunk of all the rows of one `o`, and the
+///   passes fan out one after the other. Used when whole units are too few for the threads.
 #[derive(Clone, Copy)]
 struct RowPlan {
-    n: usize,
+    shape: AxisShape,
     chunk: usize,
-    per_row: usize,
+    chunks: usize,
     by_chunk: bool,
-    /// Rows, or chunks when `by_chunk`.
+    block: usize,
+    blocks: usize,
     units: usize,
     per_task: usize,
     tasks: usize,
 }
 
 impl RowPlan {
-    fn new<T>(shape: AxisShape, width: usize) -> Self {
-        let (n, rows) = (shape.axis_len, shape.outer);
-        let chunk = if is_long_contiguous_row::<T>(n) {
-            LONG_ROW_CHUNK_ELEMS
+    fn new<T>(shape: AxisShape, width: usize, budget: usize) -> Self {
+        let AxisShape {
+            inner,
+            axis_len: n,
+            outer,
+        } = shape;
+        let chunk = if inner == 1 {
+            if is_long_contiguous_row::<T>(n) {
+                LONG_ROW_CHUNK_ELEMS
+            } else {
+                n
+            }
+        } else if inner <= SLAB_CHUNK_INNER {
+            (SLAB_CHUNK_ELEMS / inner).min(n)
         } else {
             n
         };
-        let per_row = n.div_ceil(chunk);
-        // Whole rows balance once every task has several; below that, long rows are cut.
-        let by_chunk = width > 1 && per_row > 1 && rows < 4 * width;
-        let units = if by_chunk { rows * per_row } else { rows };
-        let per_task = units.div_ceil(width.min(units).max(1));
+        let chunks = n.div_ceil(chunk);
+        // Whole units balance once every task has several; below that, chunked rows are cut.
+        let by_chunk = width > 1 && chunks > 1 && outer < 4 * width;
+        let (block, units, per_task, tasks) = if by_chunk || inner == 1 || chunks > 1 {
+            let units = if by_chunk { outer * chunks } else { outer };
+            let per_task = units.div_ceil(width.min(units).max(1));
+            (inner, units, per_task, units.div_ceil(per_task))
+        } else {
+            let split = plan_tiled_split(shape, size_of::<T>(), width, budget, MIN_BLOCK);
+            (split.block, split.units, split.per_task, split.tasks)
+        };
         Self {
-            n,
+            shape,
             chunk,
-            per_row,
+            chunks,
             by_chunk,
+            block,
+            blocks: inner.div_ceil(block),
             units,
             per_task,
-            tasks: units.div_ceil(per_task),
+            tasks,
         }
     }
 
-    /// Partial statistics per call: one slot per chunk when tasks own chunks.
-    fn partials(&self) -> usize {
+    /// Length of one set of partial sums. Padded so that tasks do not share a cache line.
+    fn slot(&self) -> usize {
         if self.by_chunk {
-            self.units
+            self.block
         } else {
-            0
+            self.block.next_multiple_of(MIN_BLOCK)
+        }
+    }
+
+    /// Sets of partial sums per statistic: one per chunk unit, or one per task when whole units
+    /// have several chunks.
+    fn partial_sets(&self) -> usize {
+        match (self.by_chunk, self.chunks > 1) {
+            (true, _) => self.units,
+            (false, true) => self.tasks,
+            (false, false) => 0,
         }
     }
 
@@ -310,17 +358,94 @@ impl RowPlan {
         start..(start + self.per_task).min(self.units)
     }
 
-    /// Element range of chunk `c` within its row.
     #[inline(always)]
     fn chunk_range(&self, c: usize) -> Range<usize> {
-        c * self.chunk..((c + 1) * self.chunk).min(self.n)
+        c * self.chunk..((c + 1) * self.chunk).min(self.shape.axis_len)
     }
 
-    /// Row and element range (within the row) of chunk unit `unit`.
+    /// The rows of whole unit `unit`.
     #[inline(always)]
-    fn chunk_unit(&self, unit: usize) -> (usize, Range<usize>) {
-        (unit / self.per_row, self.chunk_range(unit % self.per_row))
+    fn whole_unit(&self, unit: usize) -> Rows {
+        let i0 = unit % self.blocks * self.block;
+        Rows {
+            o: unit / self.blocks,
+            i0,
+            len: self.block.min(self.shape.inner - i0),
+        }
     }
+
+    /// The rows and the axis range of chunk unit `unit`.
+    #[inline(always)]
+    fn chunk_unit(&self, unit: usize) -> (Rows, Range<usize>) {
+        let rows = Rows {
+            o: unit / self.chunks,
+            i0: 0,
+            len: self.shape.inner,
+        };
+        (rows, self.chunk_range(unit % self.chunks))
+    }
+}
+
+/// `len` neighbouring rows of one `o`, starting at `i0`.
+#[derive(Clone, Copy)]
+struct Rows {
+    o: usize,
+    i0: usize,
+    len: usize,
+}
+
+impl Rows {
+    /// Index of the first row in a statistics buffer.
+    #[inline(always)]
+    fn stat(&self, shape: AxisShape) -> usize {
+        self.o * shape.inner + self.i0
+    }
+
+    /// Element range of axis entry `j` of these rows.
+    #[inline(always)]
+    fn entry(&self, shape: AxisShape, j: usize) -> Range<usize> {
+        let start = shape.inner * (j + shape.axis_len * self.o) + self.i0;
+        start..start + self.len
+    }
+
+    /// Element range of entries `js` of one contiguous row (`inner == 1`).
+    #[inline(always)]
+    fn run(&self, shape: AxisShape, js: &Range<usize>) -> Range<usize> {
+        let start = shape.axis_len * self.o;
+        start + js.start..start + js.end
+    }
+}
+
+/// `acc += part` elementwise.
+#[inline(always)]
+fn add_assign<T: NormFloat>(acc: &mut [T], part: &[T]) {
+    for (a, &p) in acc.iter_mut().zip(part) {
+        *a = *a + p;
+    }
+}
+
+/// Zero `len` uninitialized slots at `ptr` and borrow them.
+///
+/// # Safety
+/// The slots are in bounds and nobody else accesses them for `'a`.
+#[inline(always)]
+unsafe fn zeroed_slots<'a, T: NormFloat>(ptr: *mut MaybeUninit<T>, len: usize) -> &'a mut [T] {
+    // SAFETY: in bounds and exclusive by the caller's contract; `fill` initializes every slot.
+    unsafe {
+        let slots = core::slice::from_raw_parts_mut(ptr, len);
+        slots.fill(MaybeUninit::new(T::ZERO));
+        assume_init_slice_mut(slots)
+    }
+}
+
+/// Borrow `len` slots at `ptr`.
+///
+/// # Safety
+/// The slots are initialized, in bounds, and nobody writes them for `'a`.
+#[inline(always)]
+unsafe fn read_slots<'a, T>(ptr: *const MaybeUninit<T>, len: usize) -> &'a [T] {
+    // SAFETY: the caller's contract; `MaybeUninit<T>` has the layout of `T`.
+    unsafe { core::slice::from_raw_parts(ptr.cast::<T>(), len) }
 }
 
 // ---------------------------------------------------------------------------
@@ -423,12 +548,8 @@ fn forward_typed<T: NormFloat>(
 
     let width = tree_width(&exec, KernelClass::Reduce, x.len());
     let exec = exec.limit(width);
-    let plan = RowPlan::new::<T>(axis_shape, width.get());
-    let partials = if axis_shape.inner == 1 {
-        plan.partials()
-    } else {
-        0
-    };
+    let plan = RowPlan::new::<T>(axis_shape, width.get(), exec.budget().get());
+    let partials = plan.partial_sets() * plan.slot();
     // Statistics nobody reads live in scratch: `[inv; rows]`, then `[mean; rows]` when centered.
     let own_stats = match (emit_stats, center) {
         (true, _) => 0,
@@ -459,19 +580,16 @@ fn forward_typed<T: NormFloat>(
             mean,
             inv,
         };
-        if axis_shape.inner > 1 {
-            let split = plan_tiled_split(
-                axis_shape,
-                size_of::<T>(),
-                width.get(),
-                exec.budget().get(),
-                MIN_BLOCK,
-            );
-            fan_out_simd(split.tasks, exec, ForwardTiled { args, split });
-        } else if plan.by_chunk {
-            forward_long_rows(args, plan, partials, exec);
+        if plan.by_chunk {
+            forward_by_chunk(args, plan, partials, exec);
         } else {
-            fan_out_simd(plan.tasks, exec, ForwardRows { args, plan });
+            let partials = SendPtr(partials.as_mut_ptr());
+            let body = ForwardWhole {
+                args,
+                plan,
+                partials,
+            };
+            fan_out_simd(plan.tasks, exec, body);
         }
     })?;
     // SAFETY: every schedule writes the statistics of every row.
@@ -479,7 +597,7 @@ fn forward_typed<T: NormFloat>(
     Ok(NormRowForward { output, mean, inv })
 }
 
-/// Write one normalized run (`dst[j]` for `src[j]`) with the optional affine parameters.
+/// Write one normalized run of a contiguous row with the optional affine parameters.
 #[inline(always)]
 fn write_run<T: NormFloat>(
     src: &[T],
@@ -512,260 +630,9 @@ fn write_run<T: NormFloat>(
     }
 }
 
-impl<T: NormFloat> Forward<'_, T> {
-    /// `1 / sqrt(ss / n + eps)`.
-    #[inline(always)]
-    fn scale(&self, ss: T) -> T {
-        T::ONE / (ss / self.n + self.eps).sqrt()
-    }
-
-    /// Write elements `range` of contiguous row `r`.
-    ///
-    /// # Safety
-    /// The caller owns those elements of `out`.
-    #[inline(always)]
-    unsafe fn write_row(&self, r: usize, range: Range<usize>, mean: Option<T>, inv: T) {
-        let start = r * self.shape.axis_len + range.start;
-        let src = &self.x[start..start + range.len()];
-        let w = self.w.map(|w| &w[range.clone()]);
-        let b = self.b.map(|b| &b[range.clone()]);
-        // SAFETY: the caller owns `range` of row `r`.
-        let dst =
-            unsafe { core::slice::from_raw_parts_mut(self.out.as_ptr().add(start), range.len()) };
-        match mean {
-            Some(m) => write_run(src, w, b, dst, |v| (v - m) * inv),
-            None => write_run(src, w, b, dst, |v| v * inv),
-        }
-    }
-}
-
-/// Lane sum of the squares of `src`, centered on `mean` when present.
+/// Write one axis entry of several rows (`src[i]` belongs to row `i`).
 #[inline(always)]
-fn square_sum<T: NormFloat>(src: &[T], mean: Option<T>) -> T {
-    match mean {
-        Some(m) => lane_sum(src, |v| {
-            let d = v - m;
-            d * d
-        }),
-        None => lane_sum(src, |v| v * v),
-    }
-}
-
-/// Contiguous forward, whole rows per task.
-#[derive(Clone, Copy)]
-struct ForwardRows<'a, T> {
-    args: Forward<'a, T>,
-    plan: RowPlan,
-}
-
-impl<T: NormFloat> TaskBody for ForwardRows<'_, T> {
-    #[inline(always)]
-    fn run(self, task: usize) {
-        let Self { args, plan } = self;
-        for r in plan.units_of(task) {
-            let row = &args.x[r * plan.n..(r + 1) * plan.n];
-            let mean = args.mean.map(|slot| {
-                let mut sum = T::ZERO;
-                for c in 0..plan.per_row {
-                    sum = sum + lane_sum(&row[plan.chunk_range(c)], |v| v);
-                }
-                let mean = sum / args.n;
-                // SAFETY: rows partition across tasks; slot `r` belongs to this one.
-                unsafe { slot.as_ptr().add(r).write(MaybeUninit::new(mean)) };
-                mean
-            });
-            let mut ss = T::ZERO;
-            for c in 0..plan.per_row {
-                ss = ss + square_sum(&row[plan.chunk_range(c)], mean);
-            }
-            let inv = args.scale(ss);
-            // SAFETY: as above, for slot `r` and the elements of row `r`.
-            unsafe {
-                args.inv.as_ptr().add(r).write(MaybeUninit::new(inv));
-                args.write_row(r, 0..plan.n, mean, inv);
-            }
-        }
-    }
-}
-
-/// One pass of [`forward_long_rows`].
-#[derive(Clone, Copy)]
-enum LongPass {
-    Sum,
-    Squares,
-    Write,
-}
-
-/// Contiguous forward, single chunks of long rows per task.
-#[derive(Clone, Copy)]
-struct ForwardChunks<'a, T> {
-    args: Forward<'a, T>,
-    plan: RowPlan,
-    partials: SendPtr<T>,
-    pass: LongPass,
-}
-
-impl<T: NormFloat> TaskBody for ForwardChunks<'_, T> {
-    #[inline(always)]
-    fn run(self, task: usize) {
-        let Self {
-            args,
-            plan,
-            partials,
-            pass,
-        } = self;
-        for unit in plan.units_of(task) {
-            let (r, range) = plan.chunk_unit(unit);
-            let src = &args.x[r * plan.n + range.start..r * plan.n + range.end];
-            // SAFETY: the passes run one after the other. Each one reads only the statistics the
-            // earlier passes wrote for every row, and writes only what chunk `unit` owns: its
-            // partial slot, or its elements of `out`.
-            unsafe {
-                let mean = || args.mean.map(|m| m.as_ptr().add(r).read().assume_init());
-                match pass {
-                    LongPass::Sum => *partials.as_ptr().add(unit) = lane_sum(src, |v| v),
-                    LongPass::Squares => {
-                        *partials.as_ptr().add(unit) = square_sum(src, mean());
-                    }
-                    LongPass::Write => {
-                        let inv = args.inv.as_ptr().add(r).read().assume_init();
-                        args.write_row(r, range, mean(), inv);
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Long rows cut across tasks: each pass fans out over the chunks of every row, and the partial
-/// sums of a row merge in ascending chunk order on the calling thread.
-fn forward_long_rows<T: NormFloat>(
-    args: Forward<'_, T>,
-    plan: RowPlan,
-    partials: &mut [T],
-    mut exec: Exec<'_>,
-) {
-    let body = |partials: &mut [T], pass| ForwardChunks {
-        args,
-        plan,
-        partials: SendPtr(partials.as_mut_ptr()),
-        pass,
-    };
-    let merged = |parts: &[T]| parts.iter().fold(T::ZERO, |acc, &p| acc + p);
-    if let Some(mean) = args.mean {
-        fan_out_simd(plan.tasks, exec.reborrow(), body(partials, LongPass::Sum));
-        for (r, parts) in partials.chunks_exact(plan.per_row).enumerate() {
-            let value = MaybeUninit::new(merged(parts) / args.n);
-            // SAFETY: `r < rows`, and no task runs between the passes.
-            unsafe { mean.as_ptr().add(r).write(value) };
-        }
-    }
-    fan_out_simd(
-        plan.tasks,
-        exec.reborrow(),
-        body(partials, LongPass::Squares),
-    );
-    for (r, parts) in partials.chunks_exact(plan.per_row).enumerate() {
-        let value = MaybeUninit::new(args.scale(merged(parts)));
-        // SAFETY: as above.
-        unsafe { args.inv.as_ptr().add(r).write(value) };
-    }
-    fan_out_simd(plan.tasks, exec, body(partials, LongPass::Write));
-}
-
-/// Tiled forward: column blocks across `inner`.
-#[derive(Clone, Copy)]
-struct ForwardTiled<'a, T> {
-    args: Forward<'a, T>,
-    split: TiledSplit,
-}
-
-/// Zero `len` uninitialized slots at `ptr` and borrow them.
-///
-/// # Safety
-/// The slots are in bounds and nobody else accesses them for `'a`.
-#[inline(always)]
-unsafe fn zeroed_slots<'a, T: NormFloat>(ptr: *mut MaybeUninit<T>, len: usize) -> &'a mut [T] {
-    // SAFETY: in bounds and exclusive by the caller's contract; `fill` initializes every slot.
-    unsafe {
-        let slots = core::slice::from_raw_parts_mut(ptr, len);
-        slots.fill(MaybeUninit::new(T::ZERO));
-        assume_init_slice_mut(slots)
-    }
-}
-
-impl<T: NormFloat> TaskBody for ForwardTiled<'_, T> {
-    #[inline(always)]
-    fn run(self, task: usize) {
-        let Self { args, split } = self;
-        let AxisShape {
-            inner, axis_len: n, ..
-        } = args.shape;
-        let u0 = task * split.per_task;
-        for unit in u0..(u0 + split.per_task).min(split.units) {
-            let o = unit / split.blocks;
-            let i0 = (unit % split.blocks) * split.block;
-            let bw = split.block.min(inner - i0);
-            let base = o * inner * n + i0;
-            let r0 = o * inner + i0;
-            let col = |j: usize| &args.x[base + j * inner..base + j * inner + bw];
-            // SAFETY: units partition the `(block, o)` pairs, so the statistics slots
-            // `r0..r0 + bw` belong to this unit only.
-            let (mean, inv) = unsafe {
-                (
-                    args.mean.map(|m| zeroed_slots(m.as_ptr().add(r0), bw)),
-                    zeroed_slots(args.inv.as_ptr().add(r0), bw),
-                )
-            };
-            let mean = mean.map(|mean| {
-                for j in 0..n {
-                    for (m, &v) in mean.iter_mut().zip(col(j)) {
-                        *m = *m + v;
-                    }
-                }
-                for m in mean.iter_mut() {
-                    *m = *m / args.n;
-                }
-                &*mean
-            });
-            // contraction-kernel-ok: (centered) sum of squares for the row scale, a per-column reduction fused into the NormRow pass, not a contraction.
-            for j in 0..n {
-                match mean {
-                    Some(mean) => {
-                        for ((s, &m), &v) in inv.iter_mut().zip(mean).zip(col(j)) {
-                            let d = v - m;
-                            *s = *s + d * d;
-                        }
-                    }
-                    None => {
-                        for (s, &v) in inv.iter_mut().zip(col(j)) {
-                            *s = *s + v * v;
-                        }
-                    }
-                }
-            }
-            for s in inv.iter_mut() {
-                *s = args.scale(*s);
-            }
-            for j in 0..n {
-                // SAFETY: the `bw` elements at `base + j * inner` belong to this unit only.
-                let dst = unsafe {
-                    core::slice::from_raw_parts_mut(args.out.as_ptr().add(base + j * inner), bw)
-                };
-                match (args.w.map(|w| w[j]), args.b.map(|b| b[j])) {
-                    (None, None) => write_col(col(j), mean, inv, dst, |y| y),
-                    (Some(w), None) => write_col(col(j), mean, inv, dst, |y| y * w),
-                    (None, Some(b)) => write_col(col(j), mean, inv, dst, |y| y + b),
-                    (Some(w), Some(b)) => write_col(col(j), mean, inv, dst, |y| y * w + b),
-                }
-            }
-        }
-    }
-}
-
-/// Write one normalized cross-row run (`src[i]` belongs to row `i`).
-#[inline(always)]
-fn write_col<T: NormFloat>(
+fn write_entry<T: NormFloat>(
     src: &[T],
     mean: Option<&[T]>,
     inv: &[T],
@@ -784,6 +651,266 @@ fn write_col<T: NormFloat>(
             }
         }
     }
+}
+
+/// The passes over entries `js` of `rows`; statistics slices hold one slot per row.
+impl<T: NormFloat> Forward<'_, T> {
+    /// `acc += sum(x)`.
+    #[inline(always)]
+    fn add_sum(&self, rows: Rows, js: Range<usize>, acc: &mut [T]) {
+        if self.shape.inner == 1 {
+            acc[0] = acc[0] + lane_sum(&self.x[rows.run(self.shape, &js)], |v| v);
+            return;
+        }
+        for j in js {
+            add_assign(acc, &self.x[rows.entry(self.shape, j)]);
+        }
+    }
+
+    /// `acc += sum((x - mean)^2)`, or `sum(x^2)` without `mean`.
+    #[inline(always)]
+    fn add_squares(&self, rows: Rows, js: Range<usize>, mean: Option<&[T]>, acc: &mut [T]) {
+        if self.shape.inner == 1 {
+            let src = &self.x[rows.run(self.shape, &js)];
+            let sum = match mean {
+                Some(mean) => {
+                    let m = mean[0];
+                    lane_sum(src, |v| {
+                        let d = v - m;
+                        d * d
+                    })
+                }
+                None => lane_sum(src, |v| v * v),
+            };
+            acc[0] = acc[0] + sum;
+            return;
+        }
+        // contraction-kernel-ok: (centered) sum of squares for the row scale, a per-row reduction fused into the NormRow pass, not a contraction.
+        for j in js {
+            let src = &self.x[rows.entry(self.shape, j)];
+            match mean {
+                Some(mean) => {
+                    for ((a, &v), &m) in acc.iter_mut().zip(src).zip(mean) {
+                        let d = v - m;
+                        *a = *a + d * d;
+                    }
+                }
+                None => {
+                    for (a, &v) in acc.iter_mut().zip(src) {
+                        *a = *a + v * v;
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn finish_mean(&self, sums: &mut [T]) {
+        for m in sums {
+            *m = *m / self.n;
+        }
+    }
+
+    /// `1 / sqrt(sum / n + eps)` in place.
+    #[inline(always)]
+    fn finish_scale(&self, sums: &mut [T]) {
+        for s in sums {
+            *s = T::ONE / (*s / self.n + self.eps).sqrt();
+        }
+    }
+
+    /// Write the output.
+    ///
+    /// # Safety
+    /// The caller owns entries `js` of `rows` in `out`.
+    #[inline(always)]
+    unsafe fn write(&self, rows: Rows, js: Range<usize>, mean: Option<&[T]>, inv: &[T]) {
+        let claim = |at: &Range<usize>| {
+            // SAFETY: `at` lies in the elements the caller owns.
+            unsafe { core::slice::from_raw_parts_mut(self.out.as_ptr().add(at.start), at.len()) }
+        };
+        if self.shape.inner == 1 {
+            let at = rows.run(self.shape, &js);
+            let dst = claim(&at);
+            let src = &self.x[at];
+            let w = self.w.map(|w| &w[js.clone()]);
+            let b = self.b.map(|b| &b[js]);
+            let s = inv[0];
+            match mean.map(|m| m[0]) {
+                Some(m) => write_run(src, w, b, dst, |v| (v - m) * s),
+                None => write_run(src, w, b, dst, |v| v * s),
+            }
+            return;
+        }
+        for j in js {
+            let at = rows.entry(self.shape, j);
+            let dst = claim(&at);
+            let src = &self.x[at];
+            match (self.w.map(|w| w[j]), self.b.map(|b| b[j])) {
+                (None, None) => write_entry(src, mean, inv, dst, |y| y),
+                (Some(w), None) => write_entry(src, mean, inv, dst, |y| y * w),
+                (None, Some(b)) => write_entry(src, mean, inv, dst, |y| y + b),
+                (Some(w), Some(b)) => write_entry(src, mean, inv, dst, |y| y * w + b),
+            }
+        }
+    }
+}
+
+/// Forward over whole units: every pass of a unit runs in one task.
+#[derive(Clone, Copy)]
+struct ForwardWhole<'a, T> {
+    args: Forward<'a, T>,
+    plan: RowPlan,
+    /// One set of partial sums per task when rows have several chunks.
+    partials: SendPtr<T>,
+}
+
+impl<T: NormFloat> TaskBody for ForwardWhole<'_, T> {
+    #[inline(always)]
+    fn run(self, task: usize) {
+        let Self {
+            args,
+            plan,
+            partials,
+        } = self;
+        let chunked = plan.chunks > 1;
+        let slot = if chunked { plan.slot() } else { 0 };
+        // SAFETY: the scratch holds one slot per task when `chunked`; otherwise this is empty.
+        let part =
+            unsafe { core::slice::from_raw_parts_mut(partials.as_ptr().add(task * slot), slot) };
+        for unit in plan.units_of(task) {
+            let rows = plan.whole_unit(unit);
+            let at = rows.stat(args.shape);
+            let part = &mut part[..if chunked { rows.len } else { 0 }];
+            // SAFETY: whole units partition the rows, so these statistics slots and the elements
+            // written below belong to this unit only.
+            let (mean, inv) = unsafe {
+                (
+                    args.mean
+                        .map(|m| zeroed_slots(m.as_ptr().add(at), rows.len)),
+                    zeroed_slots(args.inv.as_ptr().add(at), rows.len),
+                )
+            };
+            let mean = mean.map(|mean| {
+                for c in 0..plan.chunks {
+                    let js = plan.chunk_range(c);
+                    if chunked {
+                        part.fill(T::ZERO);
+                        args.add_sum(rows, js, part);
+                        add_assign(mean, part);
+                    } else {
+                        args.add_sum(rows, js, mean);
+                    }
+                }
+                args.finish_mean(mean);
+                &*mean
+            });
+            for c in 0..plan.chunks {
+                let js = plan.chunk_range(c);
+                if chunked {
+                    part.fill(T::ZERO);
+                    args.add_squares(rows, js, mean, part);
+                    add_assign(inv, part);
+                } else {
+                    args.add_squares(rows, js, mean, inv);
+                }
+            }
+            args.finish_scale(inv);
+            // SAFETY: as above.
+            unsafe { args.write(rows, 0..args.shape.axis_len, mean, inv) };
+        }
+    }
+}
+
+/// One pass of [`forward_by_chunk`].
+#[derive(Clone, Copy)]
+enum ForwardPass {
+    Sum,
+    Squares,
+    Write,
+}
+
+/// One forward pass over chunk units.
+#[derive(Clone, Copy)]
+struct ForwardChunks<'a, T> {
+    args: Forward<'a, T>,
+    plan: RowPlan,
+    partials: SendPtr<T>,
+    pass: ForwardPass,
+}
+
+impl<T: NormFloat> TaskBody for ForwardChunks<'_, T> {
+    #[inline(always)]
+    fn run(self, task: usize) {
+        let Self {
+            args,
+            plan,
+            partials,
+            pass,
+        } = self;
+        for unit in plan.units_of(task) {
+            let (rows, js) = plan.chunk_unit(unit);
+            let at = rows.stat(args.shape);
+            let slot = plan.slot();
+            // SAFETY: the passes run one after the other. Each one reads only the statistics the
+            // earlier passes finished for every row, and writes only what this chunk unit owns:
+            // its set of partial sums, or its elements of `out`.
+            unsafe {
+                let part = || {
+                    let part =
+                        core::slice::from_raw_parts_mut(partials.as_ptr().add(unit * slot), slot);
+                    part.fill(T::ZERO);
+                    part
+                };
+                let mean = || args.mean.map(|m| read_slots(m.as_ptr().add(at), rows.len));
+                match pass {
+                    ForwardPass::Sum => args.add_sum(rows, js, part()),
+                    ForwardPass::Squares => args.add_squares(rows, js, mean(), part()),
+                    ForwardPass::Write => {
+                        let inv = read_slots(args.inv.as_ptr().add(at), rows.len);
+                        args.write(rows, js, mean(), inv);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Forward with the axis cut across tasks: each pass fans out over the chunks of every row, and
+/// the partial sums merge in ascending chunk order on the calling thread.
+fn forward_by_chunk<T: NormFloat>(
+    args: Forward<'_, T>,
+    plan: RowPlan,
+    partials: &mut [T],
+    mut exec: Exec<'_>,
+) {
+    let inner = args.shape.inner;
+    let mut fan_out = |partials: &mut [T], pass| {
+        let body = ForwardChunks {
+            args,
+            plan,
+            partials: SendPtr(partials.as_mut_ptr()),
+            pass,
+        };
+        fan_out_simd(plan.tasks, exec.reborrow(), body);
+    };
+    let merge = |partials: &[T], stats: SendPtr<MaybeUninit<T>>, finish: &dyn Fn(&mut [T])| {
+        for (o, parts) in partials.chunks_exact(plan.chunks * inner).enumerate() {
+            // SAFETY: `o < outer`, and no task runs between the passes.
+            let total = unsafe { zeroed_slots(stats.as_ptr().add(o * inner), inner) };
+            for part in parts.chunks_exact(inner) {
+                add_assign(total, part);
+            }
+            finish(total);
+        }
+    };
+    if let Some(mean) = args.mean {
+        fan_out(partials, ForwardPass::Sum);
+        merge(partials, mean, &|sums| args.finish_mean(sums));
+    }
+    fan_out(partials, ForwardPass::Squares);
+    merge(partials, args.inv, &|sums| args.finish_scale(sums));
+    fan_out(partials, ForwardPass::Write);
 }
 
 // ---------------------------------------------------------------------------
@@ -934,69 +1061,118 @@ fn vjp_input_typed<T: NormFloat>(
     };
     let width = tree_width(&exec, KernelClass::Reduce, x.len());
     let exec = exec.limit(width);
-    if shape.inner == 1 {
-        let plan = RowPlan::new::<T>(shape, width.get());
-        // `[sum(g); chunks]`, then `[sum(g * xhat); chunks]`.
-        let mut scratch = PooledScratch::<T>::acquire_zeroed(buffers, 2 * plan.partials());
-        return fill_pooled::<T>(scratch.pool, &ops.shape, |out| {
-            let args = args(out);
-            if plan.by_chunk {
-                vjp_input_long_rows(args, plan, &mut scratch.buf, exec);
-            } else {
-                fan_out_simd(plan.tasks, exec, VjpInputRows { args, plan });
-            }
-        });
-    }
-    let split = plan_tiled_split(
-        shape,
-        size_of::<T>(),
-        width.get(),
-        exec.budget().get(),
-        MIN_BLOCK,
-    );
-    let mut scratch = PooledScratch::<T>::acquire_zeroed(buffers, split.tasks * 2 * split.block);
-    let sums = SendPtr(scratch.buf.as_mut_ptr());
+    let plan = RowPlan::new::<T>(shape, width.get(), exec.budget().get());
+    // Sets of `sum(g)` and `sum(g * xhat)`: per chunk unit, or a total and a partial per task.
+    let sets = if plan.by_chunk {
+        plan.units
+    } else {
+        2 * plan.tasks
+    };
+    let mut scratch = PooledScratch::<T>::acquire_zeroed(buffers, 2 * sets * plan.slot());
     fill_pooled::<T>(scratch.pool, &ops.shape, |out| {
         let args = args(out);
-        fan_out_simd(split.tasks, exec, VjpInputTiled { args, split, sums });
+        if plan.by_chunk {
+            vjp_input_by_chunk(args, plan, &mut scratch.buf, exec);
+        } else {
+            let sums = SendPtr(scratch.buf.as_mut_ptr());
+            fan_out_simd(plan.tasks, exec, VjpInputWhole { args, plan, sums });
+        }
     })
 }
 
+/// The passes over entries `js` of `rows`; `s1` and `s2` hold one slot per row.
 impl<T: NormFloat> VjpInput<'_, T> {
-    /// `(sum(g), sum(g * xhat))` over elements `range` of contiguous row `r`; the first is only
-    /// meaningful for a centered norm.
+    /// `s1 += sum(g)` (centered norms only) and `s2 += sum(g * xhat)`.
     #[inline(always)]
-    fn row_sums(&self, r: usize, range: Range<usize>) -> (T, T) {
-        let start = r * self.shape.axis_len;
-        let at = start + range.start..start + range.end;
-        let (x, dy) = (&self.x[at.clone()], &self.dy[at]);
-        let w = self.w.map(|w| &w[range]);
-        let inv = self.inv[r];
-        match self.mean.map(|m| m[r]) {
-            Some(m) => lane_sum_pair(x, dy, w, |v, g| (g, g * ((v - m) * inv))),
-            None => lane_sum_pair(x, dy, w, |v, g| (T::ZERO, g * (v * inv))),
+    fn add_sums(&self, rows: Rows, js: Range<usize>, s1: &mut [T], s2: &mut [T]) {
+        let at = rows.stat(self.shape);
+        let inv = &self.inv[at..at + rows.len];
+        let mean = self.mean.map(|m| &m[at..at + rows.len]);
+        if self.shape.inner == 1 {
+            let at = rows.run(self.shape, &js);
+            let (x, dy) = (&self.x[at.clone()], &self.dy[at]);
+            let w = self.w.map(|w| &w[js]);
+            let s = inv[0];
+            let (a, b) = match mean.map(|m| m[0]) {
+                Some(m) => lane_sum_pair(x, dy, w, |v, g| (g, g * ((v - m) * s))),
+                None => lane_sum_pair(x, dy, w, |v, g| (T::ZERO, g * (v * s))),
+            };
+            s1[0] = s1[0] + a;
+            s2[0] = s2[0] + b;
+            return;
+        }
+        for j in js {
+            let at = rows.entry(self.shape, j);
+            let (x, dy) = (&self.x[at.clone()], &self.dy[at]);
+            let wj = self.w.map_or(T::ONE, |w| w[j]);
+            match mean {
+                Some(mean) => {
+                    let sums = s1.iter_mut().zip(s2.iter_mut());
+                    for (((((a, b), &v), &g), &m), &s) in sums.zip(x).zip(dy).zip(mean).zip(inv) {
+                        let g = g * wj;
+                        *a = *a + g;
+                        *b = *b + g * ((v - m) * s);
+                    }
+                }
+                None => {
+                    for (((b, &v), &g), &s) in s2.iter_mut().zip(x).zip(dy).zip(inv) {
+                        *b = *b + (g * wj) * (v * s);
+                    }
+                }
+            }
         }
     }
 
-    /// Write the gradient of elements `range` of contiguous row `r` from the row's sums.
+    /// Write the gradient from the complete sums divided by `n`.
     ///
     /// # Safety
-    /// The caller owns those elements of `out`.
+    /// The caller owns entries `js` of `rows` in `out`.
     #[inline(always)]
-    unsafe fn write_row(&self, r: usize, range: Range<usize>, (s1, s2): (T, T)) {
-        let start = r * self.shape.axis_len;
-        let at = start + range.start..start + range.end;
-        // SAFETY: the caller owns `range` of row `r`.
-        let dst = unsafe {
-            core::slice::from_raw_parts_mut(self.out.as_ptr().add(at.start), range.len())
+    unsafe fn write(&self, rows: Rows, js: Range<usize>, s1: &[T], s2: &[T]) {
+        let claim = |at: &Range<usize>| {
+            // SAFETY: `at` lies in the elements the caller owns.
+            unsafe { core::slice::from_raw_parts_mut(self.out.as_ptr().add(at.start), at.len()) }
         };
-        let (x, dy) = (&self.x[at.clone()], &self.dy[at]);
-        let w = self.w.map(|w| &w[range]);
-        let inv = self.inv[r];
-        let (s1, s2) = (s1 / self.n, s2 / self.n);
-        match self.mean.map(|m| m[r]) {
-            Some(m) => write_grad(x, dy, w, dst, |v, g| inv * (g - s1 - ((v - m) * inv) * s2)),
-            None => write_grad(x, dy, w, dst, |v, g| inv * (g - (v * inv) * s2)),
+        let at = rows.stat(self.shape);
+        let inv = &self.inv[at..at + rows.len];
+        let mean = self.mean.map(|m| &m[at..at + rows.len]);
+        if self.shape.inner == 1 {
+            let at = rows.run(self.shape, &js);
+            let dst = claim(&at);
+            let (x, dy) = (&self.x[at.clone()], &self.dy[at]);
+            let w = self.w.map(|w| &w[js]);
+            let (s, a, b) = (inv[0], s1[0], s2[0]);
+            match mean.map(|m| m[0]) {
+                Some(m) => write_grad(x, dy, w, dst, |v, g| s * (g - a - ((v - m) * s) * b)),
+                None => write_grad(x, dy, w, dst, |v, g| s * (g - (v * s) * b)),
+            }
+            return;
+        }
+        for j in js {
+            let at = rows.entry(self.shape, j);
+            let dst = claim(&at);
+            let grads = dst.iter_mut().zip(&self.x[at.clone()]).zip(&self.dy[at]);
+            let wj = self.w.map_or(T::ONE, |w| w[j]);
+            match mean {
+                Some(mean) => {
+                    let rows = grads.zip(s1).zip(s2).zip(mean).zip(inv);
+                    for ((((((d, &v), &g), &a), &b), &m), &s) in rows {
+                        *d = MaybeUninit::new(s * (g * wj - a - ((v - m) * s) * b));
+                    }
+                }
+                None => {
+                    for ((((d, &v), &g), &b), &s) in grads.zip(s2).zip(inv) {
+                        *d = MaybeUninit::new(s * (g * wj - (v * s) * b));
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn finish_sums(&self, sums: &mut [T]) {
+        for s in sums {
+            *s = *s / self.n;
         }
     }
 }
@@ -1024,31 +1200,55 @@ fn write_grad<T: NormFloat>(
     }
 }
 
-/// Contiguous input VJP, whole rows per task.
+/// Input VJP over whole units: both passes of a unit run in one task.
 #[derive(Clone, Copy)]
-struct VjpInputRows<'a, T> {
+struct VjpInputWhole<'a, T> {
     args: VjpInput<'a, T>,
     plan: RowPlan,
+    /// Four slots per task: the totals of both sums, then the partial sums of one chunk.
+    sums: SendPtr<T>,
 }
 
-impl<T: NormFloat> TaskBody for VjpInputRows<'_, T> {
+impl<T: NormFloat> TaskBody for VjpInputWhole<'_, T> {
     #[inline(always)]
     fn run(self, task: usize) {
-        let Self { args, plan } = self;
-        for r in plan.units_of(task) {
-            let mut sums = (T::ZERO, T::ZERO);
-            for c in 0..plan.per_row {
-                let part = args.row_sums(r, plan.chunk_range(c));
-                sums = (sums.0 + part.0, sums.1 + part.1);
+        let Self { args, plan, sums } = self;
+        let slot = plan.slot();
+        // SAFETY: the scratch holds four slots per task.
+        let sums = unsafe {
+            core::slice::from_raw_parts_mut(sums.as_ptr().add(task * 4 * slot), 4 * slot)
+        };
+        let (totals, parts) = sums.split_at_mut(2 * slot);
+        let (s1, s2) = totals.split_at_mut(slot);
+        let (p1, p2) = parts.split_at_mut(slot);
+        for unit in plan.units_of(task) {
+            let rows = plan.whole_unit(unit);
+            let (s1, s2) = (&mut s1[..rows.len], &mut s2[..rows.len]);
+            let (p1, p2) = (&mut p1[..rows.len], &mut p2[..rows.len]);
+            s1.fill(T::ZERO);
+            s2.fill(T::ZERO);
+            for c in 0..plan.chunks {
+                let js = plan.chunk_range(c);
+                if plan.chunks > 1 {
+                    p1.fill(T::ZERO);
+                    p2.fill(T::ZERO);
+                    args.add_sums(rows, js, p1, p2);
+                    add_assign(s1, p1);
+                    add_assign(s2, p2);
+                } else {
+                    args.add_sums(rows, js, s1, s2);
+                }
             }
-            // SAFETY: rows partition across tasks; row `r` of `out` belongs to this one.
-            unsafe { args.write_row(r, 0..plan.n, sums) };
+            args.finish_sums(s1);
+            args.finish_sums(s2);
+            // SAFETY: whole units partition the rows; these elements belong to this unit only.
+            unsafe { args.write(rows, 0..args.shape.axis_len, s1, s2) };
         }
     }
 }
 
-/// Contiguous input VJP, single chunks of long rows per task: the partial sums, or (`write`) the
-/// gradient from the merged sums in the first slots of each row.
+/// One input-VJP pass over chunk units: the partial sums, or (`write`) the gradient from the
+/// totals, which the merge leaves in the first chunk's slots.
 #[derive(Clone, Copy)]
 struct VjpInputChunks<'a, T> {
     args: VjpInput<'a, T>,
@@ -1066,30 +1266,31 @@ impl<T: NormFloat> TaskBody for VjpInputChunks<'_, T> {
             partials,
             write,
         } = self;
+        let slot = plan.slot();
         for unit in plan.units_of(task) {
-            let (r, range) = plan.chunk_unit(unit);
+            let (rows, js) = plan.chunk_unit(unit);
             // SAFETY: the summing pass writes the two slots of chunk `unit` only. The writing pass
             // runs after the merge, reads slots nobody writes, and owns chunk `unit` of `out`.
             unsafe {
                 if write {
-                    let first = r * plan.per_row;
-                    let sums = (
-                        *partials.as_ptr().add(first),
-                        *partials.as_ptr().add(plan.units + first),
-                    );
-                    args.write_row(r, range, sums);
+                    let totals = partials.as_ptr().add(rows.o * plan.chunks * 2 * slot);
+                    let totals = core::slice::from_raw_parts(totals, 2 * slot);
+                    let (s1, s2) = totals.split_at(slot);
+                    args.write(rows, js, s1, s2);
                 } else {
-                    let (s1, s2) = args.row_sums(r, range);
-                    *partials.as_ptr().add(unit) = s1;
-                    *partials.as_ptr().add(plan.units + unit) = s2;
+                    let sums = partials.as_ptr().add(unit * 2 * slot);
+                    let sums = core::slice::from_raw_parts_mut(sums, 2 * slot);
+                    sums.fill(T::ZERO);
+                    let (s1, s2) = sums.split_at_mut(slot);
+                    args.add_sums(rows, js, s1, s2);
                 }
             }
         }
     }
 }
 
-/// Long rows cut across tasks; partial sums merge in ascending chunk order.
-fn vjp_input_long_rows<T: NormFloat>(
+/// Input VJP with the axis cut across tasks; partial sums merge in ascending chunk order.
+fn vjp_input_by_chunk<T: NormFloat>(
     args: VjpInput<'_, T>,
     plan: RowPlan,
     partials: &mut [T],
@@ -1102,109 +1303,15 @@ fn vjp_input_long_rows<T: NormFloat>(
         write,
     };
     fan_out_simd(plan.tasks, exec.reborrow(), body(partials, false));
-    for parts in partials.chunks_exact_mut(plan.per_row) {
-        parts[0] = parts.iter().fold(T::ZERO, |acc, &p| acc + p);
+    let set = 2 * plan.slot();
+    for parts in partials.chunks_exact_mut(plan.chunks * set) {
+        let (total, rest) = parts.split_at_mut(set);
+        for part in rest.chunks_exact(set) {
+            add_assign(total, part);
+        }
+        args.finish_sums(total);
     }
     fan_out_simd(plan.tasks, exec, body(partials, true));
-}
-
-/// Tiled input VJP: column blocks across `inner`, `2 * block` sum slots per task.
-#[derive(Clone, Copy)]
-struct VjpInputTiled<'a, T> {
-    args: VjpInput<'a, T>,
-    split: TiledSplit,
-    sums: SendPtr<T>,
-}
-
-impl<T: NormFloat> TaskBody for VjpInputTiled<'_, T> {
-    #[inline(always)]
-    fn run(self, task: usize) {
-        let Self { args, split, sums } = self;
-        let AxisShape {
-            inner, axis_len: n, ..
-        } = args.shape;
-        // SAFETY: each task owns its `2 * block` scratch slots.
-        let sums = unsafe {
-            core::slice::from_raw_parts_mut(
-                sums.as_ptr().add(task * 2 * split.block),
-                2 * split.block,
-            )
-        };
-        let (s1, s2) = sums.split_at_mut(split.block);
-        let u0 = task * split.per_task;
-        for unit in u0..(u0 + split.per_task).min(split.units) {
-            let o = unit / split.blocks;
-            let i0 = (unit % split.blocks) * split.block;
-            let bw = split.block.min(inner - i0);
-            let base = o * inner * n + i0;
-            let r0 = o * inner + i0;
-            let (s1, s2) = (&mut s1[..bw], &mut s2[..bw]);
-            s1.fill(T::ZERO);
-            s2.fill(T::ZERO);
-            let inv = &args.inv[r0..r0 + bw];
-            let mean = args.mean.map(|m| &m[r0..r0 + bw]);
-            let run = |j: usize| base + j * inner..base + j * inner + bw;
-            for j in 0..n {
-                let (x, dy) = (&args.x[run(j)], &args.dy[run(j)]);
-                let wj = args.w.map_or(T::ONE, |w| w[j]);
-                match mean {
-                    Some(mean) => {
-                        for (((((a, b), &v), &g), &m), &s) in s1
-                            .iter_mut()
-                            .zip(s2.iter_mut())
-                            .zip(x)
-                            .zip(dy)
-                            .zip(mean)
-                            .zip(inv)
-                        {
-                            let g = g * wj;
-                            *a = *a + g;
-                            *b = *b + g * ((v - m) * s);
-                        }
-                    }
-                    None => {
-                        for (((b, &v), &g), &s) in s2.iter_mut().zip(x).zip(dy).zip(inv) {
-                            *b = *b + (g * wj) * (v * s);
-                        }
-                    }
-                }
-            }
-            for s in s1.iter_mut().chain(s2.iter_mut()) {
-                *s = *s / args.n;
-            }
-            for j in 0..n {
-                let (x, dy) = (&args.x[run(j)], &args.dy[run(j)]);
-                let wj = args.w.map_or(T::ONE, |w| w[j]);
-                // SAFETY: the `bw` elements of `run(j)` belong to this unit only.
-                let dst = unsafe {
-                    core::slice::from_raw_parts_mut(args.out.as_ptr().add(run(j).start), bw)
-                };
-                match mean {
-                    Some(mean) => {
-                        for ((((((d, &v), &g), &a), &b), &m), &s) in dst
-                            .iter_mut()
-                            .zip(x)
-                            .zip(dy)
-                            .zip(&*s1)
-                            .zip(&*s2)
-                            .zip(mean)
-                            .zip(inv)
-                        {
-                            let dx = s * (g * wj - a - ((v - m) * s) * b);
-                            *d = MaybeUninit::new(dx);
-                        }
-                    }
-                    None => {
-                        for ((((d, &v), &g), &b), &s) in
-                            dst.iter_mut().zip(x).zip(dy).zip(&*s2).zip(inv)
-                        {
-                            *d = MaybeUninit::new(s * (g * wj - (v * s) * b));
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 /// Fused CPU `NormRow` parameter VJP. `Ok(None)` for non-real dtypes.

@@ -286,6 +286,9 @@ fn norm_row_is_bitwise_invariant_across_thread_counts() {
         (vec![262_144, 1], 0),
         (vec![40_001, 5], 0),
         (vec![5_000, 40], 0),
+        // Strided axes in fixed chunks: cut across tasks, and whole slabs per task.
+        (vec![1_000, 300], 1),
+        (vec![100, 2_000, 24], 1),
         // Parameter cells: one long `inner` cut into pieces, and a long strided axis.
         (vec![70_000, 3], 1),
         (vec![3, 9_000, 7], 1),
@@ -357,6 +360,7 @@ fn norm_row_long_axes_match_the_reference_forward_and_backward() {
         (vec![40_000, 5], 1),
         (vec![2, 9_000, 6], 1),
         (vec![700, 11, 30], 1),
+        (vec![1_000, 300], 1),
     ] {
         let len: usize = shape.iter().product();
         let n = shape[axis];
