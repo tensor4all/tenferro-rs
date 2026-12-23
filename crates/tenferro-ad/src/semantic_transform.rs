@@ -166,25 +166,37 @@ pub fn semantic_jvp(
     active_inputs: &[bool],
     rules: &SemanticExtensionRuleSet,
 ) -> Result<SemanticAdProgram, SemanticAdTransformError> {
-    semantic_jvp_inner(input, active_inputs, rules, None, &[], false).map(|(program, _, _)| program)
+    let active_outputs = vec![true; input.program.outputs().len()];
+    semantic_jvp_with_saved_outputs(input, active_inputs, &active_outputs, rules, &[])
+        .map(|(program, _)| program)
 }
 
 /// Forward-mode derivative program that binds declared saved primal outputs as
 /// extra inputs, pruning the imported primal operation when nothing else reads
 /// it.
 ///
-/// Mirrors [`semantic_vjp_with_saved_outputs`]: `saved_outputs` lists source
-/// output indices whose concrete values are already retained by the eager
-/// trace. Returns the pruned derivative program and the derivative-program
-/// input index of each saved output (in `saved_outputs` order).
+/// Mirrors [`semantic_vjp_with_saved_outputs`]: `active_outputs` selects the
+/// source outputs whose tangents are requested; the others get none.
+/// `saved_outputs` lists source output indices whose concrete values are
+/// already retained by the eager trace. Returns the pruned derivative program
+/// and the derivative-program input index of each saved output (in
+/// `saved_outputs` order).
 pub(crate) fn semantic_jvp_with_saved_outputs(
     input: &FrozenProgram,
     active_inputs: &[bool],
+    active_outputs: &[bool],
     rules: &SemanticExtensionRuleSet,
     saved_outputs: &[usize],
 ) -> Result<(SemanticAdProgram, Vec<usize>), SemanticAdTransformError> {
-    let (program, saved_input_indices, _) =
-        semantic_jvp_inner(input, active_inputs, rules, None, saved_outputs, false)?;
+    let (program, saved_input_indices, _) = semantic_jvp_inner(
+        input,
+        active_inputs,
+        active_outputs,
+        rules,
+        None,
+        saved_outputs,
+        false,
+    )?;
     Ok((program, saved_input_indices))
 }
 
@@ -206,14 +218,23 @@ pub(crate) fn semantic_jvp_with_primal_outputs_and_unpruned(
     primal_outputs: &[bool],
     rules: &SemanticExtensionRuleSet,
 ) -> Result<(SemanticAdProgram, FrozenProgram), SemanticAdTransformError> {
-    let (program, _, unpruned) =
-        semantic_jvp_inner(input, active_inputs, rules, Some(primal_outputs), &[], true)?;
+    let active_outputs = vec![true; input.program.outputs().len()];
+    let (program, _, unpruned) = semantic_jvp_inner(
+        input,
+        active_inputs,
+        &active_outputs,
+        rules,
+        Some(primal_outputs),
+        &[],
+        true,
+    )?;
     Ok((program, unpruned.expect("unpruned derivative requested")))
 }
 
 fn semantic_jvp_inner(
     input: &FrozenProgram,
     active_inputs: &[bool],
+    active_outputs: &[bool],
     rules: &SemanticExtensionRuleSet,
     primal_mask: Option<&[bool]>,
     saved_outputs: &[usize],
@@ -242,14 +263,22 @@ fn semantic_jvp_inner(
     let builder = RefCell::new(builder);
     let mut derivative_input_indices = vec![None; input.program.inputs().len()];
     let operations: Vec<_> = input.program.operations().collect();
+    // The walk derives output liveness from the outputs it is given.
+    let requested_outputs: Vec<_> = input
+        .program
+        .outputs()
+        .iter()
+        .zip(active_outputs)
+        .filter_map(|(&output, &active)| active.then_some(output))
+        .collect();
     let graph = WalkGraph {
         inputs: input.program.inputs(),
-        outputs: input.program.outputs(),
+        outputs: &requested_outputs,
         operations: &operations,
         operation_inputs: |operation: &SemanticOperationView<'_>| operation.inputs(),
         operation_outputs: |operation: &SemanticOperationView<'_>| operation.outputs(),
     };
-    let tangent_outputs = jvp_walk(
+    let mut requested_tangents = jvp_walk(
         &graph,
         active_inputs,
         |index, source| {
@@ -297,10 +326,18 @@ fn semantic_jvp_inner(
                 .map(|value| value.value())
                 .collect::<Vec<_>>())
         },
-    )?;
-    let mut outputs: Vec<AdValue> = tangent_outputs
-        .into_iter()
-        .map(|value| value.map_or(AdValue::Absent, AdValue::Value))
+    )?
+    .into_iter();
+    let mut outputs: Vec<AdValue> = active_outputs
+        .iter()
+        .map(|&active| {
+            let tangent = if active {
+                requested_tangents.next().flatten()
+            } else {
+                None
+            };
+            tangent.map_or(AdValue::Absent, AdValue::Value)
+        })
         .collect();
     if let Some(mask) = primal_mask {
         outputs.extend(

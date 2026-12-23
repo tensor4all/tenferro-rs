@@ -3288,6 +3288,51 @@ fn jvp_per_variant_fragments_match_the_whole_journal_path_for_linalg_families() 
     }
 }
 
+/// The forward derivative of a function of the singular values contracts for
+/// their tangent only, `diag(U^H dA V)`, not for the tangents of `u` and `vh`.
+#[test]
+fn jvp_of_singular_values_runs_no_singular_vector_contraction() {
+    let ctx = ad_test_ctx();
+    let matrix = |values: Vec<f64>| Tensor::from_vec_col_major(vec![3, 3], values).unwrap();
+    let a = ctx
+        .variable_from(matrix(vec![4.0, 1.0, 0.5, 1.0, 3.0, 0.2, 0.5, 0.2, 2.0]))
+        .unwrap();
+    let da = ctx
+        .constant_from(matrix(vec![
+            0.3, 0.1, -0.2, 0.1, 0.4, 0.05, -0.2, 0.05, 0.2,
+        ]))
+        .unwrap();
+    for no_grad in [false, true] {
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        let (values_loss, all_loss) = ctx
+            .with_eager_session(&mut engine, |s| {
+                let Svd { u, s: sigma, vh } = s.svd(&a)?;
+                let values_loss = s.reduce_sum(&sigma, None)?;
+                let product = s.mul(&u, &vh)?;
+                let vectors = s.reduce_sum(&product, None)?;
+                let all_loss = s.add(&values_loss, &vectors)?;
+                Ok::<_, tenferro_ad::Error>((values_loss, all_loss))
+            })
+            .unwrap();
+        let _guard = no_grad.then(|| ctx.no_grad());
+        // The plan cache belongs to this engine: its lookups count the
+        // contractions the derivative executed.
+        let mut contractions = |loss: &EagerTensor| {
+            let lookups = |engine: &tenferro_cpu::CpuEngine| {
+                let stats = engine.plan_cache().contraction_stats();
+                stats.hits + stats.misses
+            };
+            let before = lookups(&engine);
+            ctx.with_eager_session(&mut engine, |s| s.jvp(loss, &a, &da))
+                .unwrap();
+            lookups(&engine) - before
+        };
+        let (values_only, all) = (contractions(&values_loss), contractions(&all_loss));
+        assert_eq!(values_only, 2, "no_grad={no_grad}: U^H dA V");
+        assert!(all > values_only, "no_grad={no_grad}: {all} contractions");
+    }
+}
+
 /// tenferro-rs#3235 item 3: a recorded derivative binds each saved output of a
 /// multi-output producer (`eigh` → values at index 0, vectors at index 1) to
 /// that producer's own output, so the derivative differentiates again on the
