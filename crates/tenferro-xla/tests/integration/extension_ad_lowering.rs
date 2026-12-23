@@ -158,8 +158,7 @@ fn chain(
 #[test]
 fn extension_tanh_into_core_softmax_lowers_like_the_core_chain() {
     for dtype in [DType::F32, DType::F64] {
-        let extension =
-            lower_compiled_to_stablehlo(&chain(dtype, tanh_extension, false)).unwrap();
+        let extension = lower_compiled_to_stablehlo(&chain(dtype, tanh_extension, false)).unwrap();
         let core = lower_compiled_to_stablehlo(&chain(dtype, core_tanh, false)).unwrap();
 
         // The extension boundary leaves no trace in the module.
@@ -262,9 +261,7 @@ fn run_on_cpu(
     let prepared = runtime
         .prepare(program, &reads, &[engine.target()])
         .unwrap();
-    let outputs = runtime
-        .run(&mut [&mut engine], &prepared, &reads)
-        .unwrap();
+    let outputs = runtime.run(&mut [&mut engine], &prepared, &reads).unwrap();
     outputs
         .into_iter()
         .map(|output| output.into_tensor(&mut engine).unwrap())

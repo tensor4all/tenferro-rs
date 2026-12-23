@@ -986,11 +986,7 @@ fn lower_reduce_sum_squares(
 /// is refused with the native CPU backend's error instead of returning the
 /// `-inf` init. This is not part of [`lower_reduce_max`]: softmax reduces an
 /// empty axis into statistics that no element of its empty output reads.
-fn require_nonempty_reduced_axes(
-    op: &'static str,
-    axes: &[usize],
-    inputs: &[Value],
-) -> Result<()> {
+fn require_nonempty_reduced_axes(op: &'static str, axes: &[usize], inputs: &[Value]) -> Result<()> {
     require_input_count(op, inputs, 1)?;
     match axes
         .iter()
