@@ -358,7 +358,6 @@ fn norm_row_fallback_matches_the_row_kernel() {
                 };
                 assert!(norm_vjp_weight(&mut ops, &bad_inv, axis).is_err());
             }
-            drop(ops);
 
             let stats = || NormRowStats {
                 mean: mean.as_ref().map(read),

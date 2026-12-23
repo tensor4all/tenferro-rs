@@ -1269,6 +1269,9 @@ fn norm_impl<O: CompositeOps>(
     Ok(NormParts { output, mean, inv })
 }
 
+/// A row statistic when it is kept, and its broadcast.
+type KeptAndWide<V> = (Option<V>, V);
+
 /// A row statistic broadcast to `shape`, with the statistic itself when `keep_stat`.
 fn broadcast_stat<O: CompositeOps>(
     ops: &mut O,
@@ -1276,7 +1279,7 @@ fn broadcast_stat<O: CompositeOps>(
     shape: &[usize],
     dims: &[usize],
     keep_stat: bool,
-) -> Result<(Option<O::Value>, O::Value), O::Error> {
+) -> Result<KeptAndWide<O::Value>, O::Error> {
     if keep_stat {
         let wide = ops.broadcast_in_dim(&stat, shape, dims)?;
         Ok((Some(stat), wide))
@@ -1599,6 +1602,15 @@ impl NormRowNode {
     /// The node attributes. `weight` and `bias` say which affine parameters the
     /// forward and the input VJP read, and which gradients the parameter VJP
     /// returns.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::composite::NormRowNode;
+    /// // `rms_norm` along axis 1 with a weight.
+    /// let node = NormRowNode::new(1, false, true, false);
+    /// assert!(format!("{node:?}").contains("axis: 1"));
+    /// ```
     pub fn new(axis: usize, center: bool, weight: bool, bias: bool) -> Self {
         Self {
             axis,
@@ -1613,6 +1625,20 @@ impl NormRowNode {
     /// # Errors
     ///
     /// As [`norm_row_read`], or an internal error for a wrong operand count.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::composite::NormRowNode;
+    /// use tenferro_tensor::{Tensor, TensorRead};
+    /// let mut engine = tenferro_cpu::CpuEngine::serial();
+    /// let x = Tensor::from_vec_col_major(vec![2], vec![3.0_f64, 3.0])?;
+    /// let node = NormRowNode::new(0, false, false, false);
+    /// let outputs = node.forward(&mut engine, &[TensorRead::from_tensor(&x)], 0.0)?;
+    /// assert_eq!(outputs[0].as_slice::<f64>()?, &[1.0, 1.0]);
+    /// assert_eq!(outputs.len(), 2);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
     pub fn forward(
         &self,
         engine: &mut dyn tenferro_tensor::Engine,
@@ -1642,6 +1668,22 @@ impl NormRowNode {
     ///
     /// As [`norm_row_vjp_input_read`], or an internal error for a wrong operand
     /// count.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::composite::NormRowNode;
+    /// use tenferro_tensor::{Tensor, TensorRead};
+    /// let mut engine = tenferro_cpu::CpuEngine::serial();
+    /// let x = Tensor::from_vec_col_major(vec![2], vec![3.0_f64, 3.0])?;
+    /// let dy = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, -1.0])?;
+    /// let inv = Tensor::from_vec_col_major(vec![], vec![0.5_f64])?;
+    /// let node = NormRowNode::new(0, false, false, false);
+    /// let reads = [&x, &dy, &inv].map(TensorRead::from_tensor);
+    /// let dx = node.vjp_input(&mut engine, &reads)?;
+    /// assert_eq!(dx.as_slice::<f64>()?, &[0.5, -0.5]);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
     pub fn vjp_input(
         &self,
         engine: &mut dyn tenferro_tensor::Engine,
@@ -1663,6 +1705,23 @@ impl NormRowNode {
     ///
     /// As [`norm_row_vjp_params_read`], or an internal error for a wrong operand
     /// count.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::composite::NormRowNode;
+    /// use tenferro_tensor::{Tensor, TensorRead};
+    /// let mut engine = tenferro_cpu::CpuEngine::serial();
+    /// let x = Tensor::from_vec_col_major(vec![2], vec![3.0_f64, 3.0])?;
+    /// let dy = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, -1.0])?;
+    /// let inv = Tensor::from_vec_col_major(vec![], vec![0.5_f64])?;
+    /// let node = NormRowNode::new(0, false, true, true);
+    /// let reads = [&x, &dy, &inv].map(TensorRead::from_tensor);
+    /// let grads = node.vjp_params(&mut engine, &reads)?;
+    /// assert_eq!(grads[0].as_slice::<f64>()?, &[1.5, -1.5]);
+    /// assert_eq!(grads[1].as_slice::<f64>()?, &[1.0, -1.0]);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
     pub fn vjp_params(
         &self,
         engine: &mut dyn tenferro_tensor::Engine,
