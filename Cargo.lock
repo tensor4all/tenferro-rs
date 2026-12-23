@@ -2199,6 +2199,8 @@ dependencies = [
  "computegraph",
  "libloading 0.8.9",
  "sha2",
+ "tenferro-ad",
+ "tenferro-cpu",
  "tenferro-internal-ops",
  "tenferro-runtime",
  "tenferro-tensor",

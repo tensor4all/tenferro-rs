@@ -89,4 +89,12 @@ fn xla_accepts_compiled_graph_without_program_peeking() {
         err,
         Error::PjrtFeatureDisabled | Error::PjrtPluginNotLoaded
     ));
+
+    #[cfg(feature = "pjrt")]
+    {
+        let err = executor.compile(program.program()).unwrap_err();
+        assert!(matches!(err, Error::PjrtPluginNotLoaded));
+        let err = executor.compile_compiled(&program).unwrap_err();
+        assert!(matches!(err, Error::PjrtPluginNotLoaded));
+    }
 }

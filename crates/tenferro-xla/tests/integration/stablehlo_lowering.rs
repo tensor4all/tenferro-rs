@@ -311,6 +311,59 @@ fn lowers_f32_reduce_max_with_f32_negative_infinity_identity() {
     assert!(text.contains(": (tensor<2x3xf32>, tensor<f32>) -> tensor<3xf32>"));
 }
 
+/// The native CPU backend rejects `reduce_max` over a zero-length axis, so the
+/// lowering refuses it too instead of returning its `-inf` init.
+#[test]
+fn rejects_reduce_max_over_a_zero_length_axis() {
+    for dtype in [DType::F32, DType::F64] {
+        for (shape, axis) in [([0, 2], 0), ([2, 0], 1), ([0, 0], 0)] {
+            let trace = TraceContext::new();
+            let x = trace.input_concrete_shape(dtype, &shape).unwrap();
+            let y = x.reduce_max(Some(&[axis])).unwrap();
+            let program = GraphCompiler::new().compile(&[&y], &[&x]).unwrap();
+
+            let error = lower_to_stablehlo(program.program()).unwrap_err();
+
+            assert_eq!(
+                error.kind(),
+                tenferro_tensor::ErrorKind::Validation(
+                    tenferro_tensor::ValidationKind::InvalidArgument
+                ),
+                "{dtype:?} {shape:?}: {error}"
+            );
+            let message = format!("cannot reduce over zero-length axis {axis}");
+            assert!(error.to_string().contains(&message), "{error}");
+        }
+    }
+}
+
+/// Only the reduced extent matters: an empty result over a non-empty axis lowers.
+#[test]
+fn lowers_reduce_max_with_a_zero_length_kept_axis() {
+    let trace = TraceContext::new();
+    let x = trace.input_concrete_shape(DType::F64, &[2, 0]).unwrap();
+    let y = x.reduce_max(Some(&[0])).unwrap();
+    let program = GraphCompiler::new().compile(&[&y], &[&x]).unwrap();
+
+    let module = lower_to_stablehlo(program.program()).unwrap();
+
+    assert!(module
+        .as_str()
+        .contains(": (tensor<2x0xf64>, tensor<f64>) -> tensor<0xf64>"));
+}
+
+/// Softmax along an empty axis is an empty tensor on CPU; its internal maximum
+/// is not the user's `reduce_max` and must not be refused.
+#[test]
+fn lowers_softmax_along_a_zero_length_axis() {
+    let trace = TraceContext::new();
+    let x = trace.input_concrete_shape(DType::F64, &[0, 3]).unwrap();
+    let y = x.softmax(0).unwrap();
+    let program = GraphCompiler::new().compile(&[&y], &[&x]).unwrap();
+
+    lower_to_stablehlo(program.program()).unwrap();
+}
+
 #[test]
 fn lowers_stable_softmax_through_standard_ops() {
     let trace = tenferro_runtime::TraceContext::new();
@@ -570,4 +623,43 @@ fn lowers_sigmoid_silu_and_gelu_tanh_as_single_semantic_ops() {
     // No compare/select: the activations are not decomposed by the trace.
     assert!(!text.contains("stablehlo.compare"));
     assert!(!text.contains("stablehlo.select"));
+}
+
+#[test]
+fn lowers_log_softmax_layer_norm_and_rms_norm_through_standard_ops() {
+    let trace = tenferro_runtime::TraceContext::new();
+    let x = trace.input_concrete_shape(DType::F64, &[2, 3]).unwrap();
+    let log_sm = x.log_softmax(0).unwrap();
+    let ln = x.layer_norm(0, None, None, 1e-5).unwrap();
+    let rn = x.rms_norm(0, None, None, 1e-6).unwrap();
+    let mut compiler = GraphCompiler::new();
+
+    let log_sm_module =
+        lower_to_stablehlo(compiler.compile(&[&log_sm], &[&x]).unwrap().program()).unwrap();
+    let log_sm_text = log_sm_module.as_str();
+    assert!(log_sm_text.contains("applies stablehlo.maximum across dimensions = [0]"));
+    assert!(log_sm_text.contains("stablehlo.log"));
+    assert_eq!(log_sm_text.matches("stablehlo.subtract").count(), 2);
+
+    let ln_module = lower_to_stablehlo(compiler.compile(&[&ln], &[&x]).unwrap().program()).unwrap();
+    let ln_text = ln_module.as_str();
+    assert_eq!(
+        ln_text
+            .matches("applies stablehlo.add across dimensions = [0]")
+            .count(),
+        2
+    );
+    assert!(ln_text.contains("stablehlo.subtract"));
+    assert!(ln_text.contains("stablehlo.rsqrt"));
+
+    let rn_module = lower_to_stablehlo(compiler.compile(&[&rn], &[&x]).unwrap().program()).unwrap();
+    let rn_text = rn_module.as_str();
+    assert_eq!(
+        rn_text
+            .matches("applies stablehlo.add across dimensions = [0]")
+            .count(),
+        1
+    );
+    assert!(rn_text.contains("stablehlo.rsqrt"));
+    assert!(!rn_text.contains("stablehlo.subtract"));
 }

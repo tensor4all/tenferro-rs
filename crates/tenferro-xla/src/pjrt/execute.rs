@@ -1,6 +1,8 @@
 use std::ffi::{c_char, c_void};
+use std::fmt;
 use std::mem;
 use std::ptr;
+use std::rc::Rc;
 use std::slice;
 
 use tenferro_ops::dim_expr::DimExpr;
@@ -9,23 +11,70 @@ use tenferro_runtime::program::{ProgramValue, SemanticProgram};
 use tenferro_tensor::{DType, Tensor, TypedTensor};
 
 use crate::layout::col_major_byte_strides;
-use crate::{lower_to_stablehlo, Error, Result};
+use crate::{lower_to_stablehlo, Error, Result, StableHloModule};
 
-use super::plugin::PjrtPlugin;
+use super::plugin::{LoadedPlugin, PjrtPlugin};
 use super::sys::*;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct TensorSpec {
     dtype: DType,
     shape: Vec<usize>,
 }
 
-pub(crate) fn run_many_with_inputs(
+/// Owned PJRT client and compiled executable ready for repeated execution
+/// without recompiling on each call.
+pub(crate) struct PjrtCompiledExecutable {
+    // Field drop order is part of the FFI lifetime contract:
+    // 1. `executable` destroys the PJRT loaded executable while `client` is alive.
+    // 2. `client` destroys the PJRT client while `_plugin` keeps the library loaded.
+    // 3. `_plugin` releases the shared dynamic library handle last.
+    executable: PjrtLoadedExecutable,
+    client: PjrtClient,
+    device: *mut PJRT_Device,
+    input_specs: Vec<TensorSpec>,
+    output_specs: Vec<TensorSpec>,
+    module: StableHloModule,
+    _plugin: Rc<LoadedPlugin>,
+}
+
+impl fmt::Debug for PjrtCompiledExecutable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PjrtCompiledExecutable")
+            .field("num_inputs", &self.input_specs.len())
+            .field("num_outputs", &self.output_specs.len())
+            .field("stablehlo_fingerprint", &self.module.fingerprint().to_hex())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PjrtCompiledExecutable {
+    pub(crate) fn stablehlo(&self) -> &StableHloModule {
+        &self.module
+    }
+
+    pub(crate) fn run_many(&mut self, inputs: &[&Tensor]) -> Result<Vec<Tensor>> {
+        validate_inputs_against_specs(&self.input_specs, inputs)?;
+        let mut input_buffers = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            input_buffers.push(self.client.buffer_from_host_tensor(input, self.device)?);
+        }
+        let mut output_buffers =
+            self.executable
+                .execute(self.device, &mut input_buffers, self.output_specs.len())?;
+        output_buffers
+            .iter_mut()
+            .zip(self.output_specs.iter())
+            .map(|(buffer, spec)| buffer.download_tensor(spec))
+            .collect()
+    }
+}
+
+pub(crate) fn compile_program(
     plugin: &PjrtPlugin,
     program: &SemanticProgram,
-    inputs: &[&Tensor],
-) -> Result<Vec<Tensor>> {
-    validate_inputs(program, inputs)?;
+) -> Result<PjrtCompiledExecutable> {
+    let input_specs = input_specs(program)?;
     let output_specs = output_specs(program)?;
     let module = lower_to_stablehlo(program)?;
     let api = plugin.api();
@@ -35,9 +84,9 @@ pub(crate) fn run_many_with_inputs(
             message: "plugin returned null API table".to_string(),
         });
     }
-    let api = unsafe { &*api };
 
-    let mut client = PjrtClient::create(api)?;
+    let shared_plugin = plugin.share();
+    let mut client = PjrtClient::create(shared_plugin.api())?;
     let device = client.first_addressable_device()?;
     let mut executable = client.compile(module.as_str(), &output_specs)?;
     let num_outputs = executable.num_outputs()?;
@@ -50,16 +99,29 @@ pub(crate) fn run_many_with_inputs(
         });
     }
 
-    let mut input_buffers = inputs
-        .iter()
-        .map(|input| client.buffer_from_host_tensor(input, device))
-        .collect::<Result<Vec<_>>>()?;
-    let mut output_buffers = executable.execute(device, &mut input_buffers, num_outputs)?;
-    output_buffers
-        .iter_mut()
-        .zip(output_specs.iter())
-        .map(|(buffer, spec)| buffer.download_tensor(spec))
-        .collect()
+    Ok(PjrtCompiledExecutable {
+        executable,
+        client,
+        device,
+        input_specs,
+        output_specs,
+        module,
+        _plugin: shared_plugin,
+    })
+}
+
+pub(crate) fn run_many_with_inputs(
+    plugin: &PjrtPlugin,
+    program: &SemanticProgram,
+    inputs: &[&Tensor],
+) -> Result<Vec<Tensor>> {
+    validate_inputs(program, inputs)?;
+    let mut executable = compile_program(plugin, program)?;
+    executable.run_many(inputs)
+}
+
+fn input_specs(program: &SemanticProgram) -> Result<Vec<TensorSpec>> {
+    collect_tensor_specs(program, program.inputs(), "ProgramInput", "PJRT input")
 }
 
 fn validate_inputs(program: &SemanticProgram, inputs: &[&Tensor]) -> Result<()> {
@@ -72,8 +134,21 @@ fn validate_inputs(program: &SemanticProgram, inputs: &[&Tensor]) -> Result<()> 
             ),
         });
     }
-    for (index, (&value, input)) in program.inputs().iter().zip(inputs).enumerate() {
-        let spec = semantic_tensor_spec(program, value, "ProgramInput", index, "PJRT input")?;
+    let specs = input_specs(program)?;
+    validate_inputs_against_specs(&specs, inputs)
+}
+
+fn validate_inputs_against_specs(specs: &[TensorSpec], inputs: &[&Tensor]) -> Result<()> {
+    if inputs.len() != specs.len() {
+        return Err(Error::InvalidProgram {
+            message: format!(
+                "PJRT execution expected {} inputs, got {}",
+                specs.len(),
+                inputs.len()
+            ),
+        });
+    }
+    for (index, (spec, input)) in specs.iter().zip(inputs).enumerate() {
         if spec.dtype != input.dtype() {
             return Err(Error::InvalidProgram {
                 message: format!(
@@ -98,13 +173,19 @@ fn validate_inputs(program: &SemanticProgram, inputs: &[&Tensor]) -> Result<()> 
 }
 
 fn output_specs(program: &SemanticProgram) -> Result<Vec<TensorSpec>> {
-    program
-        .outputs()
+    collect_tensor_specs(program, program.outputs(), "ProgramOutput", "PJRT output")
+}
+
+fn collect_tensor_specs(
+    program: &SemanticProgram,
+    values: &[ProgramValue],
+    op: &'static str,
+    context: &'static str,
+) -> Result<Vec<TensorSpec>> {
+    values
         .iter()
         .enumerate()
-        .map(|(index, &value)| {
-            semantic_tensor_spec(program, value, "ProgramOutput", index, "PJRT output")
-        })
+        .map(|(index, &value)| semantic_tensor_spec(program, value, op, index, context))
         .collect()
 }
 
@@ -224,15 +305,22 @@ fn check(api: &PJRT_Api, call: &'static str, error: *mut PJRT_Error) -> Result<(
     }
 }
 
-struct PjrtClient<'a> {
-    api: &'a PJRT_Api,
+struct PjrtClient {
+    api: *const PJRT_Api,
     ptr: *mut PJRT_Client,
 }
 
-impl<'a> PjrtClient<'a> {
-    fn create(api: &'a PJRT_Api) -> Result<Self> {
+impl PjrtClient {
+    fn api(&self) -> &PJRT_Api {
+        // SAFETY: `PjrtClient` is kept alive only while the owning `LoadedPlugin`
+        // keeps the PJRT dynamic library and API table valid.
+        unsafe { &*self.api }
+    }
+
+    fn create(api: *const PJRT_Api) -> Result<Self> {
         // The client opens the plugin's devices: the CI partition's device-open record.
         super::device_record::record_client_create();
+        let api_ref = unsafe { &*api };
         let mut args = PJRT_Client_Create_Args {
             struct_size: mem::size_of::<PJRT_Client_Create_Args>(),
             extension_start: ptr::null_mut(),
@@ -246,8 +334,8 @@ impl<'a> PjrtClient<'a> {
             kv_try_get_callback: ptr::null(),
             kv_try_get_user_arg: ptr::null_mut(),
         };
-        let error = unsafe { (api.pjrt_client_create)(&mut args) };
-        check(api, "PJRT_Client_Create", error)?;
+        let error = unsafe { (api_ref.pjrt_client_create)(&mut args) };
+        check(api_ref, "PJRT_Client_Create", error)?;
         if args.client.is_null() {
             return Err(Error::PjrtCall {
                 call: "PJRT_Client_Create",
@@ -261,6 +349,7 @@ impl<'a> PjrtClient<'a> {
     }
 
     fn first_addressable_device(&mut self) -> Result<*mut PJRT_Device> {
+        let api = self.api();
         let mut args = PJRT_Client_AddressableDevices_Args {
             struct_size: mem::size_of::<PJRT_Client_AddressableDevices_Args>(),
             extension_start: ptr::null_mut(),
@@ -268,8 +357,8 @@ impl<'a> PjrtClient<'a> {
             addressable_devices: ptr::null(),
             num_addressable_devices: 0,
         };
-        let error = unsafe { (self.api.pjrt_client_addressable_devices)(&mut args) };
-        check(self.api, "PJRT_Client_AddressableDevices", error)?;
+        let error = unsafe { (api.pjrt_client_addressable_devices)(&mut args) };
+        check(api, "PJRT_Client_AddressableDevices", error)?;
         if args.num_addressable_devices == 0 || args.addressable_devices.is_null() {
             return Err(Error::PjrtCall {
                 call: "PJRT_Client_AddressableDevices",
@@ -282,11 +371,8 @@ impl<'a> PjrtClient<'a> {
         Ok(devices[0])
     }
 
-    fn compile(
-        &mut self,
-        mlir: &str,
-        output_specs: &[TensorSpec],
-    ) -> Result<PjrtLoadedExecutable<'a>> {
+    fn compile(&mut self, mlir: &str, output_specs: &[TensorSpec]) -> Result<PjrtLoadedExecutable> {
+        let api = self.api();
         let mut code = mlir.as_bytes().to_vec();
         let format = b"mlir";
         let mut program = PJRT_Program {
@@ -307,8 +393,8 @@ impl<'a> PjrtClient<'a> {
             compile_options_size: compile_options.len(),
             executable: ptr::null_mut(),
         };
-        let error = unsafe { (self.api.pjrt_client_compile)(&mut args) };
-        check(self.api, "PJRT_Client_Compile", error)?;
+        let error = unsafe { (api.pjrt_client_compile)(&mut args) };
+        check(api, "PJRT_Client_Compile", error)?;
         if args.executable.is_null() {
             return Err(Error::PjrtCall {
                 call: "PJRT_Client_Compile",
@@ -322,10 +408,10 @@ impl<'a> PjrtClient<'a> {
     }
 
     fn buffer_from_host_tensor(
-        &mut self,
+        &self,
         tensor: &Tensor,
         device: *mut PJRT_Device,
-    ) -> Result<PjrtBuffer<'a>> {
+    ) -> Result<PjrtBuffer<'_>> {
         let shape = tensor.shape();
         let dims = dims_i64(shape)?;
         match tensor.dtype() {
@@ -359,13 +445,14 @@ impl<'a> PjrtClient<'a> {
     }
 
     fn buffer_from_host_slice(
-        &mut self,
+        &self,
         data: *const c_void,
         dtype: PJRT_Buffer_Type,
         dims: &[i64],
         byte_strides: &[i64],
         device: *mut PJRT_Device,
-    ) -> Result<PjrtBuffer<'a>> {
+    ) -> Result<PjrtBuffer<'_>> {
+        let api = self.api();
         let mut args = PJRT_Client_BufferFromHostBuffer_Args {
             struct_size: mem::size_of::<PJRT_Client_BufferFromHostBuffer_Args>(),
             extension_start: ptr::null_mut(),
@@ -383,11 +470,11 @@ impl<'a> PjrtClient<'a> {
             done_with_host_buffer: ptr::null_mut(),
             buffer: ptr::null_mut(),
         };
-        let error = unsafe { (self.api.pjrt_client_buffer_from_host_buffer)(&mut args) };
-        check(self.api, "PJRT_Client_BufferFromHostBuffer", error)?;
+        let error = unsafe { (api.pjrt_client_buffer_from_host_buffer)(&mut args) };
+        check(api, "PJRT_Client_BufferFromHostBuffer", error)?;
         if !args.done_with_host_buffer.is_null() {
             let mut event = PjrtEvent {
-                api: self.api,
+                api,
                 ptr: args.done_with_host_buffer,
             };
             event.await_ready("PJRT_Client_BufferFromHostBuffer.done_with_host_buffer")?;
@@ -399,7 +486,7 @@ impl<'a> PjrtClient<'a> {
             });
         }
         Ok(PjrtBuffer {
-            api: self.api,
+            api,
             ptr: args.buffer,
         })
     }
@@ -485,35 +572,43 @@ fn encode_varint(out: &mut Vec<u8>, mut value: u64) {
     out.push(value as u8);
 }
 
-impl Drop for PjrtClient<'_> {
+impl Drop for PjrtClient {
     fn drop(&mut self) {
         if self.ptr.is_null() {
             return;
         }
+        let api = self.api();
         let mut args = PJRT_Client_Destroy_Args {
             struct_size: mem::size_of::<PJRT_Client_Destroy_Args>(),
             extension_start: ptr::null_mut(),
             client: self.ptr,
         };
-        let _ = unsafe { (self.api.pjrt_client_destroy)(&mut args) };
+        let _ = unsafe { (api.pjrt_client_destroy)(&mut args) };
     }
 }
 
-struct PjrtLoadedExecutable<'a> {
-    api: &'a PJRT_Api,
+struct PjrtLoadedExecutable {
+    api: *const PJRT_Api,
     ptr: *mut PJRT_LoadedExecutable,
 }
 
-impl<'a> PjrtLoadedExecutable<'a> {
+impl PjrtLoadedExecutable {
+    fn api(&self) -> &PJRT_Api {
+        // SAFETY: `PjrtLoadedExecutable` is kept alive only while the owning
+        // `LoadedPlugin` keeps the PJRT dynamic library and API table valid.
+        unsafe { &*self.api }
+    }
+
     fn num_outputs(&mut self) -> Result<usize> {
+        let api = self.api();
         let mut get = PJRT_LoadedExecutable_GetExecutable_Args {
             struct_size: mem::size_of::<PJRT_LoadedExecutable_GetExecutable_Args>(),
             extension_start: ptr::null_mut(),
             loaded_executable: self.ptr,
             executable: ptr::null_mut(),
         };
-        let error = unsafe { (self.api.pjrt_loaded_executable_get_executable)(&mut get) };
-        check(self.api, "PJRT_LoadedExecutable_GetExecutable", error)?;
+        let error = unsafe { (api.pjrt_loaded_executable_get_executable)(&mut get) };
+        check(api, "PJRT_LoadedExecutable_GetExecutable", error)?;
         if get.executable.is_null() {
             return Err(Error::PjrtCall {
                 call: "PJRT_LoadedExecutable_GetExecutable",
@@ -521,7 +616,7 @@ impl<'a> PjrtLoadedExecutable<'a> {
             });
         }
         let executable = PjrtExecutable {
-            api: self.api,
+            api,
             ptr: get.executable,
         };
         let mut args = PJRT_Executable_NumOutputs_Args {
@@ -530,17 +625,18 @@ impl<'a> PjrtLoadedExecutable<'a> {
             executable: executable.ptr,
             num_outputs: 0,
         };
-        let error = unsafe { (self.api.pjrt_executable_num_outputs)(&mut args) };
-        check(self.api, "PJRT_Executable_NumOutputs", error)?;
+        let error = unsafe { (api.pjrt_executable_num_outputs)(&mut args) };
+        check(api, "PJRT_Executable_NumOutputs", error)?;
         Ok(args.num_outputs)
     }
 
-    fn execute(
-        &mut self,
+    fn execute<'a>(
+        &'a mut self,
         device: *mut PJRT_Device,
-        inputs: &mut [PjrtBuffer<'a>],
+        inputs: &mut [PjrtBuffer<'_>],
         num_outputs: usize,
     ) -> Result<Vec<PjrtBuffer<'a>>> {
+        let api = self.api();
         let input_ptrs = inputs
             .iter_mut()
             .map(|buffer| buffer.ptr)
@@ -578,11 +674,11 @@ impl<'a> PjrtLoadedExecutable<'a> {
             device_complete_events: complete_events.as_mut_ptr(),
             execute_device: device,
         };
-        let error = unsafe { (self.api.pjrt_loaded_executable_execute)(&mut args) };
-        check(self.api, "PJRT_LoadedExecutable_Execute", error)?;
+        let error = unsafe { (api.pjrt_loaded_executable_execute)(&mut args) };
+        check(api, "PJRT_LoadedExecutable_Execute", error)?;
         if !complete_events[0].is_null() {
             let mut event = PjrtEvent {
-                api: self.api,
+                api,
                 ptr: complete_events[0],
             };
             event.await_ready("PJRT_LoadedExecutable_Execute.device_complete")?;
@@ -597,24 +693,25 @@ impl<'a> PjrtLoadedExecutable<'a> {
                         message: format!("output buffer {index} is null"),
                     })
                 } else {
-                    Ok(PjrtBuffer { api: self.api, ptr })
+                    Ok(PjrtBuffer { api, ptr })
                 }
             })
             .collect()
     }
 }
 
-impl Drop for PjrtLoadedExecutable<'_> {
+impl Drop for PjrtLoadedExecutable {
     fn drop(&mut self) {
         if self.ptr.is_null() {
             return;
         }
+        let api = self.api();
         let mut args = PJRT_LoadedExecutable_Destroy_Args {
             struct_size: mem::size_of::<PJRT_LoadedExecutable_Destroy_Args>(),
             extension_start: ptr::null_mut(),
             executable: self.ptr,
         };
-        let _ = unsafe { (self.api.pjrt_loaded_executable_destroy)(&mut args) };
+        let _ = unsafe { (api.pjrt_loaded_executable_destroy)(&mut args) };
     }
 }
 
@@ -772,25 +869,4 @@ impl Drop for PjrtEvent<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use tenferro_tensor::DType;
-
-    use super::{compile_options_proto, TensorSpec};
-
-    #[test]
-    fn compile_options_proto_sets_column_major_result_layout() {
-        let bytes = compile_options_proto(&[TensorSpec {
-            dtype: DType::F32,
-            shape: vec![2, 3],
-        }])
-        .unwrap();
-
-        assert_eq!(
-            bytes,
-            vec![
-                0x1a, 0x12, 0x12, 0x0c, 0x10, 0x0b, 0x18, 0x02, 0x18, 0x03, 0x2a, 0x04, 0x08, 0x00,
-                0x08, 0x01, 0x20, 0x01, 0x28, 0x01,
-            ]
-        );
-    }
-}
+mod tests;
