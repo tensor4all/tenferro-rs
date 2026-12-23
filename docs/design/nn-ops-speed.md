@@ -513,7 +513,8 @@ still needs `Compare`/`Select`. Out-of-tree NN extensions provide their own
 ### `Softmax` and `SoftmaxVjp` semantic ops (#3138 M2)
 
 `softmax`, `log_softmax`, `masked_softmax` and `masked_log_softmax` are one core semantic op, and
-its row VJP is another. They are not composites any more on any surface.
+its row VJP is another. No surface expands them into primitive nodes any more; execution still runs
+the primitive composite where the engine has no row kernel (CUDA, and CPU without `nn`).
 
 | Concern | Where it lives |
 |---|---|
