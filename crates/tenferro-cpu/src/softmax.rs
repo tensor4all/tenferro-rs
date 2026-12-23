@@ -983,7 +983,7 @@ fn softmax_forward_contiguous_short<T: SoftmaxFloat>(
                 for local_r in 0..n_rows {
                     let row_o = &mut out_group[(local_r * axis_len)..((local_r + 1) * axis_len)];
                     let safe_sum = T::from_f64(sum_slice_lanes(row_o)).clamp_sum();
-                    if let Some(m) = mask {
+                    if let Some(m) = mask.filter(|_| is_nan(safe_sum)) {
                         let base = m.inner.offset(0) + m.outer.offset(r_start + local_r);
                         let row_t = &temp[(local_r * axis_len)..((local_r + 1) * axis_len)];
                         let stat = if log { safe_sum.ln() } else { safe_sum };
@@ -1015,6 +1015,15 @@ fn softmax_forward_contiguous_short<T: SoftmaxFloat>(
             }
         });
     })
+}
+
+/// Whether a row statistic is `NaN`, the only case where finalizing must read the mask again.
+///
+/// E1 writes `-inf` at masked entries, so `exp` leaves `+0` there, and finalizing with any other
+/// statistic (a clamped sum is positive and finite) keeps `0 / sum = 0` and `-inf - ln(sum) = -inf`.
+#[inline]
+fn is_nan<T: SoftmaxFloat>(stat: T) -> bool {
+    <T as Into<f64>>::into(stat).is_nan()
 }
 
 #[inline]
@@ -1245,7 +1254,7 @@ fn softmax_forward_contiguous_long<T: SoftmaxFloat>(
                             *dst = v.sub(safe_max).sub(stat);
                         }
                     }
-                } else if let Some(m) = mask {
+                } else if let Some(m) = mask.filter(|_| is_nan(stat)) {
                     let base = m.inner.offset(0) + m.outer.offset(o);
                     for (k, dst) in out_chunk.iter_mut().enumerate() {
                         *dst = if m.data[base + (j0 + k) * m.axis_stride] {
@@ -1473,6 +1482,7 @@ fn softmax_forward_tiled<T: SoftmaxFloat>(
                 }
 
                 // E2: divide by `sum'` (`log = false`) or compute `(x' - max') - ln(sum')`.
+                let div_mask = mask.filter(|_| sum.iter().any(|&sv| is_nan(sv)));
                 for j in 0..axis_len {
                     let at = base + j * inner;
                     // SAFETY: every slot was initialized in E1+R2 above and units are disjoint.
@@ -1559,7 +1569,7 @@ fn softmax_forward_tiled<T: SoftmaxFloat>(
                                 *ov = xv.sub(mv).sub(lsv);
                             }
                         }
-                    } else if let Some(m) = mask {
+                    } else if let Some(m) = div_mask {
                         let axis_off = j * m.axis_stride + outer_off;
                         for (k, (ov, &sv)) in row_out.iter_mut().zip(sum.iter()).enumerate() {
                             *ov = if m.data[m.inner.offset(col + k) + axis_off] {
