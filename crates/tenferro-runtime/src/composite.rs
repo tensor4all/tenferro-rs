@@ -241,6 +241,25 @@ pub trait CompositeOps {
         self.broadcast_in_dim(&value, shape, dims)
     }
 
+    /// Broadcast `value` into `shape` for operands that are only read.
+    ///
+    /// A surface that can view the caller's borrowed storage overrides this to
+    /// return that view; the default materializes through
+    /// [`Self::broadcast_in_dim`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::broadcast_in_dim`].
+    #[doc(hidden)]
+    fn broadcast_in_dim_borrowed(
+        &mut self,
+        value: &Self::Value,
+        shape: &[usize],
+        dims: &[usize],
+    ) -> Result<Self::Value, Self::Error> {
+        self.broadcast_in_dim(value, shape, dims)
+    }
+
     /// Reshape to a shape with the same element count.
     ///
     /// # Errors
@@ -1096,11 +1115,11 @@ fn apply_affine<O: CompositeOps>(
 ) -> Result<O::Value, O::Error> {
     let mut out = normalized;
     if let Some(weight) = weight {
-        let weight = ops.broadcast_in_dim(weight, shape, &[axis])?;
+        let weight = ops.broadcast_in_dim_borrowed(weight, shape, &[axis])?;
         out = ops.binary(CompositeBinary::Mul, &out, &weight)?;
     }
     if let Some(bias) = bias {
-        let bias = ops.broadcast_in_dim(bias, shape, &[axis])?;
+        let bias = ops.broadcast_in_dim_borrowed(bias, shape, &[axis])?;
         out = ops.binary(CompositeBinary::Add, &out, &bias)?;
     }
     Ok(out)
@@ -1333,10 +1352,10 @@ fn normalized_input<O: CompositeOps>(
     shape: &[usize],
     keep: &[usize],
 ) -> Result<(O::Value, O::Value), O::Error> {
-    let inv = ops.broadcast_in_dim(saved.inv, shape, keep)?;
+    let inv = ops.broadcast_in_dim_borrowed(saved.inv, shape, keep)?;
     let xhat = match saved.mean {
         Some(mean) => {
-            let mean = ops.broadcast_in_dim(mean, shape, keep)?;
+            let mean = ops.broadcast_in_dim_borrowed(mean, shape, keep)?;
             let centered = ops.binary(CompositeBinary::Sub, saved.input, &mean)?;
             ops.binary(CompositeBinary::Mul, &centered, &inv)?
         }
@@ -1363,7 +1382,7 @@ fn norm_vjp_input<O: CompositeOps>(
     let (xhat, inv) = normalized_input(ops, saved, &shape, &keep)?;
     let weighted = match weight {
         Some(weight) => {
-            let weight = ops.broadcast_in_dim(weight, &shape, &[axis])?;
+            let weight = ops.broadcast_in_dim_borrowed(weight, &shape, &[axis])?;
             Some(ops.binary(CompositeBinary::Mul, saved.cotangent, &weight)?)
         }
         None => None,

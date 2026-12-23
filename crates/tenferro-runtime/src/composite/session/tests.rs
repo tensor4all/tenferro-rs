@@ -377,3 +377,36 @@ fn norm_row_fallback_matches_the_row_kernel() {
         }
     }
 }
+
+/// The untracked norm composite launches no broadcast kernel: the statistics and
+/// the borrowed `weight` and `bias` are all read as views.
+#[test]
+fn norm_composite_reads_every_broadcast_as_a_view() {
+    use super::{set_broadcast_route_observation, take_broadcast_routes, BroadcastRoute};
+    use crate::composite::{norm_impl, NormAffine};
+
+    let x = Tensor::from_vec_col_major(vec![2, 3], vec![0.5, -1.0, 2.0, 0.1, 3.0, -0.7]).unwrap();
+    let (weight, bias) = (vector(&[2.0, 0.5]), vector(&[1.0, -1.0]));
+    let mut engine = CpuEngine::serial();
+    for (center, broadcasts) in [(true, 4), (false, 3)] {
+        set_broadcast_route_observation(true);
+        run_session_composite(&mut engine, |ops| {
+            let input = SessionValue::borrowed(TensorRead::from_tensor(&x));
+            let weight = SessionValue::borrowed(TensorRead::from_tensor(&weight));
+            let bias = SessionValue::borrowed(TensorRead::from_tensor(&bias));
+            let affine = NormAffine {
+                weight: Some(&weight),
+                bias: Some(&bias),
+            };
+            Ok(norm_impl(ops, "norm", &input, 0, affine, 1e-5, center, false)?.output)
+        })
+        .unwrap();
+        let routes = take_broadcast_routes();
+        set_broadcast_route_observation(false);
+        assert_eq!(
+            routes,
+            vec![BroadcastRoute::View; broadcasts],
+            "center={center}"
+        );
+    }
+}

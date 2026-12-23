@@ -445,6 +445,21 @@ impl<'a> CompositeOps for SessionComposite<'_, 'a> {
         }))
     }
 
+    fn broadcast_in_dim_borrowed(
+        &mut self,
+        value: &SessionValue<'a>,
+        shape: &[usize],
+        dims: &[usize],
+    ) -> Result<SessionValue<'a>> {
+        match value {
+            // The caller's storage outlives the composite, so a view of it does too.
+            SessionValue::Read(ReadInput::Borrowed(read)) => {
+                self.broadcast_in_dim_owned(SessionValue::borrowed(read.clone()), shape, dims)
+            }
+            other => self.broadcast_in_dim(other, shape, dims),
+        }
+    }
+
     fn reshape(&mut self, value: &SessionValue<'a>, shape: &[usize]) -> Result<SessionValue<'a>> {
         let operands = self.uploaded(&[value])?;
         let out = self.session.reshape_read(operands.read(0), shape)?;
@@ -514,8 +529,9 @@ fn check_broadcast(from: &[usize], shape: &[usize], dims: &[usize]) -> Result<()
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BroadcastRoute {
-    /// [`SessionComposite::broadcast_in_dim_owned`] over an owned value: the
-    /// broadcast is a metadata view over storage the caller already owns.
+    /// [`SessionComposite::broadcast_in_dim_owned`] or
+    /// [`SessionComposite::broadcast_in_dim_borrowed`]: the broadcast is a
+    /// metadata view over storage that outlives the composite.
     View,
     /// [`SessionComposite::broadcast_in_dim`]: the materializing route, kept for
     /// callers that only hold a borrow of the operand.
