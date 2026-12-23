@@ -478,6 +478,63 @@ fn lowers_norms_and_their_gradients_through_standard_ops() {
 }
 
 #[test]
+fn lowers_empty_norm_axis_to_zero_statistics() {
+    use tenferro_runtime::program::{CoreSemanticOp, ProgramInputSpec};
+
+    for (shape, axis, tensor_ty) in [([0, 2], 0, "0x2"), ([2, 0], 1, "2x0")] {
+        for center in [true, false] {
+            let mut builder = SemanticProgramBuilder::new();
+            let shape = shape.map(|extent: usize| extent.into());
+            let x = builder
+                .input(ProgramInputSpec::new(DType::F32, shape.to_vec()))
+                .unwrap();
+            let outputs = builder
+                .add_op(
+                    CoreSemanticOp::NormRow {
+                        axis,
+                        eps: 1e-5,
+                        center,
+                        weight: false,
+                        bias: false,
+                    },
+                    &[x],
+                )
+                .unwrap()
+                .to_vec();
+            let program = builder.finish(&outputs).unwrap();
+            let module = lower_to_stablehlo(&program.program).unwrap();
+            let text = module.as_str();
+
+            // Follow the returned statistics back to the broadcast of +0,
+            // matching the CPU and composite empty-axis contract.
+            let constant = text
+                .lines()
+                .find_map(|line| {
+                    line.trim()
+                        .strip_suffix(" = stablehlo.constant dense<0.0e0> : tensor<f32>")
+                })
+                .unwrap_or_else(|| panic!("missing zero statistic:\n{text}"));
+            let broadcast = format!(" = stablehlo.broadcast_in_dim {constant}, dims = [] : (tensor<f32>) -> tensor<2xf32>");
+            let stat = text
+                .lines()
+                .find_map(|line| line.trim().strip_suffix(&broadcast))
+                .unwrap_or_else(|| panic!("missing row statistic broadcast:\n{text}"));
+            let mut names = format!("%arg0, {stat}");
+            let mut types = format!("tensor<{tensor_ty}xf32>, tensor<2xf32>");
+            if center {
+                names.push_str(&format!(", {stat}"));
+                types.push_str(", tensor<2xf32>");
+            }
+            assert!(
+                text.lines()
+                    .any(|line| line.trim() == format!("return {names} : {types}")),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
 fn lowers_sigmoid_silu_and_gelu_tanh_as_single_semantic_ops() {
     let trace = tenferro_runtime::TraceContext::new();
     let x = trace.input_concrete_shape(DType::F64, &[3]).unwrap();

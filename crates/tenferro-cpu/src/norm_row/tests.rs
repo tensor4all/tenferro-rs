@@ -278,6 +278,14 @@ fn norm_row_vjps_match_central_differences() {
 fn norm_row_is_bitwise_invariant_across_thread_counts() {
     let mut serial = cpu_engine(1).unwrap();
     let mut pooled = cpu_engine(4).unwrap();
+    let bits = |tensor: &Tensor| {
+        tensor
+            .as_slice::<f64>()
+            .unwrap()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>()
+    };
     for (shape, axis) in [
         (vec![4096, 64], 0),
         (vec![256, 300], 1),
@@ -301,18 +309,9 @@ fn norm_row_is_bitwise_invariant_across_thread_counts() {
         for center in [true, false] {
             let a = forward(&mut serial, &x, Some(&w), None, axis, 1e-5, center);
             let b = forward(&mut pooled, &x, Some(&w), None, axis, 1e-5, center);
-            assert_eq!(
-                a.output.as_slice::<f64>().unwrap(),
-                b.output.as_slice::<f64>().unwrap()
-            );
-            let stats = |f: &NormRowForward| {
-                (
-                    f.mean
-                        .as_ref()
-                        .map(|m| m.as_slice::<f64>().unwrap().to_vec()),
-                    f.inv.as_ref().unwrap().as_slice::<f64>().unwrap().to_vec(),
-                )
-            };
+            assert_eq!(bits(&a.output), bits(&b.output));
+            let stats =
+                |f: &NormRowForward| (f.mean.as_ref().map(bits), bits(f.inv.as_ref().unwrap()));
             assert_eq!(stats(&a), stats(&b));
             fn reads(f: &NormRowForward) -> NormRowStats<'_> {
                 NormRowStats {
@@ -328,10 +327,7 @@ fn norm_row_is_bitwise_invariant_across_thread_counts() {
                 .norm_row_vjp_input_read(read(&x), reads(&b), Some(read(&w)), read(&dy), axis)
                 .unwrap()
                 .unwrap();
-            assert_eq!(
-                dx_a.as_slice::<f64>().unwrap(),
-                dx_b.as_slice::<f64>().unwrap()
-            );
+            assert_eq!(bits(&dx_a), bits(&dx_b));
             let pa = serial
                 .norm_row_vjp_params_read(read(&x), reads(&a), read(&dy), axis, true, true)
                 .unwrap()
@@ -341,10 +337,7 @@ fn norm_row_is_bitwise_invariant_across_thread_counts() {
                 .unwrap()
                 .unwrap();
             for (ga, gb) in [(pa.dweight, pb.dweight), (pa.dbias, pb.dbias)] {
-                assert_eq!(
-                    ga.unwrap().as_slice::<f64>().unwrap(),
-                    gb.unwrap().as_slice::<f64>().unwrap()
-                );
+                assert_eq!(bits(&ga.unwrap()), bits(&gb.unwrap()));
             }
         }
     }

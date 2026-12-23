@@ -1238,6 +1238,16 @@ impl NormLowering<'_> {
         eps: f64,
         center: bool,
     ) -> Result<Vec<Value>> {
+        if self.ty.shape[self.axis] == 0 {
+            // The CPU and composite paths return zero statistics for empty rows.
+            let zero = self.splat(0.0)?;
+            let mut outputs = vec![x.clone()];
+            if center {
+                outputs.push(zero.clone());
+            }
+            outputs.push(zero);
+            return Ok(outputs);
+        }
         let mean = center.then(|| self.row_mean(x)).transpose()?;
         let centered = match &mean {
             Some(mean) => {
@@ -1282,6 +1292,9 @@ impl NormLowering<'_> {
         inv: &Value,
         weight: Option<&Value>,
     ) -> Result<Value> {
+        if self.ty.shape[self.axis] == 0 {
+            return Ok(dy.clone());
+        }
         let (xhat, inv) = self.normalized(x, mean, inv)?;
         let g = match weight {
             Some(weight) => {
