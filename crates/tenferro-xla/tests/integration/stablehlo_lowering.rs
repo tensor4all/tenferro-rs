@@ -376,3 +376,42 @@ fn lowers_sigmoid_silu_and_gelu_tanh_as_single_semantic_ops() {
     assert!(!text.contains("stablehlo.compare"));
     assert!(!text.contains("stablehlo.select"));
 }
+
+#[test]
+fn lowers_log_softmax_layer_norm_and_rms_norm_through_standard_ops() {
+    let trace = tenferro_runtime::TraceContext::new();
+    let x = trace.input_concrete_shape(DType::F64, &[2, 3]).unwrap();
+    let log_sm = x.log_softmax(0).unwrap();
+    let ln = x.layer_norm(0, None, None, 1e-5).unwrap();
+    let rn = x.rms_norm(0, None, None, 1e-6).unwrap();
+    let mut compiler = GraphCompiler::new();
+
+    let log_sm_module =
+        lower_to_stablehlo(compiler.compile(&[&log_sm], &[&x]).unwrap().program()).unwrap();
+    let log_sm_text = log_sm_module.as_str();
+    assert!(log_sm_text.contains("applies stablehlo.maximum across dimensions = [0]"));
+    assert!(log_sm_text.contains("stablehlo.log"));
+    assert_eq!(log_sm_text.matches("stablehlo.subtract").count(), 2);
+
+    let ln_module = lower_to_stablehlo(compiler.compile(&[&ln], &[&x]).unwrap().program()).unwrap();
+    let ln_text = ln_module.as_str();
+    assert_eq!(
+        ln_text
+            .matches("applies stablehlo.add across dimensions = [0]")
+            .count(),
+        2
+    );
+    assert!(ln_text.contains("stablehlo.subtract"));
+    assert!(ln_text.contains("stablehlo.rsqrt"));
+
+    let rn_module = lower_to_stablehlo(compiler.compile(&[&rn], &[&x]).unwrap().program()).unwrap();
+    let rn_text = rn_module.as_str();
+    assert_eq!(
+        rn_text
+            .matches("applies stablehlo.add across dimensions = [0]")
+            .count(),
+        1
+    );
+    assert!(rn_text.contains("stablehlo.rsqrt"));
+    assert!(!rn_text.contains("stablehlo.subtract"));
+}

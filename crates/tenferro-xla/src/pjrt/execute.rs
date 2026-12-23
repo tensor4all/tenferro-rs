@@ -3,7 +3,7 @@ use std::fmt;
 use std::mem;
 use std::ptr;
 use std::slice;
-use std::sync::Arc;
+use std::rc::Rc;
 
 use tenferro_ops::dim_expr::DimExpr;
 use tenferro_ops::shape_extent::ShapeExtent;
@@ -35,7 +35,7 @@ pub(crate) struct PjrtCompiledExecutable {
     input_specs: Vec<TensorSpec>,
     output_specs: Vec<TensorSpec>,
     module: StableHloModule,
-    _plugin: Arc<LoadedPlugin>,
+    _plugin: Rc<LoadedPlugin>,
 }
 
 impl fmt::Debug for PjrtCompiledExecutable {
@@ -121,14 +121,7 @@ pub(crate) fn run_many_with_inputs(
 }
 
 fn input_specs(program: &SemanticProgram) -> Result<Vec<TensorSpec>> {
-    program
-        .inputs()
-        .iter()
-        .enumerate()
-        .map(|(index, &value)| {
-            semantic_tensor_spec(program, value, "ProgramInput", index, "PJRT input")
-        })
-        .collect()
+    collect_tensor_specs(program, program.inputs(), "ProgramInput", "PJRT input")
 }
 
 fn validate_inputs(program: &SemanticProgram, inputs: &[&Tensor]) -> Result<()> {
@@ -180,13 +173,19 @@ fn validate_inputs_against_specs(specs: &[TensorSpec], inputs: &[&Tensor]) -> Re
 }
 
 fn output_specs(program: &SemanticProgram) -> Result<Vec<TensorSpec>> {
-    program
-        .outputs()
+    collect_tensor_specs(program, program.outputs(), "ProgramOutput", "PJRT output")
+}
+
+fn collect_tensor_specs(
+    program: &SemanticProgram,
+    values: &[ProgramValue],
+    op: &'static str,
+    context: &'static str,
+) -> Result<Vec<TensorSpec>> {
+    values
         .iter()
         .enumerate()
-        .map(|(index, &value)| {
-            semantic_tensor_spec(program, value, "ProgramOutput", index, "PJRT output")
-        })
+        .map(|(index, &value)| semantic_tensor_spec(program, value, op, index, context))
         .collect()
 }
 

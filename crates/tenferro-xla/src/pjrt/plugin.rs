@@ -1,6 +1,6 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::rc::Rc;
 
 use libloading::Library;
 
@@ -31,7 +31,7 @@ impl LoadedPlugin {
 /// assert!(matches!(err, Error::MissingEnv { .. }));
 /// ```
 pub struct PjrtPlugin {
-    inner: Arc<LoadedPlugin>,
+    inner: Rc<LoadedPlugin>,
 }
 
 impl fmt::Debug for PjrtPlugin {
@@ -108,7 +108,7 @@ impl PjrtPlugin {
             });
         }
         Ok(Self {
-            inner: Arc::new(LoadedPlugin {
+            inner: Rc::new(LoadedPlugin {
                 path,
                 api,
                 _library: library,
@@ -135,7 +135,7 @@ impl PjrtPlugin {
         self.inner.api()
     }
 
-    pub(crate) fn share(&self) -> Arc<LoadedPlugin> {
-        Arc::clone(&self.inner)
+    pub(crate) fn share(&self) -> Rc<LoadedPlugin> {
+        Rc::clone(&self.inner)
     }
 }
