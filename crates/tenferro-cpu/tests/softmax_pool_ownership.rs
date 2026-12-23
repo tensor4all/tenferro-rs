@@ -29,7 +29,9 @@ fn run(engine: &mut CpuEngine, op: &str) {
         return;
     }
     if op == "softmax" {
-        let output = engine.softmax_read(TensorRead::from_tensor(&x), 0).unwrap();
+        let output = engine
+            .softmax_row_read(TensorRead::from_tensor(&x), None, 0, false)
+            .unwrap();
         assert!(output.is_some(), "{op} took its fused path on f64");
         return;
     }
@@ -81,11 +83,11 @@ fn serial_and_pooled_engines_agree() {
     let mut serial = CpuEngine::serial();
     let mut pooled = CpuEngine::new(Pool::builder().threads(4).build().expect("test pool"));
     let a = serial
-        .softmax_read(TensorRead::from_tensor(&x), 0)
+        .softmax_row_read(TensorRead::from_tensor(&x), None, 0, false)
         .unwrap()
         .unwrap();
     let b = pooled
-        .softmax_read(TensorRead::from_tensor(&x), 0)
+        .softmax_row_read(TensorRead::from_tensor(&x), None, 0, false)
         .unwrap()
         .unwrap();
     assert_eq!(a.as_slice::<f64>().unwrap(), b.as_slice::<f64>().unwrap());

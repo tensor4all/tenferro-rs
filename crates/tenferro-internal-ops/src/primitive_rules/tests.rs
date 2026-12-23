@@ -153,6 +153,8 @@ fn all_residual_masks_match_the_pre_retirement_registry() {
         (PrimitiveOpKind::ReduceProd, 1u64, 1u64),
         (PrimitiveOpKind::ReduceMax, 1u64, 1u64),
         (PrimitiveOpKind::ReduceMin, 1u64, 1u64),
+        (PrimitiveOpKind::Softmax, 0u64, 1u64),
+        (PrimitiveOpKind::SoftmaxVjp, u64::MAX, 0u64),
         (PrimitiveOpKind::Transpose, 0u64, 0u64),
         (PrimitiveOpKind::Reshape, 0u64, 0u64),
         (PrimitiveOpKind::BroadcastInDim, 0u64, 0u64),

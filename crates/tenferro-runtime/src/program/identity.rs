@@ -531,6 +531,14 @@ fn encode_core_op(encoder: &mut CanonicalEncoder, op: &CoreSemanticOp) {
             encoder.u8(48);
             encoder.usize_slice(axes);
         }
+        CoreSemanticOp::Softmax { axis, log, masked } => {
+            encoder.u8(64);
+            encoder.usize_slice(&[*axis, usize::from(*log), usize::from(*masked)]);
+        }
+        CoreSemanticOp::SoftmaxVjp { axis, log, masked } => {
+            encoder.u8(65);
+            encoder.usize_slice(&[*axis, usize::from(*log), usize::from(*masked)]);
+        }
         CoreSemanticOp::ReduceMin { axes } => {
             encoder.u8(49);
             encoder.usize_slice(axes);

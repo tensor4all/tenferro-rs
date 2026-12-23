@@ -2,7 +2,7 @@
 
 ## Status
 
-**Partly implemented.** The Step 2 activation semantic ops have landed; see
+**Partly implemented.** The Step 2 activation semantic ops and the CPU `SoftmaxRow` semantic ops have landed; see
 [Implemented mapping](#implemented-mapping). The rest is a specification for Steps 2 and 3 of the tracking issue
 [#3138](https://github.com/tensor4all/tenferro-rs/issues/3138). The issue body is the specification
 of record for goals, ownership, the completion criterion and the closed decisions; this document
@@ -130,7 +130,7 @@ the device's SM count, so the summation order of a given shape is fixed (§1.6).
 
 | | Short row | Long row |
 |---|---|---|
-| CPU threshold | `axis_len * size_of::<T>()` fits the per-task cache budget (`GROUP_BYTES` = 32 KiB for the contiguous kernel today; `BLOCK_BYTES` = 2 MiB per column block for the tiled one) | above it |
+| CPU threshold | `axis_len * size_of::<T>()` fits the per-task cache budget (`GROUP_BYTES` = 32 KiB for the contiguous kernel today; `BLOCK_BYTES` = 2 MiB per column block for the tiled one, which `SoftmaxRow`'s own tiled kernel never cuts below 8 KiB of a row for cache reasons) | above it |
 | CPU passes | one read of `x`, one write of `y` from memory; inner passes hit cache | exact multi-pass, reported as such: for `SoftmaxRow { log: false }`, R1 reads `x`, E1+R2 reads `x` and writes `exp` into `y`, E2 rescales `y` in place (three memory passes); for `SoftmaxRow { log: true }`, R1 reads `x`, E1+R2 reads `x` to sum `exp(s[j])`, and E2 writes `s[j] - log(sum')` by staging `s[j]` in `y` or re-reading `x`; `NormRow` has no `exp` pass (`layer_norm` runs R1, R2, E2; `rms_norm` runs R2, E2). No online recurrence on CPU (it would change rounding against the existing `strided-nn` guarantees) |
 | CUDA threshold | contiguous: row fits one warp's registers (indicative: `axis_len <= 1024`) or one block's registers + shared memory (indicative: `axis_len * size <= 32 KiB`). Tiled: always "short" along `inner`, because each thread owns a column | contiguous rows above the block budget |
 | CUDA passes | one read, one write | online recurrence: one read computing `(m, sum)` with Milakov–Gimelshein rescaling (softmax) or Welford/Chan merges (layer_norm; rms_norm needs only a sum of squares), then one read + one write for E2 |
@@ -509,6 +509,23 @@ lower in `tenferro-xla`: `Sub` to `stablehlo.subtract`, `Maximum` to
 `BroadcastInDim`/`Exp`/`ReduceSum`/`Div` plus these three ops; masked softmax
 still needs `Compare`/`Select`. Out-of-tree NN extensions provide their own
 `ExtensionOp::lower_to_standard_ops` (in `tenferro-nn`).
+
+### `Softmax` and `SoftmaxVjp` semantic ops (#3138 M2)
+
+`softmax`, `log_softmax`, `masked_softmax` and `masked_log_softmax` are one core semantic op, and
+its row VJP is another. No surface expands them into primitive nodes any more; execution still runs
+the primitive composite where the engine has no row kernel (CUDA, and CPU without `nn`).
+
+| Concern | Where it lives |
+|---|---|
+| Op identity | `Softmax { axis, log, masked }` (inputs `x[, mask]`) and `SoftmaxVjp { axis, log, masked }` (inputs `y, dy[, mask]`) in `tenferro-core-ops`' catalog, `StdTensorOp`, `CoreSemanticOp` and `ExecOp`. The mask operand keeps its own broadcastable shape in the node. |
+| Residuals | `Softmax` keeps its output, plus the mask when masked, and never `x` (§1.3). `SoftmaxVjp` keeps all its inputs. |
+| AD | `tenferro-ad/src/semantic_transform/core_softmax.rs`. The VJP of `Softmax` is one `SoftmaxVjp` node. The softmax JVP is the same node with the tangent as `dy` (§1.7: the Jacobian is symmetric). The log-softmax JVP and both derivatives of `SoftmaxVjp` are core primitives plus `SoftmaxVjp`, so higher orders are covered. Masked entries read their tangent or cotangent as `0` through `Select`, never `0 * value`. |
+| Backend entries | `Engine::softmax_row_read` and `Engine::softmax_row_vjp_read`, `Ok(None)` by default. `composite::softmax_row_read` and `composite::softmax_row_vjp_read` try the kernel and run the primitive composite when the engine declines. |
+| Direct, eager, trace | All reach those two functions: the direct API from `api/body.rs`, tracked and untracked eager from `tenferro-ad`, the trace executor from `exec/dispatch.rs`. `softmax_semantic_ops.rs` checks it with the per-thread kernel-entry counters. |
+| CUDA | No kernel is wired, so both ops run the composite. |
+| XLA | The unmasked ops lower to standard ops. The masked ones are refused: their `Bool` mask is an unsupported dtype. |
+| Not yet | The chain kernel of §1.9, the `strided-nn` 0.19 family and CUDA `SoftmaxRow`. |
 
 ### CPU `NormRow` (#3138 M2, Phase 5 CPU part)
 

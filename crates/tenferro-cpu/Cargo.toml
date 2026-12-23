@@ -50,7 +50,7 @@ dtype-bool = ["tenferro-cpu-basic/dtype-bool", "strided-kernel/dtype-bool", "ten
 # `simd-math` off the same op runs the scalar `libm` path. The five activation ops always run on
 # `elem-simd-math`: it is their one CPU implementation, so it is not optional.
 fused = ["dep:tenferro-cpu-fused"]
-nn = ["dep:strided-nn"]
+nn = ["dep:strided-nn", "dep:pulp"]
 simd-math = []
 # Every kernel; a plain union of the `dtype-*` and op-family features above.
 full = ["dtype-f64", "dtype-f32", "dtype-c64", "dtype-c32", "dtype-i32", "dtype-i64", "dtype-bool", "fused", "nn", "simd-math"]
@@ -74,6 +74,7 @@ threadteam.workspace = true
 strided-kernel.workspace = true
 strided-basic = { workspace = true, features = ["parallel"] }
 strided-nn = { workspace = true, optional = true }
+pulp = { workspace = true, optional = true }
 thiserror.workspace = true
 faer.workspace = true
 lru.workspace = true

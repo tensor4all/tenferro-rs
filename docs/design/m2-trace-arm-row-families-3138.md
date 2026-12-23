@@ -2,8 +2,10 @@
 
 ## Status
 
-**Accepted design, not implemented.** This document is Phase 1 of M2 in
-[#3138](https://github.com/tensor4all/tenferro-rs/issues/3138). It contains no code, test or Cargo change.
+**Accepted design, partly implemented.** The `SoftmaxRow` semantic ops have landed for the CPU; see the
+[implemented mapping](./nn-ops-speed.md#implemented-mapping). `NormRow` nodes, the chain kernel and the
+CUDA rows have not. This document is Phase 1 of M2 in
+[#3138](https://github.com/tensor4all/tenferro-rs/issues/3138).
 
 It builds on [nn-ops-speed.md](./nn-ops-speed.md). That document describes how the row families are built
 (passes, retain/recompute, long rows, masks, the `strided-nn` API, the CUDA splice). Its

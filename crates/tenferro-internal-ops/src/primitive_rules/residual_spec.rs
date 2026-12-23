@@ -12,6 +12,11 @@ use tenferro_core_ops::PrimitiveOpKind;
 /// assert!(primitive_residual_spec(&StdTensorOp::Add).unwrap().is_empty());
 /// ```
 pub fn primitive_residual_spec(op: &StdTensorOp) -> Option<ResidualSpec> {
+    if let StdTensorOp::Softmax { masked: true, .. } = op {
+        // The masked form also reads its mask; the kind-level entry is the
+        // unmasked form, which has no input 1.
+        return Some(ResidualSpec::output(0).with_input(1));
+    }
     op.primitive_kind().map(residual_spec_for_kind)
 }
 
@@ -61,6 +66,8 @@ pub(super) fn residual_spec_for_kind(kind: PrimitiveOpKind) -> ResidualSpec {
         PrimitiveOpKind::ReduceProd => ResidualSpec::input(0).with_output(0),
         PrimitiveOpKind::ReduceMax => ResidualSpec::input(0).with_output(0),
         PrimitiveOpKind::ReduceMin => ResidualSpec::input(0).with_output(0),
+        PrimitiveOpKind::Softmax => ResidualSpec::output(0),
+        PrimitiveOpKind::SoftmaxVjp => ResidualSpec::all_inputs(),
         PrimitiveOpKind::Transpose => ResidualSpec::none(),
         PrimitiveOpKind::Reshape => ResidualSpec::none(),
         PrimitiveOpKind::BroadcastInDim => ResidualSpec::none(),

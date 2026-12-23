@@ -103,6 +103,22 @@ fn cases() -> Vec<Case> {
         ("reduce_prod", StdTensorOp::ReduceProd { axes: vec![0] }),
         ("reduce_max", StdTensorOp::ReduceMax { axes: vec![0] }),
         ("reduce_min", StdTensorOp::ReduceMin { axes: vec![0] }),
+        (
+            "softmax",
+            StdTensorOp::Softmax {
+                axis: 0,
+                log: false,
+                masked: false,
+            },
+        ),
+        (
+            "softmax",
+            StdTensorOp::Softmax {
+                axis: 0,
+                log: true,
+                masked: false,
+            },
+        ),
         ("transpose", StdTensorOp::Transpose { perm: vec![1, 0] }),
         (
             "reshape",
@@ -134,6 +150,36 @@ fn cases() -> Vec<Case> {
             _ => &m,
         };
         cases.push(same(kind, op, 1, shape));
+    }
+    for log in [false, true] {
+        cases.push(Case {
+            kind: "softmax",
+            op: StdTensorOp::Softmax {
+                axis: 0,
+                log,
+                masked: true,
+            },
+            shapes: vec![m.to_vec(), v.to_vec()],
+            dtypes: vec![DType::F64, DType::Bool],
+        });
+        for masked in [false, true] {
+            let mut shapes = vec![m.to_vec(); 2];
+            let mut dtypes = vec![DType::F64; 2];
+            if masked {
+                shapes.push(v.to_vec());
+                dtypes.push(DType::Bool);
+            }
+            cases.push(Case {
+                kind: "softmax_vjp",
+                op: StdTensorOp::SoftmaxVjp {
+                    axis: 0,
+                    log,
+                    masked,
+                },
+                shapes,
+                dtypes,
+            });
+        }
     }
     cases.push(same(
         "embed_diag",

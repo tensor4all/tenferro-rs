@@ -415,7 +415,9 @@ pub(crate) fn cuda_operation_kind(op: &CoreSemanticOp) -> Option<CudaPreparedKin
         | CoreSemanticOp::ReduceSumSquares { .. }
         | CoreSemanticOp::ReduceProd { .. }
         | CoreSemanticOp::ReduceMax { .. }
-        | CoreSemanticOp::ReduceMin { .. } => CudaPreparedKind::Reduction,
+        | CoreSemanticOp::ReduceMin { .. }
+        | CoreSemanticOp::Softmax { .. }
+        | CoreSemanticOp::SoftmaxVjp { .. } => CudaPreparedKind::Reduction,
         CoreSemanticOp::Gather(_)
         | CoreSemanticOp::GatherDynamicSliceSizes { .. }
         | CoreSemanticOp::Scatter(_)
@@ -538,6 +540,8 @@ pub(crate) fn core_operation_name(op: &CoreSemanticOp) -> &'static str {
         CoreSemanticOp::ReduceProd { .. } => "reduce_prod",
         CoreSemanticOp::ReduceMax { .. } => "reduce_max",
         CoreSemanticOp::ReduceMin { .. } => "reduce_min",
+        CoreSemanticOp::Softmax { .. } => "softmax",
+        CoreSemanticOp::SoftmaxVjp { .. } => "softmax_vjp",
         _ => UNKNOWN_CORE_OPERATION,
     }
 }

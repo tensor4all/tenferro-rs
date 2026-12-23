@@ -121,6 +121,8 @@ mod shape_inference;
 mod shape_of;
 #[path = "integration/signed_axes.rs"]
 mod signed_axes;
+#[path = "integration/softmax_semantic_ops.rs"]
+mod softmax_semantic_ops;
 #[path = "integration/staging_surface_contract.rs"]
 mod staging_surface_contract;
 #[path = "integration/sym_dim.rs"]

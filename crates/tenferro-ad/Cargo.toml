@@ -136,3 +136,7 @@ harness = false
 [[bench]]
 name = "eager_residual_rules"
 harness = false
+
+[[bench]]
+name = "softmax_row"
+harness = false

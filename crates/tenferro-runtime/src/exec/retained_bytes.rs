@@ -170,6 +170,8 @@ fn exec_op_retained_bytes(op: &ExecOp) -> Option<usize> {
         | ExecOp::Softplus
         | ExecOp::Gelu
         | ExecOp::GeluTanh
+        | ExecOp::Softmax { .. }
+        | ExecOp::SoftmaxVjp { .. }
         | ExecOp::DynamicUpdateSlice
         | ExecOp::Concatenate { .. }
         | ExecOp::ShapeOf { .. }

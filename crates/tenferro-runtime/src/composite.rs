@@ -357,7 +357,7 @@ pub(crate) fn require_activation_dtype(op: ActivationOp, dtype: DType) -> Result
     require_real_float(op.label(), dtype)
 }
 
-fn require_real_float(op: &'static str, dtype: DType) -> Result<(), Error> {
+pub(crate) fn require_real_float(op: &'static str, dtype: DType) -> Result<(), Error> {
     if matches!(dtype, DType::F32 | DType::F64) {
         Ok(())
     } else {
@@ -683,7 +683,7 @@ fn empty_like<O: CompositeOps>(ops: &mut O, x: &O::Value) -> Result<O::Value, O:
     ops.unary(CompositeUnary::Neg, x)
 }
 
-fn validate_mask(
+pub(crate) fn validate_mask(
     op: &'static str,
     mask_dtype: DType,
     mask: &[usize],
@@ -739,22 +739,7 @@ fn softmax_impl<O: CompositeOps>(
     if shape[axis] == 0 {
         return empty_like(ops, x);
     }
-    // Broadcast a smaller mask explicitly, right-aligned and without a
-    // reshape: the implicit broadcast of `select` reshapes away the unit
-    // dimensions first, which is several times slower on the eager CPU path
-    // for a large `Bool` mask.
-    let full_mask = match mask {
-        Some(mask) => {
-            let mask_shape = ops.shape(mask)?;
-            if mask_shape == shape {
-                None
-            } else {
-                let dims: Vec<usize> = (shape.len() - mask_shape.len()..shape.len()).collect();
-                Some(ops.broadcast_in_dim(mask, &shape, &dims)?)
-            }
-        }
-        None => None,
-    };
+    let full_mask = broadcast_mask(ops, mask, &shape)?;
     let mask = full_mask.as_ref().or(mask);
     let masked = match mask {
         Some(mask) => {
@@ -921,6 +906,150 @@ pub fn masked_log_softmax<O: CompositeOps>(
     axis: usize,
 ) -> Result<O::Value, O::Error> {
     softmax_impl(ops, "masked_log_softmax", x, Some(mask), axis, true)
+}
+
+/// The (masked) softmax or log-softmax semantic op over one backend session:
+/// the backend's `SoftmaxRow` kernel, or this module's composite reference on a
+/// backend without one.
+///
+/// The direct API, eager execution and traced execution all call this function,
+/// so they reach the same implementation.
+///
+/// # Errors
+///
+/// Returns the validation errors of [`masked_softmax`], or a backend error.
+#[doc(hidden)]
+pub fn softmax_row_read(
+    engine: &mut dyn tenferro_tensor::Engine,
+    input: tenferro_tensor::TensorRead<'_>,
+    mask: Option<tenferro_tensor::TensorRead<'_>>,
+    axis: usize,
+    log: bool,
+) -> tenferro_tensor::Result<tenferro_tensor::Tensor> {
+    if let Some(output) = engine.softmax_row_read(input.clone(), mask.clone(), axis, log)? {
+        return Ok(output);
+    }
+    let op = match (log, mask.is_some()) {
+        (false, false) => "softmax",
+        (true, false) => "log_softmax",
+        (false, true) => "masked_softmax",
+        (true, true) => "masked_log_softmax",
+    };
+    session::run_session_composite(engine, |ops| {
+        let input = session::SessionValue::borrowed(input.clone());
+        let mask = mask.clone().map(session::SessionValue::borrowed);
+        softmax_impl(ops, op, &input, mask.as_ref(), axis, log)
+    })
+}
+
+/// VJP of [`softmax_row_read`] from the forward `output` and its `cotangent`:
+/// the backend's `SoftmaxRow` VJP kernel, or [`softmax_vjp`] on a backend
+/// without one.
+///
+/// # Errors
+///
+/// Returns a validation error for mismatched operands, or a backend error.
+#[doc(hidden)]
+pub fn softmax_row_vjp_read(
+    engine: &mut dyn tenferro_tensor::Engine,
+    output: tenferro_tensor::TensorRead<'_>,
+    cotangent: tenferro_tensor::TensorRead<'_>,
+    mask: Option<tenferro_tensor::TensorRead<'_>>,
+    axis: usize,
+    log: bool,
+) -> tenferro_tensor::Result<tenferro_tensor::Tensor> {
+    if let Some(gradient) =
+        engine.softmax_row_vjp_read(output.clone(), cotangent.clone(), mask.clone(), axis, log)?
+    {
+        return Ok(gradient);
+    }
+    session::run_session_composite(engine, |ops| {
+        let output = session::SessionValue::borrowed(output.clone());
+        let cotangent = session::SessionValue::borrowed(cotangent.clone());
+        let mask = mask.clone().map(session::SessionValue::borrowed);
+        softmax_vjp(ops, &output, &cotangent, mask.as_ref(), axis, log)
+    })
+}
+
+/// Closed-form softmax VJP: `y * (dy - sum(y * dy))`, or
+/// `dy - exp(y) * sum(dy)` for log-softmax.
+///
+/// With a mask, `dy` is read as `0` at masked entries and the gradient there is
+/// written as `0` by a select, so a non-finite masked `dy` contributes nothing.
+fn softmax_vjp<O: CompositeOps>(
+    ops: &mut O,
+    output: &O::Value,
+    cotangent: &O::Value,
+    mask: Option<&O::Value>,
+    axis: usize,
+    log: bool,
+) -> Result<O::Value, O::Error> {
+    const OP: &str = "softmax_vjp";
+    let dtype = ops.dtype(output);
+    require_real_float(OP, dtype)?;
+    if ops.dtype(cotangent) != dtype {
+        return Err(Error::dtype_mismatch(OP, dtype, ops.dtype(cotangent)).into());
+    }
+    let shape = ops.shape(output)?;
+    let cotangent_shape = ops.shape(cotangent)?;
+    if cotangent_shape != shape {
+        return Err(Error::shape_mismatch(OP, shape, cotangent_shape).into());
+    }
+    validate_axis(OP, axis, shape.len())?;
+    if let Some(mask) = mask {
+        let mask_shape = ops.shape(mask)?;
+        validate_mask(OP, ops.dtype(mask), &mask_shape, &shape)?;
+    }
+    if shape[axis] == 0 {
+        return empty_like(ops, output);
+    }
+    let full_mask = broadcast_mask(ops, mask, &shape)?;
+    let mask = full_mask.as_ref().or(mask);
+    let zero = splat(ops, dtype, 0.0, &shape)?;
+    let kept = match mask {
+        Some(mask) => Some(ops.select(mask, cotangent, &zero)?),
+        None => None,
+    };
+    let cotangent = kept.as_ref().unwrap_or(cotangent);
+    let keep = other_axes(shape.len(), axis);
+    let gradient = if log {
+        let total = ops.reduce(CompositeReduce::Sum, cotangent, &[axis])?;
+        let total = ops.broadcast_in_dim_owned(total, &shape, &keep)?;
+        let probability = ops.unary(CompositeUnary::Exp, output)?;
+        let scaled = ops.binary(CompositeBinary::Mul, &probability, &total)?;
+        ops.binary(CompositeBinary::Sub, cotangent, &scaled)?
+    } else {
+        let product = ops.binary(CompositeBinary::Mul, output, cotangent)?;
+        let dot = ops.reduce(CompositeReduce::Sum, &product, &[axis])?;
+        let dot = ops.broadcast_in_dim_owned(dot, &shape, &keep)?;
+        let centered = ops.binary(CompositeBinary::Sub, cotangent, &dot)?;
+        ops.binary(CompositeBinary::Mul, output, &centered)?
+    };
+    match mask {
+        Some(mask) => ops.select(mask, &gradient, &zero),
+        None => Ok(gradient),
+    }
+}
+
+/// `mask` broadcast to `shape`, or `None` when it already has that shape.
+///
+/// Broadcasts explicitly, right-aligned and without a reshape: the implicit
+/// broadcast of `select` reshapes away the unit dimensions first, which is
+/// several times slower on the eager CPU path for a large `Bool` mask.
+fn broadcast_mask<O: CompositeOps>(
+    ops: &mut O,
+    mask: Option<&O::Value>,
+    shape: &[usize],
+) -> Result<Option<O::Value>, O::Error> {
+    let Some(mask) = mask else {
+        return Ok(None);
+    };
+    let mask_shape = ops.shape(mask)?;
+    if mask_shape == shape {
+        return Ok(None);
+    }
+    let dims: Vec<usize> = (shape.len() - mask_shape.len()..shape.len()).collect();
+    Ok(Some(ops.broadcast_in_dim(mask, shape, &dims)?))
 }
 
 fn validate_eps(op: &'static str, eps: f64) -> Result<(), Error> {

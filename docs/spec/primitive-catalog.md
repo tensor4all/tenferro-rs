@@ -342,6 +342,8 @@ contract; integer domain failures remain typed errors.
 | `Softplus` | `log(1 + exp(x))`, overflow-free; real `F32`/`F64` only |
 | `Gelu` | `x/2 * (1 + erf(x/sqrt(2)))`; real `F32`/`F64` only |
 | `GeluTanh` | `x/2 * (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`; real `F32`/`F64` only |
+| `Softmax { axis, log, masked }` | row softmax or log-softmax of `x` along `axis`; the masked form takes a broadcastable `Bool` mask; real `F32`/`F64` only |
+| `SoftmaxVjp { axis, log, masked }` | row VJP of `Softmax` from its output `y` and the cotangent `dy` (plus the mask); real `F32`/`F64` only |
 
 The table above is the canonical analytic seed set. Additional analytic ops
 may be added later, but they are not part of the current required list unless

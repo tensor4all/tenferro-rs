@@ -902,7 +902,7 @@ fn width_one_ops_do_not_activate_the_team_on_a_pooled_engine() {
         Ok(())
     });
     check_inline!("softmax", |e: &mut CpuEngine| {
-        let _ = e.softmax_read(TensorRead::from_tensor(&a), 0)?;
+        let _ = e.softmax_row_read(TensorRead::from_tensor(&a), None, 0, false)?;
         Ok(())
     });
     check_inline!("view_exp", |e: &mut CpuEngine| {

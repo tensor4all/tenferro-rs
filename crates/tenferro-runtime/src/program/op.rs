@@ -154,6 +154,16 @@ pub enum CoreSemanticOp {
     ReduceMin {
         axes: Vec<usize>,
     },
+    Softmax {
+        axis: usize,
+        log: bool,
+        masked: bool,
+    },
+    SoftmaxVjp {
+        axis: usize,
+        log: bool,
+        masked: bool,
+    },
 }
 
 /// Failure to convert a standard-operation carrier into the closed core
@@ -312,6 +322,16 @@ impl TryFrom<&StdTensorOp> for CoreSemanticOp {
             StdTensorOp::ReduceProd { axes } => Self::ReduceProd { axes: axes.clone() },
             StdTensorOp::ReduceMax { axes } => Self::ReduceMax { axes: axes.clone() },
             StdTensorOp::ReduceMin { axes } => Self::ReduceMin { axes: axes.clone() },
+            StdTensorOp::Softmax { axis, log, masked } => Self::Softmax {
+                axis: *axis,
+                log: *log,
+                masked: *masked,
+            },
+            StdTensorOp::SoftmaxVjp { axis, log, masked } => Self::SoftmaxVjp {
+                axis: *axis,
+                log: *log,
+                masked: *masked,
+            },
             StdTensorOp::Extension(_) => {
                 return Err(CoreSemanticOpConversionError::ExtensionCarrier);
             }
@@ -453,6 +473,16 @@ impl From<&CoreSemanticOp> for StdTensorOp {
             CoreSemanticOp::ReduceProd { axes } => Self::ReduceProd { axes: axes.clone() },
             CoreSemanticOp::ReduceMax { axes } => Self::ReduceMax { axes: axes.clone() },
             CoreSemanticOp::ReduceMin { axes } => Self::ReduceMin { axes: axes.clone() },
+            CoreSemanticOp::Softmax { axis, log, masked } => Self::Softmax {
+                axis: *axis,
+                log: *log,
+                masked: *masked,
+            },
+            CoreSemanticOp::SoftmaxVjp { axis, log, masked } => Self::SoftmaxVjp {
+                axis: *axis,
+                log: *log,
+                masked: *masked,
+            },
         }
     }
 }

@@ -334,7 +334,12 @@ impl TracedTensor {
             axis,
             self.rank(),
         )?;
-        composite::softmax(&mut TracedComposite { ctx: &self.ctx }, self, axis)
+        composite::require_real_float("softmax", self.dtype)?;
+        self.apply_same_shape_unary(StdTensorOp::Softmax {
+            axis,
+            log: false,
+            masked: false,
+        })
     }
 
     /// Max-subtracted log-softmax along `axis`, for real `F32`/`F64` tensors.
@@ -367,7 +372,12 @@ impl TracedTensor {
             axis,
             self.rank(),
         )?;
-        composite::log_softmax(&mut TracedComposite { ctx: &self.ctx }, self, axis)
+        composite::require_real_float("log_softmax", self.dtype)?;
+        self.apply_same_shape_unary(StdTensorOp::Softmax {
+            axis,
+            log: true,
+            masked: false,
+        })
     }
 
     /// Softmax along `axis` over the entries where the `Bool` `mask` is true.
@@ -402,7 +412,7 @@ impl TracedTensor {
             axis,
             self.rank(),
         )?;
-        composite::masked_softmax(&mut TracedComposite { ctx: &self.ctx }, self, mask, axis)
+        self.record_masked_softmax("masked_softmax", mask, axis, false)
     }
 
     /// Log-softmax along `axis` over the entries where the `Bool` `mask` is true.
@@ -436,7 +446,34 @@ impl TracedTensor {
             axis,
             self.rank(),
         )?;
-        composite::masked_log_softmax(&mut TracedComposite { ctx: &self.ctx }, self, mask, axis)
+        self.record_masked_softmax("masked_log_softmax", mask, axis, true)
+    }
+
+    /// Record one masked `Softmax` node; the mask keeps its own (broadcastable)
+    /// shape, because the row kernel reads it without materializing it.
+    fn record_masked_softmax(
+        &self,
+        op: &'static str,
+        mask: &TracedTensor,
+        axis: usize,
+        log: bool,
+    ) -> Result<TracedTensor> {
+        composite::require_real_float(op, self.dtype)?;
+        let ops = TracedComposite { ctx: &self.ctx };
+        let shape = ops.shape(self)?;
+        composite::validate_mask(op, mask.dtype, &ops.shape(mask)?, &shape)?;
+        crate::traced::apply_binary_preserve_input_dtypes(
+            StdTensorOp::Softmax {
+                axis,
+                log,
+                masked: true,
+            },
+            self,
+            mask,
+            self.rank,
+            self.shape_hint.clone(),
+            self.dtype,
+        )
     }
 
     /// Layer normalization along `axis` with optional affine `weight` / `bias`.

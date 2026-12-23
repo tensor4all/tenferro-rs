@@ -118,6 +118,8 @@ pub static PRIMITIVE_AD_SUPPORT: [PrimitiveAdSupport; PrimitiveOpKind::COUNT] = 
     direct_support!(ReduceProd),
     direct_support!(ReduceMax),
     direct_support!(ReduceMin),
+    direct_support!(Softmax),
+    direct_support!(SoftmaxVjp),
     direct_support!(Transpose),
     direct_support!(Reshape),
     direct_support!(BroadcastInDim),
