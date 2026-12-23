@@ -5,13 +5,13 @@ Blocking point-to-point MPI transport for tenferro host tensors: `send`, `recv` 
 and the dtype-erased `Tensor`.
 
 The crate has `default = []`: pick exactly one MPI backend feature. Both build the
-published [`rsmpi-rt`](https://crates.io/crates/rsmpi-rt) 0.8.2 package, whose library
+published [`rsmpi-rt`](https://crates.io/crates/rsmpi-rt) 0.9.0 package, whose library
 target is still `mpi`.
 
 ```toml
 [dependencies]
 # rsmpi-rt's bindgen backend: needs system MPI headers and libclang at build time.
-tenferro-mpi = { version = "0.1", features = ["system"] }
+tenferro-mpi = { version = "0.17", features = ["system"] }
 ```
 
 ```rust
@@ -26,7 +26,7 @@ let world = universe.world();
 For a build with no MPI headers, enable `runtime` instead:
 
 ```toml
-tenferro-mpi = { version = "0.1", features = ["runtime"] }
+tenferro-mpi = { version = "0.17", features = ["runtime"] }
 ```
 
 `runtime` enables rsmpi-rt's `mpi-native-sys-backend`. It resolves MPI at run time in the

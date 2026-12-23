@@ -10,7 +10,7 @@ only running the adapter does.
 
 ```toml
 [dependencies]
-tenferro-hdf5 = { version = "0.1", features = ["hdf5"] }
+tenferro-hdf5 = { version = "0.17", features = ["hdf5"] }
 ```
 
 Tensors whose payload lives in a backend buffer are rejected rather than silently
