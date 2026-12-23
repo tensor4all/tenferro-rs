@@ -27,6 +27,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   published by [tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs).
   Use that repository's release versions for these dependencies.
   `tenferro-linalg` stays in tenferro-rs.
+- **`Engine::softmax_read` was removed** (#3327): use `softmax` for the
+  forward pass and AD for the softmax backward pass. The replacement engine
+  hook, `Engine::softmax_row_read`, is doc-hidden and intended for backends.
 
 ### Added
 
@@ -39,8 +42,50 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`ExtensionCacheStore::over_limit_insertions`** (#3233, #3311): a cumulative
   count of insertions dropped because the entry alone exceeded the byte limit.
 
+- **Zero-copy CUDA DLPack import** (#3318): `CudaEngine::import_dlpack` and
+  `import_dlpack_typed` accept compact column-major DLPack 1.x tensors with
+  explicit producer readiness and return a read-only tensor and `ForeignLease`.
+- **NUMA-local CPU engines** (#3288): `CpuEngine::per_numa_node` constructs
+  pinned engines and reports reservation failures rather than falling back.
+- **Fallible CPU engine construction** (#3290): use `CpuEngine::try_new` to
+  handle team reservation failures; `new` now warns on serial fallback.
+- **Compact Householder application** (#3217): CPU `HouseholderQr::apply_q_left`
+  applies thin `Q` to a block without materializing it.
+- **Prepared memory accounting** (#3315): `Prepared::retained_bytes` includes
+  shared program and specialization state; the derivative cache counts shared
+  graphs and programs once.
+- **Per-op AD residual masks** (#3281): extensions can declare residual masks
+  based on the operation payload.
+- **Reusable XLA executables** (#3330): with `pjrt`, `XlaExecutor::compile` and
+  `compile_compiled` return an `XlaExecutable` for repeated execution without
+  recompilation. NN extension lowering and fusion-report coverage expand.
+- **XLA fusion diagnostics** (#3302): `tenferro_xla::kernel_count` counts
+  unfused StableHLO ops and estimates kernel counts from optimized HLO.
+- **XLA NN primitives** (#3286): lower `Sub`, NaN-propagating `Maximum`, and
+  `ReduceMax` to StableHLO.
+
 ### Changed
 
+- **Softmax family in trace and AD** (#3327): softmax, log-softmax and their
+  masked forms record one semantic node and one first-order VJP node, using
+  fused CPU row kernels. Masked cotangents do not contribute to the gradient;
+  StableHLO lowering supports the unmasked forms and their VJP.
+- **Normalization in trace and AD** (#3331): layer norm and RMS norm record
+  semantic nodes with saved row statistics and use fused CPU forward and VJP
+  kernels. CPU kernels parallelize long rows and parameter gradients with
+  bitwise invariance across thread counts, though last bits may differ from
+  the previous release.
+- **Eager JVP cache** (#3310): tracked whole-journal JVP reuses compiled and
+  prepared derivatives, with separate JVP and VJP cache statistics.
+- **Faster linear algebra** (#3299, #3257): small square CUDA SVD batches use
+  `gesvdjBatched`; the concrete CPU matrix 2-norm uses values-only SVD.
+- **CPU GEMM replay** (#3287): the L1 direct path calls faer's
+  `matmul_with_conj` directly.
+- **Sampled contractions** (#3214): skewed CPU eager einsum contractions use
+  bucketing before the einsum crate moves out of this workspace (#3316).
+- **Dependency updates** (#3333, #3323, #3291): align `strided-*` to `0.19.2`,
+  use registry `tlinalg-gpu` `0.1.2`, and wire the ROCm feature to registry
+  `t4a-hip-runtime` `0.1.0`.
 - **An over-limit extension cache entry no longer evicts other entries**
   (#3233, #3311), with default or configured limits: an entry that alone exceeds
   the byte limit is dropped at insertion. Other entries stay, as does a previous
@@ -51,6 +96,29 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `tenferro-xla` now returns `InvalidArgument`, matching the CPU backend,
   instead of yielding `-inf`. A zero-length kept axis is still supported,
   as is softmax over an empty axis.
+
+### Fixed
+
+- Extension cache insertion samples dynamic retained bytes only once (#3314).
+- XLA float constants parse and round-trip exactly (#3322).
+- CUDA declines malformed elementwise region arities before allocating (#3289).
+- CPU random ops reject disabled f32/c32 dtypes before reading the key; CI now
+  blocks on the strided/tcontract dtype-symbol scan (#3209).
+
+### Documentation and validation
+
+- Document the shared eager derivative-program representation (#3282), fix Git
+  maintenance interference in the docs reachability check (#3319), and remove
+  the orphaned TBLIS lockfile (#3296).
+- Use fixed PyTorch replay tolerances and broaden CPU solve oracle coverage
+  across sizes and conditioning (#3305, #3304).
+- Regenerate the GPU test partition, select archive packages from the checked-out
+  ref, and report failing tests and log tails on a red GPU gate (#3309, #3306,
+  #3283). Tighten GPU evidence requirements and handle authorization errors
+  (#3326, #3325).
+- Verify the verdict author's permission and use the newest verdict at the
+  head; retry transient GitHub errors and skip empty queued runs in the
+  edit-noop gate (#3328, #3321, #3313, #3298).
 
 ## [0.16.0] - 2026-12-21
 
