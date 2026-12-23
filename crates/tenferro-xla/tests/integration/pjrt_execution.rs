@@ -102,6 +102,91 @@ fn pjrt_executes_maximum_and_stable_softmax_nan_cases_when_configured() {
     assert_eq!(values[5], 0.0);
     assert!(values[6].is_nan());
     assert!(values[7].is_nan());
+
+    let reduce_max_program = compile_reduce_max_axis0();
+    let reduce_out = executor
+        .run_compiled_with_inputs(&reduce_max_program, &[&input])
+        .unwrap();
+    let reduced = reduce_out.as_slice::<f32>().unwrap();
+    assert_eq!(reduced[0], 1000.0);
+    assert_eq!(reduced[1], 2.0);
+    assert_eq!(reduced[2], f32::NEG_INFINITY);
+    assert!(reduced[3].is_nan());
+}
+
+/// Every lane is all-NaN, so the `-inf` init is the only non-NaN operand the
+/// reducer sees and must not win.
+#[test]
+fn pjrt_executes_reduce_max_of_all_nan_lanes_when_configured() {
+    let Some((_guard, executor)) = configured_executor() else {
+        return;
+    };
+
+    for dtype in [DType::F32, DType::F64] {
+        let trace = TraceContext::new();
+        let x = trace.input_concrete_shape(dtype, &[2, 2]).unwrap();
+        let y = x.reduce_max(Some(&[0])).unwrap();
+        let program = GraphCompiler::new().compile(&[&y], &[&x]).unwrap();
+        let input = match dtype {
+            DType::F32 => Tensor::from_vec_col_major(vec![2, 2], vec![f32::NAN; 4]).unwrap(),
+            _ => Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4]).unwrap(),
+        };
+
+        let output = executor
+            .run_compiled_with_inputs(&program, &[&input])
+            .unwrap();
+
+        match dtype {
+            DType::F32 => assert!(output.as_slice::<f32>().unwrap().iter().all(|v| v.is_nan())),
+            _ => assert!(output.as_slice::<f64>().unwrap().iter().all(|v| v.is_nan())),
+        }
+        assert_eq!(output.shape(), &[2]);
+    }
+}
+
+#[test]
+fn pjrt_compiled_executable_runs_repeatedly_without_recompiling_when_configured() {
+    let Some((_guard, executor)) = configured_executor() else {
+        return;
+    };
+
+    let program = compile_softmax_axis0();
+    let mut executable = executor.compile_compiled(&program).unwrap();
+    assert!(executable
+        .stablehlo()
+        .as_str()
+        .contains("applies stablehlo.maximum across dimensions = [0]"));
+
+    let first_input =
+        Tensor::from_vec_col_major(vec![2, 4], vec![0.0_f32, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0])
+            .unwrap();
+    let first_out = executable.run(&[&first_input]).unwrap();
+    assert_close_f32(first_out.as_slice::<f32>().unwrap(), &[0.5; 8], 1.0e-6);
+
+    let second_input = Tensor::from_vec_col_major(
+        vec![2, 4],
+        vec![
+            100.0_f32,
+            100.0,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            0.0,
+            0.0,
+            0.0,
+        ],
+    )
+    .unwrap();
+    let second_out = executable.run(&[&second_input]).unwrap();
+    let values = second_out.as_slice::<f32>().unwrap();
+    assert_eq!(values[0], 0.5);
+    assert_eq!(values[1], 0.5);
+    assert_eq!(values[2], 0.0);
+    assert_eq!(values[3], 0.0);
+    assert!(values[4].is_nan());
+    assert!(values[5].is_nan());
+    assert_eq!(values[6], 0.5);
+    assert_eq!(values[7], 0.5);
 }
 
 /// PJRT hands the module text to XLA's StableHLO parser, so this also parses the
@@ -205,6 +290,14 @@ fn compile_softmax_axis0() -> CompiledGraph {
     let trace = TraceContext::new();
     let x = trace.input_concrete_shape(DType::F32, &[2, 4]).unwrap();
     let y = x.softmax(0).unwrap();
+    let mut compiler = GraphCompiler::new();
+    compiler.compile(&[&y], &[&x]).unwrap()
+}
+
+fn compile_reduce_max_axis0() -> CompiledGraph {
+    let trace = TraceContext::new();
+    let x = trace.input_concrete_shape(DType::F32, &[2, 4]).unwrap();
+    let y = x.reduce_max(Some(&[0])).unwrap();
     let mut compiler = GraphCompiler::new();
     compiler.compile(&[&y], &[&x]).unwrap()
 }

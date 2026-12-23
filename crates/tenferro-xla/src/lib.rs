@@ -31,6 +31,8 @@ mod stablehlo;
 mod pjrt;
 
 pub use error::{Error, Result};
+#[cfg(feature = "pjrt")]
+pub use executor::XlaExecutable;
 pub use executor::{XlaExecutor, XlaExecutorOptions};
 #[cfg(feature = "pjrt")]
 pub use pjrt::PjrtPlugin;

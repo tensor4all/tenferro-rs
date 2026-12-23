@@ -1,11 +1,24 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use libloading::Library;
 
 use crate::{Error, Result};
 
 use super::sys::{GetPjrtApiFn, PJRT_Api};
+
+pub(crate) struct LoadedPlugin {
+    path: PathBuf,
+    api: *const PJRT_Api,
+    _library: Library,
+}
+
+impl LoadedPlugin {
+    pub(crate) fn api(&self) -> *const PJRT_Api {
+        self.api
+    }
+}
 
 /// Dynamically loaded PJRT plugin.
 ///
@@ -18,15 +31,13 @@ use super::sys::{GetPjrtApiFn, PJRT_Api};
 /// assert!(matches!(err, Error::MissingEnv { .. }));
 /// ```
 pub struct PjrtPlugin {
-    path: PathBuf,
-    _api: *const PJRT_Api,
-    _library: Library,
+    inner: Rc<LoadedPlugin>,
 }
 
 impl fmt::Debug for PjrtPlugin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PjrtPlugin")
-            .field("path", &self.path)
+            .field("path", &self.inner.path)
             .finish_non_exhaustive()
     }
 }
@@ -97,9 +108,11 @@ impl PjrtPlugin {
             });
         }
         Ok(Self {
-            path,
-            _api: api,
-            _library: library,
+            inner: Rc::new(LoadedPlugin {
+                path,
+                api,
+                _library: library,
+            }),
         })
     }
 
@@ -115,10 +128,14 @@ impl PjrtPlugin {
     /// let _method: fn(&PjrtPlugin) -> &Path = PjrtPlugin::path;
     /// ```
     pub fn path(&self) -> &Path {
-        &self.path
+        &self.inner.path
     }
 
     pub(crate) fn api(&self) -> *const PJRT_Api {
-        self._api
+        self.inner.api()
+    }
+
+    pub(crate) fn share(&self) -> Rc<LoadedPlugin> {
+        Rc::clone(&self.inner)
     }
 }

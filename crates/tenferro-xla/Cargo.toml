@@ -35,6 +35,12 @@ libloading = { workspace = true, optional = true }
 sha2.workspace = true
 thiserror.workspace = true
 
+# Path-only, so these edges do not constrain the publish order. The extension
+# lowering tests differentiate a traced chain and take CPU reference values.
+[dev-dependencies]
+tenferro-ad = { path = "../tenferro-ad" }
+tenferro-cpu = { path = "../tenferro-cpu" }
+
 [[test]]
 name = "integration"
 path = "tests/integration.rs"

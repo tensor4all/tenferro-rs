@@ -7,7 +7,7 @@ mod execute;
 mod plugin;
 mod sys;
 
-pub(crate) use execute::run_many_with_inputs;
+pub(crate) use execute::{compile_program, run_many_with_inputs, PjrtCompiledExecutable};
 pub use plugin::PjrtPlugin;
 
 pub(crate) fn plugin_path_from_env(var: &'static str) -> Result<PathBuf> {

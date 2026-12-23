@@ -1977,5 +1977,21 @@ assert_eq!(y.shape(), &[2, 2]);
             exit_condition: "kept while tenferro-gpu imports foreign CUDA memory through DLPack";
             status: retained;
         }
+        E44 {
+            symbols: [
+                "tenferro_xla::XlaExecutor::compile",
+                "tenferro_xla::XlaExecutor::compile_compiled",
+                "tenferro_xla::XlaExecutable::stablehlo",
+                "tenferro_xla::XlaExecutable::run_many",
+                "tenferro_xla::XlaExecutable::run"
+            ];
+            scope: "compile-once PJRT executable handle (`XlaExecutor::compile`/`compile_compiled` returning `XlaExecutable`, plus `XlaExecutable::stablehlo`/`run_many`/`run`)";
+            category: "peer executor | compiled handle";
+            owner_module: "tenferro_xla::executor";
+            reason: "#3183: the XLA fusion report (#3181 D6) measures steady-state execution time separate from PJRT compilation time; `XlaExecutor::run_with_inputs` compiles on every call, so `compile`/`compile_compiled` return a reusable `XlaExecutable` handle that runs multiple inputs without recompiling. These are peer-executor lifecycle methods on `XlaExecutor`/`XlaExecutable`, not tensor operations of the three-layer grammar";
+            verification: "tenferro-xla `executor::tests::default_executor_reports_missing_pjrt_before_dispatch`, `pjrt::execute::tests::validate_inputs_against_specs_checks_count_dtype_and_shape`, `tests/integration/public_api.rs`, `tests/integration/pjrt_execution.rs::pjrt_compiled_executable_runs_repeatedly_without_recompiling_when_configured`, `tests/integration/kernel_count_report.rs`, and the doctests of the five methods";
+            exit_condition: "kept while tenferro-xla exposes a compile-once PJRT executable handle";
+            status: retained;
+        }
     }
 }

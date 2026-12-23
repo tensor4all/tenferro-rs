@@ -98,7 +98,10 @@ maximum, which propagates NaN), and `ReduceMax` lowers to a
 `stablehlo.reduce` with `stablehlo.maximum` and a `-inf` identity, so the
 unmasked `Softmax` semantic op (softmax and log-softmax, which use `ReduceMax`,
 `Maximum` and `Subtract`) lowers through standard ops, and so does its row VJP
-`SoftmaxVjp`. The masked forms are refused at their `Bool` mask; they still
+`SoftmaxVjp`. A `ReduceMax` over a zero-length axis is refused at lowering with
+the native CPU backend's `InvalidArgument` error, because an extremum has no
+empty-domain value; softmax along an empty axis still lowers, since no element of
+its empty output reads that statistic. The masked forms are refused at their `Bool` mask; they still
 need `Compare`/`Select` lowering. `Erf` and `Erfc` are rejected with an explicit
 `UnsupportedOp` until the emitter produces the CHLO ops `chlo.erf`/`chlo.erfc`,
 and `Xlogy` is rejected explicitly until `Compare`/`Select` lowering lands. The
@@ -151,18 +154,21 @@ gives the two numbers of the report for one graph:
   op of the lowered module, scalar broadcasts included. The NN chains on a
   `[4, 8]` f64 input are pinned in `tests/integration/kernel_count_report.rs`:
   `sigmoid` 1, `silu` 2, `gelu_tanh` 9, `softmax` 11, `log_softmax` 12,
-  `-softmax(tanh(x))` 13.
+  `layer_norm` 14, `rms_norm` 9, `-softmax(tanh(x))` 13.
 - `count_optimized_hlo_kernels` (after): a static HLO estimate of the launches
   left, read from the `ENTRY` computation of XLA's `*after_optimizations.txt`
   dump (fusions, custom calls, and unfused ops; parameters, constants, tuples
   and bitcasts are free). It is not a measured GPU launch count.
 
-`optimized_kernel_counts_report_when_configured` prints both per chain when
-`TENFERRO_PJRT_PLUGIN`, `TENFERRO_XLA_KERNEL_REPORT_DUMP=<dir>` and
+`XlaExecutor::compile` / `XlaExecutor::compile_compiled` (under the `pjrt`
+feature) compile a program once into a reusable `XlaExecutable`, whose `run` /
+`run_many` methods execute without recompiling.
+`optimized_kernel_counts_report_when_configured` uses `compile_compiled` + `run`
+to print both kernel counts alongside compile time and steady-state median
+execution time per chain when `TENFERRO_PJRT_PLUGIN`,
+`TENFERRO_XLA_KERNEL_REPORT_DUMP=<dir>` and
 `XLA_FLAGS="--xla_dump_to=<dir> --xla_dump_hlo_as_text"` are set. The GPU
-numbers and steady-state timing separate from compilation still have to be
-recorded on a GPU PJRT host: `run_with_inputs` compiles on every call, so the
-timing needs a compile-once executable handle first.
+numbers and steady-state timings remain to be recorded on a GPU PJRT host.
 
 ## Future Work
 
