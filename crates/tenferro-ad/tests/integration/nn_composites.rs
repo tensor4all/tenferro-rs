@@ -1511,6 +1511,53 @@ fn norm_gradients_match_finite_differences_including_a_zero_variance_slice() {
 }
 
 #[test]
+fn eager_norm_validates_affine_runtime_before_dtype_and_axis() {
+    use tenferro_ad::Error;
+    use tenferro_tensor::{Error as TensorError, ErrorKind, ValidationKind};
+
+    let owner = EagerRuntime::new().unwrap();
+    let other = EagerRuntime::new().unwrap();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    let foreign = other
+        .with_eager_session(&mut engine, |s| {
+            s.constant_from_host(t64(&[2], vec![1.0, 1.0]))
+        })
+        .unwrap();
+    owner
+        .with_eager_session(&mut engine, |s| {
+            let int = s.constant_from_host(Tensor::from_vec_col_major([2], vec![1_i32, 2])?)?;
+            let x = s.constant_from_host(t64(&[2], vec![1.0, 3.0]))?;
+            for error in [
+                s.layer_norm(&int, 9, Some(&foreign), None, 0.0)
+                    .unwrap_err(),
+                s.rms_norm(&int, 9, None, Some(&foreign), 0.0).unwrap_err(),
+            ] {
+                assert!(matches!(error, Error::ContextMismatch { .. }), "{error:?}");
+            }
+            for error in [
+                s.layer_norm(&int, 9, None, None, 0.0).unwrap_err(),
+                s.rms_norm(&int, 9, None, None, 0.0).unwrap_err(),
+            ] {
+                assert!(
+                    matches!(
+                        error,
+                        Error::TensorRuntime(TensorError::UnsupportedDType { .. })
+                    ),
+                    "{error:?}"
+                );
+            }
+            let error = s.layer_norm(&x, 9, None, None, f64::NAN).unwrap_err();
+            assert!(
+                matches!(error, Error::TensorRuntime(ref source)
+                if source.kind() == ErrorKind::Validation(ValidationKind::AxisOutOfBounds)),
+                "{error:?}"
+            );
+            Ok::<(), Error>(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn norm_row_direct_and_untracked_eager_reach_kernel_and_vjps_match_ad() {
     use tenferro_cpu::cpu_norm_row_kernel_count;
     use tenferro_tensor::backend::{NormRowParams, NormRowStats};

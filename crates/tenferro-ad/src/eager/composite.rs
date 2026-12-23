@@ -18,9 +18,9 @@ use std::sync::Arc;
 use tenferro_ops::broadcast::broadcast_shapes;
 use tenferro_ops::std_tensor_op::StdTensorOp;
 use tenferro_runtime::composite::{
-    self, zero_pad_config, CompositeBinary, CompositeOps, CompositeReduce, CompositeUnary,
+    self, zero_pad_config, CompositeBinary, CompositeOps, CompositeReduce,
 };
-use tenferro_tensor::{ActivationOp, CompareDir, DType, GatherConfig, Tensor, TensorRead};
+use tenferro_tensor::{ActivationOp, DType, GatherConfig, Tensor, TensorRead};
 
 use super::{EagerSession, EagerTensor};
 use crate::{Error, Result};
@@ -170,21 +170,6 @@ impl CompositeOps for EagerComposite<'_, '_> {
         )?))
     }
 
-    fn unary(&mut self, op: CompositeUnary, value: &EagerValue) -> Result<EagerValue> {
-        let value = self.tensor(value)?;
-        let value = value.as_ref();
-        let session = &mut *self.session;
-        Ok(EagerValue::Tensor(match op {
-            CompositeUnary::Neg => session.neg(value),
-            CompositeUnary::Exp => session.exp(value),
-            CompositeUnary::Log => session.log(value),
-            CompositeUnary::Log1p => session.log1p(value),
-            CompositeUnary::Tanh => session.tanh(value),
-            CompositeUnary::Erf => session.erf(value),
-            CompositeUnary::Rsqrt => session.rsqrt(value),
-        }?))
-    }
-
     fn binary(
         &mut self,
         op: CompositeBinary,
@@ -211,48 +196,6 @@ impl CompositeOps for EagerComposite<'_, '_> {
             CompositeBinary::Div => session.div(lhs, rhs),
             CompositeBinary::Maximum => session.maximum(lhs, rhs),
         }?))
-    }
-
-    fn compare(
-        &mut self,
-        lhs: &EagerValue,
-        rhs: &EagerValue,
-        dir: CompareDir,
-    ) -> Result<EagerValue> {
-        if let Some(out) =
-            self.untracked_on_views("compare", &[lhs, rhs], StdTensorOp::Compare(dir.clone()))?
-        {
-            return Ok(out);
-        }
-        let (lhs, rhs) = (self.tensor(lhs)?, self.tensor(rhs)?);
-        Ok(EagerValue::Tensor(self.session.compare(
-            lhs.as_ref(),
-            rhs.as_ref(),
-            dir,
-        )?))
-    }
-
-    fn select(
-        &mut self,
-        condition: &EagerValue,
-        on_true: &EagerValue,
-        on_false: &EagerValue,
-    ) -> Result<EagerValue> {
-        if let Some(out) = self.untracked_on_views(
-            "where_select",
-            &[condition, on_true, on_false],
-            StdTensorOp::Select,
-        )? {
-            return Ok(out);
-        }
-        let condition = self.tensor(condition)?;
-        let on_true = self.tensor(on_true)?;
-        let on_false = self.tensor(on_false)?;
-        Ok(EagerValue::Tensor(self.session.where_select(
-            condition.as_ref(),
-            on_true.as_ref(),
-            on_false.as_ref(),
-        )?))
     }
 
     fn reduce(

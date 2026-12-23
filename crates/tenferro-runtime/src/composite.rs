@@ -1,12 +1,9 @@
 //! Composite operations shared by the traced, eager and concrete-session surfaces.
 //!
-//! `sigmoid`, `silu`, `softplus`, `gelu`, `gelu_tanh`, `reduce_mean`,
-//! `softmax`, `log_softmax`, their masked forms, `layer_norm`, `rms_norm` and
-//! `take_along_axis` are compositions of existing primitives. Each is written
-//! once here over [`CompositeOps`], which every public surface implements, so
-//! the numerical formulation and the edge-case policy (documented in
-//! `docs/spec/tensor-semantics.md`) are identical on every surface and backend.
-//! AD of the traced and eager forms follows from the primitives' rules.
+//! `reduce_mean` and `take_along_axis` compose primitives through [`CompositeOps`]
+//! on all three surfaces. The activation, softmax and normalization families use
+//! semantic ops on eager and traced surfaces; their primitive formulations use
+//! [`CompositePointwiseOps`] when executing as composites.
 //!
 //! This module is public only so `tenferro-ad` can implement [`CompositeOps`]
 //! for its eager session; it is not a user-facing API.
@@ -91,13 +88,43 @@ pub enum CompositeReduce {
     SumSquares,
 }
 
+/// Additional primitives used by activation and row-operation composites.
+#[doc(hidden)]
+pub trait CompositePointwiseOps: CompositeOps {
+    /// Apply an elementwise unary primitive.
+    #[doc(hidden)]
+    fn unary(
+        &mut self,
+        op: CompositeUnary,
+        value: &Self::Value,
+    ) -> Result<Self::Value, Self::Error>;
+
+    /// Compare with broadcasting, producing `Bool`.
+    #[doc(hidden)]
+    fn compare(
+        &mut self,
+        lhs: &Self::Value,
+        rhs: &Self::Value,
+        dir: CompareDir,
+    ) -> Result<Self::Value, Self::Error>;
+
+    /// Select `on_true` where `condition` holds, else `on_false`, with broadcasting.
+    #[doc(hidden)]
+    fn select(
+        &mut self,
+        condition: &Self::Value,
+        on_true: &Self::Value,
+        on_false: &Self::Value,
+    ) -> Result<Self::Value, Self::Error>;
+}
+
 /// The primitive vocabulary a public surface provides to the shared composites.
 ///
 /// Its methods are hidden like this module: they are the per-surface wiring,
 /// exercised through the composite functions' examples.
 ///
-/// Binary, compare and select operations follow the surface's NumPy-style
-/// broadcasting; reductions take explicit, validated axes.
+/// Binary operations follow the surface's NumPy-style broadcasting;
+/// reductions take explicit, validated axes.
 ///
 /// # Examples
 ///
@@ -133,19 +160,6 @@ pub trait CompositeOps {
     #[doc(hidden)]
     fn scalar(&mut self, dtype: DType, value: f64) -> Result<Self::Value, Self::Error>;
 
-    /// Apply an elementwise unary primitive.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::UnsupportedDType`] for a dtype the primitive does not
-    /// support, or [`Error::BackendSource`] for a backend failure.
-    #[doc(hidden)]
-    fn unary(
-        &mut self,
-        op: CompositeUnary,
-        value: &Self::Value,
-    ) -> Result<Self::Value, Self::Error>;
-
     /// Apply an elementwise binary primitive with broadcasting.
     ///
     /// # Errors
@@ -159,36 +173,6 @@ pub trait CompositeOps {
         op: CompositeBinary,
         lhs: &Self::Value,
         rhs: &Self::Value,
-    ) -> Result<Self::Value, Self::Error>;
-
-    /// Compare with broadcasting, producing `Bool`.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ValidationError::ShapeMismatch` for incompatible shapes,
-    /// [`Error::UnsupportedDType`] for an unsupported dtype, or
-    /// [`Error::BackendSource`] for a backend failure.
-    #[doc(hidden)]
-    fn compare(
-        &mut self,
-        lhs: &Self::Value,
-        rhs: &Self::Value,
-        dir: CompareDir,
-    ) -> Result<Self::Value, Self::Error>;
-
-    /// Select `on_true` where `condition` holds, else `on_false`, with broadcasting.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ValidationError::ShapeMismatch` for incompatible shapes,
-    /// [`Error::UnsupportedDType`] for an unsupported dtype, or
-    /// [`Error::BackendSource`] for a backend failure.
-    #[doc(hidden)]
-    fn select(
-        &mut self,
-        condition: &Self::Value,
-        on_true: &Self::Value,
-        on_false: &Self::Value,
     ) -> Result<Self::Value, Self::Error>;
 
     /// Reduce over validated, non-empty `axes`.
@@ -459,7 +443,7 @@ fn scale_by<O: CompositeOps>(
 /// `sigmoid'(0) = 1/4` through AD. `exp(m)` never overflows. `x > 0` is
 /// computed as `x > -x` (equal for every value, `NaN` and `+-0` included), so
 /// no zero constant is materialized.
-fn positive_and_neg_abs<O: CompositeOps>(
+fn positive_and_neg_abs<O: CompositePointwiseOps>(
     ops: &mut O,
     x: &O::Value,
 ) -> Result<(O::Value, O::Value), O::Error> {
@@ -489,7 +473,7 @@ fn positive_and_neg_abs<O: CompositeOps>(
 ///
 /// Returns [`Error::UnsupportedDType`] unless the input is `F32`/`F64`, or
 /// the surface's primitive errors.
-pub fn sigmoid<O: CompositeOps>(ops: &mut O, x: &O::Value) -> Result<O::Value, O::Error> {
+pub fn sigmoid<O: CompositePointwiseOps>(ops: &mut O, x: &O::Value) -> Result<O::Value, O::Error> {
     let dtype = ops.dtype(x);
     require_real_float("sigmoid", dtype)?;
     let shape = ops.shape(x)?;
@@ -521,7 +505,7 @@ pub fn sigmoid<O: CompositeOps>(ops: &mut O, x: &O::Value) -> Result<O::Value, O
 ///
 /// Returns [`Error::UnsupportedDType`] unless the input is `F32`/`F64`, or
 /// the surface's primitive errors.
-pub fn silu<O: CompositeOps>(ops: &mut O, x: &O::Value) -> Result<O::Value, O::Error> {
+pub fn silu<O: CompositePointwiseOps>(ops: &mut O, x: &O::Value) -> Result<O::Value, O::Error> {
     let gate = sigmoid(ops, x)?;
     ops.binary(CompositeBinary::Mul, x, &gate)
 }
@@ -543,7 +527,7 @@ pub fn silu<O: CompositeOps>(ops: &mut O, x: &O::Value) -> Result<O::Value, O::E
 ///
 /// Returns [`Error::UnsupportedDType`] unless the input is `F32`/`F64`, or
 /// the surface's primitive errors.
-pub fn softplus<O: CompositeOps>(ops: &mut O, x: &O::Value) -> Result<O::Value, O::Error> {
+pub fn softplus<O: CompositePointwiseOps>(ops: &mut O, x: &O::Value) -> Result<O::Value, O::Error> {
     let dtype = ops.dtype(x);
     require_real_float("softplus", dtype)?;
     let (positive, neg_abs) = positive_and_neg_abs(ops, x)?;
@@ -574,7 +558,7 @@ pub fn softplus<O: CompositeOps>(ops: &mut O, x: &O::Value) -> Result<O::Value, 
 ///
 /// Returns [`Error::UnsupportedDType`] unless the input is `F32`/`F64`, or
 /// the surface's primitive errors.
-pub fn gelu<O: CompositeOps>(ops: &mut O, x: &O::Value) -> Result<O::Value, O::Error> {
+pub fn gelu<O: CompositePointwiseOps>(ops: &mut O, x: &O::Value) -> Result<O::Value, O::Error> {
     let dtype = ops.dtype(x);
     require_real_float("gelu", dtype)?;
     let shape = ops.shape(x)?;
@@ -611,7 +595,10 @@ const GELU_TANH_CUBIC: f64 = 0.044_715;
 ///
 /// Returns [`Error::UnsupportedDType`] unless the input is `F32`/`F64`, or
 /// the surface's primitive errors.
-pub fn gelu_tanh<O: CompositeOps>(ops: &mut O, x: &O::Value) -> Result<O::Value, O::Error> {
+pub fn gelu_tanh<O: CompositePointwiseOps>(
+    ops: &mut O,
+    x: &O::Value,
+) -> Result<O::Value, O::Error> {
     let dtype = ops.dtype(x);
     require_real_float("gelu_tanh", dtype)?;
     let shape = ops.shape(x)?;
@@ -699,7 +686,7 @@ fn mean_over<O: CompositeOps>(
 }
 
 /// An empty result shaped like `x` (`x` has a zero extent).
-fn empty_like<O: CompositeOps>(ops: &mut O, x: &O::Value) -> Result<O::Value, O::Error> {
+fn empty_like<O: CompositePointwiseOps>(ops: &mut O, x: &O::Value) -> Result<O::Value, O::Error> {
     ops.unary(CompositeUnary::Neg, x)
 }
 
@@ -740,7 +727,7 @@ pub(crate) fn validate_mask(
 ///   of the naive `-inf - (-inf)`; in the masked form that gradient is zero;
 /// - a participating `NaN` or `+inf` makes the whole slice `NaN`;
 /// - a zero-length `axis` returns an empty result.
-fn softmax_impl<O: CompositeOps>(
+fn softmax_impl<O: CompositePointwiseOps>(
     ops: &mut O,
     op: &'static str,
     x: &O::Value,
@@ -837,7 +824,7 @@ fn softmax_impl<O: CompositeOps>(
 /// Returns [`Error::UnsupportedDType`] unless the input is `F32`/`F64`,
 /// `AxisOutOfBounds` for an invalid axis, or the surface's primitive errors
 /// (including a symbolic-shape error on the traced surface).
-pub fn softmax<O: CompositeOps>(
+pub fn softmax<O: CompositePointwiseOps>(
     ops: &mut O,
     x: &O::Value,
     axis: usize,
@@ -862,7 +849,7 @@ pub fn softmax<O: CompositeOps>(
 ///
 /// Returns [`Error::UnsupportedDType`] unless the input is `F32`/`F64`,
 /// `AxisOutOfBounds` for an invalid axis, or the surface's primitive errors.
-pub fn log_softmax<O: CompositeOps>(
+pub fn log_softmax<O: CompositePointwiseOps>(
     ops: &mut O,
     x: &O::Value,
     axis: usize,
@@ -890,7 +877,7 @@ pub fn log_softmax<O: CompositeOps>(
 /// `DTypeMismatch` for a non-`Bool` mask, `ShapeMismatch` when the mask does
 /// not broadcast to the input shape, `AxisOutOfBounds` for an invalid axis,
 /// or the surface's primitive errors.
-pub fn masked_softmax<O: CompositeOps>(
+pub fn masked_softmax<O: CompositePointwiseOps>(
     ops: &mut O,
     x: &O::Value,
     mask: &O::Value,
@@ -919,7 +906,7 @@ pub fn masked_softmax<O: CompositeOps>(
 /// `DTypeMismatch` for a non-`Bool` mask, `ShapeMismatch` when the mask does
 /// not broadcast to the input shape, `AxisOutOfBounds` for an invalid axis,
 /// or the surface's primitive errors.
-pub fn masked_log_softmax<O: CompositeOps>(
+pub fn masked_log_softmax<O: CompositePointwiseOps>(
     ops: &mut O,
     x: &O::Value,
     mask: &O::Value,
@@ -996,7 +983,7 @@ pub fn softmax_row_vjp_read(
 ///
 /// With a mask, `dy` is read as `0` at masked entries and the gradient there is
 /// written as `0` by a select, so a non-finite masked `dy` contributes nothing.
-fn softmax_vjp<O: CompositeOps>(
+fn softmax_vjp<O: CompositePointwiseOps>(
     ops: &mut O,
     output: &O::Value,
     cotangent: &O::Value,
@@ -1170,7 +1157,7 @@ pub(crate) fn validate_norm<O: CompositeOps>(
 /// non-finite `eps`, `DTypeMismatch` / `ShapeMismatch` for a weight or bias
 /// that is not a same-dtype vector of the axis length, or the surface's
 /// primitive errors.
-pub fn layer_norm<O: CompositeOps>(
+pub fn layer_norm<O: CompositePointwiseOps>(
     ops: &mut O,
     x: &O::Value,
     axis: usize,
@@ -1206,7 +1193,7 @@ pub fn layer_norm<O: CompositeOps>(
 /// non-finite `eps`, `DTypeMismatch` / `ShapeMismatch` for a weight or bias
 /// that is not a same-dtype vector of the axis length, or the surface's
 /// primitive errors.
-pub fn rms_norm<O: CompositeOps>(
+pub fn rms_norm<O: CompositePointwiseOps>(
     ops: &mut O,
     x: &O::Value,
     axis: usize,
@@ -1234,7 +1221,7 @@ struct NormParts<V> {
 
 /// `layer_norm` (`center`) and `rms_norm`, with the row statistics on request.
 #[allow(clippy::too_many_arguments)]
-fn norm_impl<O: CompositeOps>(
+fn norm_impl<O: CompositePointwiseOps>(
     ops: &mut O,
     op: &'static str,
     x: &O::Value,
@@ -1366,7 +1353,7 @@ fn normalized_input<O: CompositeOps>(
 
 /// Closed-form VJP of a normalization in its input: with `g = dy * weight`,
 /// `inv * (g - mean(g) - xhat * mean(g * xhat))`, without `mean(g)` for rms.
-fn norm_vjp_input<O: CompositeOps>(
+fn norm_vjp_input<O: CompositePointwiseOps>(
     ops: &mut O,
     saved: &NormResiduals<'_, O::Value>,
     weight: Option<&O::Value>,
@@ -1643,7 +1630,10 @@ impl NormRowNode {
     ///
     /// # Errors
     ///
-    /// As [`norm_row_read`], or an internal error for a wrong operand count.
+    /// Returns `ValidationError::InvalidArgument` when required operands are missing
+    /// or `eps` is negative or non-finite, and [`Error::UnsupportedDType`] for
+    /// non-F32/F64 input. Also propagates validation failures for an out-of-range
+    /// axis or incompatible affine shapes or dtypes, and backend errors.
     ///
     /// # Examples
     ///
@@ -1685,8 +1675,10 @@ impl NormRowNode {
     ///
     /// # Errors
     ///
-    /// As [`norm_row_vjp_input_read`], or an internal error for a wrong operand
-    /// count.
+    /// Returns `ValidationError::InvalidArgument` when required operands are missing.
+    /// Returns [`Error::UnsupportedDType`] for non-F32/F64 input. Also propagates
+    /// validation failures for an out-of-range axis or incompatible cotangent,
+    /// statistic, or weight shapes or dtypes, and backend errors.
     ///
     /// # Examples
     ///
@@ -1722,8 +1714,10 @@ impl NormRowNode {
     ///
     /// # Errors
     ///
-    /// As [`norm_row_vjp_params_read`], or an internal error for a wrong operand
-    /// count.
+    /// Returns `ValidationError::InvalidArgument` when required operands are missing.
+    /// When computing a gradient, also propagates validation failures for an
+    /// out-of-range axis or incompatible cotangent or statistic shapes or dtypes,
+    /// [`Error::UnsupportedDType`] for non-F32/F64 input, and backend errors.
     ///
     /// # Examples
     ///

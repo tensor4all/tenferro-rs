@@ -6,7 +6,7 @@ use tenferro_cpu::CpuEngine;
 use tenferro_tensor::{CompareDir, DType, Tensor, TensorRead};
 
 use super::{run_session_composite, SessionValue};
-use crate::composite::{CompositeBinary, CompositeOps, CompositeUnary};
+use crate::composite::{CompositeBinary, CompositeOps, CompositePointwiseOps, CompositeUnary};
 
 fn vector(values: &[f64]) -> Tensor {
     Tensor::from_vec_col_major(vec![values.len()], values.to_vec()).unwrap()

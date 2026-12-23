@@ -3,12 +3,10 @@
 //! primitives by [`crate::composite`].
 
 use tenferro_ops::std_tensor_op::StdTensorOp;
-use tenferro_tensor::{ActivationOp, CompareDir, DType, GatherConfig};
+use tenferro_tensor::{ActivationOp, DType, GatherConfig};
 
 use super::{validate_traced_axes, TracedTensor};
-use crate::composite::{
-    self, zero_pad_config, CompositeBinary, CompositeOps, CompositeReduce, CompositeUnary,
-};
+use crate::composite::{self, zero_pad_config, CompositeBinary, CompositeOps, CompositeReduce};
 use crate::error::{Error, Result};
 
 /// [`CompositeOps`] over traced graph construction.
@@ -32,18 +30,6 @@ impl CompositeOps for TracedComposite<'_> {
         self.ctx.full(dtype, [0_usize; 0], value)
     }
 
-    fn unary(&mut self, op: CompositeUnary, value: &TracedTensor) -> Result<TracedTensor> {
-        match op {
-            CompositeUnary::Neg => value.neg(),
-            CompositeUnary::Exp => value.exp(),
-            CompositeUnary::Log => value.log(),
-            CompositeUnary::Log1p => value.log1p(),
-            CompositeUnary::Tanh => value.tanh(),
-            CompositeUnary::Erf => value.erf(),
-            CompositeUnary::Rsqrt => value.rsqrt(),
-        }
-    }
-
     fn binary(
         &mut self,
         op: CompositeBinary,
@@ -57,24 +43,6 @@ impl CompositeOps for TracedComposite<'_> {
             CompositeBinary::Div => lhs.div(rhs),
             CompositeBinary::Maximum => lhs.maximum(rhs),
         }
-    }
-
-    fn compare(
-        &mut self,
-        lhs: &TracedTensor,
-        rhs: &TracedTensor,
-        dir: CompareDir,
-    ) -> Result<TracedTensor> {
-        lhs.compare(rhs, dir)
-    }
-
-    fn select(
-        &mut self,
-        condition: &TracedTensor,
-        on_true: &TracedTensor,
-        on_false: &TracedTensor,
-    ) -> Result<TracedTensor> {
-        TracedTensor::where_select(condition, on_true, on_false)
     }
 
     fn reduce(

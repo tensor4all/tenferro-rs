@@ -897,6 +897,34 @@ impl SessionCachedDot for WrongDTypeSessionBackend {}
 
 impl Engine for WrongDTypeSessionBackend {}
 
+#[test]
+fn norm_row_fallback_rejects_bad_saved_operands_before_backend_arithmetic() {
+    use tenferro_runtime::composite::NormRowNode;
+    use tenferro_tensor::{ErrorKind, ValidationKind};
+
+    let mut engine = WrongDTypeSessionBackend;
+    let node = NormRowNode::new(0, true, true, true);
+    let x = Tensor::from_vec_col_major([2], vec![1.0_f64, 3.0]).unwrap();
+    let dy = Tensor::from_vec_col_major([2], vec![2.0_f64, -1.0]).unwrap();
+    let mean = Tensor::from_vec_col_major([], vec![2.0_f64]).unwrap();
+    let bad_inv = Tensor::from_vec_col_major([], vec![1.0_f32]).unwrap();
+    let reads = [&x, &dy, &mean, &bad_inv, &x].map(TensorRead::from_tensor);
+    let dx_error = node.vjp_input(&mut engine, &reads).unwrap_err();
+    let params_error = node.vjp_params(&mut engine, &reads[..4]).unwrap_err();
+    for error in [dx_error, params_error] {
+        assert_eq!(
+            error.kind(),
+            ErrorKind::Validation(ValidationKind::DTypeMismatch)
+        );
+    }
+
+    let missing_weight = node.vjp_input(&mut engine, &reads[..4]).unwrap_err();
+    assert_eq!(
+        missing_weight.kind(),
+        ErrorKind::Validation(ValidationKind::InvalidArgument)
+    );
+}
+
 impl TensorElementwise for WrongDTypeSessionBackend {
     fn elementwise_read_into(
         &mut self,
