@@ -344,6 +344,9 @@ contract; integer domain failures remain typed errors.
 | `GeluTanh` | `x/2 * (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`; real `F32`/`F64` only |
 | `Softmax { axis, log, masked }` | row softmax or log-softmax of `x` along `axis`; the masked form takes a broadcastable `Bool` mask; real `F32`/`F64` only |
 | `SoftmaxVjp { axis, log, masked }` | row VJP of `Softmax` from its output `y` and the cotangent `dy` (plus the mask); real `F32`/`F64` only |
+| `NormRow { axis, eps, center, weight, bias }` | layer norm (`center`) or RMS norm of `x` along `axis`, with optional rank-1 `weight` and `bias`; outputs `y`, then the row mean (only with `center`) and the row scale `1 / sqrt(var + eps)`, both shaped like `x` without `axis`; real `F32`/`F64` only |
+| `NormRowVjpInput { axis, center, weight }` | VJP of `NormRow` in `x` from `x`, the cotangent `dy`, the saved row statistics and `weight`; real `F32`/`F64` only |
+| `NormRowVjpParams { axis, center, weight, bias }` | VJP of `NormRow` in the requested affine parameters, one rank-1 output each, from `x`, `dy` and the saved row statistics; real `F32`/`F64` only |
 
 The table above is the canonical analytic seed set. Additional analytic ops
 may be added later, but they are not part of the current required list unless

@@ -1701,6 +1701,217 @@
               "surface": "concrete",
               "tests": [
                 {
+                  "path": "crates/tenferro-runtime/src/composite/session/tests.rs",
+                  "symbol": "norm_row_fallback_matches_the_row_kernel"
+                }
+              ],
+              "workflow": "validate -> metadata -> optional plan -> session/provider -> result/AD wrapping"
+            },
+            {
+              "component": "core",
+              "id": "{family}.{operation}.prepared.traced",
+              "phase": "execution",
+              "setup_boundary": "prepared or nested-session workflow",
+              "surface": "traced",
+              "tests": [
+                {
+                  "path": "crates/tenferro-ad/tests/integration/norm_semantic_ops.rs",
+                  "symbol": "backward_reaches_the_row_vjp_kernels_once"
+                }
+              ],
+              "workflow": "reuse compatible preparation while retaining setup cost as a distinct case"
+            }
+          ],
+          "category": "reduction",
+          "id": "core.norm_row",
+          "operations": [
+            "norm_row",
+            "norm_row_vjp_input",
+            "norm_row_vjp_params"
+          ],
+          "surfaces": {
+            "borrowed": {
+              "contract": "borrowed route has no resolved owner in this inventory; disposition is explicit",
+              "disposition": "follow-up",
+              "reason": "since #2552 (0.12) the borrowed route is the concrete grammar entry (`CoreOps`) called with a borrowed (`TensorRead` / strided view) receiver; no published timing evidence; benchmark #95 follow-up required"
+            },
+            "concrete": {
+              "contract": "concrete route is explicitly classified; setup and execution boundaries remain separate",
+              "contracts": {
+                "allocation": "source-observed allocation/materialization is explicit and is not a measured count",
+                "allocation_source": "crates/tenferro-runtime/src/composite.rs::norm_row_read",
+                "metadata": "concrete reuses validated shape/dtype/layout/config metadata before dispatch",
+                "owner_lifetime": "concrete inputs remain valid through its owning session; output reuse requires exclusive write ownership",
+                "payload_boundary": "crates/tenferro-runtime/src/composite.rs::norm_row_read -> concrete Tensor return (no wrapping owner)",
+                "placement": "concrete placement is explicit; transfers occur only at the existing backend boundary"
+              },
+              "disposition": "follow-up",
+              "owners": {
+                "admission": [
+                  {
+                    "path": "crates/tenferro-tensor/src/backend.rs",
+                    "symbol": "Engine"
+                  }
+                ],
+                "execution": [
+                  {
+                    "path": "crates/tenferro-runtime/src/composite.rs",
+                    "symbol": "norm_row_read"
+                  },
+                  {
+                    "path": "crates/tenferro-runtime/src/composite.rs",
+                    "symbol": "norm_row_vjp_input_read"
+                  },
+                  {
+                    "path": "crates/tenferro-runtime/src/composite.rs",
+                    "symbol": "norm_row_vjp_params_read"
+                  }
+                ],
+                "metadata": [
+                  {
+                    "path": "crates/tenferro-tensor-core/src/layout.rs",
+                    "symbol": "compact"
+                  }
+                ],
+                "planning": {
+                  "reason": "concrete backend routes execute directly; no graph planner owns this route",
+                  "status": "not-applicable"
+                },
+                "validation": [
+                  {
+                    "path": "crates/tenferro-runtime/src/composite.rs",
+                    "symbol": "validate_norm"
+                  }
+                ],
+                "wrapping": {
+                  "reason": "concrete backend returns its owned Tensor directly; no AD/traced wrapper owns this route",
+                  "status": "not-applicable"
+                }
+              },
+              "reason": "concrete route has no published timing evidence; benchmark #95 must measure the existing owner path"
+            },
+            "eager": {
+              "contract": "eager route is explicitly classified; setup and execution boundaries remain separate",
+              "contracts": {
+                "allocation": "source-observed allocation/materialization is explicit and is not a measured count",
+                "allocation_source": "crates/tenferro-ad/src/eager_exec.rs::exec_multi_output_op",
+                "metadata": "eager reuses validated shape/dtype/layout/config metadata before dispatch",
+                "owner_lifetime": "eager inputs remain valid through its owning session; output reuse requires exclusive write ownership",
+                "payload_boundary": "crates/tenferro-ad/src/eager_exec.rs::exec_multi_output_op -> crates/tenferro-ad/src/eager.rs::new_untracked_result",
+                "placement": "eager placement is explicit; transfers occur only at the existing backend boundary"
+              },
+              "disposition": "follow-up",
+              "owners": {
+                "admission": [
+                  {
+                    "path": "crates/tenferro-ad/src/eager.rs",
+                    "symbol": "with_eager_session"
+                  }
+                ],
+                "execution": [
+                  {
+                    "path": "crates/tenferro-ad/src/eager_exec.rs",
+                    "symbol": "exec_multi_output_op"
+                  }
+                ],
+                "metadata": [
+                  {
+                    "path": "crates/tenferro-ad/src/eager.rs",
+                    "symbol": "shape"
+                  }
+                ],
+                "planning": {
+                  "reason": "eager operations execute immediately; no graph planner owns this route",
+                  "status": "not-applicable"
+                },
+                "validation": [
+                  {
+                    "path": "crates/tenferro-ad/src/eager/ops.rs",
+                    "symbol": "validate_eager_axes"
+                  }
+                ],
+                "wrapping": [
+                  {
+                    "path": "crates/tenferro-ad/src/eager.rs",
+                    "symbol": "new_untracked_result"
+                  }
+                ]
+              },
+              "reason": "eager route has no published timing evidence; benchmark #95 must measure the existing owner path"
+            },
+            "output_reuse": {
+              "contract": "output_reuse route has no resolved owner in this inventory; disposition is explicit",
+              "disposition": "follow-up",
+              "reason": "output_reuse route: `add_into` (overwrite) is the only declared `_into` form (#2552); no published timing evidence; benchmark #95 follow-up required"
+            },
+            "traced": {
+              "contract": "traced route is explicitly classified; setup and execution boundaries remain separate",
+              "contracts": {
+                "allocation": "source-observed allocation/materialization is explicit and is not a measured count",
+                "allocation_source": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run",
+                "metadata": "traced reuses validated shape/dtype/layout/config metadata before dispatch",
+                "owner_lifetime": "traced inputs remain valid through its owning session; output reuse requires exclusive write ownership",
+                "payload_boundary": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run -> crates/tenferro-runtime/src/traced.rs::apply_unary",
+                "placement": "traced placement is explicit; transfers occur only at the existing backend boundary"
+              },
+              "disposition": "follow-up",
+              "owners": {
+                "admission": [
+                  {
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
+                    "symbol": "prepare"
+                  }
+                ],
+                "execution": [
+                  {
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
+                    "symbol": "run"
+                  }
+                ],
+                "metadata": [
+                  {
+                    "path": "crates/tenferro-runtime/src/program/builder.rs",
+                    "symbol": "infer_core_metadata"
+                  }
+                ],
+                "planning": [
+                  {
+                    "path": "crates/tenferro-runtime/src/compiler/mod.rs",
+                    "symbol": "compile_std_to_exec_with_effects"
+                  }
+                ],
+                "validation": [
+                  {
+                    "path": "crates/tenferro-runtime/src/traced.rs",
+                    "symbol": "reduction_output_meta"
+                  }
+                ],
+                "wrapping": [
+                  {
+                    "path": "crates/tenferro-runtime/src/traced.rs",
+                    "symbol": "apply_unary"
+                  }
+                ]
+              },
+              "reason": "traced route has no published timing evidence; benchmark #95 must measure the existing owner path"
+            },
+            "typed": {
+              "contract": "typed route has no resolved owner in this inventory; disposition is explicit",
+              "disposition": "follow-up",
+              "reason": "since #2552 (0.12) the typed route is the concrete grammar entry (`CoreOps`) called with a typed (`TypedTensor<T>` / `TypedTensorView<T>`) receiver; no published timing evidence; benchmark #95 follow-up required"
+            }
+          }
+        },
+        {
+          "cases": [
+            {
+              "component": "core",
+              "id": "{family}.{operation}.ordinary.concrete",
+              "phase": "execution",
+              "setup_boundary": "ordinary public workflow",
+              "surface": "concrete",
+              "tests": [
+                {
                   "path": "crates/tenferro-tensor/src/tests/public_surface_contract_tests.rs",
                   "symbol": "structural_runtime_materialization_is_erased_and_context_free_copies_are_removed"
                 }

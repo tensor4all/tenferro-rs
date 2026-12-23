@@ -3,7 +3,7 @@
 
 - Baseline revision: `0457a2ed0aeea21b14f4297f7f4731e09b3a0507`
 - Generation provenance: `source-derived from the current checkout; overlay/source digest is the freshness key`
-- Overlay/source digest: `cbf5284c406ab38fe5f1e71984c9d9ac10eff317b36653c00833ddd5130a441e`
+- Overlay/source digest: `1396c005194684ccabb7de9a835d28f5ed7fa85ca360335b60776c0be62f4524`
 
 | Family | Operation | Category | Surfaces (disposition) | Case contracts |
 |---|---|---|---|---|
@@ -70,6 +70,12 @@
 | core | `mul` | elementwise | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.mul.prepared.traced |
 | core | `neg` | elementwise | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.neg.ordinary.concrete |
 | core | `neg` | elementwise | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.neg.prepared.traced |
+| core | `norm_row` | reduction | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.norm_row.ordinary.concrete |
+| core | `norm_row` | reduction | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.norm_row.prepared.traced |
+| core | `norm_row_vjp_input` | reduction | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.norm_row_vjp_input.ordinary.concrete |
+| core | `norm_row_vjp_input` | reduction | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.norm_row_vjp_input.prepared.traced |
+| core | `norm_row_vjp_params` | reduction | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.norm_row_vjp_params.ordinary.concrete |
+| core | `norm_row_vjp_params` | reduction | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.norm_row_vjp_params.prepared.traced |
 | core | `pad` | indexing | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.pad.ordinary.concrete |
 | core | `pad` | indexing | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.pad.prepared.traced |
 | core | `pad_to_match` | dynamic | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.pad_to_match.ordinary.concrete |

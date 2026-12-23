@@ -2,8 +2,8 @@
 
 ## Status
 
-**Accepted design, partly implemented.** The `SoftmaxRow` semantic ops have landed for the CPU; see the
-[implemented mapping](./nn-ops-speed.md#implemented-mapping). `NormRow` nodes, the chain kernel and the
+**Accepted design, partly implemented.** The `SoftmaxRow` and `NormRow` semantic ops have landed for the
+CPU; see the [implemented mapping](./nn-ops-speed.md#implemented-mapping). The chain kernel and the
 CUDA rows have not. This document is Phase 1 of M2 in
 [#3138](https://github.com/tensor4all/tenferro-rs/issues/3138).
 
