@@ -184,8 +184,7 @@ to run publication personally; agents never bypass a failed check with it.
    and aborts before publication unless the worktree is clean and detached,
    `HEAD` is the exact pushed remote `vX.Y.Z` tag commit, and that commit is an
    ancestor of `origin/main`.
-2. Publish publishable crates in dependency order. As of 2026-08 the order
-   is:
+2. Publish the 15 crates in the tenferro-rs 0.17.0 release in dependency order:
 
    ```text
    cbrng
@@ -205,7 +204,9 @@ to run publication personally; agents never bypass a failed check with it.
    tenferro-linalg
    ```
 
-   Crates with `publish = false` (currently `tenferro-tutorial-code` and
+   `tenferro-fft`, `tenferro-einsum`, and `tenferro-ext-tropical` are released
+   from [tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs), not
+   from this list. Crates with `publish = false` (including `tenferro-tutorial-code` and
    standalone examples under `ext/`) are skipped. `t4a-tblis-src` is not part
    of this order until a maintainer explicitly approves publishing that new
    package. When workspace membership or dependencies change, recompute the
