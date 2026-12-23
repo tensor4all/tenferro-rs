@@ -97,6 +97,8 @@ mod memory_order_api;
 mod multi_input_traced;
 #[path = "integration/nn_composites.rs"]
 mod nn_composites;
+#[path = "integration/norm_semantic_ops.rs"]
+mod norm_semantic_ops;
 #[path = "integration/numpy_api.rs"]
 mod numpy_api;
 #[path = "integration/prepare_lowering_counts.rs"]

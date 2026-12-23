@@ -2,6 +2,7 @@
 
 mod core_dynamic;
 mod core_indexing;
+mod core_norm;
 mod core_reductions;
 mod core_softmax;
 mod core_structural;
@@ -25,6 +26,7 @@ use crate::ad_emitter::AdEmitter;
 use crate::semantic_extension::{AdValue, SemanticAdError, SemanticExtensionRuleSet};
 use core_dynamic::{dynamic_shape_vjp, linearize_dynamic_shape};
 use core_indexing::{indexing_vjp, linearize_indexing};
+use core_norm::{NormBackward, NormForward};
 use core_reductions::{linearize_nonlinear_reduction, nonlinear_reduction_vjp};
 use core_softmax::{
     linearize_softmax, linearize_softmax_vjp, softmax_vjp, softmax_vjp_vjp, SoftmaxRow,
@@ -743,6 +745,37 @@ pub(crate) fn linearize_core<E: AdEmitter>(
             let row = SoftmaxRow::new(*axis, *log, primal_inputs.get(2).copied());
             linearize_softmax_vjp(builder, row, primal_inputs, tangent_inputs)?
         }
+        CoreSemanticOp::NormRow {
+            axis,
+            center,
+            weight,
+            bias,
+            ..
+        } => {
+            let affine = (*weight, *bias);
+            let node = NormForward::new(*axis, *center, affine, primal_inputs, primal_outputs);
+            let outputs = node.linearize(builder, primal_inputs, tangent_inputs)?;
+            return Ok(outputs.into_boxed_slice());
+        }
+        CoreSemanticOp::NormRowVjpInput {
+            axis,
+            center,
+            weight,
+        } => {
+            let weight = weight.then(|| primal_inputs[primal_inputs.len() - 1]);
+            let node = NormBackward::new(*axis, *center, primal_inputs);
+            node.linearize_input(builder, weight, tangent_inputs)?
+        }
+        CoreSemanticOp::NormRowVjpParams {
+            axis,
+            center,
+            weight,
+            bias,
+        } => {
+            let node = NormBackward::new(*axis, *center, primal_inputs);
+            let outputs = node.linearize_params(builder, (*weight, *bias), tangent_inputs)?;
+            return Ok(outputs.into_boxed_slice());
+        }
         CoreSemanticOp::ReduceProd { .. }
         | CoreSemanticOp::ReduceMax { .. }
         | CoreSemanticOp::ReduceMin { .. } => {
@@ -1193,6 +1226,41 @@ pub(crate) fn vjp_core<E: AdEmitter>(
         CoreSemanticOp::SoftmaxVjp { axis, log, .. } => {
             let row = SoftmaxRow::new(*axis, *log, primal_inputs.get(2).copied());
             softmax_vjp_vjp(builder, row, primal_inputs, cotangent, active_inputs)?
+        }
+        CoreSemanticOp::NormRow {
+            axis,
+            center,
+            weight,
+            bias,
+            ..
+        } => {
+            let affine = (*weight, *bias);
+            let node = NormForward::new(*axis, *center, affine, primal_inputs, primal_outputs);
+            node.vjp(builder, primal_inputs, cotangent_outputs, active_inputs)?
+        }
+        CoreSemanticOp::NormRowVjpInput {
+            axis,
+            center,
+            weight,
+        } => {
+            let weight = weight.then(|| primal_inputs[primal_inputs.len() - 1]);
+            let node = NormBackward::new(*axis, *center, primal_inputs);
+            node.vjp_input(builder, weight, primal_inputs, cotangent, active_inputs)?
+        }
+        CoreSemanticOp::NormRowVjpParams {
+            axis,
+            center,
+            weight,
+            bias,
+        } => {
+            let node = NormBackward::new(*axis, *center, primal_inputs);
+            node.vjp_params(
+                builder,
+                (*weight, *bias),
+                primal_inputs,
+                cotangent_outputs,
+                active_inputs,
+            )?
         }
         CoreSemanticOp::ReduceProd { .. }
         | CoreSemanticOp::ReduceMax { .. }
@@ -2414,7 +2482,24 @@ fn real_float_constant_like<E: AdEmitter>(
     role: SemanticTransformRole,
 ) -> Result<E::Value, SemanticAdTransformError> {
     let metadata = builder.value_metadata(anchor)?.clone();
-    let dtype = metadata.dtype();
+    let scalar = real_float_scalar(builder, metadata.dtype(), value, role)?;
+    broadcast_scalar_like(
+        builder,
+        scalar,
+        anchor,
+        &metadata,
+        role,
+        "real-constant anchor",
+    )
+}
+
+/// The rank-0 constant `value` of a real floating `dtype`.
+fn real_float_scalar<E: AdEmitter>(
+    builder: &mut E,
+    dtype: DType,
+    value: f64,
+    role: SemanticTransformRole,
+) -> Result<E::Value, SemanticAdTransformError> {
     let bytes = match dtype {
         DType::F32 => (value as f32).to_le_bytes().to_vec(),
         DType::F64 => value.to_le_bytes().to_vec(),
@@ -2425,15 +2510,7 @@ fn real_float_constant_like<E: AdEmitter>(
             });
         }
     };
-    let scalar = builder.add_op(CoreSemanticOp::Constant { dtype, bytes }, &[])?[0];
-    broadcast_scalar_like(
-        builder,
-        scalar,
-        anchor,
-        &metadata,
-        role,
-        "real-constant anchor",
-    )
+    Ok(builder.add_op(CoreSemanticOp::Constant { dtype, bytes }, &[])?[0])
 }
 
 /// Build a true dtype-aware zero shaped like `anchor`.

@@ -16,9 +16,8 @@ use tenferro_runtime::{
 use tenferro_tensor::{DType, ErrorKind, Placement, Tensor, TensorRead, ValidationKind};
 
 use super::{
-    ensure_session_runtime, finish_eager_extension_outputs,
-    validate_eager_extension_input_signature, validate_eager_extension_inputs,
-    EagerExtensionTarget, ExtensionOp,
+    ensure_session_runtime, finish_eager_outputs, validate_eager_extension_input_signature,
+    validate_eager_extension_inputs, EagerExtensionTarget, ExtensionOp,
 };
 use crate::eager::{eager_capture_active, eager_grad_recording_enabled, EagerSession, EagerTensor};
 
@@ -283,7 +282,7 @@ pub fn record_eager_in_session(
         }
         .into_error(family));
     }
-    finish_eager_extension_outputs(ctx, StdTensorOp::Extension(op), inputs, outputs, session)
+    finish_eager_outputs(ctx, StdTensorOp::Extension(op), inputs, outputs, session)
 }
 
 fn validate_recording_semantics(

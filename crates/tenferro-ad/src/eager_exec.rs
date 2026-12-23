@@ -4,6 +4,7 @@ use num_complex::{Complex32, Complex64};
 use tenferro_ops::dim_expr::DimExpr;
 use tenferro_ops::ext_op::ExtensionOp;
 use tenferro_ops::std_tensor_op::StdTensorOp;
+use tenferro_runtime::composite::NormRowNode;
 use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
 use tenferro_runtime::{ErrorPhase, ExecutionEngine, GraphCompiler, Prepared, Runtime};
 use tenferro_tensor::DotGeneralConfig;
@@ -343,6 +344,37 @@ pub(crate) fn exec_standard_op_on_tensor_reads_with_session(
     exec_standard_op_on_tensor_reads_in_session(op, inputs, exec)
 }
 
+/// Run a core primitive with several outputs, or return `None` for every other
+/// operation.
+pub(crate) fn exec_multi_output_op(
+    op: &StdTensorOp,
+    inputs: &[TensorRead<'_>],
+    exec: &mut dyn Engine,
+) -> Result<Option<Vec<Tensor>>> {
+    match op {
+        StdTensorOp::NormRow {
+            axis,
+            eps,
+            center,
+            weight,
+            bias,
+        } => {
+            let node = NormRowNode::new(*axis, *center, *weight, *bias);
+            Ok(Some(node.forward(exec, inputs, *eps)?))
+        }
+        StdTensorOp::NormRowVjpParams {
+            axis,
+            center,
+            weight,
+            bias,
+        } => {
+            let node = NormRowNode::new(*axis, *center, *weight, *bias);
+            Ok(Some(node.vjp_params(exec, inputs)?))
+        }
+        _ => Ok(None),
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn exec_standard_op_on_tensors_with_session(
     op: &StdTensorOp,
@@ -504,6 +536,16 @@ pub(crate) fn exec_standard_op_on_tensor_reads_in_session(
                 *axis,
                 *log,
             )?
+        }
+        StdTensorOp::NormRowVjpInput {
+            axis,
+            center,
+            weight,
+        } => NormRowNode::new(*axis, *center, *weight, false).vjp_input(exec, inputs)?,
+        StdTensorOp::NormRow { .. } | StdTensorOp::NormRowVjpParams { .. } => {
+            return Err(Error::Internal(format!(
+                "{op:?} has several outputs and must run through exec_multi_output_op"
+            )));
         }
         StdTensorOp::Expm1 => exec.expm1_read(inputs[0].clone())?,
         StdTensorOp::Log1p => exec.log1p_read(inputs[0].clone())?,

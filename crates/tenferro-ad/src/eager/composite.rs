@@ -413,6 +413,72 @@ impl<'a> EagerSession<'a> {
         }
     }
 
+    /// `layer_norm` (`center`) or `rms_norm` as one semantic op, validated in the
+    /// order of every NN entry point: runtime, dtype, axis, `eps` and affine
+    /// parameters (the last two by the op itself).
+    ///
+    /// An untracked call asks for no row statistics; a tracked one records one
+    /// node whose statistics are the residuals of its backward pass.
+    #[allow(clippy::too_many_arguments)]
+    fn norm_op(
+        &mut self,
+        context: &'static str,
+        op: &'static str,
+        input: &EagerTensor,
+        axis: isize,
+        (weight, bias): (Option<&EagerTensor>, Option<&EagerTensor>),
+        eps: f64,
+        center: bool,
+    ) -> Result<EagerTensor> {
+        let mut operands = vec![input];
+        operands.extend([weight, bias].into_iter().flatten());
+        for operand in &operands {
+            self.ensure_runtime(operand)?;
+        }
+        let dtype = input.dtype();
+        if !matches!(dtype, DType::F32 | DType::F64) {
+            return Err(tenferro_tensor::Error::unsupported_dtype(
+                op,
+                dtype,
+                format!("{op} is defined for real F32/F64 tensors"),
+            )
+            .into());
+        }
+        let axis = crate::axis::normalize_existing_axis(context, axis, input.shape().len())?;
+        let emit_stats = !super::ops::untracked_fast_path_allowed(&operands);
+        let forward = composite::norm_row_read(
+            &mut *self.engine,
+            input.tensor_read(),
+            weight.map(EagerTensor::tensor_read),
+            bias.map(EagerTensor::tensor_read),
+            tenferro_tensor::backend::NormRowParams {
+                axis,
+                eps,
+                center,
+                emit_stats,
+            },
+        )?;
+        let ctx = std::sync::Arc::clone(&input.ctx);
+        if !emit_stats {
+            return EagerTensor::new_untracked_result(ctx, forward.output);
+        }
+        let node = StdTensorOp::NormRow {
+            axis,
+            eps,
+            center,
+            weight: weight.is_some(),
+            bias: bias.is_some(),
+        };
+        let outputs = [Some(forward.output), forward.mean, forward.inv]
+            .into_iter()
+            .flatten()
+            .collect();
+        crate::extension::finish_eager_outputs(ctx, node, &operands, outputs, self)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::Internal(format!("{op} recorded no output")))
+    }
+
     /// Run `op` as one semantic op: the backend's per-op kernel, and one recorded
     /// node (with its own AD rules) when the input is tracked.
     ///
@@ -803,49 +869,15 @@ impl<'a> EagerSession<'a> {
         bias: Option<&EagerTensor>,
         eps: f64,
     ) -> Result<EagerTensor> {
-        let axis = crate::axis::normalize_existing_axis(
+        self.norm_op(
             "EagerSession::layer_norm",
+            "layer_norm",
+            input,
             axis,
-            input.shape().len(),
-        )?;
-        self.ensure_runtime(input)?;
-        for param in [weight, bias].into_iter().flatten() {
-            self.ensure_runtime(param)?;
-        }
-        let untracked = |t: Option<&EagerTensor>| {
-            t.is_none_or(|t| super::ops::untracked_fast_path_allowed(&[t]))
-        };
-        if untracked(Some(input))
-            && untracked(weight)
-            && untracked(bias)
-            && let Some(out) = self.engine.norm_row_read(
-                input.tensor_read(),
-                weight.map(EagerTensor::tensor_read),
-                bias.map(EagerTensor::tensor_read),
-                tenferro_tensor::backend::NormRowParams {
-                    axis,
-                    eps,
-                    center: true,
-                    emit_stats: false,
-                },
-            )?
-        {
-            return EagerTensor::new_untracked_result(
-                std::sync::Arc::clone(&input.ctx),
-                out.output,
-            );
-        }
-        let (weight, bias) = (weight.map(EagerValue::from), bias.map(EagerValue::from));
-        self.run_composite(|ops| {
-            composite::layer_norm(
-                ops,
-                &EagerValue::from(input),
-                axis,
-                weight.as_ref(),
-                bias.as_ref(),
-                eps,
-            )
-        })
+            (weight, bias),
+            eps,
+            true,
+        )
     }
 
     /// RMS normalization along `axis` with optional affine `weight` / `bias`.
@@ -881,49 +913,15 @@ impl<'a> EagerSession<'a> {
         bias: Option<&EagerTensor>,
         eps: f64,
     ) -> Result<EagerTensor> {
-        let axis = crate::axis::normalize_existing_axis(
+        self.norm_op(
             "EagerSession::rms_norm",
+            "rms_norm",
+            input,
             axis,
-            input.shape().len(),
-        )?;
-        self.ensure_runtime(input)?;
-        for param in [weight, bias].into_iter().flatten() {
-            self.ensure_runtime(param)?;
-        }
-        let untracked = |t: Option<&EagerTensor>| {
-            t.is_none_or(|t| super::ops::untracked_fast_path_allowed(&[t]))
-        };
-        if untracked(Some(input))
-            && untracked(weight)
-            && untracked(bias)
-            && let Some(out) = self.engine.norm_row_read(
-                input.tensor_read(),
-                weight.map(EagerTensor::tensor_read),
-                bias.map(EagerTensor::tensor_read),
-                tenferro_tensor::backend::NormRowParams {
-                    axis,
-                    eps,
-                    center: false,
-                    emit_stats: false,
-                },
-            )?
-        {
-            return EagerTensor::new_untracked_result(
-                std::sync::Arc::clone(&input.ctx),
-                out.output,
-            );
-        }
-        let (weight, bias) = (weight.map(EagerValue::from), bias.map(EagerValue::from));
-        self.run_composite(|ops| {
-            composite::rms_norm(
-                ops,
-                &EagerValue::from(input),
-                axis,
-                weight.as_ref(),
-                bias.as_ref(),
-                eps,
-            )
-        })
+            (weight, bias),
+            eps,
+            false,
+        )
     }
 
     /// NumPy-style `take_along_axis` over `gather`.

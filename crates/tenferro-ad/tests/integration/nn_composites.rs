@@ -1557,7 +1557,7 @@ fn norm_row_direct_and_untracked_eager_reach_kernel_and_vjps_match_ad() {
             assert_eq!(cpu_norm_row_kernel_count() - before, 1, "eager {what}");
             assert_eq!(data64(&direct), data64(&eager_value(&eager)), "{what}");
 
-            // The VJP hooks against tracked eager AD (which still runs the composite).
+            // The VJP hooks against tracked eager AD, which runs the same kernels.
             let fwd = engine
                 .norm_row_read(
                     TensorRead::from_tensor(&xt),
