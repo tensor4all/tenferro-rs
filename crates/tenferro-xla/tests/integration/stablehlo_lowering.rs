@@ -449,6 +449,144 @@ fn lowers_softmax_vjp_through_standard_ops_and_refuses_masks() {
     );
 }
 
+/// The normalizations and their backward pass record `NormRow`-family nodes, some
+/// with several outputs, and lower through standard ops.
+#[test]
+fn lowers_norms_and_their_gradients_through_standard_ops() {
+    use tenferro_runtime::program::{CoreSemanticOp, ProgramInputSpec};
+
+    let lower = |op: CoreSemanticOp, shapes: &[&[usize]]| {
+        let mut builder = SemanticProgramBuilder::new();
+        let inputs: Vec<_> = shapes
+            .iter()
+            .map(|shape| {
+                let shape = shape.iter().map(|&extent| extent.into());
+                builder
+                    .input(ProgramInputSpec::new(DType::F64, shape.collect::<Vec<_>>()))
+                    .unwrap()
+            })
+            .collect();
+        let outputs = builder.add_op(op, &inputs).unwrap().to_vec();
+        let program = builder.finish(&outputs).unwrap();
+        let text = lower_to_stablehlo(&program.program).unwrap();
+        (outputs.len(), text.as_str().to_string())
+    };
+    let count = |text: &str, op: &str| text.matches(op).count();
+    let (matrix, stat, param): (&[usize], &[usize], &[usize]) = (&[2, 3], &[2], &[3]);
+
+    for center in [true, false] {
+        let extra = usize::from(center);
+        let op = CoreSemanticOp::NormRow {
+            axis: 1,
+            eps: 1e-5,
+            center,
+            weight: true,
+            bias: true,
+        };
+        let (outputs, text) = lower(op, &[matrix, param, param]);
+        assert_eq!(outputs, 2 + extra, "{text}");
+        let sum = "applies stablehlo.add across dimensions = [1]";
+        assert_eq!(count(&text, sum), 1 + extra, "{text}");
+        assert_eq!(count(&text, "stablehlo.rsqrt"), 1, "{text}");
+        assert_eq!(count(&text, "stablehlo.subtract"), extra, "{text}");
+        assert!(text.contains("dense<1.0e-5>"), "{text}");
+
+        let mut shapes = vec![matrix, matrix];
+        shapes.extend(center.then_some(stat));
+        shapes.push(stat);
+        let op = CoreSemanticOp::NormRowVjpParams {
+            axis: 1,
+            center,
+            weight: true,
+            bias: true,
+        };
+        let (outputs, text) = lower(op, &shapes);
+        assert_eq!(outputs, 2, "{text}");
+        let sum = "applies stablehlo.add across dimensions = [0]";
+        assert_eq!(count(&text, sum), 2, "{text}");
+
+        shapes.push(param);
+        let op = CoreSemanticOp::NormRowVjpInput {
+            axis: 1,
+            center,
+            weight: true,
+        };
+        let (outputs, text) = lower(op, &shapes);
+        assert_eq!(outputs, 1, "{text}");
+        let sum = "applies stablehlo.add across dimensions = [1]";
+        assert_eq!(count(&text, sum), 1 + extra, "{text}");
+        assert_eq!(count(&text, "stablehlo.subtract"), 1 + 2 * extra, "{text}");
+    }
+
+    // A vector has one row: its parameter gradients are elementwise.
+    let vector: &[usize] = &[3];
+    let op = CoreSemanticOp::NormRowVjpParams {
+        axis: 0,
+        center: false,
+        weight: true,
+        bias: false,
+    };
+    let (_, text) = lower(op, &[vector, vector, &[]]);
+    assert!(!text.contains("stablehlo.reduce"), "{text}");
+}
+
+#[test]
+fn lowers_empty_norm_axis_to_zero_statistics() {
+    use tenferro_runtime::program::{CoreSemanticOp, ProgramInputSpec};
+
+    for (shape, axis, tensor_ty) in [([0, 2], 0, "0x2"), ([2, 0], 1, "2x0")] {
+        for center in [true, false] {
+            let mut builder = SemanticProgramBuilder::new();
+            let shape = shape.map(|extent: usize| extent.into());
+            let x = builder
+                .input(ProgramInputSpec::new(DType::F32, shape.to_vec()))
+                .unwrap();
+            let outputs = builder
+                .add_op(
+                    CoreSemanticOp::NormRow {
+                        axis,
+                        eps: 1e-5,
+                        center,
+                        weight: false,
+                        bias: false,
+                    },
+                    &[x],
+                )
+                .unwrap()
+                .to_vec();
+            let program = builder.finish(&outputs).unwrap();
+            let module = lower_to_stablehlo(&program.program).unwrap();
+            let text = module.as_str();
+
+            // Follow the returned statistics back to the broadcast of +0,
+            // matching the CPU and composite empty-axis contract.
+            let constant = text
+                .lines()
+                .find_map(|line| {
+                    line.trim()
+                        .strip_suffix(" = stablehlo.constant dense<0.0e0> : tensor<f32>")
+                })
+                .unwrap_or_else(|| panic!("missing zero statistic:\n{text}"));
+            let broadcast = format!(" = stablehlo.broadcast_in_dim {constant}, dims = [] : (tensor<f32>) -> tensor<2xf32>");
+            let stat = text
+                .lines()
+                .find_map(|line| line.trim().strip_suffix(&broadcast))
+                .unwrap_or_else(|| panic!("missing row statistic broadcast:\n{text}"));
+            let mut names = format!("%arg0, {stat}");
+            let mut types = format!("tensor<{tensor_ty}xf32>, tensor<2xf32>");
+            if center {
+                names.push_str(&format!(", {stat}"));
+                types.push_str(", tensor<2xf32>");
+            }
+            assert!(
+                text.lines()
+                    .any(|line| line.trim() == format!("return {names} : {types}")),
+                "{text}"
+            );
+        }
+    }
+}
+
 #[test]
 fn lowers_sigmoid_silu_and_gelu_tanh_as_single_semantic_ops() {
     let trace = tenferro_runtime::TraceContext::new();

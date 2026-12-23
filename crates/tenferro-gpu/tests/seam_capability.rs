@@ -147,7 +147,10 @@ fn tolerance_ulps(op: PrimitiveOpKind) -> f64 {
         | PrimitiveOpKind::Cos
         | PrimitiveOpKind::Tanh
         | PrimitiveOpKind::Sqrt
-        | PrimitiveOpKind::Softmax => 64.0,
+        | PrimitiveOpKind::Softmax
+        | PrimitiveOpKind::NormRow
+        | PrimitiveOpKind::NormRowVjpInput
+        | PrimitiveOpKind::NormRowVjpParams => 64.0,
         _ => 8.0,
     }
 }

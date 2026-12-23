@@ -439,7 +439,10 @@ fn cpu_operation_kind(op: &CoreSemanticOp) -> Option<CpuPreparedKind> {
         | CoreSemanticOp::ReduceMax { .. }
         | CoreSemanticOp::ReduceMin { .. }
         | CoreSemanticOp::Softmax { .. }
-        | CoreSemanticOp::SoftmaxVjp { .. } => CpuPreparedKind::Reduction,
+        | CoreSemanticOp::SoftmaxVjp { .. }
+        | CoreSemanticOp::NormRow { .. }
+        | CoreSemanticOp::NormRowVjpInput { .. }
+        | CoreSemanticOp::NormRowVjpParams { .. } => CpuPreparedKind::Reduction,
         CoreSemanticOp::Gather(_)
         | CoreSemanticOp::GatherDynamicSliceSizes { .. }
         | CoreSemanticOp::Scatter(_)
@@ -577,6 +580,9 @@ fn core_operation_name(op: &CoreSemanticOp) -> &'static str {
         CoreSemanticOp::ReduceMin { .. } => "reduce_min",
         CoreSemanticOp::Softmax { .. } => "softmax",
         CoreSemanticOp::SoftmaxVjp { .. } => "softmax_vjp",
+        CoreSemanticOp::NormRow { .. } => "norm_row",
+        CoreSemanticOp::NormRowVjpInput { .. } => "norm_row_vjp_input",
+        CoreSemanticOp::NormRowVjpParams { .. } => "norm_row_vjp_params",
         _ => UNKNOWN_CORE_OPERATION,
     }
 }

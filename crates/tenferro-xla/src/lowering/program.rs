@@ -161,6 +161,31 @@ fn lower_semantic_operation(
         return Ok(());
     }
 
+    if let SemanticOpRef::Core(
+        op @ (CoreSemanticOp::NormRow { .. }
+        | CoreSemanticOp::NormRowVjpInput { .. }
+        | CoreSemanticOp::NormRowVjpParams { .. }),
+    ) = operation.op()
+    {
+        let lowered = lower_norm_row(op, &input_values, emitter)?;
+        let op_name = semantic_op_name(operation.op());
+        for (index, (&output, value)) in operation.outputs().iter().zip(lowered).enumerate() {
+            let declared =
+                semantic_value_type(program, output, op_name, index, "instruction output")?;
+            if declared != value.ty {
+                return Err(Error::InvalidProgram {
+                    message: format!("{op_name} output {index} does not match its declared type"),
+                });
+            }
+            if values.insert(output, value).is_some() {
+                return Err(Error::InvalidProgram {
+                    message: "semantic value has more than one producer".to_string(),
+                });
+            }
+        }
+        return Ok(());
+    }
+
     if operation.outputs().len() != 1 {
         return Err(Error::UnsupportedOp {
             op: semantic_op_name(operation.op()),
@@ -689,6 +714,9 @@ fn semantic_op_name(op: SemanticOpRef<'_>) -> &'static str {
             CoreSemanticOp::Softmax { masked: true, .. } => "MaskedSoftmax",
             CoreSemanticOp::SoftmaxVjp { masked: false, .. } => "SoftmaxVjp",
             CoreSemanticOp::SoftmaxVjp { masked: true, .. } => "MaskedSoftmaxVjp",
+            CoreSemanticOp::NormRow { .. } => "NormRow",
+            CoreSemanticOp::NormRowVjpInput { .. } => "NormRowVjpInput",
+            CoreSemanticOp::NormRowVjpParams { .. } => "NormRowVjpParams",
             CoreSemanticOp::ExtractDiag { .. } => "ExtractDiag",
             CoreSemanticOp::EmbedDiag { .. } => "EmbedDiag",
             CoreSemanticOp::Tril { .. } => "Tril",
@@ -1139,6 +1167,256 @@ fn lower_softmax_vjp(
     } else {
         let centered = binary("stablehlo.subtract", dy, &sum, emitter)?;
         binary("stablehlo.multiply", y, &centered, emitter)
+    }
+}
+
+/// Emission context of one `NormRow`-family node over `[.., n, ..]`.
+struct NormLowering<'e> {
+    axis: usize,
+    /// Every axis but the normalized one.
+    keep: Vec<usize>,
+    ty: TensorType,
+    reduced_ty: TensorType,
+    emitter: &'e mut Emitter,
+}
+
+impl NormLowering<'_> {
+    fn binary(&mut self, op: &'static str, lhs: &Value, rhs: &Value) -> Result<Value> {
+        lower_same_type_binary(op, &[lhs.clone(), rhs.clone()], &lhs.ty, self.emitter)
+    }
+
+    fn mul(&mut self, lhs: &Value, rhs: &Value) -> Result<Value> {
+        self.binary("stablehlo.multiply", lhs, rhs)
+    }
+
+    fn sub(&mut self, lhs: &Value, rhs: &Value) -> Result<Value> {
+        self.binary("stablehlo.subtract", lhs, rhs)
+    }
+
+    /// A row statistic broadcast to the shape of the input.
+    fn wide(&mut self, stat: &Value) -> Result<Value> {
+        let stat = std::slice::from_ref(stat);
+        lower_broadcast_in_dim(&self.keep, stat, &self.ty, self.emitter)
+    }
+
+    /// One value per axis position broadcast to the shape of the input.
+    fn along_axis(&mut self, param: &Value) -> Result<Value> {
+        let param = std::slice::from_ref(param);
+        lower_broadcast_in_dim(&[self.axis], param, &self.ty, self.emitter)
+    }
+
+    fn splat(&mut self, value: f64) -> Result<Value> {
+        let scalar_ty = TensorType::scalar(self.ty.dtype, "norm constant")?;
+        let scalar = splat_constant(value, &scalar_ty, self.emitter)?;
+        lower_broadcast_in_dim(&[], &[scalar], &self.reduced_ty, self.emitter)
+    }
+
+    /// Row mean of `value`, in the shape of the statistics.
+    fn row_mean(&mut self, value: &Value) -> Result<Value> {
+        let value = std::slice::from_ref(value);
+        let sum = lower_reduce_sum(&[self.axis], value, &self.reduced_ty, self.emitter)?;
+        let scale = self.splat(1.0 / self.ty.shape[self.axis] as f64)?;
+        self.mul(&sum, &scale)
+    }
+
+    /// Sum over all rows, one value per axis position.
+    fn sum_rows(&mut self, value: &Value) -> Result<Value> {
+        if self.keep.is_empty() {
+            return Ok(value.clone());
+        }
+        let extent = vec![self.ty.shape[self.axis]];
+        let ty = TensorType::new(extent, self.ty.dtype, "norm parameter gradient")?;
+        let value = std::slice::from_ref(value);
+        lower_reduce_sum(&self.keep, value, &ty, self.emitter)
+    }
+
+    /// `(x - mean) * inv`, or `x * inv`, with `inv` broadcast to the input shape.
+    fn normalized(
+        &mut self,
+        x: &Value,
+        mean: Option<&Value>,
+        inv: &Value,
+    ) -> Result<(Value, Value)> {
+        let inv = self.wide(inv)?;
+        let xhat = match mean {
+            Some(mean) => {
+                let mean = self.wide(mean)?;
+                let centered = self.sub(x, &mean)?;
+                self.mul(&centered, &inv)?
+            }
+            None => self.mul(x, &inv)?,
+        };
+        Ok((xhat, inv))
+    }
+
+    /// `y[, mean], inv` in the order of `tenferro_runtime::composite::layer_norm`.
+    fn forward(
+        &mut self,
+        x: &Value,
+        weight: Option<&Value>,
+        bias: Option<&Value>,
+        eps: f64,
+        center: bool,
+    ) -> Result<Vec<Value>> {
+        if self.ty.shape[self.axis] == 0 {
+            // The CPU and composite paths return zero statistics for empty rows.
+            let zero = self.splat(0.0)?;
+            let mut outputs = vec![x.clone()];
+            if center {
+                outputs.push(zero.clone());
+            }
+            outputs.push(zero);
+            return Ok(outputs);
+        }
+        let mean = center.then(|| self.row_mean(x)).transpose()?;
+        let centered = match &mean {
+            Some(mean) => {
+                let mean = self.wide(mean)?;
+                self.sub(x, &mean)?
+            }
+            None => x.clone(),
+        };
+        let squares = self.mul(&centered, &centered)?;
+        let variance = self.row_mean(&squares)?;
+        let eps = self.splat(eps)?;
+        let shifted = self.binary("stablehlo.add", &variance, &eps)?;
+        let inv = lower_unary(
+            "stablehlo.rsqrt",
+            &[shifted],
+            &self.reduced_ty,
+            self.emitter,
+        )?;
+        let wide = self.wide(&inv)?;
+        let mut output = self.mul(&centered, &wide)?;
+        if let Some(weight) = weight {
+            let weight = self.along_axis(weight)?;
+            output = self.mul(&output, &weight)?;
+        }
+        if let Some(bias) = bias {
+            let bias = self.along_axis(bias)?;
+            output = self.binary("stablehlo.add", &output, &bias)?;
+        }
+        Ok([Some(output), mean, Some(inv)]
+            .into_iter()
+            .flatten()
+            .collect())
+    }
+
+    /// `inv * (g - mean(g) - xhat * mean(g * xhat))` with `g = dy * weight`,
+    /// without `mean(g)` for `rms_norm`.
+    fn vjp_input(
+        &mut self,
+        x: &Value,
+        dy: &Value,
+        mean: Option<&Value>,
+        inv: &Value,
+        weight: Option<&Value>,
+    ) -> Result<Value> {
+        if self.ty.shape[self.axis] == 0 {
+            return Ok(dy.clone());
+        }
+        let (xhat, inv) = self.normalized(x, mean, inv)?;
+        let g = match weight {
+            Some(weight) => {
+                let weight = self.along_axis(weight)?;
+                self.mul(dy, &weight)?
+            }
+            None => dy.clone(),
+        };
+        let product = self.mul(&g, &xhat)?;
+        let projection = self.row_mean(&product)?;
+        let projection = self.wide(&projection)?;
+        let along = self.mul(&xhat, &projection)?;
+        let centered = if mean.is_some() {
+            let mean = self.row_mean(&g)?;
+            let mean = self.wide(&mean)?;
+            self.sub(&g, &mean)?
+        } else {
+            g
+        };
+        let residual = self.sub(&centered, &along)?;
+        self.mul(&residual, &inv)
+    }
+}
+
+/// Lower one `NormRow`-family node through standard ops, as the composite does.
+fn lower_norm_row(
+    op: &CoreSemanticOp,
+    inputs: &[Value],
+    emitter: &mut Emitter,
+) -> Result<Vec<Value>> {
+    let (axis, expected) = match op {
+        CoreSemanticOp::NormRow {
+            axis, weight, bias, ..
+        } => (*axis, 1 + usize::from(*weight) + usize::from(*bias)),
+        CoreSemanticOp::NormRowVjpInput {
+            axis,
+            center,
+            weight,
+        } => (*axis, 3 + usize::from(*center) + usize::from(*weight)),
+        CoreSemanticOp::NormRowVjpParams { axis, center, .. } => (*axis, 3 + usize::from(*center)),
+        _ => {
+            return Err(Error::InvalidProgram {
+                message: "operation is not a member of the NormRow family".to_string(),
+            });
+        }
+    };
+    require_input_count("NormRow", inputs, expected)?;
+    let ty = inputs[0].ty.clone();
+    if axis >= ty.shape.len() {
+        return Err(Error::InvalidProgram {
+            message: "normalized axis is outside the input rank".to_string(),
+        });
+    }
+    let mut reduced = ty.shape.clone();
+    reduced.remove(axis);
+    let mut lowering = NormLowering {
+        axis,
+        keep: (0..ty.shape.len()).filter(|&dim| dim != axis).collect(),
+        reduced_ty: TensorType::new(reduced, ty.dtype, "row statistic")?,
+        ty,
+        emitter,
+    };
+    let x = &inputs[0];
+    match op {
+        CoreSemanticOp::NormRow {
+            eps,
+            center,
+            weight,
+            bias,
+            ..
+        } => {
+            let weight_value = weight.then(|| &inputs[1]);
+            let bias_value = bias.then(|| &inputs[1 + usize::from(*weight)]);
+            lowering.forward(x, weight_value, bias_value, *eps, *center)
+        }
+        CoreSemanticOp::NormRowVjpInput { center, weight, .. } => {
+            let inv = 2 + usize::from(*center);
+            let mean = center.then(|| &inputs[2]);
+            let weight = weight.then(|| &inputs[inv + 1]);
+            let dx = lowering.vjp_input(x, &inputs[1], mean, &inputs[inv], weight)?;
+            Ok(vec![dx])
+        }
+        CoreSemanticOp::NormRowVjpParams {
+            center,
+            weight,
+            bias,
+            ..
+        } => {
+            let mut outputs = Vec::with_capacity(2);
+            if *weight {
+                let mean = center.then(|| &inputs[2]);
+                let inv = &inputs[2 + usize::from(*center)];
+                let (xhat, _) = lowering.normalized(x, mean, inv)?;
+                let product = lowering.mul(&inputs[1], &xhat)?;
+                outputs.push(lowering.sum_rows(&product)?);
+            }
+            if *bias {
+                outputs.push(lowering.sum_rows(&inputs[1])?);
+            }
+            Ok(outputs)
+        }
+        _ => Ok(Vec::new()),
     }
 }
 

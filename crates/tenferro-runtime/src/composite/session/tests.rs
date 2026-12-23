@@ -6,7 +6,7 @@ use tenferro_cpu::CpuEngine;
 use tenferro_tensor::{CompareDir, DType, Tensor, TensorRead};
 
 use super::{run_session_composite, SessionValue};
-use crate::composite::{CompositeBinary, CompositeOps, CompositeUnary};
+use crate::composite::{CompositeBinary, CompositeOps, CompositePointwiseOps, CompositeUnary};
 
 fn vector(values: &[f64]) -> Tensor {
     Tensor::from_vec_col_major(vec![values.len()], values.to_vec()).unwrap()
@@ -256,5 +256,157 @@ fn softmax_vjp_fallback_matches_the_row_kernel() {
             )
         })
         .unwrap_err();
+    }
+}
+
+/// The norm family a backend without a row kernel runs agrees with the CPU row
+/// kernels: outputs, statistics and every VJP, on each axis and on an empty one.
+#[test]
+fn norm_row_fallback_matches_the_row_kernel() {
+    use crate::composite::{norm_impl, norm_vjp_bias, norm_vjp_input, norm_vjp_weight};
+    use crate::composite::{NormAffine, NormResiduals};
+    use tenferro_tensor::backend::{NormRowParams, NormRowStats};
+    use tenferro_tensor::Engine;
+
+    fn read(tensor: &Tensor) -> TensorRead<'_> {
+        TensorRead::from_tensor(tensor)
+    }
+    fn wave(shape: &[usize], step: f64) -> Tensor {
+        let len = shape.iter().product::<usize>();
+        let data = (0..len).map(|i| (i as f64 * step + 0.2).sin()).collect();
+        Tensor::from_vec_col_major(shape.to_vec(), data).unwrap()
+    }
+    let assert_same = |got: &Tensor, want: &Tensor, what: &str| {
+        assert_eq!(got.shape(), want.shape(), "{what}");
+        for (got, want) in values(got).iter().zip(values(want)) {
+            assert!((got - want).abs() < 1e-13, "{what}: {got} vs {want}");
+        }
+    };
+    let mismatched = Tensor::from_vec_col_major(vec![1, 1], vec![1.0]).unwrap();
+    let mut engine = CpuEngine::serial();
+    let shapes: [(&[usize], usize); 5] = [
+        (&[3, 4], 0),
+        (&[3, 4], 1),
+        (&[2, 3, 2], 1),
+        (&[5], 0),
+        (&[0, 3], 0),
+    ];
+    for (shape, axis) in shapes {
+        let n = shape[axis];
+        let (x, dy) = (wave(shape, 0.37), wave(shape, 0.71));
+        let (weight, bias) = (wave(&[n], 0.53), wave(&[n], 0.91));
+        for center in [true, false] {
+            let what = format!("{shape:?} axis={axis} center={center}");
+            let params = NormRowParams {
+                axis,
+                eps: 1e-5,
+                center,
+                emit_stats: true,
+            };
+            let kernel = engine
+                .norm_row_read(read(&x), Some(read(&weight)), Some(read(&bias)), params)
+                .unwrap()
+                .unwrap();
+            let mut ops = super::SessionComposite::new(&mut engine);
+            let (w, b) = (
+                SessionValue::borrowed(read(&weight)),
+                SessionValue::borrowed(read(&bias)),
+            );
+            let affine = NormAffine {
+                weight: Some(&w),
+                bias: Some(&b),
+            };
+            let input = SessionValue::borrowed(read(&x));
+            let parts =
+                norm_impl(&mut ops, "norm", &input, axis, affine, 1e-5, center, true).unwrap();
+            let output = ops.finish(parts.output).unwrap();
+            let inv = ops.finish(parts.inv.unwrap()).unwrap();
+            let mean = parts.mean.map(|mean| ops.finish(mean).unwrap());
+            assert_same(&output, &kernel.output, &what);
+            assert_same(&inv, kernel.inv.as_ref().unwrap(), &what);
+            assert_eq!(mean.is_some(), center);
+            if let Some(mean) = &mean {
+                assert_same(mean, kernel.mean.as_ref().unwrap(), &what);
+            }
+
+            let cotangent = SessionValue::borrowed(read(&dy));
+            let mean_value = mean.as_ref().map(|mean| SessionValue::borrowed(read(mean)));
+            let inv_value = SessionValue::borrowed(read(&inv));
+            let saved = NormResiduals {
+                input: &input,
+                mean: mean_value.as_ref(),
+                inv: &inv_value,
+                cotangent: &cotangent,
+            };
+            let dx = norm_vjp_input(&mut ops, &saved, Some(&w), axis).unwrap();
+            let dx = ops.finish(dx).unwrap();
+            let dw = norm_vjp_weight(&mut ops, &saved, axis).unwrap();
+            let dw = ops.finish(dw).unwrap();
+            let db = norm_vjp_bias(&mut ops, &saved, axis).unwrap();
+            let db = ops.finish(db).unwrap();
+            // A cotangent or a statistic of the wrong shape is refused before any arithmetic.
+            if n > 0 {
+                let short = SessionValue::borrowed(read(&mismatched));
+                let bad_cotangent = NormResiduals {
+                    cotangent: &short,
+                    ..saved
+                };
+                assert!(norm_vjp_input(&mut ops, &bad_cotangent, None, axis).is_err());
+                let bad_inv = NormResiduals {
+                    inv: &short,
+                    ..saved
+                };
+                assert!(norm_vjp_weight(&mut ops, &bad_inv, axis).is_err());
+            }
+
+            let stats = || NormRowStats {
+                mean: mean.as_ref().map(read),
+                inv: read(&inv),
+            };
+            let want = engine
+                .norm_row_vjp_input_read(read(&x), stats(), Some(read(&weight)), read(&dy), axis)
+                .unwrap()
+                .unwrap();
+            assert_same(&dx, &want, &what);
+            let want = engine
+                .norm_row_vjp_params_read(read(&x), stats(), read(&dy), axis, true, true)
+                .unwrap()
+                .unwrap();
+            assert_same(&dw, want.dweight.as_ref().unwrap(), &what);
+            assert_same(&db, want.dbias.as_ref().unwrap(), &what);
+        }
+    }
+}
+
+/// The untracked norm composite launches no broadcast kernel: the statistics and
+/// the borrowed `weight` and `bias` are all read as views.
+#[test]
+fn norm_composite_reads_every_broadcast_as_a_view() {
+    use super::{set_broadcast_route_observation, take_broadcast_routes, BroadcastRoute};
+    use crate::composite::{norm_impl, NormAffine};
+
+    let x = Tensor::from_vec_col_major(vec![2, 3], vec![0.5, -1.0, 2.0, 0.1, 3.0, -0.7]).unwrap();
+    let (weight, bias) = (vector(&[2.0, 0.5]), vector(&[1.0, -1.0]));
+    let mut engine = CpuEngine::serial();
+    for (center, broadcasts) in [(true, 4), (false, 3)] {
+        set_broadcast_route_observation(true);
+        run_session_composite(&mut engine, |ops| {
+            let input = SessionValue::borrowed(TensorRead::from_tensor(&x));
+            let weight = SessionValue::borrowed(TensorRead::from_tensor(&weight));
+            let bias = SessionValue::borrowed(TensorRead::from_tensor(&bias));
+            let affine = NormAffine {
+                weight: Some(&weight),
+                bias: Some(&bias),
+            };
+            Ok(norm_impl(ops, "norm", &input, 0, affine, 1e-5, center, false)?.output)
+        })
+        .unwrap();
+        let routes = take_broadcast_routes();
+        set_broadcast_route_observation(false);
+        assert_eq!(
+            routes,
+            vec![BroadcastRoute::View; broadcasts],
+            "center={center}"
+        );
     }
 }

@@ -278,10 +278,28 @@ fn norm_row_vjps_match_central_differences() {
 fn norm_row_is_bitwise_invariant_across_thread_counts() {
     let mut serial = cpu_engine(1).unwrap();
     let mut pooled = cpu_engine(4).unwrap();
+    let bits = |tensor: &Tensor| {
+        tensor
+            .as_slice::<f64>()
+            .unwrap()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>()
+    };
     for (shape, axis) in [
         (vec![4096, 64], 0),
         (vec![256, 300], 1),
         (vec![32, 64, 40], 1),
+        // Long contiguous rows: cut across tasks, whole per task, and with a short last chunk.
+        (vec![262_144, 1], 0),
+        (vec![40_001, 5], 0),
+        (vec![5_000, 40], 0),
+        // Strided axes in fixed chunks: cut across tasks, and whole slabs per task.
+        (vec![1_000, 300], 1),
+        (vec![100, 2_000, 24], 1),
+        // Parameter cells: one long `inner` cut into pieces, and a long strided axis.
+        (vec![70_000, 3], 1),
+        (vec![3, 9_000, 7], 1),
     ] {
         let len: usize = shape.iter().product();
         let n = shape[axis];
@@ -291,18 +309,9 @@ fn norm_row_is_bitwise_invariant_across_thread_counts() {
         for center in [true, false] {
             let a = forward(&mut serial, &x, Some(&w), None, axis, 1e-5, center);
             let b = forward(&mut pooled, &x, Some(&w), None, axis, 1e-5, center);
-            assert_eq!(
-                a.output.as_slice::<f64>().unwrap(),
-                b.output.as_slice::<f64>().unwrap()
-            );
-            let stats = |f: &NormRowForward| {
-                (
-                    f.mean
-                        .as_ref()
-                        .map(|m| m.as_slice::<f64>().unwrap().to_vec()),
-                    f.inv.as_ref().unwrap().as_slice::<f64>().unwrap().to_vec(),
-                )
-            };
+            assert_eq!(bits(&a.output), bits(&b.output));
+            let stats =
+                |f: &NormRowForward| (f.mean.as_ref().map(bits), bits(f.inv.as_ref().unwrap()));
             assert_eq!(stats(&a), stats(&b));
             fn reads(f: &NormRowForward) -> NormRowStats<'_> {
                 NormRowStats {
@@ -318,10 +327,7 @@ fn norm_row_is_bitwise_invariant_across_thread_counts() {
                 .norm_row_vjp_input_read(read(&x), reads(&b), Some(read(&w)), read(&dy), axis)
                 .unwrap()
                 .unwrap();
-            assert_eq!(
-                dx_a.as_slice::<f64>().unwrap(),
-                dx_b.as_slice::<f64>().unwrap()
-            );
+            assert_eq!(bits(&dx_a), bits(&dx_b));
             let pa = serial
                 .norm_row_vjp_params_read(read(&x), reads(&a), read(&dy), axis, true, true)
                 .unwrap()
@@ -331,11 +337,112 @@ fn norm_row_is_bitwise_invariant_across_thread_counts() {
                 .unwrap()
                 .unwrap();
             for (ga, gb) in [(pa.dweight, pb.dweight), (pa.dbias, pb.dbias)] {
-                assert_eq!(
-                    ga.unwrap().as_slice::<f64>().unwrap(),
-                    gb.unwrap().as_slice::<f64>().unwrap()
-                );
+                assert_eq!(bits(&ga.unwrap()), bits(&gb.unwrap()));
             }
+        }
+    }
+}
+
+/// Long rows and split parameter cells against the closed-form scalar gradients.
+#[test]
+fn norm_row_long_axes_match_the_reference_forward_and_backward() {
+    let mut engine = cpu_engine(4).unwrap();
+    for (shape, axis) in [
+        (vec![40_001, 3], 0),
+        (vec![5_000, 40], 0),
+        (vec![40_000, 5], 1),
+        (vec![2, 9_000, 6], 1),
+        (vec![700, 11, 30], 1),
+        (vec![1_000, 300], 1),
+    ] {
+        let len: usize = shape.iter().product();
+        let n = shape[axis];
+        let inner: usize = shape[..axis].iter().product();
+        let (xv, dyv, wv) = (data(len, 0.2), data(len, 1.1), data(n, 0.6));
+        let (x, dy) = (tensor(&shape, xv.clone()), tensor(&shape, dyv.clone()));
+        let w = tensor(&[n], wv.clone());
+        for center in [true, false] {
+            let what = format!("{shape:?} axis {axis} center {center}");
+            let out = forward(&mut engine, &x, Some(&w), None, axis, 1e-5, center);
+            let (y, means, invs) = ref_forward(&shape, axis, &xv, Some(&wv), None, 1e-5, center);
+            assert_close(out.output.as_slice::<f64>().unwrap(), &y, 1e-11, &what);
+            assert_close(
+                out.inv.as_ref().unwrap().as_slice::<f64>().unwrap(),
+                &invs,
+                1e-11,
+                &what,
+            );
+
+            let rows = means.len();
+            let row = |k: usize| k % inner + inner * (k / (inner * n));
+            let entry = |k: usize| k / inner % n;
+            let xhat = |k: usize| (xv[k] - means[row(k)]) * invs[row(k)];
+            let (mut s1, mut s2) = (vec![0.0; rows], vec![0.0; rows]);
+            let (mut dw, mut db) = (vec![0.0; n], vec![0.0; n]);
+            for k in 0..len {
+                let g = dyv[k] * wv[entry(k)];
+                s1[row(k)] += g / n as f64;
+                s2[row(k)] += g * xhat(k) / n as f64;
+                dw[entry(k)] += dyv[k] * xhat(k);
+                db[entry(k)] += dyv[k];
+            }
+            let dx: Vec<f64> = (0..len)
+                .map(|k| {
+                    let r = row(k);
+                    let shift = if center { s1[r] } else { 0.0 };
+                    invs[r] * (dyv[k] * wv[entry(k)] - shift - xhat(k) * s2[r])
+                })
+                .collect();
+            let stats = || NormRowStats {
+                mean: out.mean.as_ref().map(read),
+                inv: read(out.inv.as_ref().unwrap()),
+            };
+            let got = engine
+                .norm_row_vjp_input_read(read(&x), stats(), Some(read(&w)), read(&dy), axis)
+                .unwrap()
+                .unwrap();
+            assert_close(got.as_slice::<f64>().unwrap(), &dx, 1e-11, &what);
+            for want in [(true, true), (true, false), (false, true)] {
+                let grads = engine
+                    .norm_row_vjp_params_read(read(&x), stats(), read(&dy), axis, want.0, want.1)
+                    .unwrap()
+                    .unwrap();
+                for (got, wanted, reference) in
+                    [(grads.dweight, want.0, &dw), (grads.dbias, want.1, &db)]
+                {
+                    assert_eq!(got.is_some(), wanted);
+                    if let Some(got) = got {
+                        assert_close(got.as_slice::<f64>().unwrap(), reference, 1e-9, &what);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `emit_stats` only adds outputs; it changes no bit of `y`.
+#[test]
+fn norm_row_output_does_not_depend_on_emitting_statistics() {
+    let mut engine = cpu_engine(4).unwrap();
+    for (shape, axis) in [(vec![40_001, 3], 0), (vec![64, 9], 0), (vec![64, 90], 1)] {
+        let x = tensor(&shape, data(shape.iter().product(), 0.4));
+        for center in [true, false] {
+            let with = forward(&mut engine, &x, None, None, axis, 1e-5, center);
+            let params = NormRowParams {
+                axis,
+                eps: 1e-5,
+                center,
+                emit_stats: false,
+            };
+            let without = engine
+                .norm_row_read(read(&x), None, None, params)
+                .unwrap()
+                .unwrap();
+            assert!(without.mean.is_none() && without.inv.is_none());
+            assert_eq!(
+                with.output.as_slice::<f64>().unwrap(),
+                without.output.as_slice::<f64>().unwrap()
+            );
         }
     }
 }

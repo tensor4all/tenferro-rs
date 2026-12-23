@@ -1824,7 +1824,10 @@ fn required_core_capability(op: &CoreSemanticOp) -> CoreCapabilityKind {
         | CoreSemanticOp::ReduceMax { .. }
         | CoreSemanticOp::ReduceMin { .. }
         | CoreSemanticOp::Softmax { .. }
-        | CoreSemanticOp::SoftmaxVjp { .. } => CoreCapabilityKind::Reduction,
+        | CoreSemanticOp::SoftmaxVjp { .. }
+        | CoreSemanticOp::NormRow { .. }
+        | CoreSemanticOp::NormRowVjpInput { .. }
+        | CoreSemanticOp::NormRowVjpParams { .. } => CoreCapabilityKind::Reduction,
         CoreSemanticOp::Gather(_)
         | CoreSemanticOp::GatherDynamicSliceSizes { .. }
         | CoreSemanticOp::Scatter(_)

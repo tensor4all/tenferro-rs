@@ -527,18 +527,25 @@ the primitive composite where the engine has no row kernel (CUDA, and CPU withou
 | XLA | The unmasked ops lower to standard ops. The masked ones are refused: their `Bool` mask is an unsupported dtype. |
 | Not yet | The chain kernel of §1.9, the `strided-nn` 0.19 family and CUDA `SoftmaxRow`. |
 
-### CPU `NormRow` (#3138 M2, Phase 5 CPU part)
+### `NormRow` semantic ops and the CPU kernel (#3138 M2)
 
-`layer_norm` and `rms_norm` reach one CPU family on the direct API and untracked eager. Tracked
-eager, eager AD and trace still record the composite until Phase 6 records the single node.
+`layer_norm` and `rms_norm` are one core semantic op with two row VJPs. No surface expands them into
+primitive nodes any more; execution still runs the primitive composite where the engine has no row
+kernel (CUDA, and CPU without `nn`).
 
 | Concern | Where it lives |
 |---|---|
+| Op identity | `NormRow { axis, eps, center, weight, bias }` (inputs `x[, weight][, bias]`, outputs `y[, mean], inv`), `NormRowVjpInput { axis, center, weight }` (inputs `x, dy[, mean], inv[, weight]`) and `NormRowVjpParams { axis, center, weight, bias }` (inputs `x, dy[, mean], inv`, outputs `[dweight][, dbias]`). They are the first core ops with several outputs: eager records and the trace executor carry every output of the node, live or not. |
+| Residuals | `NormRow` keeps `x`, `weight` when present and its statistics outputs, never `y` (§1.3). The two VJPs keep all their inputs. |
+| AD | `tenferro-ad/src/semantic_transform/core_norm.rs`. The VJP is at most one `NormRowVjpInput` and one `NormRowVjpParams`, each only when its gradient is requested; a `bias` gradient alone is a plain sum of `dy`. The JVP and the derivatives of the two VJPs are core primitives, so higher orders are covered. |
 | Backend entry | `Engine::norm_row_read(input, weight, bias, NormRowParams { axis, eps, center, emit_stats })` returns `NormRowForward { output, mean, inv }`; `Engine::norm_row_vjp_input_read` and `Engine::norm_row_vjp_params_read` take the saved statistics as `NormRowStats { mean, inv }`. All three are `#[doc(hidden)]` and default to `Ok(None)`. The statistics have the input shape with `axis` removed (the §2.3 `[inner * outer]` order). |
-| Decline vs error | The forward declines (`Ok(None)`) every argument the composite rejects (non-real dtype, invalid axis or `eps`, mismatched affine parameters), so the composite's validation error is the only one the caller sees. The VJP hooks have no composite behind them and return typed validation errors. |
-| Direct, eager | `api/body.rs::{layer_norm, rms_norm}` and `EagerSession::{layer_norm, rms_norm}` (untracked fast path, after `ensure_runtime` on every operand) call `norm_row_read` with `emit_stats: false`. |
-| CPU | `tenferro-cpu/src/norm_row.rs`. `inner == 1`: one task owns whole rows, each reduced with eight fixed lane accumulators. `inner > 1`: the tiled softmax column-block split, accumulated in ascending axis order across the contiguous `inner` dimension. `vjp_params` reduces fixed row chunks (a function of the shape) and combines the partials in ascending chunk order. Every output is bitwise invariant across thread counts. Scaling is `/ n` (D2b); `inv = 1 / sqrt(var + eps)`; the affine is `((x - mean) * inv) * w + b`. |
-| Not yet | The long-row policy (§1.4) for norms: a long contiguous row is still read three times by one task. The `strided-nn` 0.19 family and its `ChunkStage` folding, CUDA `NormRow`, and the tracked-eager/AD node. |
+| Decline vs error | The forward declines (`Ok(None)`) every argument the composite rejects (non-real dtype, invalid axis or `eps`, mismatched affine parameters), so the composite's validation error is the only one the caller sees. The VJP hooks return typed validation errors for mismatched operands. |
+| Direct, eager, trace | All reach `composite::{norm_row_read, norm_row_vjp_input_read, norm_row_vjp_params_read}`, which try the kernel and run the primitive composite when the engine declines. The direct API and untracked eager pass `emit_stats: false`. `norm_semantic_ops.rs` checks every surface with the per-thread kernel-entry counter. |
+| CPU | `tenferro-cpu/src/norm_row.rs`. `inner == 1`: each row is reduced with eight fixed lane accumulators. `inner > 1`: the tiled softmax column-block split, accumulated in ascending axis order across the contiguous `inner` dimension. `vjp_params` sums fixed cells (a function of the shape) in ascending order, split across threads by cell or by parameter entry, and skips a gradient nobody requested. Task bodies run in one runtime SIMD dispatch with fixed lanes and no fused multiply-add. Every output is bitwise invariant across thread counts and SIMD levels. Statistics are written straight into the output buffers. Scaling is `/ n` (D2b); `inv = 1 / sqrt(var + eps)`; the affine is `((x - mean) * inv) * w + b`. |
+| Long rows | §1.4: a contiguous row above 32 KiB is always reduced in 16 Ki-element chunks merged in ascending order, and so is a strided axis with `inner <= 2048`, in chunks of about 64 Ki elements. Tasks own single chunks when there are too few rows for the threads. The passes stay exact (no online recurrence), so a long row is read three times by layer norm and twice by RMS norm. |
+| CUDA | No kernel is wired, so the three ops run the composite. |
+| XLA | The three ops lower to standard ops. |
+| Not yet | The `strided-nn` 0.19 family and its `ChunkStage` folding, and CUDA `NormRow`. |
 
 ## Open decisions
 

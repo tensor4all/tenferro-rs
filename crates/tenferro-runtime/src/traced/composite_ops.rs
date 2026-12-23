@@ -3,12 +3,10 @@
 //! primitives by [`crate::composite`].
 
 use tenferro_ops::std_tensor_op::StdTensorOp;
-use tenferro_tensor::{ActivationOp, CompareDir, DType, GatherConfig};
+use tenferro_tensor::{ActivationOp, DType, GatherConfig};
 
 use super::{validate_traced_axes, TracedTensor};
-use crate::composite::{
-    self, zero_pad_config, CompositeBinary, CompositeOps, CompositeReduce, CompositeUnary,
-};
+use crate::composite::{self, zero_pad_config, CompositeBinary, CompositeOps, CompositeReduce};
 use crate::error::{Error, Result};
 
 /// [`CompositeOps`] over traced graph construction.
@@ -32,18 +30,6 @@ impl CompositeOps for TracedComposite<'_> {
         self.ctx.full(dtype, [0_usize; 0], value)
     }
 
-    fn unary(&mut self, op: CompositeUnary, value: &TracedTensor) -> Result<TracedTensor> {
-        match op {
-            CompositeUnary::Neg => value.neg(),
-            CompositeUnary::Exp => value.exp(),
-            CompositeUnary::Log => value.log(),
-            CompositeUnary::Log1p => value.log1p(),
-            CompositeUnary::Tanh => value.tanh(),
-            CompositeUnary::Erf => value.erf(),
-            CompositeUnary::Rsqrt => value.rsqrt(),
-        }
-    }
-
     fn binary(
         &mut self,
         op: CompositeBinary,
@@ -57,24 +43,6 @@ impl CompositeOps for TracedComposite<'_> {
             CompositeBinary::Div => lhs.div(rhs),
             CompositeBinary::Maximum => lhs.maximum(rhs),
         }
-    }
-
-    fn compare(
-        &mut self,
-        lhs: &TracedTensor,
-        rhs: &TracedTensor,
-        dir: CompareDir,
-    ) -> Result<TracedTensor> {
-        lhs.compare(rhs, dir)
-    }
-
-    fn select(
-        &mut self,
-        condition: &TracedTensor,
-        on_true: &TracedTensor,
-        on_false: &TracedTensor,
-    ) -> Result<TracedTensor> {
-        TracedTensor::where_select(condition, on_true, on_false)
     }
 
     fn reduce(
@@ -515,14 +483,7 @@ impl TracedTensor {
             axis,
             self.rank(),
         )?;
-        composite::layer_norm(
-            &mut TracedComposite { ctx: &self.ctx },
-            self,
-            axis,
-            weight,
-            bias,
-            eps,
-        )
+        self.record_norm("layer_norm", axis, weight, bias, eps, true)
     }
 
     /// RMS normalization along `axis` with optional affine `weight` / `bias`.
@@ -562,13 +523,41 @@ impl TracedTensor {
             axis,
             self.rank(),
         )?;
-        composite::rms_norm(
-            &mut TracedComposite { ctx: &self.ctx },
-            self,
+        self.record_norm("rms_norm", axis, weight, bias, eps, false)
+    }
+
+    /// Record one `NormRow` node and return its output; the row statistics stay
+    /// in the graph for the backward pass.
+    fn record_norm(
+        &self,
+        op: &'static str,
+        axis: usize,
+        weight: Option<&TracedTensor>,
+        bias: Option<&TracedTensor>,
+        eps: f64,
+        center: bool,
+    ) -> Result<TracedTensor> {
+        let ops = TracedComposite { ctx: &self.ctx };
+        composite::validate_norm(&ops, op, self, axis, weight, bias, eps)?;
+        let mut inputs = vec![self.value];
+        for param in [weight, bias].into_iter().flatten() {
+            crate::traced::ensure_same_context(self, param)?;
+            inputs.push(param.value);
+        }
+        let node = StdTensorOp::NormRow {
             axis,
-            weight,
-            bias,
             eps,
+            center,
+            weight: weight.is_some(),
+            bias: bias.is_some(),
+        };
+        let outputs = crate::trace_ops::append_core(&self.ctx, &node, &inputs)?;
+        crate::trace_ops::finish_value(
+            &self.ctx,
+            outputs[0],
+            self.rank,
+            self.dtype,
+            self.shape_hint.clone(),
         )
     }
 

@@ -144,7 +144,8 @@ fn fallback_shape_inference_maps_random_ops() {
     for (op, expected) in cases {
         let dims = infer_fallback_output_dims(&instruction(op), &input)
             .expect("random primitive output shape is inferable");
-        assert_eq!(dims.as_slice(), expected.as_slice());
+        assert_eq!(dims.len(), 1);
+        assert_eq!(dims[0].as_slice(), expected.as_slice());
     }
 }
 

@@ -11,6 +11,7 @@ use super::{
 };
 use crate::scalar_semantics::dynamic_truncate_size;
 
+/// Executor of a primitive with one output.
 type BackendDispatchFn =
     for<'a> fn(&mut dyn Engine, &mut [Option<ExecSlot<'_>>], &ExecInstruction) -> Result<Tensor>;
 
@@ -168,6 +169,7 @@ define_backend_dispatch! {
     PrimitiveOpKind::ReduceMin => execute_reduce_min,
     PrimitiveOpKind::Softmax => execute_softmax,
     PrimitiveOpKind::SoftmaxVjp => execute_softmax_vjp,
+    PrimitiveOpKind::NormRowVjpInput => execute_norm_row_vjp_input,
     PrimitiveOpKind::RngSplit => execute_rng_split,
     PrimitiveOpKind::RngFoldIn => execute_rng_fold_in,
     PrimitiveOpKind::RngUniform => execute_rng_uniform,
@@ -195,6 +197,44 @@ pub(super) fn backend_dispatch_entry(op: &ExecOp) -> Option<&'static BackendDisp
     BACKEND_DISPATCH_TABLE.iter().find(|entry| entry.key == key)
 }
 
+/// Run a primitive with several outputs, in the order of its output slots, or
+/// return `None` for every other operation.
+pub(super) fn execute_multi_output_dispatch(
+    exec: &mut dyn Engine,
+    slots: &[Option<ExecSlot<'_>>],
+    inst: &ExecInstruction,
+) -> Result<Option<Vec<Tensor>>> {
+    match &inst.op {
+        ExecOp::NormRow {
+            axis,
+            eps,
+            center,
+            weight,
+            bias,
+        } => {
+            let reads = collect_tensor_reads(slots, inst)?;
+            let node = crate::composite::NormRowNode::new(*axis, *center, *weight, *bias);
+            Ok(Some(node.forward(exec, &reads, *eps)?))
+        }
+        ExecOp::NormRowVjpParams {
+            axis,
+            center,
+            weight,
+            bias,
+        } => {
+            let reads = collect_tensor_reads(slots, inst)?;
+            let node = crate::composite::NormRowNode::new(*axis, *center, *weight, *bias);
+            Ok(Some(node.vjp_params(exec, &reads)?))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Whether [`execute_multi_output_dispatch`] runs `op`.
+pub(super) fn is_multi_output_backend_op(op: &ExecOp) -> bool {
+    matches!(op, ExecOp::NormRow { .. } | ExecOp::NormRowVjpParams { .. })
+}
+
 pub(super) fn is_host_op(op: &ExecOp) -> bool {
     HostDispatchKey::for_op(op).is_some()
 }
@@ -208,7 +248,7 @@ pub(super) fn is_host_op(op: &ExecOp) -> bool {
 /// reads; `Constant` has no inputs.
 pub(super) fn reads_input_view(op: &ExecOp, input_index: usize) -> bool {
     let _ = input_index;
-    if backend_dispatch_entry(op).is_some() {
+    if backend_dispatch_entry(op).is_some() || is_multi_output_backend_op(op) {
         return true;
     }
     match FfiDispatchKey::for_op(op) {
@@ -1050,6 +1090,27 @@ fn execute_softmax_vjp(
         *axis,
         *log,
     )?)
+}
+
+fn execute_norm_row_vjp_input(
+    exec: &mut dyn Engine,
+    slots: &mut [Option<ExecSlot<'_>>],
+    inst: &ExecInstruction,
+) -> Result<Tensor> {
+    let ExecOp::NormRowVjpInput {
+        axis,
+        center,
+        weight,
+    } = &inst.op
+    else {
+        return Err(dispatch_mismatch(
+            PrimitiveOpKind::NormRowVjpInput,
+            &inst.op,
+        ));
+    };
+    let reads = collect_tensor_reads(slots, inst)?;
+    let node = crate::composite::NormRowNode::new(*axis, *center, *weight, false);
+    Ok(node.vjp_input(exec, &reads)?)
 }
 
 fn execute_reduce_min(

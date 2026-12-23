@@ -250,7 +250,7 @@ pub fn apply_eager(
             // `ctx.runtime()` without taking another snapshot lock.
             let outputs = execute_prepared_executor(engine, executor.as_ref(), input_reads)?;
             return ctx.with_validated_eager_session(engine, |session| {
-                finish_eager_extension_outputs(Arc::clone(&ctx), std_op, inputs, outputs, session)
+                finish_eager_outputs(Arc::clone(&ctx), std_op, inputs, outputs, session)
             });
         }
         ctx.with_eager_session(engine, |session| {
@@ -264,7 +264,7 @@ pub fn apply_eager(
                 Some(outputs) => outputs,
                 None => ctx.exec_extension_outputs_read(session.engine(), &op, input_reads)?,
             };
-            finish_eager_extension_outputs(Arc::clone(&ctx), std_op, inputs, outputs, session)
+            finish_eager_outputs(Arc::clone(&ctx), std_op, inputs, outputs, session)
         })
     })
 }
@@ -284,7 +284,7 @@ fn apply_eager_in_session(
             Some(outputs) => outputs,
             None => ctx.exec_extension_outputs_read(session.engine(), &op, input_reads)?,
         };
-        finish_eager_extension_outputs(Arc::clone(&ctx), std_op, inputs, outputs, session)
+        finish_eager_outputs(Arc::clone(&ctx), std_op, inputs, outputs, session)
     })
 }
 
@@ -670,7 +670,9 @@ fn validate_eager_extension_inputs(
     Ok(ctx)
 }
 
-fn finish_eager_extension_outputs(
+/// Wrap the outputs of one executed `op`, recording one node when an input is
+/// tracked.
+pub(crate) fn finish_eager_outputs(
     ctx: Arc<EagerRuntime>,
     op: StdTensorOp,
     inputs: &[&EagerTensor],

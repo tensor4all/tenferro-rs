@@ -345,8 +345,7 @@ fn execute_slot_instruction_on_engine<'input>(
     } else if let Some(view) = crate::exec::execute_backend_view_op(slots, instruction) {
         slots[instruction.output_slots[0]] = Some(view);
     } else {
-        let result = crate::exec::execute_backend_op(engine, slots, instruction)?;
-        slots[instruction.output_slots[0]] = Some(ExecSlot::Owned(result));
+        crate::exec::execute_backend_op(engine, slots, instruction)?;
     }
     crate::exec::reclaim_last_use_inputs_exec(slots, instruction, engine);
     Ok(())

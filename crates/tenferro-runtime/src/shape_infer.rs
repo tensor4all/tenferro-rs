@@ -201,6 +201,9 @@ pub(crate) fn infer_output_dtype_at(
         | StdTensorOp::GeluTanh
         | StdTensorOp::Softmax { .. }
         | StdTensorOp::SoftmaxVjp { .. }
+        | StdTensorOp::NormRow { .. }
+        | StdTensorOp::NormRowVjpInput { .. }
+        | StdTensorOp::NormRowVjpParams { .. }
         | StdTensorOp::Transpose { .. }
         | StdTensorOp::Reshape { .. }
         | StdTensorOp::BroadcastInDim { .. }
@@ -256,8 +259,8 @@ fn real_dtype_for_abs(dtype: DType) -> DType {
 /// Infer output shapes for a single instruction.
 ///
 /// Returns a vector of shapes (one per output slot). For single-output ops,
-/// the vector has length 1. Multi-output extension ops return one entry per
-/// output.
+/// the vector has length 1. Multi-output ops (the `NormRow` family and
+/// extensions) return one entry per output.
 ///
 /// # Errors
 ///
@@ -313,6 +316,7 @@ pub fn infer_output_shapes(
         | StdTensorOp::GeluTanh
         | StdTensorOp::Softmax { .. }
         | StdTensorOp::SoftmaxVjp { .. }
+        | StdTensorOp::NormRowVjpInput { .. }
         | StdTensorOp::Convert { .. }
         | StdTensorOp::Tril { .. }
         | StdTensorOp::Triu { .. }
@@ -337,6 +341,21 @@ pub fn infer_output_shapes(
         | StdTensorOp::ReduceMax { axes, .. }
         | StdTensorOp::ReduceMin { axes, .. } => {
             vec![reduced_shape(require_input(op, input_shapes, 0)?, axes)?]
+        }
+        StdTensorOp::NormRow { axis, center, .. } => {
+            let input = require_input(op, input_shapes, 0)?;
+            let stats = reduced_shape(input, &[*axis])?;
+            let mut shapes = vec![input.to_vec()];
+            shapes.extend(center.then(|| stats.clone()));
+            shapes.push(stats);
+            shapes
+        }
+        StdTensorOp::NormRowVjpParams {
+            axis, weight, bias, ..
+        } => {
+            let input = require_input(op, input_shapes, 0)?;
+            validate_reduction_axes(input, &[*axis])?;
+            vec![vec![input[*axis].clone()]; usize::from(*weight) + usize::from(*bias)]
         }
         StdTensorOp::ExtractDiag { axis_a, axis_b } => {
             vec![extract_diag_shape(

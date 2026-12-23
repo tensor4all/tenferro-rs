@@ -601,7 +601,7 @@ pub(crate) fn fan_out<F: Fn(usize) + Sync>(tasks: usize, exec: Exec<'_>, body: F
 ///
 /// `run` and every helper that holds a loop must be `#[inline(always)]`: a function left out of
 /// line is compiled for the baseline target (SSE2 on `x86_64`), whatever level was dispatched.
-trait TaskBody: Copy + Sync {
+pub(crate) trait TaskBody: Copy + Sync {
     fn run(self, task: usize);
 }
 
@@ -620,7 +620,7 @@ impl<B: TaskBody> pulp::WithSimd for AtTask<B> {
 ///
 /// The level changes the vector width only: the bodies use fixed lanes, source-order sums and no
 /// fused multiply-add, so their own arithmetic has the same bits at every level.
-fn fan_out_simd<B: TaskBody>(tasks: usize, exec: Exec<'_>, body: B) {
+pub(crate) fn fan_out_simd<B: TaskBody>(tasks: usize, exec: Exec<'_>, body: B) {
     fan_out(tasks, exec, |task| {
         pulp::Arch::new().dispatch(AtTask(body, task));
     });

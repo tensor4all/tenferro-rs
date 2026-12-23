@@ -348,14 +348,12 @@ impl SemanticProgramBuilder {
                 break;
             }
         }
-        // An extension op that cannot prune its outputs must keep all of them, or
-        // the rebuilt operation would not match the recorded output count.
+        // An operation that cannot prune its outputs (an extension without a pruned
+        // form, or any core op) must keep all of them, or the rebuilt operation
+        // would not match the recorded output count.
         loop {
             let mut changed = false;
             for operation in self.operations.iter().rev() {
-                let SemanticOp::Extension(extension) = &operation.op else {
-                    continue;
-                };
                 if !operation.effects.is_empty() {
                     continue;
                 }
@@ -367,7 +365,9 @@ impl SemanticProgramBuilder {
                 if !live_outputs.iter().any(|live| *live) || live_outputs.iter().all(|live| *live) {
                     continue;
                 }
-                if extension.prune_outputs(&live_outputs).is_some() {
+                if let SemanticOp::Extension(extension) = &operation.op
+                    && extension.prune_outputs(&live_outputs).is_some()
+                {
                     continue;
                 }
                 for output in &operation.outputs {

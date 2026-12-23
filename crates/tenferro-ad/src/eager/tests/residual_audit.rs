@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::hash::Hasher;
 use std::sync::Arc;
 
+use computegraph::GraphOperation;
 use tenferro_core_ops::all_primitive_descriptors;
 use tenferro_ops::dim_expr::DimExpr;
 use tenferro_ops::std_tensor_op::StdTensorOp;
@@ -181,6 +182,54 @@ fn cases() -> Vec<Case> {
             });
         }
     }
+    for center in [false, true] {
+        for (weight, bias) in [(false, false), (true, false), (false, true), (true, true)] {
+            let params = usize::from(weight) + usize::from(bias);
+            let mut shapes = vec![m.to_vec()];
+            shapes.extend(vec![v.to_vec(); params]);
+            cases.push(Case {
+                kind: "norm_row",
+                dtypes: vec![DType::F64; shapes.len()],
+                shapes,
+                op: StdTensorOp::NormRow {
+                    axis: 0,
+                    eps: 1e-5,
+                    center,
+                    weight,
+                    bias,
+                },
+            });
+            // `x, dy[, mean], inv`, and the weight of the input VJP.
+            let mut shapes = vec![m.to_vec(); 2];
+            shapes.extend(vec![v.to_vec(); 1 + usize::from(center)]);
+            if weight || bias {
+                cases.push(Case {
+                    kind: "norm_row_vjp_params",
+                    dtypes: vec![DType::F64; shapes.len()],
+                    shapes: shapes.clone(),
+                    op: StdTensorOp::NormRowVjpParams {
+                        axis: 0,
+                        center,
+                        weight,
+                        bias,
+                    },
+                });
+            }
+            if !bias {
+                shapes.extend(weight.then(|| v.to_vec()));
+                cases.push(Case {
+                    kind: "norm_row_vjp_input",
+                    dtypes: vec![DType::F64; shapes.len()],
+                    shapes,
+                    op: StdTensorOp::NormRowVjpInput {
+                        axis: 0,
+                        center,
+                        weight,
+                    },
+                });
+            }
+        }
+    }
     cases.push(same(
         "embed_diag",
         StdTensorOp::EmbedDiag {
@@ -239,13 +288,25 @@ fn audit_case(ctx: &EagerRuntime, case: &Case) -> crate::eager::residual_audit::
     let mut total = crate::eager::residual_audit::ResidualAudit::default();
     let mut unread_in: Option<BTreeSet<usize>> = None;
     let mut unread_out: Option<BTreeSet<usize>> = None;
-    for active in 1u64..(1 << n) {
-        let saved: Vec<usize> = {
-            let mask = crate::eager::residuals::residual_mask_for_test(ctx, &case.op);
-            (0..1).filter(|&o| mask.declares_output(o)).collect()
-        };
-        let (_, _, audit) = derive_vjp(ctx, &case.op, &sigs, &shapes, active, 1, &saved)
-            .unwrap_or_else(|e| panic!("{}: derivation failed: {e}", case.kind));
+    let outputs = case.op.output_count();
+    let saved: Vec<usize> = {
+        let mask = crate::eager::residuals::residual_mask_for_test(ctx, &case.op);
+        (0..outputs).filter(|&o| mask.declares_output(o)).collect()
+    };
+    let patterns = (1u64..(1 << n)).flat_map(|inputs| {
+        (1u64..(1 << outputs)).map(move |active_outputs| (inputs, active_outputs))
+    });
+    for (active, active_outputs) in patterns {
+        let (_, _, audit) = derive_vjp(
+            ctx,
+            &case.op,
+            &sigs,
+            &shapes,
+            active,
+            active_outputs,
+            &saved,
+        )
+        .unwrap_or_else(|e| panic!("{}: derivation failed: {e}", case.kind));
         total.undeclared_inputs.extend(&audit.undeclared_inputs);
         total.undeclared_outputs.extend(&audit.undeclared_outputs);
         let ui: BTreeSet<usize> = audit.unread_inputs.iter().copied().collect();

@@ -19,7 +19,10 @@ use tenferro_tensor::{
     ScalarOperandSide, Tensor, TensorRead, TensorValue,
 };
 
-use super::{zero_pad_config, CompositeBinary, CompositeOps, CompositeReduce, CompositeUnary};
+use super::{
+    zero_pad_config, CompositeBinary, CompositeOps, CompositePointwiseOps, CompositeReduce,
+    CompositeUnary,
+};
 use crate::typed_tensor::{broadcast_error, broadcast_to_in_read, ReadInput};
 
 /// Run one composite in `session` and return its owned result.
@@ -100,7 +103,7 @@ impl Uploaded<'_> {
 }
 
 impl<'s, 'a> SessionComposite<'s, 'a> {
-    fn new(session: &'s mut dyn Engine) -> Self {
+    pub(super) fn new(session: &'s mut dyn Engine) -> Self {
         Self {
             session,
             inputs: PhantomData,
@@ -108,7 +111,7 @@ impl<'s, 'a> SessionComposite<'s, 'a> {
     }
 
     /// Turn a composite result into an owned tensor.
-    fn finish(&mut self, value: SessionValue<'_>) -> Result<Tensor> {
+    pub(super) fn finish(&mut self, value: SessionValue<'_>) -> Result<Tensor> {
         let value = match value {
             SessionValue::Read(read) => read,
             splat @ SessionValue::Splat { .. } => self.upload_splat(&splat)?,
@@ -216,29 +219,7 @@ fn scalar_binary_op(op: CompositeBinary) -> ScalarBinaryOp {
     }
 }
 
-impl<'a> CompositeOps for SessionComposite<'_, 'a> {
-    type Value = SessionValue<'a>;
-    type Error = Error;
-
-    fn dtype(&self, value: &SessionValue<'a>) -> DType {
-        value.dtype()
-    }
-
-    fn shape(&self, value: &SessionValue<'a>) -> Result<Vec<usize>> {
-        Ok(value.shape())
-    }
-
-    fn scalar(&mut self, dtype: DType, value: f64) -> Result<SessionValue<'a>> {
-        // The conversion `Tensor::full` applies is checked here, where the constant is
-        // created, not where it is first consumed.
-        Tensor::full(dtype, [0_usize; 0], value)?;
-        Ok(SessionValue::Splat {
-            dtype,
-            value,
-            shape: Vec::new(),
-        })
-    }
-
+impl<'a> CompositePointwiseOps for SessionComposite<'_, 'a> {
     fn unary(&mut self, op: CompositeUnary, value: &SessionValue<'a>) -> Result<SessionValue<'a>> {
         let operands = self.uploaded(&[value])?;
         let input = operands.read(0);
@@ -252,50 +233,6 @@ impl<'a> CompositeOps for SessionComposite<'_, 'a> {
             CompositeUnary::Erf => session.erf_read(input),
             CompositeUnary::Rsqrt => session.rsqrt_read(input),
         }?;
-        Ok(SessionValue::Read(ReadInput::Owned(out)))
-    }
-
-    fn binary(
-        &mut self,
-        op: CompositeBinary,
-        lhs: &SessionValue<'a>,
-        rhs: &SessionValue<'a>,
-    ) -> Result<SessionValue<'a>> {
-        // A constant against a tensor that already has the result's shape: the engine
-        // takes the constant as a host scalar.
-        let scalar_operand = match (lhs, rhs) {
-            (
-                SessionValue::Splat {
-                    dtype,
-                    value,
-                    shape,
-                },
-                SessionValue::Read(tensor),
-            ) => Some((tensor, *dtype, *value, shape, ScalarOperandSide::Left)),
-            (
-                SessionValue::Read(tensor),
-                SessionValue::Splat {
-                    dtype,
-                    value,
-                    shape,
-                },
-            ) => Some((tensor, *dtype, *value, shape, ScalarOperandSide::Right)),
-            _ => None,
-        };
-        if let Some((tensor, dtype, value, shape, side)) = scalar_operand {
-            let read = tensor.tensor_read();
-            if let Some(scalar) = ContractionScalar::from_f64(dtype, value).ok()
-                && dtype == read.dtype()
-                && splat_fits(shape, read.shape())
-            {
-                let out =
-                    self.session
-                        .binary_scalar_read(scalar_binary_op(op), read, scalar, side)?;
-                return Ok(SessionValue::Read(ReadInput::Owned(out)));
-            }
-        }
-        let operands = self.uploaded(&[lhs, rhs])?;
-        let out = self.read_binary(op, operands.read(0), operands.read(1))?;
         Ok(SessionValue::Read(ReadInput::Owned(out)))
     }
 
@@ -360,6 +297,74 @@ impl<'a> CompositeOps for SessionComposite<'_, 'a> {
         }
         let operands = self.uploaded(&[condition, on_true, on_false])?;
         let out = self.read_select(operands.read(0), operands.read(1), operands.read(2))?;
+        Ok(SessionValue::Read(ReadInput::Owned(out)))
+    }
+}
+
+impl<'a> CompositeOps for SessionComposite<'_, 'a> {
+    type Value = SessionValue<'a>;
+    type Error = Error;
+
+    fn dtype(&self, value: &SessionValue<'a>) -> DType {
+        value.dtype()
+    }
+
+    fn shape(&self, value: &SessionValue<'a>) -> Result<Vec<usize>> {
+        Ok(value.shape())
+    }
+
+    fn scalar(&mut self, dtype: DType, value: f64) -> Result<SessionValue<'a>> {
+        // The conversion `Tensor::full` applies is checked here, where the constant is
+        // created, not where it is first consumed.
+        Tensor::full(dtype, [0_usize; 0], value)?;
+        Ok(SessionValue::Splat {
+            dtype,
+            value,
+            shape: Vec::new(),
+        })
+    }
+
+    fn binary(
+        &mut self,
+        op: CompositeBinary,
+        lhs: &SessionValue<'a>,
+        rhs: &SessionValue<'a>,
+    ) -> Result<SessionValue<'a>> {
+        // A constant against a tensor that already has the result's shape: the engine
+        // takes the constant as a host scalar.
+        let scalar_operand = match (lhs, rhs) {
+            (
+                SessionValue::Splat {
+                    dtype,
+                    value,
+                    shape,
+                },
+                SessionValue::Read(tensor),
+            ) => Some((tensor, *dtype, *value, shape, ScalarOperandSide::Left)),
+            (
+                SessionValue::Read(tensor),
+                SessionValue::Splat {
+                    dtype,
+                    value,
+                    shape,
+                },
+            ) => Some((tensor, *dtype, *value, shape, ScalarOperandSide::Right)),
+            _ => None,
+        };
+        if let Some((tensor, dtype, value, shape, side)) = scalar_operand {
+            let read = tensor.tensor_read();
+            if let Some(scalar) = ContractionScalar::from_f64(dtype, value).ok()
+                && dtype == read.dtype()
+                && splat_fits(shape, read.shape())
+            {
+                let out =
+                    self.session
+                        .binary_scalar_read(scalar_binary_op(op), read, scalar, side)?;
+                return Ok(SessionValue::Read(ReadInput::Owned(out)));
+            }
+        }
+        let operands = self.uploaded(&[lhs, rhs])?;
+        let out = self.read_binary(op, operands.read(0), operands.read(1))?;
         Ok(SessionValue::Read(ReadInput::Owned(out)))
     }
 
@@ -445,6 +450,21 @@ impl<'a> CompositeOps for SessionComposite<'_, 'a> {
         }))
     }
 
+    fn broadcast_in_dim_borrowed(
+        &mut self,
+        value: &SessionValue<'a>,
+        shape: &[usize],
+        dims: &[usize],
+    ) -> Result<SessionValue<'a>> {
+        match value {
+            // The caller's storage outlives the composite, so a view of it does too.
+            SessionValue::Read(ReadInput::Borrowed(read)) => {
+                self.broadcast_in_dim_owned(SessionValue::borrowed(read.clone()), shape, dims)
+            }
+            other => self.broadcast_in_dim(other, shape, dims),
+        }
+    }
+
     fn reshape(&mut self, value: &SessionValue<'a>, shape: &[usize]) -> Result<SessionValue<'a>> {
         let operands = self.uploaded(&[value])?;
         let out = self.session.reshape_read(operands.read(0), shape)?;
@@ -514,8 +534,9 @@ fn check_broadcast(from: &[usize], shape: &[usize], dims: &[usize]) -> Result<()
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BroadcastRoute {
-    /// [`SessionComposite::broadcast_in_dim_owned`] over an owned value: the
-    /// broadcast is a metadata view over storage the caller already owns.
+    /// [`SessionComposite::broadcast_in_dim_owned`] or
+    /// [`SessionComposite::broadcast_in_dim_borrowed`]: the broadcast is a
+    /// metadata view over storage that outlives the composite.
     View,
     /// [`SessionComposite::broadcast_in_dim`]: the materializing route, kept for
     /// callers that only hold a borrow of the operand.

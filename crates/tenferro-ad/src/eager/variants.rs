@@ -70,7 +70,9 @@ use super::semantic::{NodeOutputMeta, OpOutputMeta, SemanticInputs, SemanticValu
 use super::{
     eager_val_key, next_input_key, AdValueRecord, EagerRuntime, EagerTensor, Error, Result,
 };
-use crate::eager_exec::{exec_standard_op_on_tensor_reads_with_session, run_prepared_proved_on};
+use crate::eager_exec::{
+    exec_multi_output_op, exec_standard_op_on_tensor_reads_with_session, run_prepared_proved_on,
+};
 
 /// Maximum number of fragments one runtime keeps.
 pub(crate) const VARIANT_TABLE_LIMIT: usize = 4096;
@@ -1986,6 +1988,17 @@ fn record_single_core_op(
     op: StdTensorOp,
     inputs: &[&RecordedValue],
 ) -> Result<Option<RecordedValue>> {
+    let recorded = record_core_op(ctx, engine, op, inputs)?;
+    Ok(recorded.and_then(|mut outputs| outputs.pop()))
+}
+
+/// Execute one core primitive and record its outputs, one or several.
+fn record_core_op(
+    ctx: &Arc<EagerRuntime>,
+    engine: &mut dyn ExecutionEngine,
+    op: StdTensorOp,
+    inputs: &[&RecordedValue],
+) -> Result<Option<Vec<RecordedValue>>> {
     let mut reads = Vec::with_capacity(inputs.len());
     for input in inputs {
         let Some(read) = input.tensor_read()? else {
@@ -1993,14 +2006,20 @@ fn record_single_core_op(
         };
         reads.push(read);
     }
-    let tensor = exec_standard_op_on_tensor_reads_with_session(&op, &reads, &mut *engine)?;
-    drop(reads);
-    let Some(mut recorded) =
-        record_op_outputs(ctx, op, inputs, vec![RetainedValue::from_tensor(tensor)])?
-    else {
-        return Ok(None);
+    let tensors = match exec_multi_output_op(&op, &reads, &mut *engine)? {
+        Some(tensors) => tensors,
+        None => vec![exec_standard_op_on_tensor_reads_with_session(
+            &op,
+            &reads,
+            &mut *engine,
+        )?],
     };
-    Ok(recorded.pop())
+    drop(reads);
+    let outputs = tensors
+        .into_iter()
+        .map(RetainedValue::from_tensor)
+        .collect();
+    record_op_outputs(ctx, op, inputs, outputs)
 }
 
 fn record_constant_leaf(tensor: Tensor) -> RecordedValue {
@@ -2315,10 +2334,10 @@ fn exec_recorded_fragment(
             }
             SemanticOpRef::Core(core_op) => {
                 let std_op = StdTensorOp::from(core_op);
-                let Some(out) = record_single_core_op(ctx, engine, std_op, &op_inputs)? else {
+                let Some(outputs) = record_core_op(ctx, engine, std_op, &op_inputs)? else {
                     return Ok(None);
                 };
-                vec![out]
+                outputs
             }
             SemanticOpRef::Extension(ext_op) => {
                 let mut reads = Vec::with_capacity(op_inputs.len());

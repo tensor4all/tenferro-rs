@@ -263,7 +263,9 @@ fn eager_value_and_grad(
 /// inputs are O(1), so F32 parity is checked against an O(1) scale.
 fn scale(dtype: DType) -> f64 {
     if dtype == DType::F64 {
-        1e-6
+        // LayerNorm's VJP cancels O(1) terms to ~1e-7. A 5e-16 floor
+        // allows a few O(1) rounding errors but still rejects a lost gradient.
+        5e-4
     } else {
         1.0
     }

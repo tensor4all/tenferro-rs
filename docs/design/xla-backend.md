@@ -101,8 +101,9 @@ unmasked `Softmax` semantic op (softmax and log-softmax, which use `ReduceMax`,
 `SoftmaxVjp`. A `ReduceMax` over a zero-length axis is refused at lowering with
 the native CPU backend's `InvalidArgument` error, because an extremum has no
 empty-domain value; softmax along an empty axis still lowers, since no element of
-its empty output reads that statistic. The masked forms are refused at their `Bool` mask; they still
-need `Compare`/`Select` lowering. `Erf` and `Erfc` are rejected with an explicit
+its empty output reads that statistic. `NormRow` and its two VJPs (layer and RMS
+norm) also lower through standard ops. The masked softmax forms are refused at
+their `Bool` mask; they still need `Compare`/`Select` lowering. `Erf` and `Erfc` are rejected with an explicit
 `UnsupportedOp` until the emitter produces the CHLO ops `chlo.erf`/`chlo.erfc`,
 and `Xlogy` is rejected explicitly until `Compare`/`Select` lowering lands. The
 activation semantic ops lower directly: `Sigmoid` to `stablehlo.logistic`,

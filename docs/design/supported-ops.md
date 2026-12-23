@@ -52,13 +52,14 @@ CPU execution, and backend-parametric concrete tensor kernels.
 
 ### Composite Operations
 
-`reduce_mean`, `layer_norm`, `rms_norm` and `take_along_axis` are not primitives.
+`reduce_mean` and `take_along_axis` are not primitives.
 (`sigmoid`, `silu`, `softplus`, `gelu` and `gelu_tanh` were composites; they are
 now core semantic ops with analytic AD rules, see
 [nn-ops-speed.md](./nn-ops-speed.md#implemented-mapping). Their composite
 formulations stay in `composite.rs` as the test reference. The softmax family is
-the `Softmax` and `SoftmaxVjp` semantic ops in the same way; its composite also
-runs on engines without a row kernel, such as CUDA.)
+the `Softmax` and `SoftmaxVjp` semantic ops in the same way, and `layer_norm` and
+`rms_norm` are `NormRow`, `NormRowVjpInput` and `NormRowVjpParams`; their
+composites also run on engines without a row kernel, such as CUDA.)
 Each is written once in `tenferro-runtime/src/composite.rs` over a small
 primitive vocabulary (`CompositeOps`) that the traced (`TracedTensor`), eager
 (`EagerSession`, implemented in `tenferro-ad`) and concrete (`CoreOps`)

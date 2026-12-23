@@ -305,6 +305,49 @@ impl PartialEq for StdTensorOp {
                     masked: mb,
                 },
             ) => a == b && la == lb && ma == mb,
+            // `eps` is identified by its bits, so equality agrees with `Hash`.
+            (
+                Self::NormRow {
+                    axis: a,
+                    eps: ea,
+                    center: ca,
+                    weight: wa,
+                    bias: ba,
+                },
+                Self::NormRow {
+                    axis: b,
+                    eps: eb,
+                    center: cb,
+                    weight: wb,
+                    bias: bb,
+                },
+            ) => (a, ea.to_bits(), ca, wa, ba) == (b, eb.to_bits(), cb, wb, bb),
+            (
+                Self::NormRowVjpInput {
+                    axis: a,
+                    center: ca,
+                    weight: wa,
+                },
+                Self::NormRowVjpInput {
+                    axis: b,
+                    center: cb,
+                    weight: wb,
+                },
+            ) => (a, ca, wa) == (b, cb, wb),
+            (
+                Self::NormRowVjpParams {
+                    axis: a,
+                    center: ca,
+                    weight: wa,
+                    bias: ba,
+                },
+                Self::NormRowVjpParams {
+                    axis: b,
+                    center: cb,
+                    weight: wb,
+                    bias: bb,
+                },
+            ) => (a, ca, wa, ba) == (b, cb, wb, bb),
             (Self::Compare(a), Self::Compare(b)) => a == b,
             (
                 Self::ExtractDiag {
@@ -494,6 +537,24 @@ impl Hash for StdTensorOp {
                 log.hash(state);
                 masked.hash(state);
             }
+            Self::NormRow {
+                axis,
+                eps,
+                center,
+                weight,
+                bias,
+            } => (axis, eps.to_bits(), center, weight, bias).hash(state),
+            Self::NormRowVjpInput {
+                axis,
+                center,
+                weight,
+            } => (axis, center, weight).hash(state),
+            Self::NormRowVjpParams {
+                axis,
+                center,
+                weight,
+                bias,
+            } => (axis, center, weight, bias).hash(state),
             Self::Extension(op) => hash_extension(op.as_ref(), state),
         }
     }
@@ -544,6 +605,11 @@ impl GraphOperation for StdTensorOp {
             | Self::ReduceMin { .. } => 1,
             Self::Softmax { masked, .. } => 1 + usize::from(*masked),
             Self::SoftmaxVjp { masked, .. } => 2 + usize::from(*masked),
+            Self::NormRow { weight, bias, .. } => 1 + usize::from(*weight) + usize::from(*bias),
+            Self::NormRowVjpInput { center, weight, .. } => {
+                3 + usize::from(*center) + usize::from(*weight)
+            }
+            Self::NormRowVjpParams { center, .. } => 3 + usize::from(*center),
             Self::Div
             | Self::Rem
             | Self::Maximum
@@ -649,7 +715,12 @@ impl GraphOperation for StdTensorOp {
             | Self::ReduceMax { .. }
             | Self::ReduceMin { .. }
             | Self::Softmax { .. }
-            | Self::SoftmaxVjp { .. } => 1,
+            | Self::SoftmaxVjp { .. }
+            | Self::NormRowVjpInput { .. } => 1,
+            Self::NormRow { center, .. } => 2 + usize::from(*center),
+            Self::NormRowVjpParams { weight, bias, .. } => {
+                usize::from(*weight) + usize::from(*bias)
+            }
             Self::Concatenate { .. } => 1,
             Self::Extension(op) => ExtensionOp::output_count(op.as_ref()),
         }

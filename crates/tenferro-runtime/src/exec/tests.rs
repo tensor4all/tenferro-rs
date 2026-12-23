@@ -80,6 +80,20 @@ fn backend_dispatch_table_excludes_host_and_ffi_exec_ops() {
     }
 }
 
+/// Operations with several outputs have their own executor, read their inputs
+/// through views, and belong to no other dispatch table.
+#[test]
+fn multi_output_exec_ops_have_their_own_dispatch() {
+    for op in multi_output_dispatch_cases() {
+        assert!(super::dispatch::is_multi_output_backend_op(&op), "{op:?}");
+        assert!(backend_dispatch_entry(&op).is_none(), "{op:?}");
+        assert!(super::reads_input_view(&op, 0), "{op:?}");
+    }
+    for (op, _) in backend_dispatch_cases() {
+        assert!(!super::dispatch::is_multi_output_backend_op(&op), "{op:?}");
+    }
+}
+
 #[test]
 fn ffi_dispatch_table_covers_dot_and_extension_exec_ops() {
     let cases = ffi_dispatch_cases();
@@ -474,6 +488,14 @@ fn backend_dispatch_cases() -> Vec<(ExecOp, PrimitiveOpKind)> {
             PrimitiveOpKind::SoftmaxVjp,
         ),
         (
+            ExecOp::NormRowVjpInput {
+                axis: 0,
+                center: true,
+                weight: false,
+            },
+            PrimitiveOpKind::NormRowVjpInput,
+        ),
+        (
             ExecOp::RngSplit {
                 algorithm: tenferro_core_ops::RngAlgorithm::Philox4x32_10,
                 shape: vec![DimExpr::Const(2), DimExpr::Const(2)],
@@ -549,6 +571,24 @@ fn host_dispatch_cases() -> Vec<(ExecOp, HostDispatchKey)> {
     ]
 }
 
+fn multi_output_dispatch_cases() -> Vec<ExecOp> {
+    vec![
+        ExecOp::NormRow {
+            axis: 0,
+            eps: 1e-5,
+            center: true,
+            weight: false,
+            bias: false,
+        },
+        ExecOp::NormRowVjpParams {
+            axis: 0,
+            center: true,
+            weight: true,
+            bias: true,
+        },
+    ]
+}
+
 fn non_backend_dispatch_cases() -> Vec<ExecOp> {
     vec![
         ExecOp::ShapeOf { axis: 0 },
@@ -573,6 +613,7 @@ fn non_ffi_dispatch_cases() -> Vec<ExecOp> {
         .into_iter()
         .map(|(op, _)| op)
         .collect::<Vec<_>>();
+    cases.extend(multi_output_dispatch_cases());
     cases.extend([
         ExecOp::ShapeOf { axis: 0 },
         ExecOp::DynamicTruncate { axis: 0 },
@@ -590,6 +631,7 @@ fn non_host_dispatch_cases() -> Vec<ExecOp> {
         .into_iter()
         .map(|(op, _)| op)
         .collect::<Vec<_>>();
+    cases.extend(multi_output_dispatch_cases());
     cases.extend(ffi_dispatch_cases().into_iter().map(|(op, _)| op));
     cases
 }
