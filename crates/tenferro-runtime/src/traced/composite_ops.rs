@@ -515,14 +515,7 @@ impl TracedTensor {
             axis,
             self.rank(),
         )?;
-        composite::layer_norm(
-            &mut TracedComposite { ctx: &self.ctx },
-            self,
-            axis,
-            weight,
-            bias,
-            eps,
-        )
+        self.record_norm("layer_norm", axis, weight, bias, eps, true)
     }
 
     /// RMS normalization along `axis` with optional affine `weight` / `bias`.
@@ -562,13 +555,41 @@ impl TracedTensor {
             axis,
             self.rank(),
         )?;
-        composite::rms_norm(
-            &mut TracedComposite { ctx: &self.ctx },
-            self,
+        self.record_norm("rms_norm", axis, weight, bias, eps, false)
+    }
+
+    /// Record one `NormRow` node and return its output; the row statistics stay
+    /// in the graph for the backward pass.
+    fn record_norm(
+        &self,
+        op: &'static str,
+        axis: usize,
+        weight: Option<&TracedTensor>,
+        bias: Option<&TracedTensor>,
+        eps: f64,
+        center: bool,
+    ) -> Result<TracedTensor> {
+        let ops = TracedComposite { ctx: &self.ctx };
+        composite::validate_norm(&ops, op, self, axis, weight, bias, eps)?;
+        let mut inputs = vec![self.value];
+        for param in [weight, bias].into_iter().flatten() {
+            crate::traced::ensure_same_context(self, param)?;
+            inputs.push(param.value);
+        }
+        let node = StdTensorOp::NormRow {
             axis,
-            weight,
-            bias,
             eps,
+            center,
+            weight: weight.is_some(),
+            bias: bias.is_some(),
+        };
+        let outputs = crate::trace_ops::append_core(&self.ctx, &node, &inputs)?;
+        crate::trace_ops::finish_value(
+            &self.ctx,
+            outputs[0],
+            self.rank,
+            self.dtype,
+            self.shape_hint.clone(),
         )
     }
 

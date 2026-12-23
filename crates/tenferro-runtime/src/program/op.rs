@@ -164,6 +164,24 @@ pub enum CoreSemanticOp {
         log: bool,
         masked: bool,
     },
+    NormRow {
+        axis: usize,
+        eps: f64,
+        center: bool,
+        weight: bool,
+        bias: bool,
+    },
+    NormRowVjpInput {
+        axis: usize,
+        center: bool,
+        weight: bool,
+    },
+    NormRowVjpParams {
+        axis: usize,
+        center: bool,
+        weight: bool,
+        bias: bool,
+    },
 }
 
 /// Failure to convert a standard-operation carrier into the closed core
@@ -332,6 +350,39 @@ impl TryFrom<&StdTensorOp> for CoreSemanticOp {
                 log: *log,
                 masked: *masked,
             },
+            StdTensorOp::NormRow {
+                axis,
+                eps,
+                center,
+                weight,
+                bias,
+            } => Self::NormRow {
+                axis: *axis,
+                eps: *eps,
+                center: *center,
+                weight: *weight,
+                bias: *bias,
+            },
+            StdTensorOp::NormRowVjpInput {
+                axis,
+                center,
+                weight,
+            } => Self::NormRowVjpInput {
+                axis: *axis,
+                center: *center,
+                weight: *weight,
+            },
+            StdTensorOp::NormRowVjpParams {
+                axis,
+                center,
+                weight,
+                bias,
+            } => Self::NormRowVjpParams {
+                axis: *axis,
+                center: *center,
+                weight: *weight,
+                bias: *bias,
+            },
             StdTensorOp::Extension(_) => {
                 return Err(CoreSemanticOpConversionError::ExtensionCarrier);
             }
@@ -482,6 +533,39 @@ impl From<&CoreSemanticOp> for StdTensorOp {
                 axis: *axis,
                 log: *log,
                 masked: *masked,
+            },
+            CoreSemanticOp::NormRow {
+                axis,
+                eps,
+                center,
+                weight,
+                bias,
+            } => Self::NormRow {
+                axis: *axis,
+                eps: *eps,
+                center: *center,
+                weight: *weight,
+                bias: *bias,
+            },
+            CoreSemanticOp::NormRowVjpInput {
+                axis,
+                center,
+                weight,
+            } => Self::NormRowVjpInput {
+                axis: *axis,
+                center: *center,
+                weight: *weight,
+            },
+            CoreSemanticOp::NormRowVjpParams {
+                axis,
+                center,
+                weight,
+                bias,
+            } => Self::NormRowVjpParams {
+                axis: *axis,
+                center: *center,
+                weight: *weight,
+                bias: *bias,
             },
         }
     }

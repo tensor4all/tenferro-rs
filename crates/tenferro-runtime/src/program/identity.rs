@@ -539,6 +539,44 @@ fn encode_core_op(encoder: &mut CanonicalEncoder, op: &CoreSemanticOp) {
             encoder.u8(65);
             encoder.usize_slice(&[*axis, usize::from(*log), usize::from(*masked)]);
         }
+        CoreSemanticOp::NormRow {
+            axis,
+            eps,
+            center,
+            weight,
+            bias,
+        } => {
+            encoder.u8(66);
+            encoder.usize_slice(&[
+                *axis,
+                usize::from(*center),
+                usize::from(*weight),
+                usize::from(*bias),
+            ]);
+            encoder.u64(eps.to_bits());
+        }
+        CoreSemanticOp::NormRowVjpInput {
+            axis,
+            center,
+            weight,
+        } => {
+            encoder.u8(67);
+            encoder.usize_slice(&[*axis, usize::from(*center), usize::from(*weight)]);
+        }
+        CoreSemanticOp::NormRowVjpParams {
+            axis,
+            center,
+            weight,
+            bias,
+        } => {
+            encoder.u8(68);
+            encoder.usize_slice(&[
+                *axis,
+                usize::from(*center),
+                usize::from(*weight),
+                usize::from(*bias),
+            ]);
+        }
         CoreSemanticOp::ReduceMin { axes } => {
             encoder.u8(49);
             encoder.usize_slice(axes);

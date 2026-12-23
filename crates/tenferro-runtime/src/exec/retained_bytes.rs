@@ -172,6 +172,9 @@ fn exec_op_retained_bytes(op: &ExecOp) -> Option<usize> {
         | ExecOp::GeluTanh
         | ExecOp::Softmax { .. }
         | ExecOp::SoftmaxVjp { .. }
+        | ExecOp::NormRow { .. }
+        | ExecOp::NormRowVjpInput { .. }
+        | ExecOp::NormRowVjpParams { .. }
         | ExecOp::DynamicUpdateSlice
         | ExecOp::Concatenate { .. }
         | ExecOp::ShapeOf { .. }

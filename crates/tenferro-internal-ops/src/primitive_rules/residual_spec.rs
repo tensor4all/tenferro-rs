@@ -17,6 +17,18 @@ pub fn primitive_residual_spec(op: &StdTensorOp) -> Option<ResidualSpec> {
         // unmasked form, which has no input 1.
         return Some(ResidualSpec::output(0).with_input(1));
     }
+    if let StdTensorOp::NormRow { center, weight, .. } = op {
+        // `y` and `bias` are never read; the row statistics are outputs 1.. and
+        // the weight, when present, is input 1.
+        let mut spec = ResidualSpec::input(0).with_output(1);
+        if *center {
+            spec = spec.with_output(2);
+        }
+        if *weight {
+            spec = spec.with_input(1);
+        }
+        return Some(spec);
+    }
     op.primitive_kind().map(residual_spec_for_kind)
 }
 
@@ -68,6 +80,9 @@ pub(super) fn residual_spec_for_kind(kind: PrimitiveOpKind) -> ResidualSpec {
         PrimitiveOpKind::ReduceMin => ResidualSpec::input(0).with_output(0),
         PrimitiveOpKind::Softmax => ResidualSpec::output(0),
         PrimitiveOpKind::SoftmaxVjp => ResidualSpec::all_inputs(),
+        PrimitiveOpKind::NormRow => ResidualSpec::input(0).with_output(1).with_output(2),
+        PrimitiveOpKind::NormRowVjpInput => ResidualSpec::all_inputs(),
+        PrimitiveOpKind::NormRowVjpParams => ResidualSpec::all_inputs(),
         PrimitiveOpKind::Transpose => ResidualSpec::none(),
         PrimitiveOpKind::Reshape => ResidualSpec::none(),
         PrimitiveOpKind::BroadcastInDim => ResidualSpec::none(),

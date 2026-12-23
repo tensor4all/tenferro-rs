@@ -100,7 +100,7 @@ impl Uploaded<'_> {
 }
 
 impl<'s, 'a> SessionComposite<'s, 'a> {
-    fn new(session: &'s mut dyn Engine) -> Self {
+    pub(super) fn new(session: &'s mut dyn Engine) -> Self {
         Self {
             session,
             inputs: PhantomData,
@@ -108,7 +108,7 @@ impl<'s, 'a> SessionComposite<'s, 'a> {
     }
 
     /// Turn a composite result into an owned tensor.
-    fn finish(&mut self, value: SessionValue<'_>) -> Result<Tensor> {
+    pub(super) fn finish(&mut self, value: SessionValue<'_>) -> Result<Tensor> {
         let value = match value {
             SessionValue::Read(read) => read,
             splat @ SessionValue::Splat { .. } => self.upload_splat(&splat)?,

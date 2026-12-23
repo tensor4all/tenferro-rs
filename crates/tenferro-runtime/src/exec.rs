@@ -357,6 +357,10 @@ pub(crate) fn validate_exec_program(program: &ExecProgram, caller: &str) -> Resu
 
         let expected_outputs = match &inst.op {
             ExecOp::Extension(ext) => ext.output_count(),
+            ExecOp::NormRow { center, .. } => 2 + usize::from(*center),
+            ExecOp::NormRowVjpParams { weight, bias, .. } => {
+                usize::from(*weight) + usize::from(*bias)
+            }
             _ => 1,
         };
         if inst.output_slots.len() != expected_outputs {
@@ -518,12 +522,29 @@ fn validate_exec_input_count(program: &ExecProgram, actual: usize, caller: &str)
     Ok(())
 }
 
+/// Execute one backend instruction and store its outputs in their slots.
 pub(crate) fn execute_backend_op<'input>(
     exec: &mut dyn Engine,
     slots: &mut [Option<ExecSlot<'input>>],
     inst: &ExecInstruction,
-) -> Result<Tensor> {
-    dispatch::execute_backend_dispatch(exec, slots, inst)
+) -> Result<()> {
+    if let Some(outputs) = dispatch::execute_multi_output_dispatch(exec, slots, inst)? {
+        if outputs.len() != inst.output_slots.len() {
+            return Err(Error::Internal(format!(
+                "{:?} produced {} outputs for {} slots",
+                inst.op,
+                outputs.len(),
+                inst.output_slots.len()
+            )));
+        }
+        for (&slot, output) in inst.output_slots.iter().zip(outputs) {
+            slots[slot] = Some(ExecSlot::Owned(output));
+        }
+        return Ok(());
+    }
+    let output = dispatch::execute_backend_dispatch(exec, slots, inst)?;
+    slots[inst.output_slots[0]] = Some(ExecSlot::Owned(output));
+    Ok(())
 }
 
 /// Execute a backend instruction as a borrowed view when the input slot is
@@ -721,8 +742,7 @@ pub(crate) fn run_exec_program_for_test(
             execute_ffi_instruction_exec(engine, &mut slots, instruction, Some(0))?;
             continue;
         }
-        let result = execute_backend_op(engine, &mut slots, instruction)?;
-        slots[instruction.output_slots[0]] = Some(ExecSlot::Owned(result));
+        execute_backend_op(engine, &mut slots, instruction)?;
     }
     let mut outputs = Vec::with_capacity(program.output_slots.len());
     for &slot in &program.output_slots {

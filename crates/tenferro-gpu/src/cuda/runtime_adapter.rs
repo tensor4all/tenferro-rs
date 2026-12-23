@@ -417,7 +417,10 @@ pub(crate) fn cuda_operation_kind(op: &CoreSemanticOp) -> Option<CudaPreparedKin
         | CoreSemanticOp::ReduceMax { .. }
         | CoreSemanticOp::ReduceMin { .. }
         | CoreSemanticOp::Softmax { .. }
-        | CoreSemanticOp::SoftmaxVjp { .. } => CudaPreparedKind::Reduction,
+        | CoreSemanticOp::SoftmaxVjp { .. }
+        | CoreSemanticOp::NormRow { .. }
+        | CoreSemanticOp::NormRowVjpInput { .. }
+        | CoreSemanticOp::NormRowVjpParams { .. } => CudaPreparedKind::Reduction,
         CoreSemanticOp::Gather(_)
         | CoreSemanticOp::GatherDynamicSliceSizes { .. }
         | CoreSemanticOp::Scatter(_)
@@ -542,6 +545,9 @@ pub(crate) fn core_operation_name(op: &CoreSemanticOp) -> &'static str {
         CoreSemanticOp::ReduceMin { .. } => "reduce_min",
         CoreSemanticOp::Softmax { .. } => "softmax",
         CoreSemanticOp::SoftmaxVjp { .. } => "softmax_vjp",
+        CoreSemanticOp::NormRow { .. } => "norm_row",
+        CoreSemanticOp::NormRowVjpInput { .. } => "norm_row_vjp_input",
+        CoreSemanticOp::NormRowVjpParams { .. } => "norm_row_vjp_params",
         _ => UNKNOWN_CORE_OPERATION,
     }
 }

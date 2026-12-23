@@ -312,24 +312,7 @@ pub(crate) fn layer_norm(
     eps: f64,
     e: &mut dyn Engine,
 ) -> Result<Tensor> {
-    if let Some(out) = e.norm_row_read(
-        a.clone(),
-        weight.clone(),
-        bias.clone(),
-        NormRowParams {
-            axis,
-            eps,
-            center: true,
-            emit_stats: false,
-        },
-    )? {
-        return Ok(out.output);
-    }
-    let weight = weight.map(input);
-    let bias = bias.map(input);
-    run_session_composite(e, |ops| {
-        composite::layer_norm(ops, &input(a), axis, weight.as_ref(), bias.as_ref(), eps)
-    })
+    norm(a, axis, weight, bias, eps, true, e)
 }
 
 pub(crate) fn rms_norm(
@@ -340,24 +323,25 @@ pub(crate) fn rms_norm(
     eps: f64,
     e: &mut dyn Engine,
 ) -> Result<Tensor> {
-    if let Some(out) = e.norm_row_read(
-        a.clone(),
-        weight.clone(),
-        bias.clone(),
-        NormRowParams {
-            axis,
-            eps,
-            center: false,
-            emit_stats: false,
-        },
-    )? {
-        return Ok(out.output);
-    }
-    let weight = weight.map(input);
-    let bias = bias.map(input);
-    run_session_composite(e, |ops| {
-        composite::rms_norm(ops, &input(a), axis, weight.as_ref(), bias.as_ref(), eps)
-    })
+    norm(a, axis, weight, bias, eps, false, e)
+}
+
+fn norm(
+    a: R<'_>,
+    axis: usize,
+    weight: Option<R<'_>>,
+    bias: Option<R<'_>>,
+    eps: f64,
+    center: bool,
+    e: &mut dyn Engine,
+) -> Result<Tensor> {
+    let params = NormRowParams {
+        axis,
+        eps,
+        center,
+        emit_stats: false,
+    };
+    Ok(composite::norm_row_read(e, a, weight, bias, params)?.output)
 }
 
 pub(crate) fn take_along_axis(

@@ -608,40 +608,48 @@ fn propagate_fallback_output_layout(
     composed_inputs: &[Option<SlotLayout>],
     slot_info: &mut [Option<SlotLayout>],
 ) {
-    if inst.output_slots.len() != 1 || inst.output_extents.len() != 1 {
+    if inst.output_extents.len() != inst.output_slots.len()
+        || (inst.output_slots.len() != 1 && matches!(inst.op, ExecOp::Extension(_)))
+    {
         return;
     }
-    if !inst.output_extents[0]
+    if !inst
+        .output_extents
         .iter()
+        .flatten()
         .all(|extent| matches!(extent, ShapeExtent::Exact(_)))
     {
         return;
     }
-    let Some(dims) = infer_fallback_output_dims(inst, composed_inputs) else {
-        return;
-    };
-    let Some(strides) = checked_compact_strides(&dims) else {
+    let Some(outputs) = infer_fallback_output_dims(inst, composed_inputs) else {
         return;
     };
     let host_only = !matches!(inst.dtype, DType::External(_))
         && composed_inputs
             .iter()
             .all(|slot| slot.as_ref().is_some_and(|s| s.host_only));
-    slot_info[inst.output_slots[0]] = Some(SlotLayout {
-        dtype: inst.dtype,
-        dims,
-        strides,
-        offset_delta: 0,
-        is_borrowed_read: false,
-        host_only,
-        placement: Placement::default(),
-    });
+    // Every core primitive with several outputs gives them one dtype.
+    for (&slot, dims) in inst.output_slots.iter().zip(outputs) {
+        let Some(strides) = checked_compact_strides(&dims) else {
+            continue;
+        };
+        slot_info[slot] = Some(SlotLayout {
+            dtype: inst.dtype,
+            dims,
+            strides,
+            offset_delta: 0,
+            is_borrowed_read: false,
+            host_only,
+            placement: Placement::default(),
+        });
+    }
 }
 
+/// The concrete dimensions of every output of `inst`.
 fn infer_fallback_output_dims(
     inst: &ExecInstruction,
     composed_inputs: &[Option<SlotLayout>],
-) -> Option<ShapeVec> {
+) -> Option<Vec<ShapeVec>> {
     let mut concrete_shapes: Vec<&[usize]> = Vec::with_capacity(composed_inputs.len());
     for input in composed_inputs {
         concrete_shapes.push(input.as_ref()?.dims.as_slice());
@@ -652,7 +660,7 @@ fn infer_fallback_output_dims(
     ) && concrete_shapes.len() == 2
         && concrete_shapes[0].is_empty()
     {
-        return Some(concrete_shapes[1].iter().copied().collect());
+        return Some(vec![concrete_shapes[1].iter().copied().collect()]);
     }
     let std_op = exec_op_to_std_for_shape(&inst.op, composed_inputs)?;
     let const_shapes: Vec<Vec<DimExpr>> = concrete_shapes
@@ -661,11 +669,16 @@ fn infer_fallback_output_dims(
         .collect();
     let const_refs: Vec<&[DimExpr]> = const_shapes.iter().map(Vec::as_slice).collect();
     let inferred = crate::shape_infer::infer_output_shapes(&std_op, &const_refs).ok()?;
-    if inferred.len() != 1 {
+    if inferred.len() != inst.output_slots.len() {
         return None;
     }
-    let dims = DimExpr::eval_all(&inferred[0], &concrete_shapes).ok()?;
-    Some(dims.into_iter().collect())
+    inferred
+        .iter()
+        .map(|dims| {
+            let dims = DimExpr::eval_all(dims, &concrete_shapes).ok()?;
+            Some(dims.into_iter().collect())
+        })
+        .collect()
 }
 
 fn exec_op_to_std_for_shape(
@@ -774,6 +787,39 @@ fn exec_op_to_std_for_shape(
             axis: *axis,
             log: *log,
             masked: *masked,
+        },
+        ExecOp::NormRow {
+            axis,
+            eps,
+            center,
+            weight,
+            bias,
+        } => StdTensorOp::NormRow {
+            axis: *axis,
+            eps: *eps,
+            center: *center,
+            weight: *weight,
+            bias: *bias,
+        },
+        ExecOp::NormRowVjpInput {
+            axis,
+            center,
+            weight,
+        } => StdTensorOp::NormRowVjpInput {
+            axis: *axis,
+            center: *center,
+            weight: *weight,
+        },
+        ExecOp::NormRowVjpParams {
+            axis,
+            center,
+            weight,
+            bias,
+        } => StdTensorOp::NormRowVjpParams {
+            axis: *axis,
+            center: *center,
+            weight: *weight,
+            bias: *bias,
         },
         ExecOp::ExtractDiag { axis_a, axis_b } => StdTensorOp::ExtractDiag {
             axis_a: *axis_a,

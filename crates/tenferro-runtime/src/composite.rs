@@ -13,6 +13,7 @@
 
 use num_complex::{Complex32, Complex64};
 use tenferro_ops::std_tensor_op::ConstantScalar;
+use tenferro_tensor::backend::{NormRowForward, NormRowParamGrads, NormRowParams, NormRowStats};
 use tenferro_tensor::{ActivationOp, CompareDir, DType, Error, GatherConfig, PadConfig, Tensor};
 
 pub(crate) mod session;
@@ -1106,7 +1107,7 @@ fn apply_affine<O: CompositeOps>(
 }
 
 /// Shared validation of `layer_norm` / `rms_norm`; returns the concrete shape.
-fn validate_norm<O: CompositeOps>(
+pub(crate) fn validate_norm<O: CompositeOps>(
     ops: &O,
     op: &'static str,
     x: &O::Value,
@@ -1158,34 +1159,8 @@ pub fn layer_norm<O: CompositeOps>(
     bias: Option<&O::Value>,
     eps: f64,
 ) -> Result<O::Value, O::Error> {
-    let shape = validate_norm(ops, "layer_norm", x, axis, weight, bias, eps)?;
-    if shape[axis] == 0 {
-        return empty_like(ops, x);
-    }
-    let dtype = ops.dtype(x);
-    let keep = other_axes(shape.len(), axis);
-    let inv_count = 1.0 / shape[axis] as f64;
-    // The same primitive sequence as the hand composition: sum, scale,
-    // broadcast, subtract, fused sum of squares, scale, add eps, rsqrt.
-    let sum = ops.reduce(CompositeReduce::Sum, x, &[axis])?;
-    let reduced = reduced_shape(&shape, &[axis]);
-    let mean = scale_by(ops, &sum, inv_count, &reduced)?;
-    drop(sum);
-    let mean = ops.broadcast_in_dim_owned(mean, &shape, &keep)?;
-    let centered = ops.binary(CompositeBinary::Sub, x, &mean)?;
-    drop(mean);
-    let squares = ops.reduce(CompositeReduce::SumSquares, &centered, &[axis])?;
-    let variance = scale_by(ops, &squares, inv_count, &reduced)?;
-    drop(squares);
-    let eps = splat(ops, dtype, eps, &reduced)?;
-    let shifted = ops.binary(CompositeBinary::Add, &variance, &eps)?;
-    drop((variance, eps));
-    let inv_std = ops.unary(CompositeUnary::Rsqrt, &shifted)?;
-    drop(shifted);
-    let inv_std = ops.broadcast_in_dim_owned(inv_std, &shape, &keep)?;
-    let normalized = ops.binary(CompositeBinary::Mul, &centered, &inv_std)?;
-    drop((centered, inv_std));
-    apply_affine(ops, normalized, &shape, axis, weight, bias)
+    let affine = NormAffine { weight, bias };
+    Ok(norm_impl(ops, "layer_norm", x, axis, affine, eps, true, false)?.output)
 }
 
 /// RMS normalization along `axis`: `x / sqrt(mean(x^2) + eps) * weight + bias`.
@@ -1220,25 +1195,521 @@ pub fn rms_norm<O: CompositeOps>(
     bias: Option<&O::Value>,
     eps: f64,
 ) -> Result<O::Value, O::Error> {
-    let shape = validate_norm(ops, "rms_norm", x, axis, weight, bias, eps)?;
-    if shape[axis] == 0 {
-        return empty_like(ops, x);
-    }
+    let affine = NormAffine { weight, bias };
+    Ok(norm_impl(ops, "rms_norm", x, axis, affine, eps, false, false)?.output)
+}
+
+/// Optional affine parameters of a normalization.
+struct NormAffine<'v, V> {
+    weight: Option<&'v V>,
+    bias: Option<&'v V>,
+}
+
+/// Outputs of [`norm_impl`]; the statistics have the shape of the input without
+/// the normalized axis and are present only when requested.
+struct NormParts<V> {
+    output: V,
+    mean: Option<V>,
+    inv: Option<V>,
+}
+
+/// `layer_norm` (`center`) and `rms_norm`, with the row statistics on request.
+#[allow(clippy::too_many_arguments)]
+fn norm_impl<O: CompositeOps>(
+    ops: &mut O,
+    op: &'static str,
+    x: &O::Value,
+    axis: usize,
+    affine: NormAffine<'_, O::Value>,
+    eps: f64,
+    center: bool,
+    emit_stats: bool,
+) -> Result<NormParts<O::Value>, O::Error> {
+    let NormAffine { weight, bias } = affine;
+    let shape = validate_norm(ops, op, x, axis, weight, bias, eps)?;
     let dtype = ops.dtype(x);
-    let keep = other_axes(shape.len(), axis);
-    let squares = ops.reduce(CompositeReduce::SumSquares, x, &[axis])?;
     let reduced = reduced_shape(&shape, &[axis]);
-    let mean_square = scale_by(ops, &squares, 1.0 / shape[axis] as f64, &reduced)?;
+    if shape[axis] == 0 {
+        let mean = (emit_stats && center)
+            .then(|| splat(ops, dtype, 0.0, &reduced))
+            .transpose()?;
+        let inv = emit_stats
+            .then(|| splat(ops, dtype, 0.0, &reduced))
+            .transpose()?;
+        let output = empty_like(ops, x)?;
+        return Ok(NormParts { output, mean, inv });
+    }
+    let keep = other_axes(shape.len(), axis);
+    let inv_count = 1.0 / shape[axis] as f64;
+    // The same primitive sequence as the hand composition: sum, scale,
+    // broadcast, subtract, fused sum of squares, scale, add eps, rsqrt.
+    let (mean, centered) = if center {
+        let sum = ops.reduce(CompositeReduce::Sum, x, &[axis])?;
+        let mean = scale_by(ops, &sum, inv_count, &reduced)?;
+        drop(sum);
+        let (mean, wide) = broadcast_stat(ops, mean, &shape, &keep, emit_stats)?;
+        let centered = ops.binary(CompositeBinary::Sub, x, &wide)?;
+        (mean, Some(centered))
+    } else {
+        (None, None)
+    };
+    let source = centered.as_ref().unwrap_or(x);
+    let squares = ops.reduce(CompositeReduce::SumSquares, source, &[axis])?;
+    let variance = scale_by(ops, &squares, inv_count, &reduced)?;
     drop(squares);
     let eps = splat(ops, dtype, eps, &reduced)?;
-    let shifted = ops.binary(CompositeBinary::Add, &mean_square, &eps)?;
-    drop((mean_square, eps));
-    let inv_rms = ops.unary(CompositeUnary::Rsqrt, &shifted)?;
+    let shifted = ops.binary(CompositeBinary::Add, &variance, &eps)?;
+    drop((variance, eps));
+    let inv = ops.unary(CompositeUnary::Rsqrt, &shifted)?;
     drop(shifted);
-    let inv_rms = ops.broadcast_in_dim_owned(inv_rms, &shape, &keep)?;
-    let normalized = ops.binary(CompositeBinary::Mul, x, &inv_rms)?;
-    drop(inv_rms);
-    apply_affine(ops, normalized, &shape, axis, weight, bias)
+    let (inv, wide) = broadcast_stat(ops, inv, &shape, &keep, emit_stats)?;
+    let normalized = ops.binary(CompositeBinary::Mul, source, &wide)?;
+    drop((centered, wide));
+    let output = apply_affine(ops, normalized, &shape, axis, weight, bias)?;
+    Ok(NormParts { output, mean, inv })
+}
+
+/// A row statistic broadcast to `shape`, with the statistic itself when `keep_stat`.
+fn broadcast_stat<O: CompositeOps>(
+    ops: &mut O,
+    stat: O::Value,
+    shape: &[usize],
+    dims: &[usize],
+    keep_stat: bool,
+) -> Result<(Option<O::Value>, O::Value), O::Error> {
+    if keep_stat {
+        let wide = ops.broadcast_in_dim(&stat, shape, dims)?;
+        Ok((Some(stat), wide))
+    } else {
+        Ok((None, ops.broadcast_in_dim_owned(stat, shape, dims)?))
+    }
+}
+
+/// Saved values of a normalization that both of its row VJPs read.
+struct NormResiduals<'v, V> {
+    input: &'v V,
+    mean: Option<&'v V>,
+    inv: &'v V,
+    cotangent: &'v V,
+}
+
+/// Shared validation of the norm VJPs; returns the concrete input shape.
+fn validate_norm_vjp<O: CompositeOps>(
+    ops: &O,
+    op: &'static str,
+    saved: &NormResiduals<'_, O::Value>,
+    axis: usize,
+) -> Result<Vec<usize>, O::Error> {
+    let dtype = ops.dtype(saved.input);
+    require_real_float(op, dtype)?;
+    let shape = ops.shape(saved.input)?;
+    validate_axis(op, axis, shape.len())?;
+    let reduced = reduced_shape(&shape, &[axis]);
+    let operands = [
+        (Some(saved.cotangent), &shape),
+        (saved.mean, &reduced),
+        (Some(saved.inv), &reduced),
+    ];
+    for (value, expected) in operands {
+        let Some(value) = value else { continue };
+        if ops.dtype(value) != dtype {
+            return Err(Error::dtype_mismatch(op, dtype, ops.dtype(value)).into());
+        }
+        let actual = ops.shape(value)?;
+        if actual != *expected {
+            return Err(Error::shape_mismatch(op, expected.clone(), actual).into());
+        }
+    }
+    Ok(shape)
+}
+
+/// `(x - mean) * inv` (or `x * inv`), with `inv` broadcast to `shape`.
+fn normalized_input<O: CompositeOps>(
+    ops: &mut O,
+    saved: &NormResiduals<'_, O::Value>,
+    shape: &[usize],
+    keep: &[usize],
+) -> Result<(O::Value, O::Value), O::Error> {
+    let inv = ops.broadcast_in_dim(saved.inv, shape, keep)?;
+    let xhat = match saved.mean {
+        Some(mean) => {
+            let mean = ops.broadcast_in_dim(mean, shape, keep)?;
+            let centered = ops.binary(CompositeBinary::Sub, saved.input, &mean)?;
+            ops.binary(CompositeBinary::Mul, &centered, &inv)?
+        }
+        None => ops.binary(CompositeBinary::Mul, saved.input, &inv)?,
+    };
+    Ok((xhat, inv))
+}
+
+/// Closed-form VJP of a normalization in its input: with `g = dy * weight`,
+/// `inv * (g - mean(g) - xhat * mean(g * xhat))`, without `mean(g)` for rms.
+fn norm_vjp_input<O: CompositeOps>(
+    ops: &mut O,
+    saved: &NormResiduals<'_, O::Value>,
+    weight: Option<&O::Value>,
+    axis: usize,
+) -> Result<O::Value, O::Error> {
+    const OP: &str = "norm_row_vjp_input";
+    let shape = validate_norm_vjp(ops, OP, saved, axis)?;
+    validate_affine(ops, OP, ops.dtype(saved.input), shape[axis], weight)?;
+    if shape[axis] == 0 {
+        return empty_like(ops, saved.input);
+    }
+    let keep = other_axes(shape.len(), axis);
+    let (xhat, inv) = normalized_input(ops, saved, &shape, &keep)?;
+    let weighted = match weight {
+        Some(weight) => {
+            let weight = ops.broadcast_in_dim(weight, &shape, &[axis])?;
+            Some(ops.binary(CompositeBinary::Mul, saved.cotangent, &weight)?)
+        }
+        None => None,
+    };
+    let g = weighted.as_ref().unwrap_or(saved.cotangent);
+    let product = ops.binary(CompositeBinary::Mul, g, &xhat)?;
+    let projection = row_mean(ops, &product, &shape, axis, &keep)?;
+    let along = ops.binary(CompositeBinary::Mul, &xhat, &projection)?;
+    drop((product, projection, xhat));
+    let centered = if saved.mean.is_some() {
+        let mean = row_mean(ops, g, &shape, axis, &keep)?;
+        Some(ops.binary(CompositeBinary::Sub, g, &mean)?)
+    } else {
+        None
+    };
+    let residual = ops.binary(CompositeBinary::Sub, centered.as_ref().unwrap_or(g), &along)?;
+    ops.binary(CompositeBinary::Mul, &residual, &inv)
+}
+
+/// Mean of `value` over `axis`, broadcast back to `shape`.
+fn row_mean<O: CompositeOps>(
+    ops: &mut O,
+    value: &O::Value,
+    shape: &[usize],
+    axis: usize,
+    keep: &[usize],
+) -> Result<O::Value, O::Error> {
+    let sum = ops.reduce(CompositeReduce::Sum, value, &[axis])?;
+    let reduced = reduced_shape(shape, &[axis]);
+    let mean = scale_by(ops, &sum, 1.0 / shape[axis] as f64, &reduced)?;
+    ops.broadcast_in_dim_owned(mean, shape, keep)
+}
+
+/// Closed-form VJP of a normalization in its `weight`, `sum(dy * xhat)` over
+/// every axis but `axis`.
+fn norm_vjp_weight<O: CompositeOps>(
+    ops: &mut O,
+    saved: &NormResiduals<'_, O::Value>,
+    axis: usize,
+) -> Result<O::Value, O::Error> {
+    let shape = validate_norm_vjp(ops, "norm_row_vjp_params", saved, axis)?;
+    let keep = other_axes(shape.len(), axis);
+    let (xhat, _) = normalized_input(ops, saved, &shape, &keep)?;
+    let product = ops.binary(CompositeBinary::Mul, saved.cotangent, &xhat)?;
+    if keep.is_empty() {
+        return Ok(product);
+    }
+    ops.reduce(CompositeReduce::Sum, &product, &keep)
+}
+
+/// Closed-form VJP of a normalization in its `bias`, `sum(dy)` over every axis
+/// but `axis`.
+fn norm_vjp_bias<O: CompositeOps>(
+    ops: &mut O,
+    saved: &NormResiduals<'_, O::Value>,
+    axis: usize,
+) -> Result<O::Value, O::Error> {
+    let shape = validate_norm_vjp(ops, "norm_row_vjp_params", saved, axis)?;
+    let keep = other_axes(shape.len(), axis);
+    if keep.is_empty() {
+        return ops.reshape(saved.cotangent, &shape);
+    }
+    ops.reduce(CompositeReduce::Sum, saved.cotangent, &keep)
+}
+
+/// The `layer_norm` / `rms_norm` semantic op over one backend session: the
+/// backend's `NormRow` kernel, or this module's composite reference on a
+/// backend without one.
+///
+/// The direct API, eager execution and traced execution all call this function,
+/// so they reach the same implementation.
+///
+/// # Errors
+///
+/// Returns the validation errors of [`layer_norm`], or a backend error.
+#[doc(hidden)]
+pub fn norm_row_read(
+    engine: &mut dyn tenferro_tensor::Engine,
+    input: tenferro_tensor::TensorRead<'_>,
+    weight: Option<tenferro_tensor::TensorRead<'_>>,
+    bias: Option<tenferro_tensor::TensorRead<'_>>,
+    params: NormRowParams,
+) -> tenferro_tensor::Result<NormRowForward> {
+    if let Some(forward) =
+        engine.norm_row_read(input.clone(), weight.clone(), bias.clone(), params)?
+    {
+        return Ok(forward);
+    }
+    let op = if params.center {
+        "layer_norm"
+    } else {
+        "rms_norm"
+    };
+    let mut ops = session::SessionComposite::new(engine);
+    let input = session::SessionValue::borrowed(input);
+    let weight = weight.map(session::SessionValue::borrowed);
+    let bias = bias.map(session::SessionValue::borrowed);
+    let affine = NormAffine {
+        weight: weight.as_ref(),
+        bias: bias.as_ref(),
+    };
+    let parts = norm_impl(
+        &mut ops,
+        op,
+        &input,
+        params.axis,
+        affine,
+        params.eps,
+        params.center,
+        params.emit_stats,
+    )?;
+    Ok(NormRowForward {
+        output: ops.finish(parts.output)?,
+        mean: parts.mean.map(|mean| ops.finish(mean)).transpose()?,
+        inv: parts.inv.map(|inv| ops.finish(inv)).transpose()?,
+    })
+}
+
+/// VJP of [`norm_row_read`] in its input, from the saved row statistics: the
+/// backend's `NormRow` kernel, or the composite reference.
+///
+/// # Errors
+///
+/// Returns a validation error for mismatched operands, or a backend error.
+#[doc(hidden)]
+pub fn norm_row_vjp_input_read(
+    engine: &mut dyn tenferro_tensor::Engine,
+    input: tenferro_tensor::TensorRead<'_>,
+    stats: NormRowStats<'_>,
+    weight: Option<tenferro_tensor::TensorRead<'_>>,
+    cotangent: tenferro_tensor::TensorRead<'_>,
+    axis: usize,
+) -> tenferro_tensor::Result<tenferro_tensor::Tensor> {
+    if let Some(gradient) = engine.norm_row_vjp_input_read(
+        input.clone(),
+        stats.clone(),
+        weight.clone(),
+        cotangent.clone(),
+        axis,
+    )? {
+        return Ok(gradient);
+    }
+    session::run_session_composite(engine, |ops| {
+        let input = session::SessionValue::borrowed(input);
+        let mean = stats.mean.map(session::SessionValue::borrowed);
+        let inv = session::SessionValue::borrowed(stats.inv);
+        let weight = weight.map(session::SessionValue::borrowed);
+        let cotangent = session::SessionValue::borrowed(cotangent);
+        let saved = NormResiduals {
+            input: &input,
+            mean: mean.as_ref(),
+            inv: &inv,
+            cotangent: &cotangent,
+        };
+        norm_vjp_input(ops, &saved, weight.as_ref(), axis)
+    })
+}
+
+/// VJP of [`norm_row_read`] in its affine parameters, from the saved row
+/// statistics: the backend's `NormRow` kernel, or the composite reference.
+///
+/// # Errors
+///
+/// Returns a validation error for mismatched operands, or a backend error.
+#[doc(hidden)]
+pub fn norm_row_vjp_params_read(
+    engine: &mut dyn tenferro_tensor::Engine,
+    input: tenferro_tensor::TensorRead<'_>,
+    stats: NormRowStats<'_>,
+    cotangent: tenferro_tensor::TensorRead<'_>,
+    axis: usize,
+    has_weight: bool,
+    has_bias: bool,
+) -> tenferro_tensor::Result<NormRowParamGrads> {
+    if let Some(grads) = engine.norm_row_vjp_params_read(
+        input.clone(),
+        stats.clone(),
+        cotangent.clone(),
+        axis,
+        has_weight,
+        has_bias,
+    )? {
+        return Ok(grads);
+    }
+    let mut ops = session::SessionComposite::new(engine);
+    let input = session::SessionValue::borrowed(input);
+    let mean = stats.mean.map(session::SessionValue::borrowed);
+    let inv = session::SessionValue::borrowed(stats.inv);
+    let cotangent = session::SessionValue::borrowed(cotangent);
+    let saved = NormResiduals {
+        input: &input,
+        mean: mean.as_ref(),
+        inv: &inv,
+        cotangent: &cotangent,
+    };
+    let mut dweight = None;
+    if has_weight {
+        let value = norm_vjp_weight(&mut ops, &saved, axis)?;
+        dweight = Some(ops.finish(value)?);
+    }
+    let mut dbias = None;
+    if has_bias {
+        let value = norm_vjp_bias(&mut ops, &saved, axis)?;
+        dbias = Some(ops.finish(value)?);
+    }
+    Ok(NormRowParamGrads { dweight, dbias })
+}
+
+/// One node of the `NormRow` op family: it maps the node's positional operands
+/// and outputs to the calls above, for eager and traced execution alike.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_runtime::composite::NormRowNode;
+/// use tenferro_tensor::{Tensor, TensorRead};
+/// let x = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 3.0])?;
+/// let node = NormRowNode::new(0, true, false, false);
+/// let mut engine = tenferro_cpu::CpuEngine::serial();
+/// let outputs = node.forward(&mut engine, &[TensorRead::from_tensor(&x)], 0.0)?;
+/// assert_eq!(outputs[0].as_slice::<f64>()?, &[-1.0, 1.0]);
+/// assert_eq!(outputs[1].as_slice::<f64>()?, &[2.0]);
+/// assert_eq!(outputs.len(), 3);
+/// # Ok::<(), tenferro_tensor::Error>(())
+/// ```
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct NormRowNode {
+    axis: usize,
+    center: bool,
+    weight: bool,
+    bias: bool,
+}
+
+impl NormRowNode {
+    /// The node attributes. `weight` and `bias` say which affine parameters the
+    /// forward and the input VJP read, and which gradients the parameter VJP
+    /// returns.
+    pub fn new(axis: usize, center: bool, weight: bool, bias: bool) -> Self {
+        Self {
+            axis,
+            center,
+            weight,
+            bias,
+        }
+    }
+
+    /// `x[, weight][, bias]` to `y[, mean], inv`.
+    ///
+    /// # Errors
+    ///
+    /// As [`norm_row_read`], or an internal error for a wrong operand count.
+    pub fn forward(
+        &self,
+        engine: &mut dyn tenferro_tensor::Engine,
+        reads: &[tenferro_tensor::TensorRead<'_>],
+        eps: f64,
+    ) -> tenferro_tensor::Result<Vec<tenferro_tensor::Tensor>> {
+        let mut operands = Operands::new("norm_row", reads);
+        let input = operands.next()?;
+        let weight = operands.next_if(self.weight)?;
+        let bias = operands.next_if(self.bias)?;
+        let params = NormRowParams {
+            axis: self.axis,
+            eps,
+            center: self.center,
+            emit_stats: true,
+        };
+        let forward = norm_row_read(engine, input, weight, bias, params)?;
+        Ok([Some(forward.output), forward.mean, forward.inv]
+            .into_iter()
+            .flatten()
+            .collect())
+    }
+
+    /// `x, dy[, mean], inv[, weight]` to `dx`.
+    ///
+    /// # Errors
+    ///
+    /// As [`norm_row_vjp_input_read`], or an internal error for a wrong operand
+    /// count.
+    pub fn vjp_input(
+        &self,
+        engine: &mut dyn tenferro_tensor::Engine,
+        reads: &[tenferro_tensor::TensorRead<'_>],
+    ) -> tenferro_tensor::Result<tenferro_tensor::Tensor> {
+        let mut operands = Operands::new("norm_row_vjp_input", reads);
+        let input = operands.next()?;
+        let cotangent = operands.next()?;
+        let mean = operands.next_if(self.center)?;
+        let inv = operands.next()?;
+        let weight = operands.next_if(self.weight)?;
+        let stats = NormRowStats { mean, inv };
+        norm_row_vjp_input_read(engine, input, stats, weight, cotangent, self.axis)
+    }
+
+    /// `x, dy[, mean], inv` to `[dweight][, dbias]`.
+    ///
+    /// # Errors
+    ///
+    /// As [`norm_row_vjp_params_read`], or an internal error for a wrong operand
+    /// count.
+    pub fn vjp_params(
+        &self,
+        engine: &mut dyn tenferro_tensor::Engine,
+        reads: &[tenferro_tensor::TensorRead<'_>],
+    ) -> tenferro_tensor::Result<Vec<tenferro_tensor::Tensor>> {
+        let mut operands = Operands::new("norm_row_vjp_params", reads);
+        let input = operands.next()?;
+        let cotangent = operands.next()?;
+        let mean = operands.next_if(self.center)?;
+        let inv = operands.next()?;
+        let stats = NormRowStats { mean, inv };
+        let grads = norm_row_vjp_params_read(
+            engine,
+            input,
+            stats,
+            cotangent,
+            self.axis,
+            self.weight,
+            self.bias,
+        )?;
+        Ok([grads.dweight, grads.dbias].into_iter().flatten().collect())
+    }
+}
+
+/// Positional operands of a node, read in order.
+struct Operands<'r, 'a> {
+    op: &'static str,
+    reads: std::slice::Iter<'r, tenferro_tensor::TensorRead<'a>>,
+}
+
+impl<'r, 'a> Operands<'r, 'a> {
+    fn new(op: &'static str, reads: &'r [tenferro_tensor::TensorRead<'a>]) -> Self {
+        Self {
+            op,
+            reads: reads.iter(),
+        }
+    }
+
+    fn next(&mut self) -> Result<tenferro_tensor::TensorRead<'a>, Error> {
+        self.reads.next().cloned().ok_or_else(|| {
+            Error::invalid_argument(self.op, "inputs", "the node has too few operands")
+        })
+    }
+
+    fn next_if(&mut self, present: bool) -> Result<Option<tenferro_tensor::TensorRead<'a>>, Error> {
+        present.then(|| self.next()).transpose()
+    }
 }
 
 /// `[0, 1, ..., n - 1]` (`n >= 1`) in an integer `dtype`, built on the

@@ -133,6 +133,9 @@ macro_rules! primitive_ops {
             ReduceMin, "reduce_min", Reduction, SameNumeric, 1, 1, false;
             Softmax, "softmax", Reduction, SameFloat, 1, 2, false;
             SoftmaxVjp, "softmax_vjp", Reduction, SameFloat, 2, 3, false;
+            NormRow, "norm_row", Reduction, SameFloat, 1, 3, false;
+            NormRowVjpInput, "norm_row_vjp_input", Reduction, SameFloat, 3, 5, false;
+            NormRowVjpParams, "norm_row_vjp_params", Reduction, SameFloat, 3, 4, false;
             Transpose, "transpose", Structural, SameAny, 1, 1, false;
             Reshape, "reshape", Structural, SameAny, 1, 1, false;
             BroadcastInDim, "broadcast_in_dim", Structural, SameAny, 1, 1, false;
@@ -433,6 +436,32 @@ macro_rules! define_std_tensor_op {
                 log: bool,
                 masked: bool,
             },
+            /// `layer_norm` (`center`) or `rms_norm` along `axis`. Inputs are
+            /// `x[, weight][, bias]`; outputs are `y[, mean], inv`, where the row
+            /// statistics have the shape of `x` without `axis` and `mean` is
+            /// present exactly when `center`.
+            NormRow {
+                axis: usize,
+                eps: f64,
+                center: bool,
+                weight: bool,
+                bias: bool,
+            },
+            /// Closed-form VJP of `NormRow` in `x`: inputs are
+            /// `x, dy[, mean], inv[, weight]`.
+            NormRowVjpInput {
+                axis: usize,
+                center: bool,
+                weight: bool,
+            },
+            /// Closed-form VJP of `NormRow` in its affine parameters: inputs are
+            /// `x, dy[, mean], inv`, outputs the requested `[dweight][, dbias]`.
+            NormRowVjpParams {
+                axis: usize,
+                center: bool,
+                weight: bool,
+                bias: bool,
+            },
 
             /// Out-of-tree extension carrier.
             ///
@@ -526,6 +555,9 @@ macro_rules! define_std_tensor_op {
                     Self::ReduceMin { .. } => $crate::PrimitiveOpKind::ReduceMin,
                     Self::Softmax { .. } => $crate::PrimitiveOpKind::Softmax,
                     Self::SoftmaxVjp { .. } => $crate::PrimitiveOpKind::SoftmaxVjp,
+                    Self::NormRow { .. } => $crate::PrimitiveOpKind::NormRow,
+                    Self::NormRowVjpInput { .. } => $crate::PrimitiveOpKind::NormRowVjpInput,
+                    Self::NormRowVjpParams { .. } => $crate::PrimitiveOpKind::NormRowVjpParams,
                     Self::Extension(_) => return None,
                 };
                 Some(kind)
@@ -682,6 +714,24 @@ macro_rules! define_std_tensor_op {
                         axis: 0,
                         log: false,
                         masked: false,
+                    },
+                    $crate::PrimitiveOpKind::NormRow => Self::NormRow {
+                        axis: 0,
+                        eps: 1e-5,
+                        center: true,
+                        weight: false,
+                        bias: false,
+                    },
+                    $crate::PrimitiveOpKind::NormRowVjpInput => Self::NormRowVjpInput {
+                        axis: 0,
+                        center: true,
+                        weight: false,
+                    },
+                    $crate::PrimitiveOpKind::NormRowVjpParams => Self::NormRowVjpParams {
+                        axis: 0,
+                        center: true,
+                        weight: true,
+                        bias: true,
                     },
                 }
             }
@@ -998,6 +1048,32 @@ macro_rules! define_exec_op {
                 log: bool,
                 masked: bool,
             },
+            /// `layer_norm` (`center`) or `rms_norm` along `axis`. Inputs are
+            /// `x[, weight][, bias]`; outputs are `y[, mean], inv`, where the row
+            /// statistics have the shape of `x` without `axis` and `mean` is
+            /// present exactly when `center`.
+            NormRow {
+                axis: usize,
+                eps: f64,
+                center: bool,
+                weight: bool,
+                bias: bool,
+            },
+            /// Closed-form VJP of `NormRow` in `x`: inputs are
+            /// `x, dy[, mean], inv[, weight]`.
+            NormRowVjpInput {
+                axis: usize,
+                center: bool,
+                weight: bool,
+            },
+            /// Closed-form VJP of `NormRow` in its affine parameters: inputs are
+            /// `x, dy[, mean], inv`, outputs the requested `[dweight][, dbias]`.
+            NormRowVjpParams {
+                axis: usize,
+                center: bool,
+                weight: bool,
+                bias: bool,
+            },
             /// Out-of-tree extension carrier in the execution IR.
             ///
             /// Payload and dispatch are defined by the inner [`ExtensionOp`]. The
@@ -1082,6 +1158,9 @@ macro_rules! define_exec_op {
                     Self::ReduceMin { .. } => $crate::PrimitiveOpKind::ReduceMin,
                     Self::Softmax { .. } => $crate::PrimitiveOpKind::Softmax,
                     Self::SoftmaxVjp { .. } => $crate::PrimitiveOpKind::SoftmaxVjp,
+                    Self::NormRow { .. } => $crate::PrimitiveOpKind::NormRow,
+                    Self::NormRowVjpInput { .. } => $crate::PrimitiveOpKind::NormRowVjpInput,
+                    Self::NormRowVjpParams { .. } => $crate::PrimitiveOpKind::NormRowVjpParams,
                     Self::Extension(_) => return None,
                 };
                 Some(kind)
@@ -1218,6 +1297,39 @@ macro_rules! define_exec_op {
                             masked: *masked,
                         }
                     }
+                    tenferro_ops::std_tensor_op::StdTensorOp::NormRow {
+                        axis,
+                        eps,
+                        center,
+                        weight,
+                        bias,
+                    } => Self::NormRow {
+                        axis: *axis,
+                        eps: *eps,
+                        center: *center,
+                        weight: *weight,
+                        bias: *bias,
+                    },
+                    tenferro_ops::std_tensor_op::StdTensorOp::NormRowVjpInput {
+                        axis,
+                        center,
+                        weight,
+                    } => Self::NormRowVjpInput {
+                        axis: *axis,
+                        center: *center,
+                        weight: *weight,
+                    },
+                    tenferro_ops::std_tensor_op::StdTensorOp::NormRowVjpParams {
+                        axis,
+                        center,
+                        weight,
+                        bias,
+                    } => Self::NormRowVjpParams {
+                        axis: *axis,
+                        center: *center,
+                        weight: *weight,
+                        bias: *bias,
+                    },
                     tenferro_ops::std_tensor_op::StdTensorOp::ExtractDiag { axis_a, axis_b } => {
                         Self::ExtractDiag {
                             axis_a: *axis_a,
@@ -1471,6 +1583,24 @@ macro_rules! define_exec_op {
                         axis: 0,
                         log: false,
                         masked: false,
+                    },
+                    $crate::PrimitiveOpKind::NormRow => Self::NormRow {
+                        axis: 0,
+                        eps: 1e-5,
+                        center: true,
+                        weight: false,
+                        bias: false,
+                    },
+                    $crate::PrimitiveOpKind::NormRowVjpInput => Self::NormRowVjpInput {
+                        axis: 0,
+                        center: true,
+                        weight: false,
+                    },
+                    $crate::PrimitiveOpKind::NormRowVjpParams => Self::NormRowVjpParams {
+                        axis: 0,
+                        center: true,
+                        weight: true,
+                        bias: true,
                     },
                 }
             }
