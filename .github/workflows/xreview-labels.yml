@@ -39,8 +39,16 @@ jobs:
             const { data: fresh } = await github.rest.pulls.get({ owner, repo, pull_number: number });
             const head = fresh.head.sha;
             if (!/^[0-9a-f]{40}$/i.test(String(head))) throw new Error(`PR #${number} head is not a 40-hex SHA: ${head}`);
-            const { data: labels } = await github.rest.issues.listLabelsOnIssue({ owner, repo, issue_number: number });
-            const names = labels.map((l) => l.name);
+            // A label API failure must not stop the status write below, or an older success stays on the head.
+            // Label errors are collected and thrown after the status is published.
+            const labelErrors = [];
+            let names = [];
+            try {
+              const { data: labels } = await github.rest.issues.listLabelsOnIssue({ owner, repo, issue_number: number });
+              names = labels.map((l) => l.name);
+            } catch (e) {
+              labelErrors.push(e);
+            }
             const manages = names.includes("xreview:requested") || names.includes("xreview:done");
             // Parser and verdict state adapted from tensor4all/.github .github/workflows/xreview-labels.yml
             // at #10 (1bf242c5f5babe17a66aed041200b09e00d0b9ee); fence/verdict parsing adapted from
@@ -114,18 +122,52 @@ jobs:
               const hexes = tail.match(/\b[0-9a-f]{40}\b/gi) || [];
               return Boolean(bound) && hexes.length === 1 && bound[1].toLowerCase() === head.toLowerCase();
             };
+            // A verdict counts only if its author has write access to this repository, or is the swarm's App
+            // (matched by actor id). `role` answers from the API permission; a read that fails counts nothing
+            // and keeps the status from going green.
+            const TRUSTED_BOT_ID = 366241980; // agent-swarm-shinaoka[bot]
+            const permissionReads = new Map();
+            let permissionReadFailed = false;
+            const mayJudge = (user) => {
+              if (user?.id === TRUSTED_BOT_ID && user.type === "Bot") return true;
+              if (!permissionReads.has(user?.id)) {
+                permissionReads.set(user?.id, (async () => {
+                  try {
+                    const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: user.login });
+                    if (data.user?.id !== user.id) throw new Error("permission answer is for another account");
+                    return data.permission === "admin" || data.permission === "write";
+                  } catch (e) {
+                    permissionReadFailed = true;
+                    console.log(`permission read failed for user id ${user?.id}: ${e.message}`);
+                    return false;
+                  }
+                })());
+              }
+              return permissionReads.get(user?.id);
+            };
+            // A current-head verdict that does not count may be the one an earlier run published as approved
+            // (its author has since lost write access), so it has to be re-published even with no other verdict.
+            let verdictExcluded = false;
+            const counted = async (verdicts) => {
+              const kept = [];
+              for (const v of verdicts) {
+                if (await mayJudge(v.user)) kept.push(v);
+                else verdictExcluded = true;
+              }
+              return kept;
+            };
             // The state, not the event: what approvals exist at this head right now.
             const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
             const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 });
-            const commentVerdicts = comments.map((c) => {
+            const commentVerdicts = await counted(comments.map((c) => {
               const v = verdictsOf(c.body).filter((m) => aboutHead(m)).pop();
-              return v ? { at: c.created_at, id: c.id, kind: v[1].toUpperCase() } : null;
-            }).filter(Boolean);
-            const reviewVerdicts = reviews.filter((r) => r.commit_id === head && r.state !== "DISMISSED" && r.state !== "PENDING").map((r) => {
+              return v ? { at: c.created_at, id: c.id, user: c.user, kind: v[1].toUpperCase() } : null;
+            }).filter(Boolean));
+            const reviewVerdicts = await counted(reviews.filter((r) => r.commit_id === head && r.state !== "DISMISSED" && r.state !== "PENDING").map((r) => {
               const bodyKind = verdictsOf(r.body).pop()?.[1].toUpperCase() || null;
               const k = r.state === "APPROVED" ? "APPROVE" : (r.state === "CHANGES_REQUESTED" ? "CHANGES_REQUESTED" : bodyKind);
-              return k ? { at: r.submitted_at, id: r.id, kind: k } : null;
-            }).filter(Boolean);
+              return k ? { at: r.submitted_at, id: r.id, user: r.user, kind: k } : null;
+            }).filter(Boolean));
             // The newest verdict at this head decides (#3320): by time, then by id. Comment and review ids are
             // separate sequences, so when the newest of each share a timestamp the non-approval wins.
             const byTime = (a, b) => String(a.at).localeCompare(String(b.at));
@@ -133,24 +175,30 @@ jobs:
             const lastVerdict = [newest(commentVerdicts), newest(reviewVerdicts)].filter(Boolean)
               .sort((a, b) => byTime(a, b) || (a.kind !== "APPROVE") - (b.kind !== "APPROVE")).pop();
             const kind = lastVerdict ? lastVerdict.kind : null;
-            const approved = kind === "APPROVE";
+            const approved = kind === "APPROVE" && !permissionReadFailed;
             console.log(`#${number} event-sha ${String(context.sha).slice(0, 8)} head ${head.slice(0, 8)}: approved=${approved} lastVerdict=${kind}`);
-            if (manages && kind) {
-              const remove = async (name) => { try { await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name }); } catch (e) { if (e.status !== 404) throw e; } };
-              const add = async (name) => { try { await github.rest.issues.addLabels({ owner, repo, issue_number: number, labels: [name] }); } catch (e) { if (e.status !== 422) throw e; } };
-              await remove("xreview:requested");
-              if (approved) await add("xreview:done"); else await remove("xreview:done");
-            }
+            // Order matters: publish the status first, then maintain labels, so no label API failure can
+            // leave the status contradicting the verdicts just read.
             // The status is about the head, not about who manages the PR: `manages` must not gate it, or an
-            // approval without an xreview label leaves no `verdict at head` at all (#3071). When the fetched
-            // history has no verdict at this head, ordinary comments write nothing. An explicit refresh
-            // also writes failure if a review was dismissed and there is no remaining verdict.
+            // approval without an xreview label leaves no `verdict at head` at all (#3071). An ordinary comment
+            // writes nothing only on an unmanaged PR whose fetched history has no verdict at this head, counted
+            // or excluded. An explicit refresh also writes failure if a review was dismissed and there is no
+            // remaining verdict.
             const comment = Boolean(p.comment);
             const refresh = p.comment?.body?.trim() === "/xreview-refresh";
             const verdictAtHead = Boolean(kind);
-            if (verdictAtHead || !comment || refresh) {
+            if (verdictAtHead || verdictExcluded || manages || labelErrors.length || !comment || refresh || permissionReadFailed) {
               await github.rest.repos.createCommitStatus({ owner, repo, sha: head,
                 state: approved ? "success" : "failure",
                 context: "verdict at head",
-                description: (approved ? "approved at this head" : ("not approved at this head" + (kind ? ` (last verdict ${kind})` : ""))).slice(0, 140) });
+                description: (approved ? "approved at this head" : permissionReadFailed ? "Permission check failed" : ("not approved at this head" + (kind ? ` (last verdict ${kind})` : ""))).slice(0, 140) });
             }
+            if (manages && (kind || verdictExcluded || permissionReadFailed)) {
+              // Each call is attempted even if an earlier one fails, so a failure cannot keep `xreview:done`.
+              const attempt = async (call, ignored) => { try { await call(); } catch (e) { if (e.status !== ignored) labelErrors.push(e); } };
+              const remove = (name) => attempt(() => github.rest.issues.removeLabel({ owner, repo, issue_number: number, name }), 404);
+              const add = (name) => attempt(() => github.rest.issues.addLabels({ owner, repo, issue_number: number, labels: [name] }), 422);
+              if (kind) await remove("xreview:requested");
+              if (approved) await add("xreview:done"); else await remove("xreview:done");
+            }
+            if (labelErrors.length) throw new Error(`xreview label calls failed: ${labelErrors.map((e) => e.message).join("; ")}`);
