@@ -90,6 +90,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **CPU dtype refusals name the unsupported dtype**: `clamp`, `div` and `pow` on
+  a dtype they have no kernel for reported a mismatch between two equal dtypes
+  (`expected I64, actual I64`), and `matmul` / `dot_general` on integers or
+  `Bool` reported `ContractionScalar::one: ... actual F32`. They now return
+  `Error::Unsupported` or `Error::UnsupportedDType` with the supported dtypes,
+  instead of `Error::Validation` with `DTypeMismatch`. The message of `erf`,
+  `erfc` and `xlogy` on complex input no longer lists the complex dtypes as
+  supported. Operands of two different dtypes are still a `DTypeMismatch`.
 - **Per-node eager `jvp` derives only the tangents the result needs** (#3338,
   #3235, #3262): for a multi-output operation the per-node forward walk derived
   and executed the tangent of every output, so `jvp` of a function of the
