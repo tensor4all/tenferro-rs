@@ -53,7 +53,12 @@ const WRITER = { id: 1, login: "writer", type: "User" };
 const byWriter = (item) => ({ user: WRITER, ...item });
 
 /** Run the workflow's real script with a fake API and collect what it wrote. */
-async function run(payload, { labels = [], comments, reviews = [], head = HEAD, base = BASE, eventSha = MAIN, permission = async () => "write" } = {}) {
+async function run(payload, { labels = [], comments, reviews = [], head = HEAD, base = BASE, eventSha = MAIN, permission = async () => "write", fail = [], calls = [] } = {}) {
+  // `fail` names label calls that throw a server error; `calls` records the order of all writes.
+  const labelApi = (call) => {
+    calls.push(call);
+    if (fail.includes(call)) throw Object.assign(new Error(`${call} failed`), { status: 500 });
+  };
   // The script does not trust the event's comment: it lists every comment on the issue, which includes the
   // one that triggered the run. Default to exactly that.
   if (comments === undefined) comments = payload.comment ? [payload.comment] : [];
@@ -72,12 +77,17 @@ async function run(payload, { labels = [], comments, reviews = [], head = HEAD, 
         listReviews: async () => ({ data: reviews.map(byWriter) }),
       },
       issues: {
-        listLabelsOnIssue: async () => ({ data: labels.map((name) => ({ name })) }),
+        listLabelsOnIssue: async () => {
+          if (fail.includes("list")) throw Object.assign(new Error("list failed"), { status: 500 });
+          return { data: labels.map((name) => ({ name })) };
+        },
         listComments: async () => ({ data: comments.map(byWriter) }),
         removeLabel: async ({ name }) => {
+          labelApi(`remove:${name}`);
           labelCalls.push(`remove:${name}`);
         },
         addLabels: async ({ labels: added }) => {
+          labelApi(`add:${added.join(",")}`);
           labelCalls.push(`add:${added.join(",")}`);
         },
       },
@@ -86,6 +96,7 @@ async function run(payload, { labels = [], comments, reviews = [], head = HEAD, 
           data: { permission: await permission(username), user: { id: WRITER.id } },
         }),
         createCommitStatus: async (params) => {
+          calls.push(`status:${params.state}`);
           statuses.push(params);
         },
       },
@@ -406,7 +417,7 @@ test("a verdict counts only when its author's permission verifies", async (t) =>
         });
         assert.deepEqual(statuses.map((s) => s.state), [expected === "counted" ? "success" : "failure"]);
         assert.deepEqual(labelCalls, expected === "counted" ? ["remove:xreview:requested", "add:xreview:done"]
-          : expected === "unreadable" ? ["remove:xreview:done"] : []);
+          : ["remove:xreview:done"]);
       });
     }
   }
@@ -420,7 +431,7 @@ test("a failed permission read is written even on an ordinary comment, over anot
     ],
     permission: unreadable,
   });
-  assert.deepEqual(statuses.map((s) => [s.state, s.description]), [["failure", "permission check failed"]]);
+  assert.deepEqual(statuses.map((s) => [s.state, s.description]), [["failure", "Permission check failed"]]);
 });
 
 test("a read-only REJECT does not override the App approval", async () => {
@@ -432,4 +443,47 @@ test("a read-only REJECT does not override the App approval", async () => {
     permission: async () => "read",
   });
   assert.deepEqual(statuses.map((s) => s.state), ["success"]);
+});
+
+const APPROVAL = { id: 1, body: `Verdict: APPROVE ${HEAD}`, created_at: "2026-01-01T00:00:00Z" };
+
+test("the status is published before any label write", async () => {
+  const calls = [];
+  await run(commentEvent("thanks"), { comments: [APPROVAL], labels: ["xreview:requested"], calls });
+  assert.deepEqual(calls, ["status:success", "remove:xreview:requested", "add:xreview:done"]);
+});
+
+test("a label API failure cannot leave the status stale", async (t) => {
+  for (const [name, fail, permission, expected] of [
+    ["permission and remove done fail", "remove:xreview:done", unreadable, ["status:failure", "remove:xreview:requested", "remove:xreview:done"]],
+    ["remove requested fails, done is still removed", "remove:xreview:requested", unreadable, ["status:failure", "remove:xreview:requested", "remove:xreview:done"]],
+    ["add done fails", "add:xreview:done", async () => "write", ["status:success", "remove:xreview:requested", "add:xreview:done"]],
+    ["listing labels fails", "list", unreadable, ["status:failure"]],
+  ]) {
+    await t.test(name, async () => {
+      const calls = [];
+      await assert.rejects(run(commentEvent("thanks"), {
+        // The App's approval keeps a countable verdict while the other author's permission is unreadable.
+        comments: [{ ...APPROVAL, user: SWARM }, { ...APPROVAL, id: 2 }],
+        labels: ["xreview:requested", "xreview:done"], fail: [fail], permission, calls,
+      }), /xreview label calls failed/);
+      assert.deepEqual(calls, expected);
+    });
+  }
+});
+
+test("an approver who lost write access turns the head red on an ordinary comment", async (t) => {
+  for (const [name, labels, expected] of [
+    ["managed PR", ["xreview:done"], ["status:failure", "remove:xreview:done"]],
+    ["unmanaged PR", [], ["status:failure"]],
+  ]) {
+    await t.test(name, async () => {
+      const before = [];
+      await run(commentEvent("thanks"), { comments: [APPROVAL], labels, calls: before });
+      assert.equal(before[0], "status:success");
+      const after = [];
+      await run(commentEvent("thanks"), { comments: [APPROVAL], labels, permission: async () => "read", calls: after });
+      assert.deepEqual(after, expected);
+    });
+  }
 });
