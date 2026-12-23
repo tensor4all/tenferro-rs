@@ -295,7 +295,10 @@ impl XlaExecutor {
     ///
     /// # Errors
     ///
-    /// Propagates the errors of [`XlaExecutor::compile`].
+    /// Returns `Error::PjrtPluginNotLoaded` when no PJRT plugin is loaded,
+    /// lowering errors (`Error::UnsupportedDType`, `Error::UnsupportedOp`,
+    /// `Error::NonStaticShape`, `Error::InvalidProgram`), or `Error::PjrtCall`
+    /// when PJRT compilation fails.
     #[cfg(feature = "pjrt")]
     pub fn compile_compiled(&self, program: &CompiledGraph) -> Result<XlaExecutable> {
         self.compile(program.program())
