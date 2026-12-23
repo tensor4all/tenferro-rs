@@ -130,7 +130,7 @@ the device's SM count, so the summation order of a given shape is fixed (§1.6).
 
 | | Short row | Long row |
 |---|---|---|
-| CPU threshold | `axis_len * size_of::<T>()` fits the per-task cache budget (`GROUP_BYTES` = 32 KiB for the contiguous kernel today; `BLOCK_BYTES` = 2 MiB per column block for the tiled one) | above it |
+| CPU threshold | `axis_len * size_of::<T>()` fits the per-task cache budget (`GROUP_BYTES` = 32 KiB for the contiguous kernel today; `BLOCK_BYTES` = 2 MiB per column block for the tiled one, which `SoftmaxRow`'s own tiled kernel never cuts below 8 KiB of a row for cache reasons) | above it |
 | CPU passes | one read of `x`, one write of `y` from memory; inner passes hit cache | exact multi-pass, reported as such: for `SoftmaxRow { log: false }`, R1 reads `x`, E1+R2 reads `x` and writes `exp` into `y`, E2 rescales `y` in place (three memory passes); for `SoftmaxRow { log: true }`, R1 reads `x`, E1+R2 reads `x` to sum `exp(s[j])`, and E2 writes `s[j] - log(sum')` by staging `s[j]` in `y` or re-reading `x`; `NormRow` has no `exp` pass (`layer_norm` runs R1, R2, E2; `rms_norm` runs R2, E2). No online recurrence on CPU (it would change rounding against the existing `strided-nn` guarantees) |
 | CUDA threshold | contiguous: row fits one warp's registers (indicative: `axis_len <= 1024`) or one block's registers + shared memory (indicative: `axis_len * size <= 32 KiB`). Tiled: always "short" along `inner`, because each thread owns a column | contiguous rows above the block budget |
 | CUDA passes | one read, one write | online recurrence: one read computing `(m, sum)` with Milakov–Gimelshein rescaling (softmax) or Welford/Chan merges (layer_norm; rms_norm needs only a sum of squares), then one read + one write for E2 |

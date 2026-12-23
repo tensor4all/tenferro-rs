@@ -46,13 +46,13 @@
 //!     in ascending chunk order, bounding scratch to `O(tasks * LONG_ROW_CHUNK_ELEMS)`
 //!     and keeping results bitwise invariant across thread counts.
 //! - **Tiled schedule (`inner > 1`)**:
-//!   - Threshold: [`TILED_BLOCK_BYTES`] (`2 MiB` column-block budget, [`MIN_BLOCK`] = 16
-//!     columns, [`PAR_BLOCK_BYTES`] = 512 bytes) and [`LONG_ROW_CHUNK_ELEMS`] along
-//!     `axis_len`.
+//!   - Threshold: [`TILED_BLOCK_BYTES`] (`2 MiB` column-block budget, never cut below
+//!     [`SOFTMAX_ROW_BYTES`] = `8 KiB` of a row except to give each thread a block of at least
+//!     [`PAR_BLOCK_BYTES`] = 512 bytes) and [`LONG_ROW_CHUNK_ELEMS`] along `axis_len`.
 //!   - Short/medium rows (`axis_len <= LONG_ROW_CHUNK_ELEMS`): unmasked `log == false`
 //!     delegates to `strided-nn`'s tiled `softmax_axis_*` with pooled scratch; `log` and
 //!     `masked` run the pooled tiled kernel with bounded block-sized scratch per task.
-//!   - Long tiled rows (`axis_len > LONG_ROW_CHUNK_ELEMS`): even a `MIN_BLOCK`-column
+//!   - Long tiled rows (`axis_len > LONG_ROW_CHUNK_ELEMS`): even a narrow column
 //!     block exceeds cache; the tiled kernel keeps bounded block-sized scratch per task
 //!     and walks `axis_len` in ascending strips (multi-pass over memory, zero transpose,
 //!     bitwise thread-count invariant).
@@ -88,7 +88,14 @@ pub(crate) const LONG_ROW_CHUNK_ELEMS: usize = 16_384;
 const TILED_BLOCK_BYTES: usize = 2 * 1024 * 1024;
 
 /// Minimum column-block width in the tiled schedule (one 64-byte cache line of `f32`).
-const MIN_BLOCK: usize = 16;
+pub(crate) const MIN_BLOCK: usize = 16;
+
+/// Narrowest row slice, in bytes, that the softmax column blocks are cut to for cache reasons.
+///
+/// The passes stream rows that lie `inner` elements apart. Below this width the shorter runs cost
+/// more (hardware prefetch, and set conflicts when the stride is a power of two) than the reuse of
+/// a [`TILED_BLOCK_BYTES`] block gains; above it the per-column scratch rows leave L1.
+const SOFTMAX_ROW_BYTES: usize = 8 * 1024;
 
 /// Minimum bytes of a row slice per parallel tiled task (avoids over-splitting small `inner`).
 const PAR_BLOCK_BYTES: usize = 512;
@@ -416,43 +423,44 @@ impl SoftmaxFloat for f64 {
 // Fixed-8-lane vectorizable reductions (deterministic across thread counts)
 // ---------------------------------------------------------------------------
 
+/// Lanes of the maximum reductions: several vectors at every level, so the loop is bound by
+/// throughput and not by the latency of one compare. `max` gives the same value in any order.
+const MAX_LANES: usize = 32;
+
+#[inline(always)]
+fn merge_max<T: SoftmaxFloat>(acc: [T; MAX_LANES]) -> T {
+    acc.into_iter().fold(T::NEG_INF, T::fast_max)
+}
+
 #[inline(always)]
 fn max_slice_lanes<T: SoftmaxFloat>(xs: &[T]) -> T {
-    let mut acc = [T::NEG_INF; 8];
-    let (chunks, rem) = xs.as_chunks::<8>();
+    let mut acc = [T::NEG_INF; MAX_LANES];
+    let (chunks, rem) = xs.as_chunks::<MAX_LANES>();
     for c in chunks {
-        for i in 0..8 {
+        for i in 0..MAX_LANES {
             acc[i] = acc[i].fast_max(c[i]);
         }
     }
-    let m0 = acc[0].fast_max(acc[1]).fast_max(acc[2].fast_max(acc[3]));
-    let m1 = acc[4].fast_max(acc[5]).fast_max(acc[6].fast_max(acc[7]));
-    let mut m = m0.fast_max(m1);
-    for &v in rem {
-        m = m.fast_max(v);
-    }
-    m
+    rem.iter().fold(merge_max(acc), |m, &v| m.fast_max(v))
 }
 
 #[inline(always)]
 fn masked_max_slice_lanes<T: SoftmaxFloat>(xs: &[T], ms: &[bool]) -> T {
-    let mut acc = [T::NEG_INF; 8];
-    let (x_chunks, x_rem) = xs.as_chunks::<8>();
-    let (m_chunks, m_rem) = ms.as_chunks::<8>();
+    let mut acc = [T::NEG_INF; MAX_LANES];
+    let (x_chunks, x_rem) = xs.as_chunks::<MAX_LANES>();
+    let (m_chunks, m_rem) = ms.as_chunks::<MAX_LANES>();
     for (xc, mc) in x_chunks.iter().zip(m_chunks) {
-        for i in 0..8 {
+        for i in 0..MAX_LANES {
             let v = if mc[i] { xc[i] } else { T::NEG_INF };
             acc[i] = acc[i].fast_max(v);
         }
     }
-    let m0 = acc[0].fast_max(acc[1]).fast_max(acc[2].fast_max(acc[3]));
-    let m1 = acc[4].fast_max(acc[5]).fast_max(acc[6].fast_max(acc[7]));
-    let mut m = m0.fast_max(m1);
-    for (&xv, &kept) in x_rem.iter().zip(m_rem) {
-        let v = if kept { xv } else { T::NEG_INF };
-        m = m.fast_max(v);
-    }
-    m
+    x_rem
+        .iter()
+        .zip(m_rem)
+        .fold(merge_max(acc), |m, (&xv, &kept)| {
+            m.fast_max(if kept { xv } else { T::NEG_INF })
+        })
 }
 
 #[inline(always)]
@@ -685,11 +693,11 @@ pub(crate) fn split_axis_shape(shape: &[usize], axis: usize) -> AxisShape {
     }
 }
 
-/// Column block width for the tiled (`inner > 1`) schedule.
-fn tiled_block_width(inner: usize, axis_len: usize, size: usize) -> usize {
+/// Column block width for the tiled (`inner > 1`) schedule, at least `min_cols` wide.
+fn tiled_block_width(inner: usize, axis_len: usize, size: usize, min_cols: usize) -> usize {
     let per_col = axis_len.saturating_mul(size).max(1);
     let by_cache = (TILED_BLOCK_BYTES / per_col) / MIN_BLOCK * MIN_BLOCK;
-    by_cache.max(MIN_BLOCK).min(inner)
+    by_cache.max(min_cols).min(inner)
 }
 
 /// Column block width narrowed for `budget` while respecting [`PAR_BLOCK_BYTES`].
@@ -699,8 +707,9 @@ fn tiled_block_for_budget(
     outer: usize,
     size: usize,
     budget: usize,
+    min_cols: usize,
 ) -> usize {
-    let cache = tiled_block_width(inner, axis_len, size);
+    let cache = tiled_block_width(inner, axis_len, size, min_cols);
     if budget <= 1 {
         return cache;
     }
@@ -723,13 +732,22 @@ pub(crate) struct TiledSplit {
     pub(crate) tasks: usize,
 }
 
+/// Split a tiled call into column blocks and tasks; `min_cols` is the narrowest cache block.
 pub(crate) fn plan_tiled_split(
     shape: AxisShape,
     size: usize,
     width: usize,
     budget: usize,
+    min_cols: usize,
 ) -> TiledSplit {
-    let block = tiled_block_for_budget(shape.inner, shape.axis_len, shape.outer, size, budget);
+    let block = tiled_block_for_budget(
+        shape.inner,
+        shape.axis_len,
+        shape.outer,
+        size,
+        budget,
+        min_cols,
+    );
     let blocks = shape.inner.div_ceil(block);
     let units = blocks.saturating_mul(shape.outer);
     let cap = width.min(units).max(1);
@@ -1733,7 +1751,13 @@ fn softmax_forward_tiled<T: SoftmaxFloat>(
         outer: _,
     } = axis_shape;
     let width = tree_width(&exec, KernelClass::Transcendental, x.len());
-    let plan = plan_tiled_split(axis_shape, size_of::<T>(), width.get(), exec.budget().get());
+    let plan = plan_tiled_split(
+        axis_shape,
+        size_of::<T>(),
+        width.get(),
+        exec.budget().get(),
+        SOFTMAX_ROW_BYTES / size_of::<T>(),
+    );
     let exec = exec.limit(width);
 
     let mut scratch = PooledScratch::<T>::acquire_zeroed(buffers, plan.tasks * 3 * plan.block);
@@ -2361,7 +2385,13 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
         KernelClass::Map
     };
     let width = tree_width(&exec, class, y.len());
-    let plan = plan_tiled_split(axis_shape, size_of::<T>(), width.get(), exec.budget().get());
+    let plan = plan_tiled_split(
+        axis_shape,
+        size_of::<T>(),
+        width.get(),
+        exec.budget().get(),
+        SOFTMAX_ROW_BYTES / size_of::<T>(),
+    );
     let exec = exec.limit(width);
 
     let scratch_len = if log { plan.tasks * plan.block } else { 0 };
