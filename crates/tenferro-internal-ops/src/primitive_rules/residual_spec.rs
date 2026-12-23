@@ -29,6 +29,10 @@ pub fn primitive_residual_spec(op: &StdTensorOp) -> Option<ResidualSpec> {
         }
         return Some(spec);
     }
+    if let StdTensorOp::NormRowVjpParams { weight: false, .. } = op {
+        // The bias gradient alone is a sum of the cotangent.
+        return Some(ResidualSpec::none());
+    }
     op.primitive_kind().map(residual_spec_for_kind)
 }
 

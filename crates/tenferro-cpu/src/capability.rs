@@ -507,6 +507,18 @@ const CPU_CAPABILITIES: &[OperationCapability] = &[
     #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::SoftmaxVjp, DType::F64, N),
     #[cfg(feature = "dtype-f32")]
+    same_dtype(PrimitiveOpKind::NormRow, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
+    same_dtype(PrimitiveOpKind::NormRow, DType::F64, N),
+    #[cfg(feature = "dtype-f32")]
+    same_dtype(PrimitiveOpKind::NormRowVjpInput, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
+    same_dtype(PrimitiveOpKind::NormRowVjpInput, DType::F64, N),
+    #[cfg(feature = "dtype-f32")]
+    same_dtype(PrimitiveOpKind::NormRowVjpParams, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
+    same_dtype(PrimitiveOpKind::NormRowVjpParams, DType::F64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::ReduceMin, DType::F32, N),
     #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::ReduceMin, DType::F64, N),

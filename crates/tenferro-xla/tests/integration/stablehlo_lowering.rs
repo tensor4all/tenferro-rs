@@ -396,6 +396,87 @@ fn lowers_softmax_vjp_through_standard_ops_and_refuses_masks() {
     );
 }
 
+/// The normalizations and their backward pass record `NormRow`-family nodes, some
+/// with several outputs, and lower through standard ops.
+#[test]
+fn lowers_norms_and_their_gradients_through_standard_ops() {
+    use tenferro_runtime::program::{CoreSemanticOp, ProgramInputSpec};
+
+    let lower = |op: CoreSemanticOp, shapes: &[&[usize]]| {
+        let mut builder = SemanticProgramBuilder::new();
+        let inputs: Vec<_> = shapes
+            .iter()
+            .map(|shape| {
+                let shape = shape.iter().map(|&extent| extent.into());
+                builder
+                    .input(ProgramInputSpec::new(DType::F64, shape.collect::<Vec<_>>()))
+                    .unwrap()
+            })
+            .collect();
+        let outputs = builder.add_op(op, &inputs).unwrap().to_vec();
+        let program = builder.finish(&outputs).unwrap();
+        let text = lower_to_stablehlo(&program.program).unwrap();
+        (outputs.len(), text.as_str().to_string())
+    };
+    let count = |text: &str, op: &str| text.matches(op).count();
+    let (matrix, stat, param): (&[usize], &[usize], &[usize]) = (&[2, 3], &[2], &[3]);
+
+    for center in [true, false] {
+        let extra = usize::from(center);
+        let op = CoreSemanticOp::NormRow {
+            axis: 1,
+            eps: 1e-5,
+            center,
+            weight: true,
+            bias: true,
+        };
+        let (outputs, text) = lower(op, &[matrix, param, param]);
+        assert_eq!(outputs, 2 + extra, "{text}");
+        let sum = "applies stablehlo.add across dimensions = [1]";
+        assert_eq!(count(&text, sum), 1 + extra, "{text}");
+        assert_eq!(count(&text, "stablehlo.rsqrt"), 1, "{text}");
+        assert_eq!(count(&text, "stablehlo.subtract"), extra, "{text}");
+        assert!(text.contains("dense<1.0e-5>"), "{text}");
+
+        let mut shapes = vec![matrix, matrix];
+        shapes.extend(center.then_some(stat));
+        shapes.push(stat);
+        let op = CoreSemanticOp::NormRowVjpParams {
+            axis: 1,
+            center,
+            weight: true,
+            bias: true,
+        };
+        let (outputs, text) = lower(op, &shapes);
+        assert_eq!(outputs, 2, "{text}");
+        let sum = "applies stablehlo.add across dimensions = [0]";
+        assert_eq!(count(&text, sum), 2, "{text}");
+
+        shapes.push(param);
+        let op = CoreSemanticOp::NormRowVjpInput {
+            axis: 1,
+            center,
+            weight: true,
+        };
+        let (outputs, text) = lower(op, &shapes);
+        assert_eq!(outputs, 1, "{text}");
+        let sum = "applies stablehlo.add across dimensions = [1]";
+        assert_eq!(count(&text, sum), 1 + extra, "{text}");
+        assert_eq!(count(&text, "stablehlo.subtract"), 1 + 2 * extra, "{text}");
+    }
+
+    // A vector has one row: its parameter gradients are elementwise.
+    let vector: &[usize] = &[3];
+    let op = CoreSemanticOp::NormRowVjpParams {
+        axis: 0,
+        center: false,
+        weight: true,
+        bias: false,
+    };
+    let (_, text) = lower(op, &[vector, vector, &[]]);
+    assert!(!text.contains("stablehlo.reduce"), "{text}");
+}
+
 #[test]
 fn lowers_sigmoid_silu_and_gelu_tanh_as_single_semantic_ops() {
     let trace = tenferro_runtime::TraceContext::new();

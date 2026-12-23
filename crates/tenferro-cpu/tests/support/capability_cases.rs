@@ -311,6 +311,29 @@ where
             0,
             false,
         ),
+        PrimitiveOpKind::NormRow => {
+            let node = tenferro_runtime::composite::NormRowNode::new(0, true, false, false);
+            node.forward(engine, &[TensorRead::from_tensor(&left)], 0.0)
+                .map(|mut outputs| outputs.swap_remove(0))
+        }
+        PrimitiveOpKind::NormRowVjpInput | PrimitiveOpKind::NormRowVjpParams => {
+            // `rms_norm` with the row statistic `inv = 2`.
+            let inv = Tensor::full(dtype, [0_usize; 0], 2.0)?;
+            let inv = place(engine, &inv);
+            let weight = op == PrimitiveOpKind::NormRowVjpParams;
+            let node = tenferro_runtime::composite::NormRowNode::new(0, false, weight, false);
+            let reads = [
+                TensorRead::from_tensor(&left),
+                TensorRead::from_tensor(&left),
+                TensorRead::from_tensor(&inv),
+            ];
+            if weight {
+                node.vjp_params(engine, &reads)
+                    .map(|mut outputs| outputs.swap_remove(0))
+            } else {
+                node.vjp_input(engine, &reads)
+            }
+        }
         PrimitiveOpKind::DotGeneral => engine.dot_general_read(
             TensorRead::from_tensor(&left),
             TensorRead::from_tensor(&left),

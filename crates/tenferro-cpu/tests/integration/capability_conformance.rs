@@ -196,3 +196,36 @@ fn softmax_and_softmax_vjp_cases_produce_true_values() {
         }
     }
 }
+
+/// The fixture is `x = dy = [1, 2]`, normalized without `eps`, and with `inv = 2` for
+/// the `rms_norm` backward cases: `xhat = [2, 4]`, `mean(dy * xhat) = 5`,
+/// `dx = 2 * (dy - 5 * xhat) = [-18, -36]` and `dweight = dy * xhat = [2, 8]`.
+#[test]
+#[cfg(any(feature = "dtype-f32", feature = "dtype-f64"))]
+fn norm_row_cases_produce_true_values() {
+    let mut engine = CpuEngine::serial();
+    let mut place =
+        |_engine: &mut CpuEngine, tensor: &Tensor| tensor.duplicate().expect("host copy");
+    let cases = [
+        (PrimitiveOpKind::NormRow, [-1.0, 1.0]),
+        (PrimitiveOpKind::NormRowVjpInput, [-18.0, -36.0]),
+        (PrimitiveOpKind::NormRowVjpParams, [2.0, 8.0]),
+    ];
+    for (op, expected) in cases {
+        #[cfg(feature = "dtype-f32")]
+        {
+            let out = run_case(&mut engine, op, DType::F32, &mut place).expect("F32 norm case");
+            let got = out.as_slice::<f32>().expect("f32 output");
+            assert_eq!(got, expected.map(|v: f64| v as f32), "{op:?}/F32");
+        }
+        #[cfg(feature = "dtype-f64")]
+        {
+            let out = run_case(&mut engine, op, DType::F64, &mut place).expect("F64 norm case");
+            assert_eq!(
+                out.as_slice::<f64>().expect("f64 output"),
+                expected,
+                "{op:?}/F64"
+            );
+        }
+    }
+}
