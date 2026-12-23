@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.17.0]
+
 ### Breaking changes
 
 - **`ExtensionCacheStore::put` and `put_with_retained_bytes` return `bool`**
@@ -14,6 +16,17 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   limit. Code that expects `()` from the call, such as a `match` arm or a
   closure with a unit result, no longer compiles; discard the result there
   (for example `store.put(key, value, bytes);`).
+- **Prepared operation specialization accessors were removed** (#3315):
+  `PreparedOperation::specialization` and `PreparedOperationPlan::specialization`
+  no longer exist. The prepared program owns a single specialization projection
+  shared with its cache key; operation implementors no longer store or expose a
+  copy. Core adapters can declare minimum input requirements with
+  `CorePrepareContext::widen_for`.
+- **FFT, einsum, and tropical moved out of this workspace** (#3316):
+  `tenferro-fft`, `tenferro-einsum`, and `tenferro-ext-tropical` are now
+  published by [tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs).
+  Use that repository's release versions for these dependencies.
+  `tenferro-linalg` stays in tenferro-rs.
 
 ### Added
 
@@ -33,6 +46,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the byte limit is dropped at insertion. Other entries stay, as does a previous
   entry under the same key. Before, the insertion evicted every other entry and
   then itself. The `evictions` statistic still counts the dropped insertion.
+
+- **XLA `reduce_max` rejects an empty reduced axis** (#3330): lowering in
+  `tenferro-xla` now returns `InvalidArgument`, matching the CPU backend,
+  instead of yielding `-inf`. A zero-length kept axis is still supported,
+  as is softmax over an empty axis.
 
 ## [0.16.0] - 2026-12-21
 
