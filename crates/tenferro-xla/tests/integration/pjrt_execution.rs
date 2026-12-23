@@ -114,6 +114,36 @@ fn pjrt_executes_maximum_and_stable_softmax_nan_cases_when_configured() {
     assert!(reduced[3].is_nan());
 }
 
+/// Every lane is all-NaN, so the `-inf` init is the only non-NaN operand the
+/// reducer sees and must not win.
+#[test]
+fn pjrt_executes_reduce_max_of_all_nan_lanes_when_configured() {
+    let Some((_guard, executor)) = configured_executor() else {
+        return;
+    };
+
+    for dtype in [DType::F32, DType::F64] {
+        let trace = TraceContext::new();
+        let x = trace.input_concrete_shape(dtype, &[2, 2]).unwrap();
+        let y = x.reduce_max(Some(&[0])).unwrap();
+        let program = GraphCompiler::new().compile(&[&y], &[&x]).unwrap();
+        let input = match dtype {
+            DType::F32 => Tensor::from_vec_col_major(vec![2, 2], vec![f32::NAN; 4]).unwrap(),
+            _ => Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4]).unwrap(),
+        };
+
+        let output = executor
+            .run_compiled_with_inputs(&program, &[&input])
+            .unwrap();
+
+        match dtype {
+            DType::F32 => assert!(output.as_slice::<f32>().unwrap().iter().all(|v| v.is_nan())),
+            _ => assert!(output.as_slice::<f64>().unwrap().iter().all(|v| v.is_nan())),
+        }
+        assert_eq!(output.shape(), &[2]);
+    }
+}
+
 #[test]
 fn pjrt_compiled_executable_runs_repeatedly_without_recompiling_when_configured() {
     let Some((_guard, executor)) = configured_executor() else {

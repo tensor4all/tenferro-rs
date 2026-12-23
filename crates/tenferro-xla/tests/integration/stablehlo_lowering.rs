@@ -311,6 +311,59 @@ fn lowers_f32_reduce_max_with_f32_negative_infinity_identity() {
     assert!(text.contains(": (tensor<2x3xf32>, tensor<f32>) -> tensor<3xf32>"));
 }
 
+/// The native CPU backend rejects `reduce_max` over a zero-length axis, so the
+/// lowering refuses it too instead of returning its `-inf` init.
+#[test]
+fn rejects_reduce_max_over_a_zero_length_axis() {
+    for dtype in [DType::F32, DType::F64] {
+        for (shape, axis) in [([0, 2], 0), ([2, 0], 1), ([0, 0], 0)] {
+            let trace = TraceContext::new();
+            let x = trace.input_concrete_shape(dtype, &shape).unwrap();
+            let y = x.reduce_max(Some(&[axis])).unwrap();
+            let program = GraphCompiler::new().compile(&[&y], &[&x]).unwrap();
+
+            let error = lower_to_stablehlo(program.program()).unwrap_err();
+
+            assert_eq!(
+                error.kind(),
+                tenferro_tensor::ErrorKind::Validation(
+                    tenferro_tensor::ValidationKind::InvalidArgument
+                ),
+                "{dtype:?} {shape:?}: {error}"
+            );
+            let message = format!("cannot reduce over zero-length axis {axis}");
+            assert!(error.to_string().contains(&message), "{error}");
+        }
+    }
+}
+
+/// Only the reduced extent matters: an empty result over a non-empty axis lowers.
+#[test]
+fn lowers_reduce_max_with_a_zero_length_kept_axis() {
+    let trace = TraceContext::new();
+    let x = trace.input_concrete_shape(DType::F64, &[2, 0]).unwrap();
+    let y = x.reduce_max(Some(&[0])).unwrap();
+    let program = GraphCompiler::new().compile(&[&y], &[&x]).unwrap();
+
+    let module = lower_to_stablehlo(program.program()).unwrap();
+
+    assert!(module
+        .as_str()
+        .contains(": (tensor<2x0xf64>, tensor<f64>) -> tensor<0xf64>"));
+}
+
+/// Softmax along an empty axis is an empty tensor on CPU; its internal maximum
+/// is not the user's `reduce_max` and must not be refused.
+#[test]
+fn lowers_softmax_along_a_zero_length_axis() {
+    let trace = TraceContext::new();
+    let x = trace.input_concrete_shape(DType::F64, &[0, 3]).unwrap();
+    let y = x.softmax(0).unwrap();
+    let program = GraphCompiler::new().compile(&[&y], &[&x]).unwrap();
+
+    lower_to_stablehlo(program.program()).unwrap();
+}
+
 #[test]
 fn lowers_stable_softmax_through_standard_ops() {
     let trace = tenferro_runtime::TraceContext::new();

@@ -7,6 +7,8 @@ fn pjrt_env_lock() -> MutexGuard<'static, ()> {
     LOCK.get_or_init(|| Mutex::new(())).lock().unwrap()
 }
 
+#[path = "integration/extension_ad_lowering.rs"]
+mod extension_ad_lowering;
 #[path = "integration/extension_lowering.rs"]
 mod extension_lowering;
 #[path = "integration/kernel_count_report.rs"]

@@ -98,7 +98,10 @@ maximum, which propagates NaN), and `ReduceMax` lowers to a
 `stablehlo.reduce` with `stablehlo.maximum` and a `-inf` identity, so the
 unmasked `Softmax` semantic op (softmax and log-softmax, which use `ReduceMax`,
 `Maximum` and `Subtract`) lowers through standard ops, and so does its row VJP
-`SoftmaxVjp`. The masked forms are refused at their `Bool` mask; they still
+`SoftmaxVjp`. A `ReduceMax` over a zero-length axis is refused at lowering with
+the native CPU backend's `InvalidArgument` error, because an extremum has no
+empty-domain value; softmax along an empty axis still lowers, since no element of
+its empty output reads that statistic. The masked forms are refused at their `Bool` mask; they still
 need `Compare`/`Select` lowering. `Erf` and `Erfc` are rejected with an explicit
 `UnsupportedOp` until the emitter produces the CHLO ops `chlo.erf`/`chlo.erfc`,
 and `Xlogy` is rejected explicitly until `Compare`/`Select` lowering lands. The

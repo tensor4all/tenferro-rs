@@ -301,6 +301,7 @@ fn lower_semantic_operation(
             lower_reduce_sum_squares(axes, &input_values, &output_ty, emitter)?
         }
         SemanticOpRef::Core(CoreSemanticOp::ReduceMax { axes }) => {
+            require_nonempty_reduced_axes("reduce_max", axes, &input_values)?;
             lower_reduce_max(axes, &input_values, &output_ty, emitter)?
         }
         SemanticOpRef::Core(CoreSemanticOp::Softmax {
@@ -979,6 +980,29 @@ fn lower_reduce_sum_squares(
         emitter,
     )?;
     lower_reduce_sum(axes, &[squared], output_ty, emitter)
+}
+
+/// An extremum has no value over an empty domain, so a zero-length reduced axis
+/// is refused with the native CPU backend's error instead of returning the
+/// `-inf` init. This is not part of [`lower_reduce_max`]: softmax reduces an
+/// empty axis into statistics that no element of its empty output reads.
+fn require_nonempty_reduced_axes(
+    op: &'static str,
+    axes: &[usize],
+    inputs: &[Value],
+) -> Result<()> {
+    require_input_count(op, inputs, 1)?;
+    match axes
+        .iter()
+        .find(|&&axis| inputs[0].ty.shape.get(axis) == Some(&0))
+    {
+        Some(axis) => Err(Error::Tensor(tenferro_tensor::Error::invalid_argument(
+            op,
+            "configuration",
+            format!("cannot reduce over zero-length axis {axis}"),
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// `ReduceMax` lowers to a `stablehlo.reduce` with `stablehlo.maximum`, which
