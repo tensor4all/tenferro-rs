@@ -33,6 +33,8 @@ mod pjrt;
 pub use error::{Error, Result};
 pub use executor::{XlaExecutor, XlaExecutorOptions};
 #[cfg(feature = "pjrt")]
+pub use executor::XlaExecutable;
+#[cfg(feature = "pjrt")]
 pub use pjrt::PjrtPlugin;
 pub use stablehlo::{StableHloModule, StableHloModuleFingerprint};
 

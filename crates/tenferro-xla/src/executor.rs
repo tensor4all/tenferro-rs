@@ -240,6 +240,67 @@ impl XlaExecutor {
         crate::lower_compiled_to_stablehlo(program)
     }
 
+    /// Compile a graph program once through a loaded PJRT plugin, returning a
+    /// reusable executable handle so repeated runs measure steady-state
+    /// execution separately from compilation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::{GraphCompiler, TraceContext};
+    /// use tenferro_xla::{Error, XlaExecutor};
+    ///
+    /// let trace = TraceContext::new();
+    /// let x = trace.from_vec_col_major(vec![1], vec![2.0_f64]).unwrap();
+    /// let y = x.neg().unwrap();
+    /// let program = GraphCompiler::new().compile(&[&y], &[]).unwrap();
+    /// let err = XlaExecutor::default()
+    ///     .compile(program.program())
+    ///     .unwrap_err();
+    /// assert!(matches!(err, Error::PjrtPluginNotLoaded));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns `Error::PjrtPluginNotLoaded` when no PJRT plugin is loaded,
+    /// lowering errors (`Error::UnsupportedDType`, `Error::UnsupportedOp`,
+    /// `Error::NonStaticShape`, `Error::InvalidProgram`), or `Error::PjrtCall`
+    /// when PJRT compilation fails.
+    #[cfg(feature = "pjrt")]
+    pub fn compile(&self, program: &SemanticProgram) -> Result<XlaExecutable> {
+        let Some(plugin) = self.plugin.as_ref() else {
+            return Err(Error::PjrtPluginNotLoaded);
+        };
+        let inner = crate::pjrt::compile_program(plugin, program)?;
+        Ok(XlaExecutable { inner })
+    }
+
+    /// Compile a compiled graph once through a loaded PJRT plugin.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::{GraphCompiler, TraceContext};
+    /// use tenferro_xla::{Error, XlaExecutor};
+    ///
+    /// let trace = TraceContext::new();
+    /// let x = trace.from_vec_col_major(vec![1], vec![2.0_f64]).unwrap();
+    /// let y = x.neg().unwrap();
+    /// let program = GraphCompiler::new().compile(&[&y], &[]).unwrap();
+    /// let err = XlaExecutor::default()
+    ///     .compile_compiled(&program)
+    ///     .unwrap_err();
+    /// assert!(matches!(err, Error::PjrtPluginNotLoaded));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Propagates the errors of [`XlaExecutor::compile`].
+    #[cfg(feature = "pjrt")]
+    pub fn compile_compiled(&self, program: &CompiledGraph) -> Result<XlaExecutable> {
+        self.compile(program.program())
+    }
+
     /// Execute a graph program through a loaded PJRT plugin and return all outputs.
     ///
     /// Inputs must match the ordered semantic-program input metadata exactly. This
@@ -399,6 +460,100 @@ impl Default for XlaExecutor {
     }
 }
 
+/// Compiled PJRT executable handle created by [`XlaExecutor::compile`] or
+/// [`XlaExecutor::compile_compiled`].
+///
+/// Reusing one `XlaExecutable` runs the compiled program across multiple inputs
+/// without recompiling, which keeps steady-state execution timing separate from
+/// compilation time.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_xla::{Error, XlaExecutable, XlaExecutor};
+/// use tenferro_runtime::{DType, GraphCompiler, TraceContext};
+///
+/// let trace = TraceContext::new();
+/// let x = trace.input_concrete_shape(DType::F64, &[2]).unwrap();
+/// let y = x.neg().unwrap();
+/// let program = GraphCompiler::new().compile(&[&y], &[&x]).unwrap();
+/// let err: Error = XlaExecutor::default()
+///     .compile_compiled(&program)
+///     .unwrap_err();
+/// assert!(matches!(err, Error::PjrtPluginNotLoaded));
+/// let _type_name = std::any::type_name::<XlaExecutable>();
+/// ```
+#[cfg(feature = "pjrt")]
+pub struct XlaExecutable {
+    inner: crate::pjrt::PjrtCompiledExecutable,
+}
+
+#[cfg(feature = "pjrt")]
+impl fmt::Debug for XlaExecutable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("XlaExecutable")
+            .field("inner", &self.inner)
+            .finish()
+    }
+}
+
+#[cfg(feature = "pjrt")]
+impl XlaExecutable {
+    /// Return the lowered StableHLO module compiled into this executable.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_xla::{StableHloModule, XlaExecutable};
+    ///
+    /// let _method: fn(&XlaExecutable) -> &StableHloModule = XlaExecutable::stablehlo;
+    /// ```
+    pub fn stablehlo(&self) -> &StableHloModule {
+        self.inner.stablehlo()
+    }
+
+    /// Execute this compiled program and return all outputs.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_tensor::Tensor;
+    /// use tenferro_xla::{Result, XlaExecutable};
+    ///
+    /// let _method: fn(&mut XlaExecutable, &[&Tensor]) -> Result<Vec<Tensor>> =
+    ///     XlaExecutable::run_many;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidProgram` for input count, dtype, or shape
+    /// mismatches, `Error::UnsupportedDType` for unsupported input dtypes, or
+    /// `Error::PjrtCall` for PJRT runtime failures.
+    pub fn run_many(&mut self, inputs: &[&Tensor]) -> Result<Vec<Tensor>> {
+        self.inner.run_many(inputs)
+    }
+
+    /// Execute this single-output compiled program and return its output.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_tensor::Tensor;
+    /// use tenferro_xla::{Result, XlaExecutable};
+    ///
+    /// let _method: fn(&mut XlaExecutable, &[&Tensor]) -> Result<Tensor> = XlaExecutable::run;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Propagates the errors of [`XlaExecutable::run_many`] and returns
+    /// `Error::InvalidProgram` when the executable does not have exactly one
+    /// output.
+    pub fn run(&mut self, inputs: &[&Tensor]) -> Result<Tensor> {
+        single_output_tensor(self.run_many(inputs)?)
+    }
+}
+
 fn single_output_tensor(mut outputs: Vec<Tensor>) -> Result<Tensor> {
     if outputs.len() != 1 {
         return Err(crate::Error::InvalidProgram {
@@ -451,6 +606,18 @@ mod tests {
             err,
             Error::PjrtFeatureDisabled | Error::PjrtPluginNotLoaded
         ));
+
+        #[cfg(feature = "pjrt")]
+        {
+            let err = XlaExecutor::default()
+                .compile(program.program())
+                .unwrap_err();
+            assert!(matches!(err, Error::PjrtPluginNotLoaded));
+            let err = XlaExecutor::default()
+                .compile_compiled(&program)
+                .unwrap_err();
+            assert!(matches!(err, Error::PjrtPluginNotLoaded));
+        }
     }
 
     #[test]
