@@ -1,10 +1,74 @@
 //! Traced Array API `keepdims` reductions and shape helpers (#3295).
 
-use super::TracedTensor;
-use crate::composite::array_api;
+use super::{graph_tensor_error, TracedTensor};
+use crate::composite::{array_api, require_mean_dtype};
 use crate::error::Result;
+use crate::sym_dim::SymDim;
+use tenferro_tensor::DType;
+
+/// One of the traced reductions, over signed axes.
+type Reduction = fn(&TracedTensor, Option<&[isize]>) -> Result<TracedTensor>;
 
 impl TracedTensor {
+    /// The extent of every axis, symbolic ones included.
+    fn axis_extents(&self) -> Result<Vec<SymDim>> {
+        // INVARIANT: a tensor rank fits `isize`.
+        (0..self.rank as isize)
+            .map(|axis| self.axis_sym_dim(axis))
+            .collect()
+    }
+
+    /// Run `reduce`, then insert each reduced axis again with length 1.
+    fn keepdims(
+        &self,
+        op: &'static str,
+        axes: Option<&[isize]>,
+        reduce: Reduction,
+    ) -> Result<TracedTensor> {
+        // Only the axis checks: the extents come from the reduced value.
+        array_api::keepdims_shape(op, &vec![0; self.rank], axes)
+            .map_err(|e| graph_tensor_error(op, e))?;
+        let reduced = reduce(self, axes)?;
+        match axes {
+            Some(axes) => reduced.expand_dims(axes),
+            // INVARIANT: a tensor rank fits `isize`.
+            None => reduced.expand_dims(&(0..self.rank as isize).collect::<Vec<_>>()),
+        }
+    }
+
+    /// `reduce_mean`, extended to symbolic input shapes.
+    ///
+    /// With a symbolic shape the element count is not known while tracing, so
+    /// it is recorded as the product, over the reduced axes, of the sum of one
+    /// ones-vector per axis. A zero count divides a zero sum, giving `NaN`.
+    fn reduce_mean_any_shape(&self, axes: Option<&[isize]>) -> Result<TracedTensor> {
+        if self.is_concrete_shape() {
+            return self.reduce_mean(axes);
+        }
+        require_mean_dtype(self.dtype).map_err(|e| graph_tensor_error("reduce_mean", e))?;
+        let axes: Vec<isize> = match axes {
+            Some(axes) => axes.to_vec(),
+            // INVARIANT: a tensor rank fits `isize`.
+            None => (0..self.rank as isize).collect(),
+        };
+        if axes.is_empty() {
+            return Ok(self.clone());
+        }
+        let sum = self.reduce_sum(Some(&axes))?;
+        let one = self.ctx.full(DType::I64, [0_usize; 0], 1.0)?;
+        let mut count = one.clone();
+        for &axis in &axes {
+            let extent = self.axis_sym_dim(axis)?;
+            let ones = one.broadcast_in_dim_sym(&[extent], &[], &[self])?;
+            count = count.mul(&ones.reduce_sum(None)?)?;
+        }
+        let count =
+            count
+                .cast(self.dtype)?
+                .broadcast_in_dim_sym(&sum.axis_extents()?, &[], &[&sum])?;
+        sum.div(&count)
+    }
+
     /// Sum over `axes` (`None`: every axis), keeping each reduced axis with length 1.
     ///
     /// # Examples
@@ -21,12 +85,9 @@ impl TracedTensor {
     /// # Errors
     ///
     /// Returns `AxisOutOfBounds` or `DuplicateAxis` for invalid axes, the errors of
-    /// `reduce_sum`, `InvalidArgument` for a symbolic input shape, or a graph-registration
-    /// error.
+    /// `reduce_sum`, or a graph-registration error.
     pub fn reduce_sum_keepdims(&self, axes: Option<&[isize]>) -> Result<TracedTensor> {
-        let shape =
-            array_api::keepdims_shape("reduce_sum_keepdims", &self.concrete_shape()?, axes)?;
-        self.reduce_sum(axes)?.reshape(shape)
+        self.keepdims("reduce_sum_keepdims", axes, Self::reduce_sum)
     }
 
     /// Arithmetic mean over `axes` (`None`: every axis), keeping each reduced axis with
@@ -46,12 +107,9 @@ impl TracedTensor {
     /// # Errors
     ///
     /// Returns `AxisOutOfBounds` or `DuplicateAxis` for invalid axes, the errors of
-    /// `reduce_mean`, `InvalidArgument` for a symbolic input shape, or a graph-registration
-    /// error.
+    /// `reduce_mean`, or a graph-registration error.
     pub fn reduce_mean_keepdims(&self, axes: Option<&[isize]>) -> Result<TracedTensor> {
-        let shape =
-            array_api::keepdims_shape("reduce_mean_keepdims", &self.concrete_shape()?, axes)?;
-        self.reduce_mean(axes)?.reshape(shape)
+        self.keepdims("reduce_mean_keepdims", axes, Self::reduce_mean_any_shape)
     }
 
     /// Maximum over `axes` (`None`: every axis), keeping each reduced axis with length 1.
@@ -70,12 +128,9 @@ impl TracedTensor {
     /// # Errors
     ///
     /// Returns `AxisOutOfBounds` or `DuplicateAxis` for invalid axes, the errors of
-    /// `reduce_max`, `InvalidArgument` for a symbolic input shape, or a graph-registration
-    /// error.
+    /// `reduce_max`, or a graph-registration error.
     pub fn reduce_max_keepdims(&self, axes: Option<&[isize]>) -> Result<TracedTensor> {
-        let shape =
-            array_api::keepdims_shape("reduce_max_keepdims", &self.concrete_shape()?, axes)?;
-        self.reduce_max(axes)?.reshape(shape)
+        self.keepdims("reduce_max_keepdims", axes, Self::reduce_max)
     }
 
     /// Minimum over `axes` (`None`: every axis), keeping each reduced axis with length 1.
@@ -94,12 +149,9 @@ impl TracedTensor {
     /// # Errors
     ///
     /// Returns `AxisOutOfBounds` or `DuplicateAxis` for invalid axes, the errors of
-    /// `reduce_min`, `InvalidArgument` for a symbolic input shape, or a graph-registration
-    /// error.
+    /// `reduce_min`, or a graph-registration error.
     pub fn reduce_min_keepdims(&self, axes: Option<&[isize]>) -> Result<TracedTensor> {
-        let shape =
-            array_api::keepdims_shape("reduce_min_keepdims", &self.concrete_shape()?, axes)?;
-        self.reduce_min(axes)?.reshape(shape)
+        self.keepdims("reduce_min_keepdims", axes, Self::reduce_min)
     }
 
     /// Product over `axes` (`None`: every axis), keeping each reduced axis with length 1.
@@ -118,15 +170,14 @@ impl TracedTensor {
     /// # Errors
     ///
     /// Returns `AxisOutOfBounds` or `DuplicateAxis` for invalid axes, the errors of
-    /// `reduce_prod`, `InvalidArgument` for a symbolic input shape, or a graph-registration
-    /// error.
+    /// `reduce_prod`, or a graph-registration error.
     pub fn reduce_prod_keepdims(&self, axes: Option<&[isize]>) -> Result<TracedTensor> {
-        let shape =
-            array_api::keepdims_shape("reduce_prod_keepdims", &self.concrete_shape()?, axes)?;
-        self.reduce_prod(axes)?.reshape(shape)
+        self.keepdims("reduce_prod_keepdims", axes, Self::reduce_prod)
     }
 
     /// Insert axes of length 1 at the signed positions `axes` of the result.
+    ///
+    /// Symbolic extents are carried into the result.
     ///
     /// # Examples
     ///
@@ -141,13 +192,17 @@ impl TracedTensor {
     ///
     /// # Errors
     ///
-    /// Returns `AxisOutOfBounds` or `DuplicateAxis` for invalid axes, `InvalidArgument` for
-    /// a symbolic input shape, or a graph-registration error.
+    /// Returns `AxisOutOfBounds` or `DuplicateAxis` for invalid axes, or a
+    /// graph-registration error.
     pub fn expand_dims(&self, axes: &[isize]) -> Result<TracedTensor> {
-        self.reshape(array_api::expand_dims_shape(&self.concrete_shape()?, axes)?)
+        let shape = array_api::expand_dims_shape(&self.axis_extents()?, axes)
+            .map_err(|e| graph_tensor_error("expand_dims", e))?;
+        self.reshape_sym(&shape)
     }
 
     /// Remove the listed axes, each of which must have length 1.
+    ///
+    /// Unlisted axes may be symbolic. A listed axis must be known to be 1 while tracing.
     ///
     /// # Examples
     ///
@@ -163,10 +218,17 @@ impl TracedTensor {
     /// # Errors
     ///
     /// Returns `AxisOutOfBounds` or `DuplicateAxis` for invalid axes, `ShapeMismatch` for
-    /// an axis whose length is not 1, `InvalidArgument` for a symbolic input shape, or a
-    /// graph-registration error.
+    /// an axis whose length is not 1, `InvalidArgument` for a listed axis whose length is
+    /// symbolic, or a graph-registration error.
     pub fn squeeze(&self, axes: &[isize]) -> Result<TracedTensor> {
-        self.reshape(array_api::squeeze_shape(&self.concrete_shape()?, axes)?)
+        let extents = self.axis_extents()?;
+        let known: Vec<Option<usize>> = extents.iter().map(SymDim::constant_value).collect();
+        let shape: Vec<SymDim> = array_api::squeeze_kept_axes(&known, axes)
+            .map_err(|e| graph_tensor_error("squeeze", e))?
+            .into_iter()
+            .map(|axis| extents[axis].clone())
+            .collect();
+        self.reshape_sym(&shape)
     }
 
     /// Move the axes `source` to the positions `destination`, keeping the other axes in
@@ -188,6 +250,8 @@ impl TracedTensor {
     /// Returns `AxisOutOfBounds` or `DuplicateAxis` for invalid axes, `ShapeMismatch` for
     /// lists of different length, or a graph-registration error.
     pub fn moveaxis(&self, source: &[isize], destination: &[isize]) -> Result<TracedTensor> {
-        self.transpose(&array_api::moveaxis_perm(self.rank(), source, destination)?)
+        let perm = array_api::moveaxis_perm(self.rank(), source, destination)
+            .map_err(|e| graph_tensor_error("moveaxis", e))?;
+        self.transpose(&perm)
     }
 }

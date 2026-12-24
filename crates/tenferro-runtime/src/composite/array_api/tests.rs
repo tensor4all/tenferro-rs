@@ -14,7 +14,7 @@ fn keepdims_shape_sets_reduced_axes_to_one() -> Result<(), Error> {
 #[test]
 fn expand_dims_places_new_axes_in_the_result() -> Result<(), Error> {
     assert_eq!(expand_dims_shape(&[2, 3], &[0, -1])?, [1, 2, 3, 1]);
-    assert_eq!(expand_dims_shape(&[], &[0])?, [1]);
+    assert_eq!(expand_dims_shape::<usize>(&[], &[0])?, [1]);
     assert!(expand_dims_shape(&[2], &[2]).is_err());
     assert!(expand_dims_shape(&[2], &[0, -3]).is_err());
     Ok(())

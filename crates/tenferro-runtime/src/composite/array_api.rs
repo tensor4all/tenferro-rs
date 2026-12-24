@@ -39,37 +39,69 @@ pub fn keepdims_shape(
 }
 
 /// The shape with a new axis of length `1` at each of `axes` of the result.
+///
+/// Generic over the extent so that traced symbolic extents are carried through.
 #[doc(hidden)]
-pub fn expand_dims_shape(shape: &[usize], axes: &[isize]) -> Result<Vec<usize>, Error> {
+pub fn expand_dims_shape<T: Clone + From<usize>>(
+    shape: &[T],
+    axes: &[isize],
+) -> Result<Vec<T>, Error> {
     let rank = shape.len() + axes.len();
     let new = normalize("expand_dims", axes, rank)?;
-    let mut old = shape.iter().copied();
+    let mut old = shape.iter().cloned();
     Ok((0..rank)
         .map(|axis| {
             if new.contains(&axis) {
-                1
+                T::from(1)
             } else {
                 // INVARIANT: `rank - new.len()` positions take one old extent each.
-                old.next().unwrap_or(1)
+                old.next().unwrap_or_else(|| T::from(1))
             }
         })
+        .collect())
+}
+
+/// The axes that remain after removing the listed ones, each of which must be
+/// known to have length `1`. `None` in `shape` is an extent unknown at this point.
+#[doc(hidden)]
+pub fn squeeze_kept_axes(shape: &[Option<usize>], axes: &[isize]) -> Result<Vec<usize>, Error> {
+    for &axis in &normalize("squeeze", axes, shape.len())? {
+        match shape[axis] {
+            Some(1) => {}
+            Some(extent) => {
+                // Report the full shapes when every extent is known.
+                let (expected, actual) = match shape.iter().copied().collect::<Option<Vec<_>>>() {
+                    Some(actual) => {
+                        let mut expected = actual.clone();
+                        expected[axis] = 1;
+                        (expected, actual)
+                    }
+                    None => (vec![1], vec![extent]),
+                };
+                return Err(Error::shape_mismatch("squeeze", expected, actual));
+            }
+            None => {
+                return Err(Error::invalid_argument(
+                    "squeeze",
+                    "axes",
+                    format!("axis {axis} has a symbolic extent, which is not known to be 1"),
+                ));
+            }
+        }
+    }
+    let removed = normalize("squeeze", axes, shape.len())?;
+    Ok((0..shape.len())
+        .filter(|axis| !removed.contains(axis))
         .collect())
 }
 
 /// The shape without the listed axes, each of which must have length `1`.
 #[doc(hidden)]
 pub fn squeeze_shape(shape: &[usize], axes: &[isize]) -> Result<Vec<usize>, Error> {
-    let removed = normalize("squeeze", axes, shape.len())?;
-    if let Some(&axis) = removed.iter().find(|&&axis| shape[axis] != 1) {
-        let mut expected = shape.to_vec();
-        expected[axis] = 1;
-        return Err(Error::shape_mismatch("squeeze", expected, shape.to_vec()));
-    }
-    Ok(shape
-        .iter()
-        .enumerate()
-        .filter(|(axis, _)| !removed.contains(axis))
-        .map(|(_, &extent)| extent)
+    let known: Vec<Option<usize>> = shape.iter().copied().map(Some).collect();
+    Ok(squeeze_kept_axes(&known, axes)?
+        .into_iter()
+        .map(|axis| shape[axis])
         .collect())
 }
 

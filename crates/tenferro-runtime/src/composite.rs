@@ -622,6 +622,18 @@ pub fn gelu_tanh<O: CompositePointwiseOps>(
     scale_by(ops, &gated, 0.5, &shape)
 }
 
+/// The dtypes `reduce_mean` is defined for.
+pub(crate) fn require_mean_dtype(dtype: DType) -> Result<(), Error> {
+    if matches!(dtype, DType::F32 | DType::F64 | DType::C32 | DType::C64) {
+        return Ok(());
+    }
+    Err(Error::unsupported_dtype(
+        "reduce_mean",
+        dtype,
+        "reduce_mean is defined for float and complex tensors",
+    ))
+}
+
 /// Arithmetic mean over `axes` (`None` = every axis), dividing the sum by the count.
 ///
 /// A mean over zero elements is `NaN` (0/0), like NumPy and PyTorch; an empty
@@ -648,15 +660,7 @@ pub fn reduce_mean<O: CompositeOps>(
     x: &O::Value,
     axes: Option<&[usize]>,
 ) -> Result<O::Value, O::Error> {
-    let dtype = ops.dtype(x);
-    if !matches!(dtype, DType::F32 | DType::F64 | DType::C32 | DType::C64) {
-        return Err(Error::unsupported_dtype(
-            "reduce_mean",
-            dtype,
-            "reduce_mean is defined for float and complex tensors",
-        )
-        .into());
-    }
+    require_mean_dtype(ops.dtype(x))?;
     let shape = ops.shape(x)?;
     let axes: Vec<usize> = axes.map_or_else(|| (0..shape.len()).collect(), <[usize]>::to_vec);
     validate_axes("reduce_mean", &axes, shape.len())?;
