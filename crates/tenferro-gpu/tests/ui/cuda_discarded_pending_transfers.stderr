@@ -10,10 +10,10 @@ note: the lint level is defined here
    |
  1 | #![deny(unused_must_use)]
    |         ^^^^^^^^^^^^^^^
-help: use `let _ = ...` to ignore the resulting value
+help: if you wish to disregard this recommendation, use `let _unused = ...` to ignore the resulting value without dropping it immediately
    |
-14 |     let _ = upload_pending(runtime, source, destination)?;
-   |     +++++++
+14 |     let _unused = upload_pending(runtime, source, destination)?;
+   |     +++++++++++++
 
 error: unused `tenferro_gpu::cuda::PendingDownload` that must be used
   --> tests/ui/cuda_discarded_pending_transfers.rs:23:5
@@ -22,10 +22,10 @@ error: unused `tenferro_gpu::cuda::PendingDownload` that must be used
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: dropping a pending download detaches the transfer; call `wait()` to observe completion and recover the value and pinned buffer, or `drop(handle)` to detach deliberately
-help: use `let _ = ...` to ignore the resulting value
+help: if you wish to disregard this recommendation, use `let _unused = ...` to ignore the resulting value without dropping it immediately
    |
-23 |     let _ = download_pending(runtime, value, buffer)?;
-   |     +++++++
+23 |     let _unused = download_pending(runtime, value, buffer)?;
+   |     +++++++++++++
 
 error: unused `tenferro_gpu::cuda::PublicationDownload` that must be used
   --> tests/ui/cuda_discarded_pending_transfers.rs:31:5
@@ -34,7 +34,7 @@ error: unused `tenferro_gpu::cuda::PublicationDownload` that must be used
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: dropping a publication download detaches the copy; call `wait()` to observe completion and return the filled pinned buffer, or `drop(handle)` to detach deliberately
-help: use `let _ = ...` to ignore the resulting value
+help: if you wish to disregard this recommendation, use `let _unused = ...` to ignore the resulting value without dropping it immediately
    |
-31 |     let _ = publication.download_into(buffer)?;
-   |     +++++++
+31 |     let _unused = publication.download_into(buffer)?;
+   |     +++++++++++++

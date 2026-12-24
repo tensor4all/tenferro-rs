@@ -19,6 +19,8 @@ error[E0599]: no method named `grad` found for reference `&Arc<EagerRuntime>` in
 help: there is a method `no_grad` with a similar name, but with different arguments
   --> src/eager.rs
    |
+   | impl EagerRuntime {
+...
    |     pub fn no_grad(&self) -> EagerNoGradGuard {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -79,6 +81,8 @@ error[E0599]: no method named `duplicate_value` found for reference `&EagerTenso
 help: there is a method `into_value` with a similar name, but with different arguments
   --> src/eager.rs
    |
+   | impl EagerTensor {
+...
    |     pub fn into_value(self) -> std::result::Result<Tensor, IntoValueError<Self>> {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

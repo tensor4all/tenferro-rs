@@ -10,10 +10,10 @@ note: the lint level is defined here
   |
 1 | #![deny(unused_must_use)]
   |         ^^^^^^^^^^^^^^^
-help: use `let _ = ...` to ignore the resulting value
+help: if you wish to disregard this recommendation, use `let _unused = ...` to ignore the resulting value without dropping it immediately
   |
-6 |     let _ = ctx.no_grad();
-  |     +++++++
+6 |     let _unused = ctx.no_grad();
+  |     +++++++++++++
 
 error: unused `EagerTraceCaptureGuard` that must be used
  --> tests/ui/eager_discarded_guards.rs:7:5
@@ -22,7 +22,7 @@ error: unused `EagerTraceCaptureGuard` that must be used
   |     ^^^^^^^^^^^^^^^^^^^
   |
   = note: dropping the guard stops trace capture immediately; bind it with `let _capture = ctx.capture_trace();` to keep trace capture active
-help: use `let _ = ...` to ignore the resulting value
+help: if you wish to disregard this recommendation, use `let _unused = ...` to ignore the resulting value without dropping it immediately
   |
-7 |     let _ = ctx.capture_trace();
-  |     +++++++
+7 |     let _unused = ctx.capture_trace();
+  |     +++++++++++++
