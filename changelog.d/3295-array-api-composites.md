@@ -1,0 +1,1 @@
+- **Array API composites** (#3295): added `isnan`, `isfinite`, `isinf`, `all`, `any`, `reduce_{sum,mean,max,min,prod}_keepdims`, `clamp_scalar`, `expand_dims`, `squeeze` and `moveaxis` to the concrete (`CoreOps`), traced and eager layers. They compose existing primitives, so no backend kernel or AD rule is added. `clamp_scalar` is `F32`/`F64` only; only CPU execution is verified.

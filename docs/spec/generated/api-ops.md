@@ -427,6 +427,20 @@ Vector or matrix norm over the chosen axes, selected by `NormOrd`; `NormOrd::Zer
 | `take_block` | — | — | described | `take_block` |
 | `dynamic_truncate` | — | described | — | `dynamic_truncate` |
 | `pad_to_match` | — | described | — | `pad_to_match` |
+| `isnan` | CoreOps | described | described | `isnan` |
+| `isfinite` | CoreOps | described | described | `isfinite` |
+| `isinf` | CoreOps | described | described | `isinf` |
+| `all` | CoreOps | described | described | `all` |
+| `any` | CoreOps | described | described | `any` |
+| `reduce_sum_keepdims` | CoreOps | described | described | `reduce_sum_keepdims` |
+| `reduce_mean_keepdims` | CoreOps | described | described | `reduce_mean_keepdims` |
+| `reduce_max_keepdims` | CoreOps | described | described | `reduce_max_keepdims` |
+| `reduce_min_keepdims` | CoreOps | described | described | `reduce_min_keepdims` |
+| `reduce_prod_keepdims` | CoreOps | described | described | `reduce_prod_keepdims` |
+| `clamp_scalar` | CoreOps | described | described | `clamp_scalar` |
+| `expand_dims` | CoreOps | described | described | `expand_dims` |
+| `squeeze` | CoreOps | described | described | `squeeze` |
+| `moveaxis` | CoreOps | described | described | `moveaxis` |
 
 ### exp
 
@@ -1283,6 +1297,160 @@ Zero-pad a signed axis to the size of a reference tensor.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - concrete and eager: not available
+
+### isnan
+
+Elementwise NaN test; a complex value is NaN when either component is.
+
+- Options: none
+- Output: `B`
+- Dtypes: f32, f64, Complex32, Complex64, i32 or i64; `bool` result. `Bool` input is unsupported.
+- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Errors: `Validation`, `Unsupported`
+- Omissions: none
+
+### isfinite
+
+Elementwise finiteness test; a complex value is finite when both components are.
+
+- Options: none
+- Output: `B`
+- Dtypes: f32, f64, Complex32, Complex64, i32 or i64; `bool` result. `Bool` input is unsupported.
+- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Errors: `Validation`, `Unsupported`
+- Omissions: none
+
+### isinf
+
+Elementwise infinity test; a complex value is infinite when either component is.
+
+- Options: none
+- Output: `B`
+- Dtypes: f32, f64, Complex32, Complex64, i32 or i64; `bool` result. `Bool` input is unsupported.
+- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Errors: `Validation`, `Unsupported`
+- Omissions: none
+
+### all
+
+Whether every element over `axes` is true (`None`: every axis); true over no elements.
+
+- Options: none
+- Output: `B`
+- Dtypes: `bool` input and result; other dtypes are unsupported.
+- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Errors: `Validation`, `Unsupported`
+- Omissions: none
+
+### any
+
+Whether some element over `axes` is true (`None`: every axis); false over no elements.
+
+- Options: none
+- Output: `B`
+- Dtypes: `bool` input and result; other dtypes are unsupported.
+- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Errors: `Validation`, `Unsupported`
+- Omissions: none
+
+### reduce_sum_keepdims
+
+Sum over `axes` (`None`: every axis), keeping each reduced axis with length 1.
+
+- Options: none
+- Output: `V`
+- Dtypes: As `reduce_sum`; the result has the input dtype.
+- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Errors: `Validation`, `Unsupported`
+- Omissions: none
+
+### reduce_mean_keepdims
+
+Arithmetic mean over `axes` (`None`: every axis), keeping each reduced axis with length 1.
+
+- Options: none
+- Output: `V`
+- Dtypes: As `reduce_mean`; the result has the input dtype.
+- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Errors: `Validation`, `Unsupported`
+- Omissions: none
+
+### reduce_max_keepdims
+
+Maximum over `axes` (`None`: every axis), keeping each reduced axis with length 1.
+
+- Options: none
+- Output: `V`
+- Dtypes: As `reduce_max`; the result has the input dtype.
+- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Errors: `Validation`, `Unsupported`
+- Omissions: none
+
+### reduce_min_keepdims
+
+Minimum over `axes` (`None`: every axis), keeping each reduced axis with length 1.
+
+- Options: none
+- Output: `V`
+- Dtypes: As `reduce_min`; the result has the input dtype.
+- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Errors: `Validation`, `Unsupported`
+- Omissions: none
+
+### reduce_prod_keepdims
+
+Product over `axes` (`None`: every axis), keeping each reduced axis with length 1.
+
+- Options: none
+- Output: `V`
+- Dtypes: As `reduce_prod`; the result has the input dtype.
+- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Errors: `Validation`, `Unsupported`
+- Omissions: none
+
+### clamp_scalar
+
+Elementwise clamp to the scalar bounds `[lower, upper]`.
+
+- Options: none
+- Output: `V`
+- Dtypes: f32 or f64; the bounds are converted to the input dtype.
+- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Errors: `Validation`, `Unsupported`
+- Omissions: none
+
+### expand_dims
+
+Insert axes of length 1 at the signed positions `axes` of the result.
+
+- Options: none
+- Output: `V`
+- Dtypes: Any dtype the engine can reshape.
+- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Errors: `Validation`, `Unsupported`
+- Omissions: none
+
+### squeeze
+
+Remove the listed axes, each of which must have length 1.
+
+- Options: none
+- Output: `V`
+- Dtypes: Any dtype the engine can reshape.
+- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Errors: `Validation`, `Unsupported`
+- Omissions: none
+
+### moveaxis
+
+Move the axes `source` to the positions `destination`, keeping the other axes in order.
+
+- Options: none
+- Output: `V`
+- Dtypes: Any dtype the engine can transpose.
+- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Errors: `Validation`, `Unsupported`
+- Omissions: none
 
 ### Exceptions
 

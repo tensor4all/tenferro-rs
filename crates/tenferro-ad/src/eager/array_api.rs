@@ -465,10 +465,12 @@ impl<'a> EagerSession<'a> {
     /// let ctx = EagerRuntime::new()?;
     /// let y = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
     ///     let x = s.constant_from_host(Tensor::from_vec_col_major(vec![1, 2], vec![1.0_f64, 2.0])?)?;
-    ///     s.moveaxis(&x, &[0], &[1])
+    ///     let y = s.moveaxis(&x, &[0], &[1])?;
+    ///     // Like `transpose`, the result may be a view; copy it to read a slice.
+    ///     s.duplicate_value(&y)
     /// })?;
     /// assert_eq!(y.shape(), &[2, 1]);
-    /// assert_eq!(y.value()?.as_slice::<f64>()?, &[1.0, 2.0]);
+    /// assert_eq!(y.as_slice::<f64>()?, &[1.0, 2.0]);
     /// # Ok::<(), tenferro_ad::Error>(())
     /// ```
     ///
