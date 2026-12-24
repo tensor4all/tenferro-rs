@@ -527,7 +527,7 @@ the primitive composite where the engine has no row kernel (CUDA, and CPU withou
 | Direct, eager, trace | All reach those two functions: the direct API from `api/body.rs`, tracked and untracked eager from `tenferro-ad`, the trace executor from `exec/dispatch.rs`. `softmax_semantic_ops.rs` checks it with the per-thread kernel-entry counters. |
 | CUDA | No kernel is wired, so both ops run the composite. |
 | XLA | The unmasked ops lower to standard ops. The masked ones are refused: their `Bool` mask is an unsupported dtype. |
-| `strided-nn` | Only the unmasked, non-log, short-row `f64` forward runs `strided_nn::row::softmax_row_forward`. The `f32` forward stays on `softmax_axis_f32`: the 0.19.2 row loops have no runtime SIMD dispatch and are slower there. The VJP stays in `tenferro-cpu`: the 0.19.2 row VJP sums `f32` in `f32`, and ours sums in `f64`. Long rows stay in `tenferro-cpu`, which splits one row across threads. |
+| `strided-nn` | Every short-row `f64` forward (plain, log, masked) runs `strided_nn::row::softmax_row_forward`. The row kernel finalizes a row with one statistic, so a kept `NaN` or `+inf` would also turn the masked entries of its row into `NaN`; the adapter writes `0` / `-inf` back there. The `f32` forward stays on `softmax_axis_f32` (plain) and the `tenferro-cpu` kernels (log, masked): the 0.19.2 row loops have no runtime SIMD dispatch and are slower there. The VJP stays in `tenferro-cpu`: the 0.19.2 row VJP sums `f32` in `f32`, and ours sums in `f64`. Long rows stay in `tenferro-cpu`, which splits one row across threads. |
 | Not yet | The chain kernel of §1.9, the rest of the `strided-nn` 0.19 family and CUDA `SoftmaxRow`. |
 
 ### `NormRow` semantic ops and the CPU kernel (#3138 M2)
