@@ -179,8 +179,22 @@ fn rank_zero_inputs() -> TR<()> {
 #[test]
 fn empty_extents() -> TR<()> {
     let empty = || tensor(&[0, 2], &[]);
-    assert_value!(f64, empty(), [1, 2], [0.0, 0.0], reduce_sum_keepdims, Some(&[0]));
-    assert_value!(f64, empty(), [1, 2], [1.0, 1.0], reduce_prod_keepdims, Some(&[-2]));
+    assert_value!(
+        f64,
+        empty(),
+        [1, 2],
+        [0.0, 0.0],
+        reduce_sum_keepdims,
+        Some(&[0])
+    );
+    assert_value!(
+        f64,
+        empty(),
+        [1, 2],
+        [1.0, 1.0],
+        reduce_prod_keepdims,
+        Some(&[-2])
+    );
     assert_value!(f64, empty(), [0, 1], [], reduce_mean_keepdims, Some(&[1]));
     assert_value!(f64, empty(), [0, 1, 2], [], expand_dims, &[1]);
     assert_value!(f64, empty(), [2, 0], [], moveaxis, &[0], &[-1]);
@@ -299,10 +313,22 @@ fn gradients_follow_the_composed_operations() -> TR<()> {
     let third = [1.0 / 3.0; 6];
     assert_gradient!(ones, reduce_sum_keepdims, Some(&[0]));
     assert_gradient!(third, reduce_mean_keepdims, Some(&[-1]));
-    assert_gradient!([0.0, 0.0, 0.0, 0.0, 1.0, 1.0], reduce_max_keepdims, Some(&[1]));
-    assert_gradient!([1.0, 1.0, 0.0, 0.0, 0.0, 0.0], reduce_min_keepdims, Some(&[1]));
+    assert_gradient!(
+        [0.0, 0.0, 0.0, 0.0, 1.0, 1.0],
+        reduce_max_keepdims,
+        Some(&[1])
+    );
+    assert_gradient!(
+        [1.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+        reduce_min_keepdims,
+        Some(&[1])
+    );
     // Each entry of a column of length 2 gets the other entry.
-    assert_gradient!([2.0, 1.0, 4.0, 3.0, 6.0, 5.0], reduce_prod_keepdims, Some(&[0]));
+    assert_gradient!(
+        [2.0, 1.0, 4.0, 3.0, 6.0, 5.0],
+        reduce_prod_keepdims,
+        Some(&[0])
+    );
     assert_gradient!(ones, expand_dims, &[0]);
     assert_gradient!(ones, squeeze, &[]);
     assert_gradient!(ones, moveaxis, &[0], &[1]);
