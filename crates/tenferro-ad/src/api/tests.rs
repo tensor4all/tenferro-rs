@@ -18,7 +18,21 @@ fn eager_ad_rows_declare_their_session_signature() {
             "constant_from_host",
             "variable_from",
             "erfc",
-            "xlogy"
+            "xlogy",
+            "isnan",
+            "isfinite",
+            "isinf",
+            "all",
+            "any",
+            "reduce_sum_keepdims",
+            "reduce_mean_keepdims",
+            "reduce_max_keepdims",
+            "reduce_min_keepdims",
+            "reduce_prod_keepdims",
+            "clamp_scalar",
+            "expand_dims",
+            "squeeze",
+            "moveaxis"
         ]
     );
     for op in API_OPS {

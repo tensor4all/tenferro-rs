@@ -1305,7 +1305,6 @@ Elementwise NaN test; a complex value is NaN when either component is.
 - Options: none
 - Output: `B`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::isnan(&self) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
-- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::isnan(&mut self, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
 - Dtypes: f32, f64, Complex32, Complex64, i32 or i64; `bool` result. `Bool` input is unsupported.
 - Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
 - Errors: `Validation`, `Unsupported`
@@ -1318,7 +1317,6 @@ Elementwise finiteness test; a complex value is finite when both components are.
 - Options: none
 - Output: `B`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::isfinite(&self) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
-- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::isfinite(&mut self, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
 - Dtypes: f32, f64, Complex32, Complex64, i32 or i64; `bool` result. `Bool` input is unsupported.
 - Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
 - Errors: `Validation`, `Unsupported`
@@ -1331,7 +1329,6 @@ Elementwise infinity test; a complex value is infinite when either component is.
 - Options: none
 - Output: `B`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::isinf(&self) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
-- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::isinf(&mut self, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
 - Dtypes: f32, f64, Complex32, Complex64, i32 or i64; `bool` result. `Bool` input is unsupported.
 - Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
 - Errors: `Validation`, `Unsupported`
@@ -1344,7 +1341,6 @@ Whether every element over `axes` is true (`None`: every axis); true over no ele
 - Options: none
 - Output: `B`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::all(&self, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
-- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::all(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
 - Dtypes: `bool` input and result; other dtypes are unsupported.
 - Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
 - Errors: `Validation`, `Unsupported`
@@ -1357,7 +1353,6 @@ Whether some element over `axes` is true (`None`: every axis); false over no ele
 - Options: none
 - Output: `B`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::any(&self, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
-- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::any(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
 - Dtypes: `bool` input and result; other dtypes are unsupported.
 - Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
 - Errors: `Validation`, `Unsupported`
@@ -1370,7 +1365,6 @@ Sum over `axes` (`None`: every axis), keeping each reduced axis with length 1.
 - Options: none
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::reduce_sum_keepdims(&self, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
-- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::reduce_sum_keepdims(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
 - Dtypes: As `reduce_sum`; the result has the input dtype.
 - Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
 - Errors: `Validation`, `Unsupported`
@@ -1383,7 +1377,6 @@ Arithmetic mean over `axes` (`None`: every axis), keeping each reduced axis with
 - Options: none
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::reduce_mean_keepdims(&self, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
-- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::reduce_mean_keepdims(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
 - Dtypes: As `reduce_mean`; the result has the input dtype.
 - Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
 - Errors: `Validation`, `Unsupported`
@@ -1396,7 +1389,6 @@ Maximum over `axes` (`None`: every axis), keeping each reduced axis with length 
 - Options: none
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::reduce_max_keepdims(&self, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
-- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::reduce_max_keepdims(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
 - Dtypes: As `reduce_max`; the result has the input dtype.
 - Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
 - Errors: `Validation`, `Unsupported`
@@ -1409,7 +1401,6 @@ Minimum over `axes` (`None`: every axis), keeping each reduced axis with length 
 - Options: none
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::reduce_min_keepdims(&self, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
-- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::reduce_min_keepdims(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
 - Dtypes: As `reduce_min`; the result has the input dtype.
 - Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
 - Errors: `Validation`, `Unsupported`
@@ -1422,7 +1413,6 @@ Product over `axes` (`None`: every axis), keeping each reduced axis with length 
 - Options: none
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::reduce_prod_keepdims(&self, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
-- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::reduce_prod_keepdims(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
 - Dtypes: As `reduce_prod`; the result has the input dtype.
 - Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
 - Errors: `Validation`, `Unsupported`
@@ -1435,7 +1425,6 @@ Elementwise clamp to the scalar bounds `[lower, upper]`.
 - Options: none
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::clamp_scalar(&self, f64, f64) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
-- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::clamp_scalar(&mut self, &tenferro_ad::EagerTensor, f64, f64) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
 - Dtypes: f32 or f64; the bounds are converted to the input dtype.
 - Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
 - Errors: `Validation`, `Unsupported`
@@ -1448,7 +1437,6 @@ Insert axes of length 1 at the signed positions `axes` of the result.
 - Options: none
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::expand_dims(&self, &[isize]) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
-- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::expand_dims(&mut self, &tenferro_ad::EagerTensor, &[isize]) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
 - Dtypes: Any dtype the engine can reshape.
 - Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
 - Errors: `Validation`, `Unsupported`
@@ -1461,7 +1449,6 @@ Remove the listed axes, each of which must have length 1.
 - Options: none
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::squeeze(&self, &[isize]) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
-- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::squeeze(&mut self, &tenferro_ad::EagerTensor, &[isize]) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
 - Dtypes: Any dtype the engine can reshape.
 - Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
 - Errors: `Validation`, `Unsupported`
@@ -1474,7 +1461,6 @@ Move the axes `source` to the positions `destination`, keeping the other axes in
 - Options: none
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::moveaxis(&self, &[isize], &[isize]) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
-- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::moveaxis(&mut self, &tenferro_ad::EagerTensor, &[isize], &[isize]) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
 - Dtypes: Any dtype the engine can transpose.
 - Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
 - Errors: `Validation`, `Unsupported`
@@ -1533,6 +1519,20 @@ Move the axes `source` to the positions `destination`, keeping the other axes in
 | `variable_from` | described | `variable_from` |
 | `erfc` | described | `erfc` |
 | `xlogy` | described | `xlogy` |
+| `isnan` | described | `isnan` |
+| `isfinite` | described | `isfinite` |
+| `isinf` | described | `isinf` |
+| `all` | described | `all` |
+| `any` | described | `any` |
+| `reduce_sum_keepdims` | described | `reduce_sum_keepdims` |
+| `reduce_mean_keepdims` | described | `reduce_mean_keepdims` |
+| `reduce_max_keepdims` | described | `reduce_max_keepdims` |
+| `reduce_min_keepdims` | described | `reduce_min_keepdims` |
+| `reduce_prod_keepdims` | described | `reduce_prod_keepdims` |
+| `clamp_scalar` | described | `clamp_scalar` |
+| `expand_dims` | described | `expand_dims` |
+| `squeeze` | described | `squeeze` |
+| `moveaxis` | described | `moveaxis` |
 
 ### grad
 
@@ -1676,6 +1676,188 @@ Elementwise x * log(y) with xlogy(0, y) = 0 for non-NaN y on eager tensors, with
 - Errors: `ContextMismatch`, `Validation`, `Unsupported`
 - Omissions:
   - concrete (`CoreOps::xlogy`) and traced (`TracedTensor::xlogy`) are registered in the `core` registry
+
+### isnan
+
+Elementwise NaN test; a complex value is NaN when either component is, on eager tensors.
+
+- Options: none
+- Output: `EagerTensor`
+- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::isnan(&mut self, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
+- Dtypes: f32, f64, Complex32, Complex64, i32 or i64; `bool` result. `Bool` input is unsupported.
+- Layout: Composed from recorded eager operations on the session's engine, so reverse AD follows from them.
+- Errors: `ContextMismatch`, `Validation`, `Unsupported`
+- Omissions:
+  - concrete (`CoreOps::isnan`) and traced (`TracedTensor::isnan`) are registered in the `core` registry
+
+### isfinite
+
+Elementwise finiteness test; a complex value is finite when both components are, on eager tensors.
+
+- Options: none
+- Output: `EagerTensor`
+- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::isfinite(&mut self, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
+- Dtypes: f32, f64, Complex32, Complex64, i32 or i64; `bool` result. `Bool` input is unsupported.
+- Layout: Composed from recorded eager operations on the session's engine, so reverse AD follows from them.
+- Errors: `ContextMismatch`, `Validation`, `Unsupported`
+- Omissions:
+  - concrete (`CoreOps::isfinite`) and traced (`TracedTensor::isfinite`) are registered in the `core` registry
+
+### isinf
+
+Elementwise infinity test; a complex value is infinite when either component is, on eager tensors.
+
+- Options: none
+- Output: `EagerTensor`
+- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::isinf(&mut self, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
+- Dtypes: f32, f64, Complex32, Complex64, i32 or i64; `bool` result. `Bool` input is unsupported.
+- Layout: Composed from recorded eager operations on the session's engine, so reverse AD follows from them.
+- Errors: `ContextMismatch`, `Validation`, `Unsupported`
+- Omissions:
+  - concrete (`CoreOps::isinf`) and traced (`TracedTensor::isinf`) are registered in the `core` registry
+
+### all
+
+Whether every element over `axes` is true (`None`: every axis); true over no elements, on eager tensors.
+
+- Options: none
+- Output: `EagerTensor`
+- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::all(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
+- Dtypes: `bool` input and result; other dtypes are unsupported.
+- Layout: Composed from recorded eager operations on the session's engine, so reverse AD follows from them.
+- Errors: `ContextMismatch`, `Validation`, `Unsupported`
+- Omissions:
+  - concrete (`CoreOps::all`) and traced (`TracedTensor::all`) are registered in the `core` registry
+
+### any
+
+Whether some element over `axes` is true (`None`: every axis); false over no elements, on eager tensors.
+
+- Options: none
+- Output: `EagerTensor`
+- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::any(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
+- Dtypes: `bool` input and result; other dtypes are unsupported.
+- Layout: Composed from recorded eager operations on the session's engine, so reverse AD follows from them.
+- Errors: `ContextMismatch`, `Validation`, `Unsupported`
+- Omissions:
+  - concrete (`CoreOps::any`) and traced (`TracedTensor::any`) are registered in the `core` registry
+
+### reduce_sum_keepdims
+
+Sum over `axes` (`None`: every axis), keeping each reduced axis with length 1, on eager tensors.
+
+- Options: none
+- Output: `EagerTensor`
+- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::reduce_sum_keepdims(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
+- Dtypes: As `reduce_sum`; the result has the input dtype.
+- Layout: Composed from recorded eager operations on the session's engine, so reverse AD follows from them.
+- Errors: `ContextMismatch`, `Validation`, `Unsupported`
+- Omissions:
+  - concrete (`CoreOps::reduce_sum_keepdims`) and traced (`TracedTensor::reduce_sum_keepdims`) are registered in the `core` registry
+
+### reduce_mean_keepdims
+
+Arithmetic mean over `axes` (`None`: every axis), keeping each reduced axis with length 1, on eager tensors.
+
+- Options: none
+- Output: `EagerTensor`
+- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::reduce_mean_keepdims(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
+- Dtypes: As `reduce_mean`; the result has the input dtype.
+- Layout: Composed from recorded eager operations on the session's engine, so reverse AD follows from them.
+- Errors: `ContextMismatch`, `Validation`, `Unsupported`
+- Omissions:
+  - concrete (`CoreOps::reduce_mean_keepdims`) and traced (`TracedTensor::reduce_mean_keepdims`) are registered in the `core` registry
+
+### reduce_max_keepdims
+
+Maximum over `axes` (`None`: every axis), keeping each reduced axis with length 1, on eager tensors.
+
+- Options: none
+- Output: `EagerTensor`
+- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::reduce_max_keepdims(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
+- Dtypes: As `reduce_max`; the result has the input dtype.
+- Layout: Composed from recorded eager operations on the session's engine, so reverse AD follows from them.
+- Errors: `ContextMismatch`, `Validation`, `Unsupported`
+- Omissions:
+  - concrete (`CoreOps::reduce_max_keepdims`) and traced (`TracedTensor::reduce_max_keepdims`) are registered in the `core` registry
+
+### reduce_min_keepdims
+
+Minimum over `axes` (`None`: every axis), keeping each reduced axis with length 1, on eager tensors.
+
+- Options: none
+- Output: `EagerTensor`
+- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::reduce_min_keepdims(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
+- Dtypes: As `reduce_min`; the result has the input dtype.
+- Layout: Composed from recorded eager operations on the session's engine, so reverse AD follows from them.
+- Errors: `ContextMismatch`, `Validation`, `Unsupported`
+- Omissions:
+  - concrete (`CoreOps::reduce_min_keepdims`) and traced (`TracedTensor::reduce_min_keepdims`) are registered in the `core` registry
+
+### reduce_prod_keepdims
+
+Product over `axes` (`None`: every axis), keeping each reduced axis with length 1, on eager tensors.
+
+- Options: none
+- Output: `EagerTensor`
+- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::reduce_prod_keepdims(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
+- Dtypes: As `reduce_prod`; the result has the input dtype.
+- Layout: Composed from recorded eager operations on the session's engine, so reverse AD follows from them.
+- Errors: `ContextMismatch`, `Validation`, `Unsupported`
+- Omissions:
+  - concrete (`CoreOps::reduce_prod_keepdims`) and traced (`TracedTensor::reduce_prod_keepdims`) are registered in the `core` registry
+
+### clamp_scalar
+
+Elementwise clamp to the scalar bounds `[lower, upper]`, on eager tensors.
+
+- Options: none
+- Output: `EagerTensor`
+- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::clamp_scalar(&mut self, &tenferro_ad::EagerTensor, f64, f64) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
+- Dtypes: f32 or f64; the bounds are converted to the input dtype.
+- Layout: Composed from recorded eager operations on the session's engine, so reverse AD follows from them.
+- Errors: `ContextMismatch`, `Validation`, `Unsupported`
+- Omissions:
+  - concrete (`CoreOps::clamp_scalar`) and traced (`TracedTensor::clamp_scalar`) are registered in the `core` registry
+
+### expand_dims
+
+Insert axes of length 1 at the signed positions `axes` of the result, on eager tensors.
+
+- Options: none
+- Output: `EagerTensor`
+- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::expand_dims(&mut self, &tenferro_ad::EagerTensor, &[isize]) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
+- Dtypes: Any dtype the engine can reshape.
+- Layout: Composed from recorded eager operations on the session's engine, so reverse AD follows from them.
+- Errors: `ContextMismatch`, `Validation`, `Unsupported`
+- Omissions:
+  - concrete (`CoreOps::expand_dims`) and traced (`TracedTensor::expand_dims`) are registered in the `core` registry
+
+### squeeze
+
+Remove the listed axes, each of which must have length 1, on eager tensors.
+
+- Options: none
+- Output: `EagerTensor`
+- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::squeeze(&mut self, &tenferro_ad::EagerTensor, &[isize]) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
+- Dtypes: Any dtype the engine can reshape.
+- Layout: Composed from recorded eager operations on the session's engine, so reverse AD follows from them.
+- Errors: `ContextMismatch`, `Validation`, `Unsupported`
+- Omissions:
+  - concrete (`CoreOps::squeeze`) and traced (`TracedTensor::squeeze`) are registered in the `core` registry
+
+### moveaxis
+
+Move the axes `source` to the positions `destination`, keeping the other axes in order, on eager tensors.
+
+- Options: none
+- Output: `EagerTensor`
+- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::moveaxis(&mut self, &tenferro_ad::EagerTensor, &[isize], &[isize]) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
+- Dtypes: Any dtype the engine can transpose.
+- Layout: Composed from recorded eager operations on the session's engine, so reverse AD follows from them.
+- Errors: `ContextMismatch`, `Validation`, `Unsupported`
+- Omissions:
+  - concrete (`CoreOps::moveaxis`) and traced (`TracedTensor::moveaxis`) are registered in the `core` registry
 
 ### Exceptions
 
