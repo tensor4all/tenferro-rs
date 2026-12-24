@@ -247,6 +247,8 @@ elementwise chain below is therefore expected to be slower than the current warm
 - There is no `create_graph` option.
 
 **Implemented mapping (#3262).** Functional derivatives share variant planning with the value-only paths.
+A fragment covers only the node outputs the pass needs: those with a cotangent in reverse mode, those that
+reach the differentiated value in forward mode.
 Recorded fragments bind saved values to their original producers and output indices, and record fan-in
 additions as ordinary eager nodes. `no_grad` suppresses recording, not differentiation; it does not disable
 leaf accumulation by `backward` or `backward_with`.
