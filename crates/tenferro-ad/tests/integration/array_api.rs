@@ -1,12 +1,13 @@
 //! Array API `keepdims` reductions and shape helpers (#3295) on the concrete,
 //! traced and eager layers.
 
-use tenferro_ad::{EagerRuntime, EagerSession, EagerTensor};
+use crate::support::{cpu_runtime, RunTraced};
+use tenferro_ad::{EagerRuntime, EagerSession, EagerTensor, TracedTensorAdExt};
 use tenferro_cpu::CpuEngine;
 use tenferro_runtime::{
     CoreOps, ExecutionEngine, GraphCompiler, Runtime, TraceContext, TracedTensor,
 };
-use tenferro_tensor::Tensor;
+use tenferro_tensor::{DType, Tensor};
 
 type TR<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -116,26 +117,194 @@ fn shape_helpers_keep_column_major_values() -> TR<()> {
     Ok(())
 }
 
+fn tensor(shape: &[usize], values: &[f64]) -> Tensor {
+    Tensor::from_vec_col_major(shape.to_vec(), values.to_vec()).unwrap()
+}
+
+/// Require `op` to be rejected on all three layers.
+macro_rules! assert_rejected {
+    ($input:expr, $name:ident $(, $arg:expr)*) => {{
+        let mut e = CpuEngine::serial();
+        assert!($input.$name($($arg,)* &mut e).is_err(), "concrete {}", stringify!($name));
+        assert!(
+            traced($input, |x| x.$name($($arg),*)).is_err(),
+            "traced {}",
+            stringify!($name)
+        );
+        assert!(
+            eager($input, |s, x| s.$name(x $(, $arg)*)).is_err(),
+            "eager {}",
+            stringify!($name)
+        );
+    }};
+}
+
 #[test]
-fn eager_gradients_follow_the_composed_operations() -> TR<()> {
-    let ctx = EagerRuntime::new()?;
-    let x = ctx.variable_from(matrix())?;
-    let loss = ctx.with_eager_session(&mut CpuEngine::serial(), |s| {
-        let moved = s.moveaxis(&x, &[0], &[1])?;
-        let expanded = s.expand_dims(&moved, &[0])?;
-        let squeezed = s.squeeze(&expanded, &[0])?;
-        let mean = s.reduce_mean_keepdims(&squeezed, Some(&[0]))?;
-        let total = s.reduce_sum(&mean, None)?;
-        s.backward(&total)?;
-        Ok::<_, tenferro_ad::Error>(total)
-    })?;
-    // Sum of the two row means: (1 + 3 + 5) / 3 + (2 + 4 + 6) / 3.
-    assert_eq!(loss.value()?.as_slice::<f64>()?, &[7.0]);
-    let grad = x.grad()?.ok_or("no gradient")?;
-    let third = 1.0 / 3.0;
-    let got = grad.as_slice::<f64>()?;
-    for g in got {
-        assert!((g - third).abs() < 1e-15, "{got:?}");
+fn invalid_axes_are_rejected_on_every_layer() {
+    for axes in [[2_isize, 0], [-3, 0], [1, -1], [0, 0]] {
+        assert_rejected!(matrix(), reduce_sum_keepdims, Some(&axes));
+        assert_rejected!(matrix(), reduce_mean_keepdims, Some(&axes));
+        assert_rejected!(matrix(), reduce_max_keepdims, Some(&axes));
+        assert_rejected!(matrix(), reduce_min_keepdims, Some(&axes));
+        assert_rejected!(matrix(), reduce_prod_keepdims, Some(&axes));
+        assert_rejected!(matrix(), moveaxis, &axes, &[0, 1]);
+        assert_rejected!(matrix(), moveaxis, &[0, 1], &axes);
     }
+    assert_rejected!(matrix(), expand_dims, &[3]);
+    assert_rejected!(matrix(), expand_dims, &[-4]);
+    assert_rejected!(matrix(), expand_dims, &[0, -4]);
+    assert_rejected!(matrix(), squeeze, &[2]);
+    assert_rejected!(matrix(), squeeze, &[-3]);
+    let unit = || tensor(&[1, 2], &[1.0, 2.0]);
+    assert_rejected!(unit(), squeeze, &[0, -2]);
+    assert_rejected!(unit(), squeeze, &[1]);
+}
+
+#[test]
+fn rank_zero_inputs() -> TR<()> {
+    let scalar = || tensor(&[], &[3.0]);
+    assert_value!(f64, scalar(), [], [3.0], reduce_sum_keepdims, None);
+    assert_value!(f64, scalar(), [], [3.0], reduce_mean_keepdims, None);
+    assert_value!(f64, scalar(), [], [3.0], reduce_max_keepdims, Some(&[]));
+    assert_value!(f64, scalar(), [], [3.0], reduce_min_keepdims, None);
+    assert_value!(f64, scalar(), [], [3.0], reduce_prod_keepdims, None);
+    assert_value!(f64, scalar(), [1], [3.0], expand_dims, &[-1]);
+    assert_value!(f64, scalar(), [], [3.0], squeeze, &[]);
+    assert_value!(f64, scalar(), [], [3.0], moveaxis, &[], &[]);
+    assert_rejected!(scalar(), reduce_sum_keepdims, Some(&[0]));
+    assert_rejected!(scalar(), squeeze, &[0]);
+    Ok(())
+}
+
+#[test]
+fn empty_extents() -> TR<()> {
+    let empty = || tensor(&[0, 2], &[]);
+    assert_value!(f64, empty(), [1, 2], [0.0, 0.0], reduce_sum_keepdims, Some(&[0]));
+    assert_value!(f64, empty(), [1, 2], [1.0, 1.0], reduce_prod_keepdims, Some(&[-2]));
+    assert_value!(f64, empty(), [0, 1], [], reduce_mean_keepdims, Some(&[1]));
+    assert_value!(f64, empty(), [0, 1, 2], [], expand_dims, &[1]);
+    assert_value!(f64, empty(), [2, 0], [], moveaxis, &[0], &[-1]);
+    let unit = || tensor(&[0, 1], &[]);
+    assert_value!(f64, unit(), [0], [], squeeze, &[-1]);
+    // As for `reduce_max` / `reduce_min`, an empty extremum is rejected.
+    let mut e = CpuEngine::serial();
+    assert!(empty().reduce_max_keepdims(Some(&[0]), &mut e).is_err());
+    assert!(empty().reduce_min_keepdims(Some(&[0]), &mut e).is_err());
+    // The mean of nothing is NaN.
+    let mean = empty().reduce_mean_keepdims(Some(&[0]), &mut e)?;
+    assert!(mean.as_slice::<f64>()?.iter().all(|v| v.is_nan()));
+    Ok(())
+}
+
+/// Trace `op` once over a symbolic-shape input and run it on `input`.
+fn symbolic(
+    input: &Tensor,
+    op: impl FnOnce(&TracedTensor) -> tenferro_runtime::Result<TracedTensor>,
+) -> TR<Tensor> {
+    let trace = TraceContext::new();
+    let x = trace.input_symbolic_shape(DType::F64, input.shape().len())?;
+    Ok(op(&x)?.run_with_inputs_auto(&cpu_runtime(), &[(&x, input)])?)
+}
+
+#[track_caller]
+fn assert_tensor(got: Tensor, shape: &[usize], want: &[f64]) {
+    assert_eq!(got.shape(), shape);
+    assert_eq!(got.as_slice::<f64>().unwrap(), want);
+}
+
+#[test]
+fn traced_ops_accept_symbolic_shapes() -> TR<()> {
+    let m = matrix();
+    let values = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let got = symbolic(&m, |x| x.reduce_sum_keepdims(Some(&[0])))?;
+    assert_tensor(got, &[1, 3], &[3.0, 7.0, 11.0]);
+    let got = symbolic(&m, |x| x.reduce_mean_keepdims(Some(&[-1])))?;
+    assert_tensor(got, &[2, 1], &[3.0, 4.0]);
+    let got = symbolic(&m, |x| x.reduce_mean_keepdims(None))?;
+    assert_tensor(got, &[1, 1], &[3.5]);
+    let got = symbolic(&m, |x| x.reduce_mean_keepdims(Some(&[])))?;
+    assert_tensor(got, &[2, 3], &values);
+    let got = symbolic(&m, |x| x.reduce_max_keepdims(Some(&[1])))?;
+    assert_tensor(got, &[2, 1], &[5.0, 6.0]);
+    let got = symbolic(&m, |x| x.reduce_min_keepdims(Some(&[0])))?;
+    assert_tensor(got, &[1, 3], &[1.0, 3.0, 5.0]);
+    let got = symbolic(&m, |x| x.reduce_prod_keepdims(None))?;
+    assert_tensor(got, &[1, 1], &[720.0]);
+    let got = symbolic(&m, |x| x.expand_dims(&[1, -1]))?;
+    assert_tensor(got, &[2, 1, 3, 1], &values);
+    let got = symbolic(&m, |x| x.moveaxis(&[-1], &[0]))?;
+    assert_tensor(got, &[3, 2], &[1.0, 3.0, 5.0, 2.0, 4.0, 6.0]);
+    // An axis inserted by `expand_dims` is known to be 1 and can be squeezed.
+    let got = symbolic(&m, |x| x.expand_dims(&[0])?.squeeze(&[0]))?;
+    assert_tensor(got, &[2, 3], &values);
+    // An empty reduced extent is only known at run time.
+    let empty = tensor(&[0, 2], &[]);
+    let got = symbolic(&empty, |x| x.reduce_mean_keepdims(Some(&[0])))?;
+    assert_eq!(got.shape(), &[1, 2]);
+    assert!(got.as_slice::<f64>()?.iter().all(|v| v.is_nan()));
+    Ok(())
+}
+
+#[test]
+fn traced_symbolic_shape_errors_are_reported_while_tracing() -> TR<()> {
+    let trace = TraceContext::new();
+    let x = trace.input_symbolic_shape(DType::F64, 2)?;
+    assert!(x.squeeze(&[0]).is_err());
+    assert!(x.expand_dims(&[3]).is_err());
+    assert!(x.moveaxis(&[0], &[0, 1]).is_err());
+    assert!(x.reduce_mean_keepdims(Some(&[0, -2])).is_err());
+    // A kept axis keeps its symbolic extent.
+    let kept = x.reduce_sum_keepdims(Some(&[0]))?;
+    assert_eq!(kept.axis_sym_dim(0)?.constant_value(), Some(1));
+    assert_eq!(kept.axis_sym_dim(1)?.constant_value(), None);
+    let integers = trace.input_symbolic_shape(DType::I64, 1)?;
+    assert!(integers.reduce_mean_keepdims(None).is_err());
+    Ok(())
+}
+
+/// Require the gradient of `sum(op(x))` at `matrix()`, eagerly and on a traced
+/// symbolic-shape graph.
+macro_rules! assert_gradient {
+    ($want:expr, $name:ident $(, $arg:expr)*) => {{
+        let want: [f64; 6] = $want;
+        let ctx = EagerRuntime::new()?;
+        let x = ctx.variable_from(matrix())?;
+        ctx.with_eager_session(&mut CpuEngine::serial(), |s| {
+            let y = s.$name(&x $(, $arg)*)?;
+            let total = s.reduce_sum(&y, None)?;
+            s.backward(&total)?;
+            Ok::<_, tenferro_ad::Error>(())
+        })?;
+        let eager_grad = x.grad()?.ok_or("no gradient")?;
+
+        let trace = TraceContext::new();
+        let input = trace.input_symbolic_shape(DType::F64, 2)?;
+        let loss = input.$name($($arg),*)?.reduce_sum(None)?;
+        let traced_grad = loss
+            .grad(&input)?
+            .run_with_inputs_auto(&cpu_runtime(), &[(&input, &matrix())])?;
+
+        for (layer, got) in [("eager", eager_grad.as_slice::<f64>()?),
+                             ("traced", traced_grad.as_slice::<f64>()?)] {
+            for (g, w) in got.iter().zip(want) {
+                assert!((g - w).abs() < 1e-12, "{layer} {}: {got:?}", stringify!($name));
+            }
+        }
+    }};
+}
+
+#[test]
+fn gradients_follow_the_composed_operations() -> TR<()> {
+    let ones = [1.0; 6];
+    let third = [1.0 / 3.0; 6];
+    assert_gradient!(ones, reduce_sum_keepdims, Some(&[0]));
+    assert_gradient!(third, reduce_mean_keepdims, Some(&[-1]));
+    assert_gradient!([0.0, 0.0, 0.0, 0.0, 1.0, 1.0], reduce_max_keepdims, Some(&[1]));
+    assert_gradient!([1.0, 1.0, 0.0, 0.0, 0.0, 0.0], reduce_min_keepdims, Some(&[1]));
+    // Each entry of a column of length 2 gets the other entry.
+    assert_gradient!([2.0, 1.0, 4.0, 3.0, 6.0, 5.0], reduce_prod_keepdims, Some(&[0]));
+    assert_gradient!(ones, expand_dims, &[0]);
+    assert_gradient!(ones, squeeze, &[]);
+    assert_gradient!(ones, moveaxis, &[0], &[1]);
     Ok(())
 }
