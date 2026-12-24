@@ -570,14 +570,21 @@ def check_readme(errors: list[str]) -> None:
         )
 
 
+SEMVER_IDENTIFIERS = r"[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*"
 CRATES_IO_PROSE_VERSION_RE = re.compile(
-    r"\[`([A-Za-z0-9_-]+)`\]\(https://crates\.io/crates/\1\)\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)"
+    r"\[`([A-Za-z0-9_-]+)`\]\(https://crates\.io/crates/\1\)\s+"
+    rf"([0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-{SEMVER_IDENTIFIERS})?(?:\+{SEMVER_IDENTIFIERS})?)"
 )
+
+
+def _strip_readme_version_operator(version: str) -> str:
+    version = version.strip()
+    return version[1:] if version.startswith(("^", "=")) else version
 
 
 def _accepted_readme_versions(version: str) -> set[str]:
     """Return Cargo dependency version strings that match `version`."""
-    cleaned = version.strip().lstrip("^=").split("+", 1)[0]
+    cleaned = _strip_readme_version_operator(version).split("+", 1)[0]
     if not cleaned:
         return set()
     if "-" in cleaned:
@@ -602,7 +609,8 @@ def _accepted_readme_versions(version: str) -> set[str]:
 
 
 def _readme_version_matches(declared: str, expected_version: str) -> bool:
-    cleaned = declared.strip().lstrip("^=")
+    # Cargo ignores build metadata in dependency version requirements.
+    cleaned = _strip_readme_version_operator(declared).split("+", 1)[0]
     return cleaned in _accepted_readme_versions(expected_version)
 
 
@@ -615,12 +623,8 @@ def _iter_toml_fences(markdown_text: str) -> list[str]:
         if active is None:
             if fence:
                 marker, info = fence.groups()
-                info_stripped = info.strip()
-                lang = (
-                    info_stripped.split(",")[0].split()[0]
-                    if info_stripped
-                    else ""
-                )
+                words = info.partition(",")[0].split()
+                lang = words[0] if words else ""
                 active = (marker[0], len(marker), lang.lower(), [])
             continue
         marker_char, marker_len, lang, contents = active
@@ -737,7 +741,7 @@ def check_readme_dependency_versions(
                 if expected_req is None:
                     continue
                 if not _readme_version_matches(mentioned, expected_req):
-                    expected_display = expected_req.strip().lstrip("^=")
+                    expected_display = _strip_readme_version_operator(expected_req)
                     errors.append(
                         f"{readme_label} mentions {dep_name!r} version {mentioned!r}, "
                         f"expected {expected_display!r} to match Cargo.toml ({expected_req!r})"

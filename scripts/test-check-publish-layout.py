@@ -606,14 +606,15 @@ class ReadmeDependencyVersionTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (root / "crates" / "tenferro-mpi" / "README.md").write_text(
-                "Uses [`rsmpi-rt`](https://crates.io/crates/rsmpi-rt) 0.9.0.\n\n"
+                "Uses [`rsmpi-rt`](https://crates.io/crates/rsmpi-rt) 0.9.0-rc.1+build.7.\n\n"
+                "``` ,ignore\nnot TOML\n```\n\n"
                 "```toml\n[dependencies]\ntenferro-mpi = { version = \"0.17\", features = [\"system\"] }\n```\n\n"
                 "```toml\ntenferro-mpi = { version = \"0.17.0\", features = [\"runtime\"] }\n```\n",
                 encoding="utf-8",
             )
             errors: list[str] = []
             CHECKER.check_readme_dependency_versions(
-                self._metadata(root), errors, root=root
+                self._metadata(root, rsmpi_req="^0.9.0-rc.1"), errors, root=root
             )
             self.assertEqual(errors, [])
 
@@ -627,7 +628,7 @@ class ReadmeDependencyVersionTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (root / "crates" / "tenferro-mpi" / "README.md").write_text(
-                "Uses [`rsmpi-rt`](https://crates.io/crates/rsmpi-rt) 0.8.2.\n\n"
+                "Uses [`rsmpi-rt`](https://crates.io/crates/rsmpi-rt) 0.9.0-rc.1+build.7.\n\n"
                 "```toml\n[dependencies]\ntenferro-mpi = { version = \"0.1\", features = [\"system\"] }\n```\n\n"
                 "```toml\ntenferro-mpi = { version = \"0.1\", features = [\"runtime\"] }\n```\n",
                 encoding="utf-8",
@@ -641,7 +642,9 @@ class ReadmeDependencyVersionTests(unittest.TestCase):
             self.assertEqual(
                 sum("tenferro-mpi" in err and "0.1" in err for err in errors), 2
             )
-            self.assertTrue(any("rsmpi-rt" in err and "0.8.2" in err and "0.9.0" in err for err in errors))
+            self.assertTrue(
+                any("'0.9.0-rc.1+build.7'" in err and "expected '0.9.0'" in err for err in errors)
+            )
 
     def test_readme_version_matching_rules(self) -> None:
         self.assertTrue(CHECKER._readme_version_matches("0.17", "0.17.0"))
@@ -654,8 +657,12 @@ class ReadmeDependencyVersionTests(unittest.TestCase):
         self.assertTrue(CHECKER._readme_version_matches("1", "1.2.3"))
         self.assertTrue(CHECKER._readme_version_matches("1.2", "1.2.3"))
         self.assertTrue(CHECKER._readme_version_matches("1.2.3", "1.2.3"))
+        self.assertFalse(CHECKER._readme_version_matches("^^1.2.3", "1.2.3"))
+        self.assertFalse(CHECKER._readme_version_matches("1.2.3", "^=1.2.3"))
         self.assertFalse(CHECKER._readme_version_matches("1.3", "1.2.3"))
         self.assertTrue(CHECKER._readme_version_matches("0.17.0-rc.1", "0.17.0-rc.1"))
+        self.assertTrue(CHECKER._readme_version_matches("0.17.0-rc.1+a", "0.17.0-rc.1+b"))
+        self.assertFalse(CHECKER._readme_version_matches("0.17.0-rc.2", "0.17.0-rc.1"))
         self.assertFalse(CHECKER._readme_version_matches("0.17", "0.17.0-rc.1"))
 
 
