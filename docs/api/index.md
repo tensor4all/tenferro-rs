@@ -33,6 +33,8 @@ For contributors, internal crate APIs are also available in the
 Einsum (`tenferro-einsum`), FFT (`tenferro-fft`) and the tropical semiring
 (`tenferro-ext-tropical`) are published from
 [tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs).
+Pair tenferro 0.17 with tenferro-sci-rs 0.18 (release in progress), and
+tenferro 0.16 with tenferro-sci-rs 0.17.
 
 ## Optional Adapter Crates
 
