@@ -2695,25 +2695,6 @@ fn tensor_buffer_len(tensor: &Tensor) -> usize {
     }
 }
 
-#[cfg(test)]
-mod transfer_validation_tests {
-    use std::error::Error as _;
-
-    use super::checked_transfer_element_count;
-    use crate::TransferProviderContractError;
-
-    #[test]
-    fn transfer_element_count_overflow_is_typed_and_preserves_source() {
-        let error = checked_transfer_element_count(&[usize::MAX, 2]).unwrap_err();
-
-        assert!(matches!(
-            error,
-            TransferProviderContractError::LogicalElementCount { .. }
-        ));
-        assert!(error.source().is_some());
-    }
-}
-
 fn input_signature_reads(inputs: &[TensorRead<'_>]) -> Result<InputSignature> {
     InputSignature::from_reads(inputs)
         .map_err(|source| prepare_error(Arc::new(PrepareError::InputSignature { source })))
@@ -2917,5 +2898,24 @@ impl fmt::Display for SharedPrepareError {
 impl StdError for SharedPrepareError {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         Some(self.0.as_ref())
+    }
+}
+
+#[cfg(test)]
+mod transfer_validation_tests {
+    use std::error::Error as _;
+
+    use super::checked_transfer_element_count;
+    use crate::TransferProviderContractError;
+
+    #[test]
+    fn transfer_element_count_overflow_is_typed_and_preserves_source() {
+        let error = checked_transfer_element_count(&[usize::MAX, 2]).unwrap_err();
+
+        assert!(matches!(
+            error,
+            TransferProviderContractError::LogicalElementCount { .. }
+        ));
+        assert!(error.source().is_some());
     }
 }

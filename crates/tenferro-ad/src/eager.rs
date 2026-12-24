@@ -344,7 +344,7 @@ pub(crate) fn print_and_reset_eager_op_profile() {
 }
 
 fn eager_op_profile_per_call_us(entry: &EagerOpProfileEntry) -> Option<f64> {
-    (entry.calls != 0).then(|| entry.total_time.as_secs_f64() * 1.0e6 / entry.calls as f64)
+    (entry.calls != 0).then_some(entry.total_time.as_secs_f64() * 1.0e6 / entry.calls as f64)
 }
 
 fn runtime_config_error(op: &'static str, source: RuntimeConfigError) -> Error {
