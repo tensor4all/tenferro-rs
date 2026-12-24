@@ -73,8 +73,9 @@ impl TracedTensor {
     ///
     /// # Errors
     ///
-    /// Returns a typed `UnsupportedDType` error for `Bool` or external input,
-    /// `InvalidArgument` for a symbolic input shape, or a graph-registration error.
+    /// Returns `Error::TensorRuntime` wrapping `UnsupportedDType` for `Bool` or
+    /// external input, `InvalidArgument` for a symbolic input shape, or a
+    /// graph-registration error.
     pub fn isnan(&self) -> Result<TracedTensor> {
         array_api::isnan(&mut TracedComposite { ctx: &self.ctx }, self)
     }
@@ -94,8 +95,9 @@ impl TracedTensor {
     ///
     /// # Errors
     ///
-    /// Returns a typed `UnsupportedDType` error for `Bool` or external input,
-    /// `InvalidArgument` for a symbolic input shape, or a graph-registration error.
+    /// Returns `Error::TensorRuntime` wrapping `UnsupportedDType` for `Bool` or
+    /// external input, `InvalidArgument` for a symbolic input shape, or a
+    /// graph-registration error.
     pub fn isfinite(&self) -> Result<TracedTensor> {
         array_api::isfinite(&mut TracedComposite { ctx: &self.ctx }, self)
     }
@@ -115,8 +117,9 @@ impl TracedTensor {
     ///
     /// # Errors
     ///
-    /// Returns a typed `UnsupportedDType` error for `Bool` or external input,
-    /// `InvalidArgument` for a symbolic input shape, or a graph-registration error.
+    /// Returns `Error::TensorRuntime` wrapping `UnsupportedDType` for `Bool` or
+    /// external input, `InvalidArgument` for a symbolic input shape, or a
+    /// graph-registration error.
     pub fn isinf(&self) -> Result<TracedTensor> {
         array_api::isinf(&mut TracedComposite { ctx: &self.ctx }, self)
     }
@@ -305,8 +308,8 @@ impl TracedTensor {
     ///
     /// # Errors
     ///
-    /// Returns a typed `UnsupportedDType` error for input other than
-    /// `F32`/`F64`, `InvalidArgument` for a symbolic input shape, or a
+    /// Returns `Error::TensorRuntime` wrapping `UnsupportedDType` for input
+    /// other than `F32`/`F64`, `InvalidArgument` for a symbolic input shape, or a
     /// graph-registration error.
     pub fn clamp_scalar(&self, lower: f64, upper: f64) -> Result<TracedTensor> {
         array_api::clamp_scalar(&mut TracedComposite { ctx: &self.ctx }, self, lower, upper)
