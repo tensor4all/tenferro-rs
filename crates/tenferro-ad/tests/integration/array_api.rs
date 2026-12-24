@@ -2,6 +2,7 @@
 //! traced and eager layers.
 
 use crate::support::{cpu_runtime, RunTraced};
+use num_complex::Complex64;
 use tenferro_ad::{EagerRuntime, EagerSession, EagerTensor, TracedTensorAdExt};
 use tenferro_cpu::CpuEngine;
 use tenferro_runtime::{
@@ -201,9 +202,11 @@ fn empty_extents() -> TR<()> {
     let unit = || tensor(&[0, 1], &[]);
     assert_value!(f64, unit(), [0], [], squeeze, &[-1]);
     // As for `reduce_max` / `reduce_min`, an empty extremum is rejected.
+    assert_rejected!(empty(), reduce_max_keepdims, Some(&[0]));
+    assert_rejected!(empty(), reduce_min_keepdims, Some(&[0]));
+    assert!(symbolic(&empty(), |x| x.reduce_max_keepdims(Some(&[0]))).is_err());
+    assert!(symbolic(&empty(), |x| x.reduce_min_keepdims(Some(&[0]))).is_err());
     let mut e = CpuEngine::serial();
-    assert!(empty().reduce_max_keepdims(Some(&[0]), &mut e).is_err());
-    assert!(empty().reduce_min_keepdims(Some(&[0]), &mut e).is_err());
     // The mean of nothing is NaN.
     let mean = empty().reduce_mean_keepdims(Some(&[0]), &mut e)?;
     assert!(mean.as_slice::<f64>()?.iter().all(|v| v.is_nan()));
@@ -332,5 +335,69 @@ fn gradients_follow_the_composed_operations() -> TR<()> {
     assert_gradient!(ones, expand_dims, &[0]);
     assert_gradient!(ones, squeeze, &[]);
     assert_gradient!(ones, moveaxis, &[0], &[1]);
+    Ok(())
+}
+
+/// The mean of nothing is `NaN + 0i` for complex input on every layer,
+/// including a symbolic-shape graph, where the count is only known at run time.
+#[test]
+fn empty_complex_mean_has_a_zero_imaginary_part() -> TR<()> {
+    let empty = || Tensor::from_vec_col_major(vec![0, 2], Vec::<Complex64>::new()).unwrap();
+    let mut e = CpuEngine::serial();
+    let concrete = empty().reduce_mean_keepdims(Some(&[0]), &mut e)?;
+    let eager = eager(empty(), |s, x| s.reduce_mean_keepdims(x, Some(&[0])))?;
+    let trace = TraceContext::new();
+    let x = trace.input_symbolic_shape(DType::C64, 2)?;
+    let symbolic = x
+        .reduce_mean_keepdims(Some(&[0]))?
+        .run_with_inputs_auto(&cpu_runtime(), &[(&x, &empty())])?;
+    for (layer, got) in [
+        ("concrete", concrete),
+        ("eager", eager),
+        ("symbolic", symbolic),
+    ] {
+        assert_eq!(got.shape(), &[1, 2], "{layer}");
+        for value in got.as_slice::<Complex64>()? {
+            assert!(value.re.is_nan(), "{layer}: {value}");
+            assert_eq!(value.im, 0.0, "{layer}: {value}");
+        }
+    }
+    Ok(())
+}
+
+/// The gradient through a `squeeze` that removes a middle axis restores it.
+#[test]
+fn squeeze_gradient_restores_the_removed_axis() -> TR<()> {
+    let values = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let weights = [7.0, 8.0, 9.0, 10.0, 11.0, 12.0];
+    let input = || tensor(&[2, 1, 3], &values);
+
+    let ctx = EagerRuntime::new()?;
+    let x = ctx.variable_from(input())?;
+    ctx.with_eager_session(&mut CpuEngine::serial(), |s| {
+        let y = s.squeeze(&x, &[1])?;
+        assert_eq!(y.shape(), &[2, 3]);
+        let w = s.constant_from_host(tensor(&[2, 3], &weights))?;
+        let weighted = s.mul(&y, &w)?;
+        let total = s.reduce_sum(&weighted, None)?;
+        s.backward(&total)?;
+        Ok::<_, tenferro_ad::Error>(())
+    })?;
+    let eager_grad = x.grad()?.ok_or("no gradient")?;
+    assert_eq!(eager_grad.shape(), &[2, 1, 3]);
+    assert_eq!(eager_grad.as_slice::<f64>()?, &weights);
+
+    // `squeeze` needs the removed extent while tracing, so the shape is concrete.
+    let trace = TraceContext::new();
+    let x = trace.input_concrete_shape(DType::F64, &[2, 1, 3])?;
+    let w = trace.from_vec_col_major(vec![2, 3], weights.to_vec())?;
+    let y = x.squeeze(&[1])?;
+    assert_eq!(y.try_concrete_shape(), Some(vec![2, 3]));
+    let traced_grad = y
+        .mul(&w)?
+        .reduce_sum(None)?
+        .grad(&x)?
+        .run_with_inputs_auto(&cpu_runtime(), &[(&x, &input())])?;
+    assert_tensor(traced_grad, &[2, 1, 3], &weights);
     Ok(())
 }

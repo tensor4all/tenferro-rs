@@ -4,7 +4,7 @@ use super::{graph_tensor_error, TracedTensor};
 use crate::composite::{array_api, require_mean_dtype};
 use crate::error::Result;
 use crate::sym_dim::SymDim;
-use tenferro_tensor::DType;
+use tenferro_tensor::{CompareDir, DType};
 
 /// One of the traced reductions, over signed axes.
 type Reduction = fn(&TracedTensor, Option<&[isize]>) -> Result<TracedTensor>;
@@ -40,7 +40,9 @@ impl TracedTensor {
     ///
     /// With a symbolic shape the element count is not known while tracing, so
     /// it is recorded as the product, over the reduced axes, of the sum of one
-    /// ones-vector per axis. A zero count divides a zero sum, giving `NaN`.
+    /// ones-vector per axis. A zero count divides the zero sum by one and adds
+    /// `NaN` (`NaN + 0i` for complex), as the concrete-shape path returns; the
+    /// complex quotient `0 / 0` would make the imaginary part `NaN` too.
     fn reduce_mean_any_shape(&self, axes: Option<&[isize]>) -> Result<TracedTensor> {
         if self.is_concrete_shape() {
             return self.reduce_mean(axes);
@@ -62,11 +64,17 @@ impl TracedTensor {
             let ones = one.broadcast_in_dim_sym(&[extent], &[], &[self])?;
             count = count.mul(&ones.reduce_sum(None)?)?;
         }
-        let count =
-            count
-                .cast(self.dtype)?
-                .broadcast_in_dim_sym(&sum.axis_extents()?, &[], &[&sum])?;
-        sum.div(&count)
+        // `select` takes concrete shapes only, so choose on rank-0 values and
+        // broadcast the two results to the symbolic shape of the sum.
+        let zero_count = self.ctx.full(DType::I64, [0_usize; 0], 0.0)?;
+        let empty = count.compare(&zero_count, CompareDir::Eq)?;
+        let constant = |value| self.ctx.full(self.dtype, [0_usize; 0], value);
+        let divisor = TracedTensor::select(&empty, &constant(1.0)?, &count.cast(self.dtype)?)?;
+        // `x + -0.0` is `x`, the sign of a zero included.
+        let offset = TracedTensor::select(&empty, &constant(f64::NAN)?, &constant(-0.0)?)?;
+        let shape = sum.axis_extents()?;
+        let widen = |value: TracedTensor| value.broadcast_in_dim_sym(&shape, &[], &[&sum]);
+        sum.div(&widen(divisor)?)?.add(&widen(offset)?)
     }
 
     /// Sum over `axes` (`None`: every axis), keeping each reduced axis with length 1.
