@@ -52,6 +52,9 @@ mod oracle_replay;
 #[path = "integration/outer.rs"]
 mod outer;
 #[cfg(feature = "autodiff")]
+#[path = "integration/per_op_residual_mask.rs"]
+mod per_op_residual_mask;
+#[cfg(feature = "autodiff")]
 #[path = "integration/qr_lu_slice_pad.rs"]
 mod qr_lu_slice_pad;
 #[path = "integration/small_append_performance_contract.rs"]
