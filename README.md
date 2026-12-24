@@ -108,9 +108,9 @@ Add the runtime, CPU backend, and linear algebra extension crates:
 
 ```toml
 [dependencies]
-tenferro-runtime = "0.16"
-tenferro-cpu = "0.16"
-tenferro-linalg = "0.16"
+tenferro-runtime = "0.17"
+tenferro-cpu = "0.17"
+tenferro-linalg = "0.17"
 ```
 
 <!-- snippet-source: docs/tutorial-code/src/bin/direct_linalg_quickstart.rs -->
@@ -159,9 +159,9 @@ or `jvp`:
 
 ```toml
 [dependencies]
-tenferro-runtime = "0.16"
-tenferro-cpu = "0.16"
-tenferro-ad = "0.16"
+tenferro-runtime = "0.17"
+tenferro-cpu = "0.17"
+tenferro-ad = "0.17"
 ```
 
 <!-- snippet-source: docs/tutorial-code/src/bin/traced_autodiff_jax_style.rs -->
