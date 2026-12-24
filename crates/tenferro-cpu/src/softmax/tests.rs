@@ -3,12 +3,12 @@ use tenferro_tensor::{
 };
 
 use super::{
-    is_long_contiguous_row, is_long_tiled_row, softmax_vjp_contiguous_long, MaskRef,
-    LONG_ROW_CHUNK_ELEMS, SHORT_ROW_BYTES,
+    is_long_contiguous_row, is_long_tiled_row, softmax_vjp_contiguous_long, MaskRef, PooledScratch,
+    SoftmaxFloat, LONG_ROW_CHUNK_ELEMS, SHORT_ROW_BYTES,
 };
-use crate::buffer_pool::BufferPool;
+use crate::buffer_pool::{BufferPool, PoolScalar};
 use crate::test_support::cpu_engine;
-use strided_nn::AxisShape;
+use strided_nn::{AxisShape, SoftmaxError};
 use threadteam::Exec;
 
 /// Scalar f64 reference for one column-major `[axis_len, columns]` array.
@@ -807,6 +807,8 @@ fn softmax_row_short_f64_forward_is_accurate_and_thread_count_invariant() {
     let xt = Tensor::from_vec_col_major(shape.to_vec(), x.clone()).unwrap();
     let mut serial = cpu_engine(1).unwrap();
     let mut pooled = cpu_engine(4).unwrap();
+    assert_eq!(serial.num_threads(), 1);
+    assert_eq!(pooled.num_threads(), 4);
     for axis in [0, 1] {
         assert!(!is_long_contiguous_row::<f64>(shape[axis]) && !is_long_tiled_row(shape[axis]));
         let y1 = serial
@@ -826,6 +828,78 @@ fn softmax_row_short_f64_forward_is_accurate_and_thread_count_invariant() {
             .map(|(g, w)| ((g - w) / w).abs())
             .fold(0.0, f64::max);
         assert!(worst < 1e-14, "axis={axis}: relative error {worst:e}");
+    }
+}
+
+#[test]
+fn softmax_row_strided_nn_forward_propagates_error_and_uses_uninit_pool_scratch() {
+    // `PooledScratch::acquire_with_capacity` reuses a pooled allocation with `len == 0`
+    // without zero-filling, and returns it to the pool on drop.
+    let mut pool = BufferPool::new();
+    let seeded = vec![42.0_f64; 16];
+    let seeded_ptr = seeded.as_ptr();
+    <f64 as PoolScalar>::pool_release(&mut pool, seeded);
+    assert_eq!(pool.len(), 1);
+    {
+        let scratch = PooledScratch::<f64>::acquire_with_capacity(&mut pool, 16);
+        assert!(scratch.buf.is_empty());
+        assert!(scratch.buf.capacity() >= 16);
+        assert_eq!(scratch.buf.as_ptr(), seeded_ptr);
+    }
+    assert_eq!(pool.len(), 1);
+
+    // Provider errors on both `f64` and `f32` propagate with their `SoftmaxError` source
+    // before the pooled output is marked initialized, returning both buffers to the pool.
+    let shape = [4, 2];
+    let axis_shape = AxisShape {
+        inner: 1,
+        axis_len: 4,
+        outer: 2,
+    };
+
+    let err_f64 = <f64 as SoftmaxFloat>::strided_nn_forward(
+        &mut pool,
+        &shape,
+        axis_shape,
+        &[1.0; 3],
+        Exec::serial(),
+    )
+    .expect_err("mismatched f64 input length must return a provider error");
+    match err_f64 {
+        Error::BackendSource { op, source } => {
+            assert_eq!(op, "softmax");
+            assert_eq!(
+                source.downcast_ref::<SoftmaxError>(),
+                Some(&SoftmaxError::ShapeMismatch {
+                    expected: 8,
+                    got: 3,
+                })
+            );
+        }
+        other => panic!("expected Error::BackendSource, got {other:?}"),
+    }
+    assert!(pool.len() >= 2);
+
+    let err_f32 = <f32 as SoftmaxFloat>::strided_nn_forward(
+        &mut pool,
+        &shape,
+        axis_shape,
+        &[1.0; 3],
+        Exec::serial(),
+    )
+    .expect_err("mismatched f32 input length must return a provider error");
+    match err_f32 {
+        Error::BackendSource { op, source } => {
+            assert_eq!(op, "softmax");
+            assert_eq!(
+                source.downcast_ref::<SoftmaxError>(),
+                Some(&SoftmaxError::ShapeMismatch {
+                    expected: 8,
+                    got: 3,
+                })
+            );
+        }
+        other => panic!("expected Error::BackendSource, got {other:?}"),
     }
 }
 

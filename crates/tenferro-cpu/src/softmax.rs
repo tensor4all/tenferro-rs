@@ -71,7 +71,7 @@ use threadteam::Exec;
 
 use crate::activation::fill_pooled;
 use crate::buffer_pool::{BufferPool, PoolScalar};
-use crate::materialize_tensor_read;
+use crate::{materialize_tensor_read, PooledUninitOutput};
 
 /// Contiguous short-row threshold in bytes (L1d per-core cache budget).
 ///
@@ -237,16 +237,14 @@ trait SoftmaxFloat: Copy + Send + Sync + PoolScalar + TensorScalar + Into<f64> +
     fn div(self, other: Self) -> Self;
     fn ln(self) -> Self;
     fn exp_slice(src: &[Self], dst: &mut [MaybeUninit<Self>]);
-    /// Unmasked `log == false` short-row forward of `strided-nn`; `scratch` holds
-    /// [`Self::strided_nn_scratch_len`] elements.
+    /// Unmasked `log == false` short-row forward delegated to `strided-nn`.
     fn strided_nn_forward(
-        shape: AxisShape,
+        buffers: &mut BufferPool,
+        shape: &[usize],
+        axis_shape: AxisShape,
         input: &[Self],
-        output: &mut [MaybeUninit<Self>],
-        scratch: &mut Vec<Self>,
         exec: Exec<'_>,
-    );
-    fn strided_nn_scratch_len(shape: AxisShape, budget: usize) -> usize;
+    ) -> crate::Result<Tensor>;
 }
 
 impl SoftmaxFloat for f32 {
@@ -325,17 +323,18 @@ impl SoftmaxFloat for f32 {
     // Not the row API: the `strided_nn::row` loops of 0.19.2 have no runtime SIMD dispatch, which
     // makes this `f32` forward slower than `softmax_axis_f32`.
     fn strided_nn_forward(
-        shape: AxisShape,
+        buffers: &mut BufferPool,
+        shape: &[usize],
+        axis_shape: AxisShape,
         input: &[Self],
-        output: &mut [MaybeUninit<Self>],
-        scratch: &mut Vec<Self>,
         exec: Exec<'_>,
-    ) {
-        softmax_axis_f32(shape, input, output, scratch, exec).expect("validated softmax contract");
-    }
-
-    fn strided_nn_scratch_len(shape: AxisShape, budget: usize) -> usize {
-        softmax_axis_scratch_len::<f32>(shape, budget)
+    ) -> crate::Result<Tensor> {
+        let scratch_len = softmax_axis_scratch_len::<f32>(axis_shape, exec.budget().get());
+        let mut scratch = PooledScratch::<f32>::acquire_zeroed(buffers, scratch_len);
+        try_fill_pooled(scratch.pool, shape, |out| {
+            softmax_axis_f32(axis_shape, input, out, &mut scratch.buf, exec)
+                .map_err(|err| Error::backend_source("softmax", err))
+        })
     }
 }
 
@@ -413,22 +412,26 @@ impl SoftmaxFloat for f64 {
     }
 
     fn strided_nn_forward(
-        shape: AxisShape,
+        buffers: &mut BufferPool,
+        shape: &[usize],
+        axis_shape: AxisShape,
         input: &[Self],
-        output: &mut [MaybeUninit<Self>],
-        scratch: &mut Vec<Self>,
         exec: Exec<'_>,
-    ) {
-        // The row API takes uninitialized scratch: the spare capacity of the emptied buffer.
-        let len = scratch.len();
-        scratch.clear();
-        let scratch = &mut scratch.spare_capacity_mut()[..len];
-        softmax_row_forward(PLAIN_ROW, shape, input, None, output, scratch, exec)
-            .expect("validated softmax contract");
-    }
-
-    fn strided_nn_scratch_len(shape: AxisShape, budget: usize) -> usize {
-        softmax_row_scratch_len::<f64>(PLAIN_ROW, shape, SoftmaxEntry::Forward, budget)
+    ) -> crate::Result<Tensor> {
+        let scratch_len = softmax_row_scratch_len::<f64>(
+            PLAIN_ROW,
+            axis_shape,
+            SoftmaxEntry::Forward,
+            exec.budget().get(),
+        );
+        // INVARIANT: `softmax_row_forward` writes every scratch slot before reading it,
+        // so uninitialized spare capacity from the buffer pool needs no zero-fill.
+        let mut scratch = PooledScratch::<f64>::acquire_with_capacity(buffers, scratch_len);
+        let scratch_buf = &mut scratch.buf.spare_capacity_mut()[..scratch_len];
+        try_fill_pooled(scratch.pool, shape, |out| {
+            softmax_row_forward(PLAIN_ROW, axis_shape, input, None, out, scratch_buf, exec)
+                .map_err(|err| Error::backend_source("softmax", err))
+        })
     }
 }
 
@@ -573,6 +576,12 @@ impl<'a, T: PoolScalar> PooledScratch<'a, T> {
         } else {
             pool.acquire_zeroed::<T>(len)
         };
+        Self { pool, buf }
+    }
+
+    pub(crate) fn acquire_with_capacity(pool: &'a mut BufferPool, cap: usize) -> Self {
+        let buf = pool.acquire_with_capacity::<T>(cap);
+        debug_assert!(buf.is_empty() && buf.capacity() >= cap);
         Self { pool, buf }
     }
 
@@ -930,6 +939,20 @@ fn softmax_row_forward_typed<T: SoftmaxFloat>(
     }
 }
 
+/// Like [`fill_pooled`], for a fallible full-overwrite kernel.
+///
+/// INVARIANT: `fill` initializes every element of `out` whenever it returns `Ok(())`.
+fn try_fill_pooled<T: PoolScalar + TensorScalar>(
+    buffers: &BufferPool,
+    shape: &[usize],
+    fill: impl FnOnce(&mut [MaybeUninit<T>]) -> crate::Result<()>,
+) -> crate::Result<Tensor> {
+    let mut out = PooledUninitOutput::<T>::new(buffers, shape.to_vec())?;
+    fill(out.as_uninit_slice_mut())?;
+    // SAFETY: `fill` returned `Ok(())`, so every element is initialized.
+    unsafe { out.assume_init_recycled() }.map(Tensor::from_typed::<T>)
+}
+
 /// Unmasked `log == false` short-row forward delegated to `strided-nn` with pooled scratch.
 fn softmax_forward_strided_nn<T: SoftmaxFloat>(
     buffers: &mut BufferPool,
@@ -938,11 +961,7 @@ fn softmax_forward_strided_nn<T: SoftmaxFloat>(
     x: &[T],
     exec: Exec<'_>,
 ) -> crate::Result<Tensor> {
-    let scratch_len = T::strided_nn_scratch_len(axis_shape, exec.budget().get());
-    let mut scratch = PooledScratch::<T>::acquire_zeroed(buffers, scratch_len);
-    fill_pooled(scratch.pool, shape, |out| {
-        T::strided_nn_forward(axis_shape, x, out, &mut scratch.buf, exec);
-    })
+    T::strided_nn_forward(buffers, shape, axis_shape, x, exec)
 }
 
 /// One task of [`softmax_forward_contiguous_short`]: a run of cache-sized row groups.
