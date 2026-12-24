@@ -174,7 +174,9 @@ numbers and steady-state timings remain to be recorded on a GPU PJRT host.
 On an A100 host, with `XLA_ROOT` pointing to the site-packages directory
 holding `jax_plugins/xla_cuda12`, `nvidia/cudnn/lib` and `nvidia/cuda_nvcc`
 (defaulting to the active Python environment's `platlib`), and `DUMP_DIR`
-set to a fresh empty directory:
+set to a fresh empty directory (both `XLA_ROOT` and `DUMP_DIR`, including
+`TMPDIR` if set, must be whitespace-free because XLA parses `XLA_FLAGS` by
+splitting on whitespace):
 
 ```bash
 set -euo pipefail
