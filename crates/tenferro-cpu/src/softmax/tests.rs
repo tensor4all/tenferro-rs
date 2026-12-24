@@ -798,6 +798,38 @@ fn softmax_row_long_row_policy_is_accurate_and_thread_count_invariant() {
 }
 
 #[test]
+fn softmax_row_short_f64_forward_is_accurate_and_thread_count_invariant() {
+    // Both short-row schedules delegated to `strided-nn`: contiguous (axis 0) and tiled (axis 1).
+    let shape = [300, 129];
+    let x: Vec<f64> = (0..300 * 129)
+        .map(|i| (f64::from(i) * 0.37).sin() * 30.0)
+        .collect();
+    let xt = Tensor::from_vec_col_major(shape.to_vec(), x.clone()).unwrap();
+    let mut serial = cpu_engine(1).unwrap();
+    let mut pooled = cpu_engine(4).unwrap();
+    for axis in [0, 1] {
+        assert!(!is_long_contiguous_row::<f64>(shape[axis]) && !is_long_tiled_row(shape[axis]));
+        let y1 = serial
+            .softmax_row_read(TensorRead::from_tensor(&xt), None, axis, false)
+            .unwrap()
+            .unwrap();
+        let y4 = pooled
+            .softmax_row_read(TensorRead::from_tensor(&xt), None, axis, false)
+            .unwrap()
+            .unwrap();
+        let y1 = y1.as_slice::<f64>().unwrap();
+        assert_eq!(y1, y4.as_slice::<f64>().unwrap(), "axis={axis}");
+        let want = ref_forward_nd(&shape, axis, &x, None, false);
+        let worst = y1
+            .iter()
+            .zip(&want)
+            .map(|(g, w)| ((g - w) / w).abs())
+            .fold(0.0, f64::max);
+        assert!(worst < 1e-14, "axis={axis}: relative error {worst:e}");
+    }
+}
+
+#[test]
 fn softmax_row_masked_outputs_stay_exact_when_a_retained_value_is_nonfinite() {
     let mut engine = cpu_engine(1).unwrap();
     for (shape, axis) in [(vec![3], 0), (vec![32_769], 0), (vec![2, 3], 1)] {
