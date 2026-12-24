@@ -436,18 +436,6 @@ pub(crate) fn embed_diag(
     e.embed_diagonal_read(a, axis_a, axis_b)
 }
 
-pub(crate) fn isnan(a: R<'_>, e: &mut dyn Engine) -> Result<Tensor> {
-    run_session_composite(e, |ops| array_api::isnan(ops, &input(a)))
-}
-
-pub(crate) fn isfinite(a: R<'_>, e: &mut dyn Engine) -> Result<Tensor> {
-    run_session_composite(e, |ops| array_api::isfinite(ops, &input(a)))
-}
-
-pub(crate) fn isinf(a: R<'_>, e: &mut dyn Engine) -> Result<Tensor> {
-    run_session_composite(e, |ops| array_api::isinf(ops, &input(a)))
-}
-
 type Reduction = fn(R<'_>, Option<&[usize]>, &mut dyn Engine) -> Result<Tensor>;
 
 /// Run `reduce`, then restore each reduced axis with length 1.
@@ -462,36 +450,6 @@ fn keepdims(
     let axes = crate::api::axes::opt_axes(op, axes, a.shape().len())?;
     let reduced = reduce(a, axes.as_deref(), e)?;
     reshape(TensorRead::from_tensor(&reduced), &shape, e)
-}
-
-/// Run one of the `Bool` reductions over signed axes (`None`: every axis).
-fn truth_reduction(
-    op: &'static str,
-    a: R<'_>,
-    axes: Option<&[isize]>,
-    every: bool,
-    e: &mut dyn Engine,
-) -> Result<Tensor> {
-    let rank = a.shape().len();
-    let axes = match axes {
-        Some(axes) => crate::api::axes::axes(op, axes, rank)?.to_vec(),
-        None => (0..rank).collect(),
-    };
-    run_session_composite(e, |ops| {
-        if every {
-            array_api::all(ops, &input(a), &axes)
-        } else {
-            array_api::any(ops, &input(a), &axes)
-        }
-    })
-}
-
-pub(crate) fn all(a: R<'_>, axes: Option<&[isize]>, e: &mut dyn Engine) -> Result<Tensor> {
-    truth_reduction("all", a, axes, true, e)
-}
-
-pub(crate) fn any(a: R<'_>, axes: Option<&[isize]>, e: &mut dyn Engine) -> Result<Tensor> {
-    truth_reduction("any", a, axes, false, e)
 }
 
 pub(crate) fn reduce_sum_keepdims(
@@ -532,12 +490,6 @@ pub(crate) fn reduce_prod_keepdims(
     e: &mut dyn Engine,
 ) -> Result<Tensor> {
     keepdims("reduce_prod_keepdims", a, axes, reduce_prod, e)
-}
-
-pub(crate) fn clamp_scalar(a: R<'_>, lower: f64, upper: f64, e: &mut dyn Engine) -> Result<Tensor> {
-    run_session_composite(e, |ops| {
-        array_api::clamp_scalar(ops, &input(a), lower, upper)
-    })
 }
 
 pub(crate) fn expand_dims(a: R<'_>, axes: &[isize], e: &mut dyn Engine) -> Result<Tensor> {

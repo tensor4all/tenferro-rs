@@ -158,71 +158,6 @@ api_ops! {
         omissions: ["concrete (`CoreOps::xlogy`) and traced (`TracedTensor::xlogy`) are registered in the `core` registry"];
         signature eager: "pub fn tenferro_ad::EagerSession<'_>::xlogy(&mut self, &tenferro_ad::EagerTensor, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
     }
-    op isnan {
-        summary: "Elementwise NaN test; a complex value is NaN when either component is, on eager tensors.";
-        operands: (a);
-        options: none;
-        output: EagerTensor;
-        dtypes: "f32, f64, Complex32, Complex64, i32 or i64; `bool` result. `Bool` input is unsupported.";
-        layers: [eager];
-        into: [];
-        layout: "Composed from recorded eager operations on the session's engine, so reverse AD follows from them.";
-        errors: [ContextMismatch, Validation, Unsupported];
-        omissions: ["concrete (`CoreOps::isnan`) and traced (`TracedTensor::isnan`) are registered in the `core` registry"];
-        signature eager: "pub fn tenferro_ad::EagerSession<'_>::isnan(&mut self, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
-    }
-    op isfinite {
-        summary: "Elementwise finiteness test; a complex value is finite when both components are, on eager tensors.";
-        operands: (a);
-        options: none;
-        output: EagerTensor;
-        dtypes: "f32, f64, Complex32, Complex64, i32 or i64; `bool` result. `Bool` input is unsupported.";
-        layers: [eager];
-        into: [];
-        layout: "Composed from recorded eager operations on the session's engine, so reverse AD follows from them.";
-        errors: [ContextMismatch, Validation, Unsupported];
-        omissions: ["concrete (`CoreOps::isfinite`) and traced (`TracedTensor::isfinite`) are registered in the `core` registry"];
-        signature eager: "pub fn tenferro_ad::EagerSession<'_>::isfinite(&mut self, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
-    }
-    op isinf {
-        summary: "Elementwise infinity test; a complex value is infinite when either component is, on eager tensors.";
-        operands: (a);
-        options: none;
-        output: EagerTensor;
-        dtypes: "f32, f64, Complex32, Complex64, i32 or i64; `bool` result. `Bool` input is unsupported.";
-        layers: [eager];
-        into: [];
-        layout: "Composed from recorded eager operations on the session's engine, so reverse AD follows from them.";
-        errors: [ContextMismatch, Validation, Unsupported];
-        omissions: ["concrete (`CoreOps::isinf`) and traced (`TracedTensor::isinf`) are registered in the `core` registry"];
-        signature eager: "pub fn tenferro_ad::EagerSession<'_>::isinf(&mut self, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
-    }
-    op all {
-        summary: "Whether every element over `axes` is true (`None`: every axis); true over no elements, on eager tensors.";
-        operands: (a, axes: Option<&[isize]>);
-        options: none;
-        output: EagerTensor;
-        dtypes: "`bool` input and result; other dtypes are unsupported.";
-        layers: [eager];
-        into: [];
-        layout: "Composed from recorded eager operations on the session's engine, so reverse AD follows from them.";
-        errors: [ContextMismatch, Validation, Unsupported];
-        omissions: ["concrete (`CoreOps::all`) and traced (`TracedTensor::all`) are registered in the `core` registry"];
-        signature eager: "pub fn tenferro_ad::EagerSession<'_>::all(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
-    }
-    op any {
-        summary: "Whether some element over `axes` is true (`None`: every axis); false over no elements, on eager tensors.";
-        operands: (a, axes: Option<&[isize]>);
-        options: none;
-        output: EagerTensor;
-        dtypes: "`bool` input and result; other dtypes are unsupported.";
-        layers: [eager];
-        into: [];
-        layout: "Composed from recorded eager operations on the session's engine, so reverse AD follows from them.";
-        errors: [ContextMismatch, Validation, Unsupported];
-        omissions: ["concrete (`CoreOps::any`) and traced (`TracedTensor::any`) are registered in the `core` registry"];
-        signature eager: "pub fn tenferro_ad::EagerSession<'_>::any(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
-    }
     op reduce_sum_keepdims {
         summary: "Sum over `axes` (`None`: every axis), keeping each reduced axis with length 1, on eager tensors.";
         operands: (a, axes: Option<&[isize]>);
@@ -287,19 +222,6 @@ api_ops! {
         errors: [ContextMismatch, Validation, Unsupported];
         omissions: ["concrete (`CoreOps::reduce_prod_keepdims`) and traced (`TracedTensor::reduce_prod_keepdims`) are registered in the `core` registry"];
         signature eager: "pub fn tenferro_ad::EagerSession<'_>::reduce_prod_keepdims(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
-    }
-    op clamp_scalar {
-        summary: "Elementwise clamp to the scalar bounds `[lower, upper]`, on eager tensors.";
-        operands: (a, lower: f64, upper: f64);
-        options: none;
-        output: EagerTensor;
-        dtypes: "f32 or f64; the bounds are converted to the input dtype.";
-        layers: [eager];
-        into: [];
-        layout: "Composed from recorded eager operations on the session's engine, so reverse AD follows from them.";
-        errors: [ContextMismatch, Validation, Unsupported];
-        omissions: ["concrete (`CoreOps::clamp_scalar`) and traced (`TracedTensor::clamp_scalar`) are registered in the `core` registry"];
-        signature eager: "pub fn tenferro_ad::EagerSession<'_>::clamp_scalar(&mut self, &tenferro_ad::EagerTensor, f64, f64) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
     }
     op expand_dims {
         summary: "Insert axes of length 1 at the signed positions `axes` of the result, on eager tensors.";

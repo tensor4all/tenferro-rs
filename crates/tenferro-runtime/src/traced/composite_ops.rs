@@ -11,7 +11,7 @@ use crate::error::{Error, Result};
 
 /// [`CompositeOps`] over traced graph construction.
 pub(crate) struct TracedComposite<'a> {
-    pub(super) ctx: &'a crate::trace::TraceContext,
+    ctx: &'a crate::trace::TraceContext,
 }
 
 impl CompositeOps for TracedComposite<'_> {
