@@ -938,3 +938,164 @@ where
         )?,
     )
 }
+
+pub(crate) fn isnan<X: AsView + ?Sized>(a: &X, e: &mut dyn Engine) -> Res<Bo<X>>
+where
+    X::Repr: CoreRepr,
+{
+    boolean::<X>("isnan", body::isnan(a.as_read(), e)?)
+}
+
+pub(crate) fn isfinite<X: AsView + ?Sized>(a: &X, e: &mut dyn Engine) -> Res<Bo<X>>
+where
+    X::Repr: CoreRepr,
+{
+    boolean::<X>("isfinite", body::isfinite(a.as_read(), e)?)
+}
+
+pub(crate) fn isinf<X: AsView + ?Sized>(a: &X, e: &mut dyn Engine) -> Res<Bo<X>>
+where
+    X::Repr: CoreRepr,
+{
+    boolean::<X>("isinf", body::isinf(a.as_read(), e)?)
+}
+
+pub(crate) fn all<X: AsView + ?Sized>(
+    a: &X,
+    axes: Option<&[isize]>,
+    e: &mut dyn Engine,
+) -> Res<Bo<X>>
+where
+    X::Repr: CoreRepr,
+{
+    boolean::<X>("all", body::all(a.as_read(), axes, e)?)
+}
+
+pub(crate) fn any<X: AsView + ?Sized>(
+    a: &X,
+    axes: Option<&[isize]>,
+    e: &mut dyn Engine,
+) -> Res<Bo<X>>
+where
+    X::Repr: CoreRepr,
+{
+    boolean::<X>("any", body::any(a.as_read(), axes, e)?)
+}
+
+pub(crate) fn reduce_sum_keepdims<X: AsView + ?Sized>(
+    a: &X,
+    axes: Option<&[isize]>,
+    e: &mut dyn Engine,
+) -> Res<Val<X>>
+where
+    X::Repr: CoreRepr,
+{
+    val::<X>(
+        "reduce_sum_keepdims",
+        body::reduce_sum_keepdims(a.as_read(), axes, e)?,
+    )
+}
+
+pub(crate) fn reduce_mean_keepdims<X: AsView + ?Sized>(
+    a: &X,
+    axes: Option<&[isize]>,
+    e: &mut dyn Engine,
+) -> Res<Val<X>>
+where
+    X::Repr: CoreRepr,
+{
+    val::<X>(
+        "reduce_mean_keepdims",
+        body::reduce_mean_keepdims(a.as_read(), axes, e)?,
+    )
+}
+
+pub(crate) fn reduce_max_keepdims<X: AsView + ?Sized>(
+    a: &X,
+    axes: Option<&[isize]>,
+    e: &mut dyn Engine,
+) -> Res<Val<X>>
+where
+    X::Repr: CoreRepr,
+{
+    val::<X>(
+        "reduce_max_keepdims",
+        body::reduce_max_keepdims(a.as_read(), axes, e)?,
+    )
+}
+
+pub(crate) fn reduce_min_keepdims<X: AsView + ?Sized>(
+    a: &X,
+    axes: Option<&[isize]>,
+    e: &mut dyn Engine,
+) -> Res<Val<X>>
+where
+    X::Repr: CoreRepr,
+{
+    val::<X>(
+        "reduce_min_keepdims",
+        body::reduce_min_keepdims(a.as_read(), axes, e)?,
+    )
+}
+
+pub(crate) fn reduce_prod_keepdims<X: AsView + ?Sized>(
+    a: &X,
+    axes: Option<&[isize]>,
+    e: &mut dyn Engine,
+) -> Res<Val<X>>
+where
+    X::Repr: CoreRepr,
+{
+    val::<X>(
+        "reduce_prod_keepdims",
+        body::reduce_prod_keepdims(a.as_read(), axes, e)?,
+    )
+}
+
+pub(crate) fn clamp_scalar<X: AsView + ?Sized>(
+    a: &X,
+    lower: f64,
+    upper: f64,
+    e: &mut dyn Engine,
+) -> Res<Val<X>>
+where
+    X::Repr: CoreRepr,
+{
+    val::<X>(
+        "clamp_scalar",
+        body::clamp_scalar(a.as_read(), lower, upper, e)?,
+    )
+}
+
+pub(crate) fn expand_dims<X: AsView + ?Sized>(
+    a: &X,
+    axes: &[isize],
+    e: &mut dyn Engine,
+) -> Res<Val<X>>
+where
+    X::Repr: CoreRepr,
+{
+    val::<X>("expand_dims", body::expand_dims(a.as_read(), axes, e)?)
+}
+
+pub(crate) fn squeeze<X: AsView + ?Sized>(a: &X, axes: &[isize], e: &mut dyn Engine) -> Res<Val<X>>
+where
+    X::Repr: CoreRepr,
+{
+    val::<X>("squeeze", body::squeeze(a.as_read(), axes, e)?)
+}
+
+pub(crate) fn moveaxis<X: AsView + ?Sized>(
+    a: &X,
+    source: &[isize],
+    destination: &[isize],
+    e: &mut dyn Engine,
+) -> Res<Val<X>>
+where
+    X::Repr: CoreRepr,
+{
+    val::<X>(
+        "moveaxis",
+        body::moveaxis(a.as_read(), source, destination, e)?,
+    )
+}

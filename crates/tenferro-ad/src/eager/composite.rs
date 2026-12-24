@@ -26,7 +26,7 @@ use super::{EagerSession, EagerTensor};
 use crate::{Error, Result};
 
 /// A value of the eager composite surface.
-enum EagerValue {
+pub(super) enum EagerValue {
     /// An eager tensor.
     Tensor(EagerTensor),
     /// `base` broadcast into `shape` along `dims`, not yet materialized. A recorded
@@ -75,13 +75,13 @@ impl EagerValue {
 }
 
 /// [`CompositeOps`] over a borrowed eager session.
-struct EagerComposite<'s, 'a> {
-    session: &'s mut EagerSession<'a>,
+pub(super) struct EagerComposite<'s, 'a> {
+    pub(super) session: &'s mut EagerSession<'a>,
 }
 
 impl EagerComposite<'_, '_> {
     /// The eager tensor of `value`, recording a pending broadcast.
-    fn tensor<'v>(&mut self, value: &'v EagerValue) -> Result<Cow<'v, EagerTensor>> {
+    pub(super) fn tensor<'v>(&mut self, value: &'v EagerValue) -> Result<Cow<'v, EagerTensor>> {
         match value {
             EagerValue::Tensor(tensor) => Ok(Cow::Borrowed(tensor)),
             EagerValue::Broadcast {
@@ -311,7 +311,7 @@ impl CompositeOps for EagerComposite<'_, '_> {
 
 impl<'a> EagerSession<'a> {
     /// Run one shared composite formulation over eager values and return its eager result.
-    fn run_composite(
+    pub(super) fn run_composite(
         &mut self,
         f: impl FnOnce(&mut EagerComposite<'_, 'a>) -> Result<EagerValue>,
     ) -> Result<EagerTensor> {

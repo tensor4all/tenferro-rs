@@ -57,6 +57,7 @@ use crate::AdContext;
 pub(crate) type GradSlot = Arc<Mutex<Option<Arc<AdValueRecord>>>>;
 pub(crate) type WeakGradSlot = Weak<Mutex<Option<Arc<AdValueRecord>>>>;
 
+mod array_api;
 mod composite;
 mod ops;
 mod residual_audit;

@@ -13,7 +13,10 @@ use tenferro_ops::std_tensor_op::ConstantScalar;
 use tenferro_tensor::backend::{NormRowForward, NormRowParamGrads, NormRowParams, NormRowStats};
 use tenferro_tensor::{ActivationOp, CompareDir, DType, Error, GatherConfig, PadConfig, Tensor};
 
+pub mod array_api;
 pub(crate) mod session;
+
+pub use array_api::CompositeArrayOps;
 
 /// Which broadcast route a composite took (#2143 item 1).
 ///

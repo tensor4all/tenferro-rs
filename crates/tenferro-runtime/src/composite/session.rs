@@ -20,8 +20,8 @@ use tenferro_tensor::{
 };
 
 use super::{
-    zero_pad_config, CompositeBinary, CompositeOps, CompositePointwiseOps, CompositeReduce,
-    CompositeUnary,
+    array_api::CompositeArrayOps, zero_pad_config, CompositeBinary, CompositeOps,
+    CompositePointwiseOps, CompositeReduce, CompositeUnary,
 };
 use crate::typed_tensor::{broadcast_error, broadcast_to_in_read, ReadInput};
 
@@ -297,6 +297,54 @@ impl<'a> CompositePointwiseOps for SessionComposite<'_, 'a> {
         }
         let operands = self.uploaded(&[condition, on_true, on_false])?;
         let out = self.read_select(operands.read(0), operands.read(1), operands.read(2))?;
+        Ok(SessionValue::Read(ReadInput::Owned(out)))
+    }
+}
+
+impl<'a> CompositeArrayOps for SessionComposite<'_, 'a> {
+    fn abs(&mut self, value: &SessionValue<'a>) -> Result<SessionValue<'a>> {
+        let operands = self.uploaded(&[value])?;
+        let out = self.session.abs_read(operands.read(0))?;
+        Ok(SessionValue::Read(ReadInput::Owned(out)))
+    }
+
+    fn compare_values(
+        &mut self,
+        lhs: &SessionValue<'a>,
+        rhs: &SessionValue<'a>,
+        dir: CompareDir,
+    ) -> Result<SessionValue<'a>> {
+        CompositePointwiseOps::compare(self, lhs, rhs, dir)
+    }
+
+    fn select_values(
+        &mut self,
+        condition: &SessionValue<'a>,
+        on_true: &SessionValue<'a>,
+        on_false: &SessionValue<'a>,
+    ) -> Result<SessionValue<'a>> {
+        CompositePointwiseOps::select(self, condition, on_true, on_false)
+    }
+
+    fn cast(&mut self, value: &SessionValue<'a>, to: DType) -> Result<SessionValue<'a>> {
+        let operands = self.uploaded(&[value])?;
+        let out = self.session.cast_read(operands.read(0), to)?;
+        Ok(SessionValue::Read(ReadInput::Owned(out)))
+    }
+
+    fn clamp_values(
+        &mut self,
+        value: &SessionValue<'a>,
+        lower: &SessionValue<'a>,
+        upper: &SessionValue<'a>,
+    ) -> Result<SessionValue<'a>> {
+        let operands = self.uploaded(&[value, lower, upper])?;
+        let out = crate::api::body::clamp(
+            operands.read(0),
+            operands.read(1),
+            operands.read(2),
+            self.session,
+        )?;
         Ok(SessionValue::Read(ReadInput::Owned(out)))
     }
 }
