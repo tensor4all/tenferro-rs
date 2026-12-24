@@ -5,7 +5,7 @@
 //! (`EagerSession`) layers, whose methods stay inherent.
 
 pub(crate) mod axes;
-pub(crate) mod body;
+mod body;
 pub(crate) mod concrete;
 mod registry;
 mod repr;
