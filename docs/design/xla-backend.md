@@ -171,6 +171,38 @@ execution time per chain when `TENFERRO_PJRT_PLUGIN`,
 `XLA_FLAGS="--xla_dump_to=<dir> --xla_dump_hlo_as_text"` are set. The GPU
 numbers and steady-state timings remain to be recorded on a GPU PJRT host.
 
+On an A100 host, with `<root>` the site-packages directory holding
+`jax_plugins/xla_cuda12`, `nvidia/cudnn/lib` and `nvidia/cuda_nvcc`, and `<dir>`
+a new empty directory:
+
+```bash
+env TENFERRO_PJRT_PLUGIN=<root>/jax_plugins/xla_cuda12/xla_cuda_plugin.so \
+    TENFERRO_XLA_KERNEL_REPORT_DUMP=<dir> \
+    XLA_FLAGS="--xla_gpu_cuda_data_dir=<root>/nvidia/cuda_nvcc --xla_dump_to=<dir> --xla_dump_hlo_as_text" \
+    LD_LIBRARY_PATH=<root>/nvidia/cudnn/lib \
+    cargo test --release -p tenferro-xla --features pjrt --test integration \
+      optimized_kernel_counts -- --nocapture
+```
+
+#### XLA CPU observation (not the GPU report)
+
+The same `[4, 8]` f64 modules, lowered at `d92ff4834`, all compile with the XLA
+CPU client of `jax[cpu]` 0.12.2 on macOS arm64. `count_optimized_hlo_kernels`
+on the resulting optimized HLO gives the values below. Every counted op is a
+fusion, with no custom calls. XLA's CPU and GPU pipelines fuse differently, so
+these numbers do not predict the GPU counts.
+
+| chain | before | after (XLA CPU) |
+| --- | ---: | ---: |
+| `sigmoid` | 1 | 1 |
+| `silu` | 2 | 1 |
+| `gelu_tanh` | 9 | 1 |
+| `softmax` | 11 | 4 |
+| `log_softmax` | 12 | 3 |
+| `layer_norm` | 14 | 3 |
+| `rms_norm` | 9 | 2 |
+| `-softmax(tanh(x))` | 13 | 5 |
+
 ## Future Work
 
 - Verify `run_with_inputs` against a standalone CPU PJRT plugin in an

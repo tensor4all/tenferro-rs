@@ -570,6 +570,184 @@ def check_readme(errors: list[str]) -> None:
         )
 
 
+SEMVER_IDENTIFIERS = r"[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*"
+CRATES_IO_PROSE_VERSION_RE = re.compile(
+    r"\[`([A-Za-z0-9_-]+)`\]\(https://crates\.io/crates/\1\)\s+"
+    rf"([0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-{SEMVER_IDENTIFIERS})?(?:\+{SEMVER_IDENTIFIERS})?)"
+)
+
+
+def _strip_readme_version_operator(version: str) -> str:
+    version = version.strip()
+    return version[1:] if version.startswith(("^", "=")) else version
+
+
+def _accepted_readme_versions(version: str) -> set[str]:
+    """Return Cargo dependency version strings that match `version`."""
+    cleaned = _strip_readme_version_operator(version).split("+", 1)[0]
+    if not cleaned:
+        return set()
+    if "-" in cleaned:
+        return {cleaned}
+    parts = cleaned.split(".")
+    if not all(part.isdigit() for part in parts):
+        return {cleaned}
+    nums = [int(part) for part in parts]
+    if len(nums) == 3:
+        major, minor, patch = nums
+        if major == 0 and minor == 0:
+            return {f"0.0.{patch}"}
+        if major == 0:
+            return {f"0.{minor}", f"0.{minor}.{patch}"}
+        return {f"{major}", f"{major}.{minor}", f"{major}.{minor}.{patch}"}
+    if len(nums) == 2:
+        major, minor = nums
+        if major == 0:
+            return {f"0.{minor}"}
+        return {f"{major}", f"{major}.{minor}"}
+    return {cleaned}
+
+
+def _readme_version_matches(declared: str, expected_version: str) -> bool:
+    # Cargo ignores build metadata in dependency version requirements.
+    cleaned = _strip_readme_version_operator(declared).split("+", 1)[0]
+    return cleaned in _accepted_readme_versions(expected_version)
+
+
+def _iter_toml_fences(markdown_text: str) -> list[str]:
+    """Return fenced `toml` code blocks from markdown text."""
+    blocks: list[str] = []
+    active: tuple[str, int, str, list[str]] | None = None
+    for line in markdown_text.splitlines():
+        fence = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if active is None:
+            if fence:
+                marker, info = fence.groups()
+                words = info.partition(",")[0].split()
+                lang = words[0] if words else ""
+                active = (marker[0], len(marker), lang.lower(), [])
+            continue
+        marker_char, marker_len, lang, contents = active
+        if (
+            fence
+            and fence.group(1)[0] == marker_char
+            and len(fence.group(1)) >= marker_len
+            and not fence.group(2).strip()
+        ):
+            if lang == "toml":
+                blocks.append("\n".join(contents))
+            active = None
+        else:
+            contents.append(line)
+    return blocks
+
+
+def _collect_dep_table_versions(table: object, out: list[tuple[str, str]]) -> None:
+    if not isinstance(table, dict):
+        return
+    for key, spec in table.items():
+        if isinstance(spec, str):
+            out.append((key, spec))
+        elif isinstance(spec, dict):
+            version = spec.get("version")
+            if isinstance(version, str):
+                package_name = spec.get("package")
+                crate_name = package_name if isinstance(package_name, str) else key
+                out.append((crate_name, version))
+
+
+def _extract_readme_dep_versions(
+    markdown_text: str, readme_label: str, errors: list[str]
+) -> list[tuple[str, str]]:
+    """Extract `(crate_name, version)` dependency examples from TOML code blocks."""
+    found: list[tuple[str, str]] = []
+    for block in _iter_toml_fences(markdown_text):
+        try:
+            parsed = tomllib.loads(block)
+        except tomllib.TOMLDecodeError as error:
+            errors.append(f"{readme_label} contains invalid TOML block: {error}")
+            continue
+        _collect_dep_table_versions(parsed, found)
+        for table_name in ("dependencies", "dev-dependencies", "build-dependencies"):
+            _collect_dep_table_versions(parsed.get(table_name), found)
+        workspace = parsed.get("workspace")
+        if isinstance(workspace, dict):
+            _collect_dep_table_versions(workspace.get("dependencies"), found)
+    return found
+
+
+def check_readme_dependency_versions(
+    metadata: dict, errors: list[str], *, root: Path = ROOT
+) -> None:
+    """Verify README dependency examples match workspace crate and Cargo.toml versions."""
+    publishable = publishable_crates(metadata)
+    workspace_members = set(metadata["workspace_members"])
+    publishable_packages = [
+        package
+        for package in metadata["packages"]
+        if package["id"] in workspace_members and package["name"] in publishable
+    ]
+    workspace_versions = {
+        package["name"]: package["version"] for package in publishable_packages
+    }
+
+    checked_readmes: set[Path] = set()
+    root_resolved = root.resolve()
+    root_readme = (root_resolved / "README.md").resolve()
+
+    def label(path: Path) -> str:
+        try:
+            return path.relative_to(root_resolved).as_posix()
+        except ValueError:
+            return path.as_posix()
+
+    for package in sorted(publishable_packages, key=lambda pkg: pkg["name"]):
+        readme_field = package.get("readme")
+        if not isinstance(readme_field, str) or not readme_field:
+            continue
+        manifest_dir = Path(package["manifest_path"]).parent
+        readme_path = (manifest_dir / readme_field).resolve()
+        readme_label = label(readme_path)
+        if not readme_path.exists():
+            errors.append(
+                f"{package['name']} declares readme {readme_label!r}, which does not exist"
+            )
+            continue
+
+        readme_text = readme_path.read_text(encoding="utf-8")
+        if readme_path not in checked_readmes:
+            checked_readmes.add(readme_path)
+            for crate_name, declared in _extract_readme_dep_versions(
+                readme_text, readme_label, errors
+            ):
+                expected = workspace_versions.get(crate_name)
+                if expected is None:
+                    continue
+                if not _readme_version_matches(declared, expected):
+                    accepted = ", ".join(sorted(_accepted_readme_versions(expected)))
+                    errors.append(
+                        f"{readme_label} dependency example for {crate_name!r} uses "
+                        f"version {declared!r}, expected {accepted} for crate version {expected!r}"
+                    )
+
+        if readme_path != root_readme and readme_path.parent == manifest_dir.resolve():
+            direct_deps: dict[str, str] = {}
+            for dep in package.get("dependencies", []):
+                if _is_versioned(dep):
+                    direct_deps[dep["name"]] = dep["req"]
+            for match in CRATES_IO_PROSE_VERSION_RE.finditer(readme_text):
+                dep_name, mentioned = match.groups()
+                expected_req = direct_deps.get(dep_name)
+                if expected_req is None:
+                    continue
+                if not _readme_version_matches(mentioned, expected_req):
+                    expected_display = _strip_readme_version_operator(expected_req)
+                    errors.append(
+                        f"{readme_label} mentions {dep_name!r} version {mentioned!r}, "
+                        f"expected {expected_display!r} to match Cargo.toml ({expected_req!r})"
+                    )
+
+
 def main() -> int:
     errors: list[str] = []
     root_text = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
@@ -583,6 +761,7 @@ def main() -> int:
     check_workspace_dependencies(root_text, errors)
     check_package_metadata(metadata, errors)
     check_readme(errors)
+    check_readme_dependency_versions(metadata, errors)
 
     if errors:
         for error in errors:

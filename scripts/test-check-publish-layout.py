@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.util
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -558,6 +559,111 @@ class PublishMetadataTests(unittest.TestCase):
             ],
         }
         self.assertEqual(CHECKER.publishable_crates(metadata), {"future-crate"})
+
+
+class ReadmeDependencyVersionTests(unittest.TestCase):
+    def _metadata(
+        self,
+        root: Path,
+        *,
+        crate_version: str = "0.17.0",
+        rsmpi_req: str = "^0.9.0",
+    ) -> dict:
+        packages = [
+            {
+                "id": "tenferro-runtime-id",
+                "name": "tenferro-runtime",
+                "version": crate_version,
+                "manifest_path": str(root / "crates" / "tenferro-runtime" / "Cargo.toml"),
+                "readme": "../../README.md",
+                "publish": None,
+                "dependencies": [],
+            },
+            {
+                "id": "tenferro-mpi-id",
+                "name": "tenferro-mpi",
+                "version": crate_version,
+                "manifest_path": str(root / "crates" / "tenferro-mpi" / "Cargo.toml"),
+                "readme": "README.md",
+                "publish": None,
+                "dependencies": [
+                    {"name": "rsmpi-rt", "kind": None, "req": rsmpi_req},
+                ],
+            },
+        ]
+        return {
+            "packages": packages,
+            "workspace_members": [pkg["id"] for pkg in packages],
+        }
+
+    def test_accepts_matching_readme_crate_and_prose_dep_versions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "crates" / "tenferro-runtime").mkdir(parents=True)
+            (root / "crates" / "tenferro-mpi").mkdir(parents=True)
+            (root / "README.md").write_text(
+                "```toml\n[dependencies]\ntenferro-runtime = \"0.17\"\nserde = \"1\"\n```\n",
+                encoding="utf-8",
+            )
+            (root / "crates" / "tenferro-mpi" / "README.md").write_text(
+                "Uses [`rsmpi-rt`](https://crates.io/crates/rsmpi-rt) 0.9.0-rc.1+build.7.\n\n"
+                "``` ,ignore\nnot TOML\n```\n\n"
+                "```toml\n[dependencies]\ntenferro-mpi = { version = \"0.17\", features = [\"system\"] }\n```\n\n"
+                "```toml\ntenferro-mpi = { version = \"0.17.0\", features = [\"runtime\"] }\n```\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            CHECKER.check_readme_dependency_versions(
+                self._metadata(root, rsmpi_req="^0.9.0-rc.1"), errors, root=root
+            )
+            self.assertEqual(errors, [])
+
+    def test_rejects_stale_readme_crate_versions_in_root_and_crate_readmes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "crates" / "tenferro-runtime").mkdir(parents=True)
+            (root / "crates" / "tenferro-mpi").mkdir(parents=True)
+            (root / "README.md").write_text(
+                "```toml\n[dependencies]\ntenferro-runtime = \"0.16\"\n```\n",
+                encoding="utf-8",
+            )
+            (root / "crates" / "tenferro-mpi" / "README.md").write_text(
+                "Uses [`rsmpi-rt`](https://crates.io/crates/rsmpi-rt) 0.9.0-rc.1+build.7.\n\n"
+                "```toml\n[dependencies]\ntenferro-mpi = { version = \"0.1\", features = [\"system\"] }\n```\n\n"
+                "```toml\ntenferro-mpi = { version = \"0.1\", features = [\"runtime\"] }\n```\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            CHECKER.check_readme_dependency_versions(
+                self._metadata(root), errors, root=root
+            )
+            self.assertEqual(len(errors), 4)
+            self.assertTrue(any("tenferro-runtime" in err and "0.16" in err for err in errors))
+            self.assertEqual(
+                sum("tenferro-mpi" in err and "0.1" in err for err in errors), 2
+            )
+            self.assertTrue(
+                any("'0.9.0-rc.1+build.7'" in err and "expected '0.9.0'" in err for err in errors)
+            )
+
+    def test_readme_version_matching_rules(self) -> None:
+        self.assertTrue(CHECKER._readme_version_matches("0.17", "0.17.0"))
+        self.assertTrue(CHECKER._readme_version_matches("0.17.0", "0.17.0"))
+        self.assertTrue(CHECKER._readme_version_matches("=0.17.0", "0.17.0"))
+        self.assertFalse(CHECKER._readme_version_matches("0.1", "0.17.0"))
+        self.assertFalse(CHECKER._readme_version_matches("0.17.1", "0.17.0"))
+        self.assertTrue(CHECKER._readme_version_matches("0.0.3", "0.0.3"))
+        self.assertFalse(CHECKER._readme_version_matches("0.0", "0.0.3"))
+        self.assertTrue(CHECKER._readme_version_matches("1", "1.2.3"))
+        self.assertTrue(CHECKER._readme_version_matches("1.2", "1.2.3"))
+        self.assertTrue(CHECKER._readme_version_matches("1.2.3", "1.2.3"))
+        self.assertFalse(CHECKER._readme_version_matches("^^1.2.3", "1.2.3"))
+        self.assertFalse(CHECKER._readme_version_matches("1.2.3", "^=1.2.3"))
+        self.assertFalse(CHECKER._readme_version_matches("1.3", "1.2.3"))
+        self.assertTrue(CHECKER._readme_version_matches("0.17.0-rc.1", "0.17.0-rc.1"))
+        self.assertTrue(CHECKER._readme_version_matches("0.17.0-rc.1+a", "0.17.0-rc.1+b"))
+        self.assertFalse(CHECKER._readme_version_matches("0.17.0-rc.2", "0.17.0-rc.1"))
+        self.assertFalse(CHECKER._readme_version_matches("0.17", "0.17.0-rc.1"))
 
 
 if __name__ == "__main__":

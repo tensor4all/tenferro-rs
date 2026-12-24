@@ -30,6 +30,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`Engine::softmax_read` was removed** (#3327): use `softmax` for the
   forward pass and AD for the softmax backward pass. The replacement engine
   hook, `Engine::softmax_row_read`, is doc-hidden and intended for backends.
+- **Two exhaustive enums gained variants** (#3327, #3331): `PrimitiveOpKind`
+  (`tenferro-core-ops`) and `StdTensorOp` (`tenferro-internal-ops`) now have
+  `Softmax`, `SoftmaxVjp`, `NormRow`, `NormRowVjpInput` and `NormRowVjpParams`.
+  A `match` without a wildcard arm needs them. In `PrimitiveOpKind` the numeric
+  discriminants of the 26 variants from `Transpose` to `RngInteger` moved up by
+  5.
+- **`EagerRuntimeCacheStats` gained two fields** (#3310):
+  `prepared_derivatives_jvp` and `prepared_derivatives_vjp`. Struct literals
+  and exhaustive patterns must include them.
 
 ### Added
 
