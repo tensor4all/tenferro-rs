@@ -448,22 +448,50 @@ pub(crate) fn isinf(a: R<'_>, e: &mut dyn Engine) -> Result<Tensor> {
     run_session_composite(e, |ops| array_api::isinf(ops, &input(a)))
 }
 
-pub(crate) fn all(a: R<'_>, axes: Option<&[isize]>, e: &mut dyn Engine) -> Result<Tensor> {
+type Reduction = fn(R<'_>, Option<&[usize]>, &mut dyn Engine) -> Result<Tensor>;
+
+/// Run `reduce`, then restore each reduced axis with length 1.
+fn keepdims(
+    op: &'static str,
+    a: R<'_>,
+    axes: Option<&[isize]>,
+    reduce: Reduction,
+    e: &mut dyn Engine,
+) -> Result<Tensor> {
+    let shape = array_api::keepdims_shape(op, a.shape(), axes)?;
+    let axes = crate::api::axes::opt_axes(op, axes, a.shape().len())?;
+    let reduced = reduce(a, axes.as_deref(), e)?;
+    reshape(TensorRead::from_tensor(&reduced), &shape, e)
+}
+
+/// Run one of the `Bool` reductions over signed axes (`None`: every axis).
+fn truth_reduction(
+    op: &'static str,
+    a: R<'_>,
+    axes: Option<&[isize]>,
+    every: bool,
+    e: &mut dyn Engine,
+) -> Result<Tensor> {
     let rank = a.shape().len();
     let axes = match axes {
-        Some(axes) => crate::api::axes::axes("all", axes, rank)?.to_vec(),
+        Some(axes) => crate::api::axes::axes(op, axes, rank)?.to_vec(),
         None => (0..rank).collect(),
     };
-    run_session_composite(e, |ops| array_api::all(ops, &input(a), &axes))
+    run_session_composite(e, |ops| {
+        if every {
+            array_api::all(ops, &input(a), &axes)
+        } else {
+            array_api::any(ops, &input(a), &axes)
+        }
+    })
+}
+
+pub(crate) fn all(a: R<'_>, axes: Option<&[isize]>, e: &mut dyn Engine) -> Result<Tensor> {
+    truth_reduction("all", a, axes, true, e)
 }
 
 pub(crate) fn any(a: R<'_>, axes: Option<&[isize]>, e: &mut dyn Engine) -> Result<Tensor> {
-    let rank = a.shape().len();
-    let axes = match axes {
-        Some(axes) => crate::api::axes::axes("any", axes, rank)?.to_vec(),
-        None => (0..rank).collect(),
-    };
-    run_session_composite(e, |ops| array_api::any(ops, &input(a), &axes))
+    truth_reduction("any", a, axes, false, e)
 }
 
 pub(crate) fn reduce_sum_keepdims(
@@ -471,10 +499,7 @@ pub(crate) fn reduce_sum_keepdims(
     axes: Option<&[isize]>,
     e: &mut dyn Engine,
 ) -> Result<Tensor> {
-    let shape = array_api::keepdims_shape("reduce_sum_keepdims", a.shape(), axes)?;
-    let axes = crate::api::axes::opt_axes("reduce_sum_keepdims", axes, a.shape().len())?;
-    let reduced = reduce_sum(a, axes.as_deref(), e)?;
-    reshape(TensorRead::from_tensor(&reduced), &shape, e)
+    keepdims("reduce_sum_keepdims", a, axes, reduce_sum, e)
 }
 
 pub(crate) fn reduce_mean_keepdims(
@@ -482,10 +507,7 @@ pub(crate) fn reduce_mean_keepdims(
     axes: Option<&[isize]>,
     e: &mut dyn Engine,
 ) -> Result<Tensor> {
-    let shape = array_api::keepdims_shape("reduce_mean_keepdims", a.shape(), axes)?;
-    let axes = crate::api::axes::opt_axes("reduce_mean_keepdims", axes, a.shape().len())?;
-    let reduced = reduce_mean(a, axes.as_deref(), e)?;
-    reshape(TensorRead::from_tensor(&reduced), &shape, e)
+    keepdims("reduce_mean_keepdims", a, axes, reduce_mean, e)
 }
 
 pub(crate) fn reduce_max_keepdims(
@@ -493,10 +515,7 @@ pub(crate) fn reduce_max_keepdims(
     axes: Option<&[isize]>,
     e: &mut dyn Engine,
 ) -> Result<Tensor> {
-    let shape = array_api::keepdims_shape("reduce_max_keepdims", a.shape(), axes)?;
-    let axes = crate::api::axes::opt_axes("reduce_max_keepdims", axes, a.shape().len())?;
-    let reduced = reduce_max(a, axes.as_deref(), e)?;
-    reshape(TensorRead::from_tensor(&reduced), &shape, e)
+    keepdims("reduce_max_keepdims", a, axes, reduce_max, e)
 }
 
 pub(crate) fn reduce_min_keepdims(
@@ -504,10 +523,7 @@ pub(crate) fn reduce_min_keepdims(
     axes: Option<&[isize]>,
     e: &mut dyn Engine,
 ) -> Result<Tensor> {
-    let shape = array_api::keepdims_shape("reduce_min_keepdims", a.shape(), axes)?;
-    let axes = crate::api::axes::opt_axes("reduce_min_keepdims", axes, a.shape().len())?;
-    let reduced = reduce_min(a, axes.as_deref(), e)?;
-    reshape(TensorRead::from_tensor(&reduced), &shape, e)
+    keepdims("reduce_min_keepdims", a, axes, reduce_min, e)
 }
 
 pub(crate) fn reduce_prod_keepdims(
@@ -515,10 +531,7 @@ pub(crate) fn reduce_prod_keepdims(
     axes: Option<&[isize]>,
     e: &mut dyn Engine,
 ) -> Result<Tensor> {
-    let shape = array_api::keepdims_shape("reduce_prod_keepdims", a.shape(), axes)?;
-    let axes = crate::api::axes::opt_axes("reduce_prod_keepdims", axes, a.shape().len())?;
-    let reduced = reduce_prod(a, axes.as_deref(), e)?;
-    reshape(TensorRead::from_tensor(&reduced), &shape, e)
+    keepdims("reduce_prod_keepdims", a, axes, reduce_prod, e)
 }
 
 pub(crate) fn clamp_scalar(a: R<'_>, lower: f64, upper: f64, e: &mut dyn Engine) -> Result<Tensor> {

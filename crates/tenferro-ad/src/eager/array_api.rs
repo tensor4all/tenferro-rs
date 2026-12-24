@@ -76,7 +76,7 @@ fn normalized_axes(op: &'static str, axes: Option<&[isize]>, rank: usize) -> Res
     }
 }
 
-impl<'a> EagerSession<'a> {
+impl EagerSession<'_> {
     /// Elementwise NaN test; a complex value is NaN when either component is.
     ///
     /// # Examples
@@ -96,7 +96,7 @@ impl<'a> EagerSession<'a> {
     /// # Errors
     ///
     /// Returns a typed `UnsupportedDType` error for `Bool` or external input,
-    /// [`Error::ContextMismatch`] for a tensor from another runtime, or a backend error.
+    /// [`crate::Error::ContextMismatch`] for a tensor from another runtime, or a backend error.
     pub fn isnan(&mut self, input: &EagerTensor) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
         self.run_composite(|ops| array_api::isnan(ops, &EagerValue::from(input)))
@@ -121,7 +121,7 @@ impl<'a> EagerSession<'a> {
     /// # Errors
     ///
     /// Returns a typed `UnsupportedDType` error for `Bool` or external input,
-    /// [`Error::ContextMismatch`] for a tensor from another runtime, or a backend error.
+    /// [`crate::Error::ContextMismatch`] for a tensor from another runtime, or a backend error.
     pub fn isfinite(&mut self, input: &EagerTensor) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
         self.run_composite(|ops| array_api::isfinite(ops, &EagerValue::from(input)))
@@ -146,7 +146,7 @@ impl<'a> EagerSession<'a> {
     /// # Errors
     ///
     /// Returns a typed `UnsupportedDType` error for `Bool` or external input,
-    /// [`Error::ContextMismatch`] for a tensor from another runtime, or a backend error.
+    /// [`crate::Error::ContextMismatch`] for a tensor from another runtime, or a backend error.
     pub fn isinf(&mut self, input: &EagerTensor) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
         self.run_composite(|ops| array_api::isinf(ops, &EagerValue::from(input)))
@@ -172,7 +172,7 @@ impl<'a> EagerSession<'a> {
     /// # Errors
     ///
     /// Returns a typed `UnsupportedDType` error for non-`Bool` input, `AxisOutOfBounds` or
-    /// `DuplicateAxis` for invalid axes, [`Error::ContextMismatch`] for a tensor from
+    /// `DuplicateAxis` for invalid axes, [`crate::Error::ContextMismatch`] for a tensor from
     /// another runtime, or a backend error.
     pub fn all(&mut self, input: &EagerTensor, axes: Option<&[isize]>) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
@@ -200,7 +200,7 @@ impl<'a> EagerSession<'a> {
     /// # Errors
     ///
     /// Returns a typed `UnsupportedDType` error for non-`Bool` input, `AxisOutOfBounds` or
-    /// `DuplicateAxis` for invalid axes, [`Error::ContextMismatch`] for a tensor from
+    /// `DuplicateAxis` for invalid axes, [`crate::Error::ContextMismatch`] for a tensor from
     /// another runtime, or a backend error.
     pub fn any(&mut self, input: &EagerTensor, axes: Option<&[isize]>) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
@@ -227,7 +227,7 @@ impl<'a> EagerSession<'a> {
     /// # Errors
     ///
     /// Returns `AxisOutOfBounds` or `DuplicateAxis` for invalid axes, the errors of
-    /// `reduce_sum`, [`Error::ContextMismatch`] for a tensor from another runtime, or a
+    /// `reduce_sum`, [`crate::Error::ContextMismatch`] for a tensor from another runtime, or a
     /// backend error.
     pub fn reduce_sum_keepdims(
         &mut self,
@@ -260,7 +260,7 @@ impl<'a> EagerSession<'a> {
     /// # Errors
     ///
     /// Returns `AxisOutOfBounds` or `DuplicateAxis` for invalid axes, the errors of
-    /// `reduce_mean`, [`Error::ContextMismatch`] for a tensor from another runtime, or a
+    /// `reduce_mean`, [`crate::Error::ContextMismatch`] for a tensor from another runtime, or a
     /// backend error.
     pub fn reduce_mean_keepdims(
         &mut self,
@@ -292,7 +292,7 @@ impl<'a> EagerSession<'a> {
     /// # Errors
     ///
     /// Returns `AxisOutOfBounds` or `DuplicateAxis` for invalid axes, the errors of
-    /// `reduce_max`, [`Error::ContextMismatch`] for a tensor from another runtime, or a
+    /// `reduce_max`, [`crate::Error::ContextMismatch`] for a tensor from another runtime, or a
     /// backend error.
     pub fn reduce_max_keepdims(
         &mut self,
@@ -324,7 +324,7 @@ impl<'a> EagerSession<'a> {
     /// # Errors
     ///
     /// Returns `AxisOutOfBounds` or `DuplicateAxis` for invalid axes, the errors of
-    /// `reduce_min`, [`Error::ContextMismatch`] for a tensor from another runtime, or a
+    /// `reduce_min`, [`crate::Error::ContextMismatch`] for a tensor from another runtime, or a
     /// backend error.
     pub fn reduce_min_keepdims(
         &mut self,
@@ -356,7 +356,7 @@ impl<'a> EagerSession<'a> {
     /// # Errors
     ///
     /// Returns `AxisOutOfBounds` or `DuplicateAxis` for invalid axes, the errors of
-    /// `reduce_prod`, [`Error::ContextMismatch`] for a tensor from another runtime, or a
+    /// `reduce_prod`, [`crate::Error::ContextMismatch`] for a tensor from another runtime, or a
     /// backend error.
     pub fn reduce_prod_keepdims(
         &mut self,
@@ -388,7 +388,7 @@ impl<'a> EagerSession<'a> {
     /// # Errors
     ///
     /// Returns a typed `UnsupportedDType` error for input other than
-    /// `F32`/`F64`, [`Error::ContextMismatch`] for a tensor from
+    /// `F32`/`F64`, [`crate::Error::ContextMismatch`] for a tensor from
     /// another runtime, or a backend error.
     pub fn clamp_scalar(
         &mut self,
@@ -421,7 +421,7 @@ impl<'a> EagerSession<'a> {
     /// # Errors
     ///
     /// Returns `AxisOutOfBounds` or `DuplicateAxis` for invalid axes,
-    /// [`Error::ContextMismatch`] for a tensor from another runtime, or a backend error.
+    /// [`crate::Error::ContextMismatch`] for a tensor from another runtime, or a backend error.
     pub fn expand_dims(&mut self, input: &EagerTensor, axes: &[isize]) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
         let shape = array_api::expand_dims_shape(input.shape(), axes)?;
@@ -447,7 +447,7 @@ impl<'a> EagerSession<'a> {
     /// # Errors
     ///
     /// Returns `AxisOutOfBounds` or `DuplicateAxis` for invalid axes, `ShapeMismatch` for
-    /// an axis whose length is not 1, [`Error::ContextMismatch`] for a tensor from another
+    /// an axis whose length is not 1, [`crate::Error::ContextMismatch`] for a tensor from another
     /// runtime, or a backend error.
     pub fn squeeze(&mut self, input: &EagerTensor, axes: &[isize]) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
@@ -477,7 +477,7 @@ impl<'a> EagerSession<'a> {
     /// # Errors
     ///
     /// Returns `AxisOutOfBounds` or `DuplicateAxis` for invalid axes, `ShapeMismatch` for
-    /// lists of different length, [`Error::ContextMismatch`] for a tensor from another
+    /// lists of different length, [`crate::Error::ContextMismatch`] for a tensor from another
     /// runtime, or a backend error.
     pub fn moveaxis(
         &mut self,
