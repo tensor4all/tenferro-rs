@@ -9,6 +9,8 @@ mod ad_api_naming_contract;
 mod ad_optimizer;
 #[path = "integration/ad_structural_primitives.rs"]
 mod ad_structural_primitives;
+#[path = "integration/array_api.rs"]
+mod array_api;
 #[path = "integration/binding_validation.rs"]
 mod binding_validation;
 #[path = "integration/broadcast_error_parity.rs"]

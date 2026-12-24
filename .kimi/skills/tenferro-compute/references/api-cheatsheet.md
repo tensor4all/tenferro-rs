@@ -174,6 +174,13 @@ not hand-roll them. The edge-case policy is in
 [`docs/spec/tensor-semantics.md`](../../../../docs/spec/tensor-semantics.md),
 Section VIII. `erf` is real-only and does not lower to StableHLO.
 
+## `keepdims` reductions and shape helpers
+
+`reduce_{sum,mean,max,min,prod}_keepdims`, `expand_dims`, `squeeze` and
+`moveaxis` also have one name on every tier. They compose existing operations;
+only CPU execution is verified. On traced tensors they accept symbolic shapes;
+only a listed `squeeze` axis must be known to be 1 while tracing.
+
 ## Traced tensors and extensions
 
 Traced core operations compile into a graph. Standard operation families are

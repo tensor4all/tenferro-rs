@@ -15,6 +15,7 @@ use tenferro_tensor::{
 };
 
 use crate::composite;
+use crate::composite::array_api;
 use crate::composite::session::{run_session_composite, SessionValue};
 use crate::typed_tensor::{broadcast_to_in_read, ReadInput};
 
@@ -433,4 +434,81 @@ pub(crate) fn embed_diag(
     e: &mut dyn Engine,
 ) -> Result<Tensor> {
     e.embed_diagonal_read(a, axis_a, axis_b)
+}
+
+type Reduction = fn(R<'_>, Option<&[usize]>, &mut dyn Engine) -> Result<Tensor>;
+
+/// Run `reduce`, then restore each reduced axis with length 1.
+fn keepdims(
+    op: &'static str,
+    a: R<'_>,
+    axes: Option<&[isize]>,
+    reduce: Reduction,
+    e: &mut dyn Engine,
+) -> Result<Tensor> {
+    let shape = array_api::keepdims_shape(op, a.shape(), axes)?;
+    let axes = crate::api::axes::opt_axes(op, axes, a.shape().len())?;
+    let reduced = reduce(a, axes.as_deref(), e)?;
+    reshape(TensorRead::from_tensor(&reduced), &shape, e)
+}
+
+pub(crate) fn reduce_sum_keepdims(
+    a: R<'_>,
+    axes: Option<&[isize]>,
+    e: &mut dyn Engine,
+) -> Result<Tensor> {
+    keepdims("reduce_sum_keepdims", a, axes, reduce_sum, e)
+}
+
+pub(crate) fn reduce_mean_keepdims(
+    a: R<'_>,
+    axes: Option<&[isize]>,
+    e: &mut dyn Engine,
+) -> Result<Tensor> {
+    keepdims("reduce_mean_keepdims", a, axes, reduce_mean, e)
+}
+
+pub(crate) fn reduce_max_keepdims(
+    a: R<'_>,
+    axes: Option<&[isize]>,
+    e: &mut dyn Engine,
+) -> Result<Tensor> {
+    keepdims("reduce_max_keepdims", a, axes, reduce_max, e)
+}
+
+pub(crate) fn reduce_min_keepdims(
+    a: R<'_>,
+    axes: Option<&[isize]>,
+    e: &mut dyn Engine,
+) -> Result<Tensor> {
+    keepdims("reduce_min_keepdims", a, axes, reduce_min, e)
+}
+
+pub(crate) fn reduce_prod_keepdims(
+    a: R<'_>,
+    axes: Option<&[isize]>,
+    e: &mut dyn Engine,
+) -> Result<Tensor> {
+    keepdims("reduce_prod_keepdims", a, axes, reduce_prod, e)
+}
+
+pub(crate) fn expand_dims(a: R<'_>, axes: &[isize], e: &mut dyn Engine) -> Result<Tensor> {
+    let shape = array_api::expand_dims_shape(a.shape(), axes)?;
+    reshape(a, &shape, e)
+}
+
+pub(crate) fn squeeze(a: R<'_>, axes: &[isize], e: &mut dyn Engine) -> Result<Tensor> {
+    let shape = array_api::squeeze_shape(a.shape(), axes)?;
+    reshape(a, &shape, e)
+}
+
+pub(crate) fn moveaxis(
+    a: R<'_>,
+    source: &[isize],
+    destination: &[isize],
+    e: &mut dyn Engine,
+) -> Result<Tensor> {
+    let perm = array_api::moveaxis_perm(a.shape().len(), source, destination)?;
+    let perm = crate::api::axes::perm("moveaxis", &perm, a.shape().len())?;
+    transpose(a, &perm, e)
 }

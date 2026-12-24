@@ -1548,6 +1548,190 @@ assert_eq!(y.shape(), &[2, 2]);
         errors: [Validation, Unsupported];
         omissions: ["concrete and eager: not available"];
     }
+    op reduce_sum_keepdims {
+        summary: "Sum over `axes` (`None`: every axis), keeping each reduced axis with length 1.";
+        operands: (a, axes: Option<&[isize]>);
+        options: none;
+        output: V;
+        dtypes: "As `reduce_sum`; the result has the input dtype.";
+        layers: [concrete, traced, eager];
+        into: [];
+        layout: "Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.";
+        errors: [Validation, Unsupported];
+        omissions: [];
+        signature traced: "pub fn tenferro_runtime::traced::TracedTensor::reduce_sum_keepdims(&self, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>";
+        example concrete: r#"use tenferro_cpu::CpuEngine;
+use tenferro_runtime::CoreOps;
+use tenferro_tensor::Tensor;
+
+let mut engine = CpuEngine::serial();
+let a = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
+let y = a.reduce_sum_keepdims(Some(&[0]), &mut engine)?;
+assert_eq!(y.shape(), &[1, 2]);
+assert_eq!(y.as_slice::<f64>()?, &[3.0, 7.0]);
+# Ok::<(), Box<dyn std::error::Error>>(())"#;
+    }
+    op reduce_mean_keepdims {
+        summary: "Arithmetic mean over `axes` (`None`: every axis), keeping each reduced axis with length 1.";
+        operands: (a, axes: Option<&[isize]>);
+        options: none;
+        output: V;
+        dtypes: "As `reduce_mean`; the result has the input dtype.";
+        layers: [concrete, traced, eager];
+        into: [];
+        layout: "Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.";
+        errors: [Validation, Unsupported];
+        omissions: [];
+        signature traced: "pub fn tenferro_runtime::traced::TracedTensor::reduce_mean_keepdims(&self, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>";
+        example concrete: r#"use tenferro_cpu::CpuEngine;
+use tenferro_runtime::CoreOps;
+use tenferro_tensor::Tensor;
+
+let mut engine = CpuEngine::serial();
+let a = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
+let y = a.reduce_mean_keepdims(Some(&[0]), &mut engine)?;
+assert_eq!(y.shape(), &[1, 2]);
+assert_eq!(y.as_slice::<f64>()?, &[1.5, 3.5]);
+# Ok::<(), Box<dyn std::error::Error>>(())"#;
+    }
+    op reduce_max_keepdims {
+        summary: "Maximum over `axes` (`None`: every axis), keeping each reduced axis with length 1.";
+        operands: (a, axes: Option<&[isize]>);
+        options: none;
+        output: V;
+        dtypes: "As `reduce_max`; the result has the input dtype.";
+        layers: [concrete, traced, eager];
+        into: [];
+        layout: "Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.";
+        errors: [Validation, Unsupported];
+        omissions: [];
+        signature traced: "pub fn tenferro_runtime::traced::TracedTensor::reduce_max_keepdims(&self, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>";
+        example concrete: r#"use tenferro_cpu::CpuEngine;
+use tenferro_runtime::CoreOps;
+use tenferro_tensor::Tensor;
+
+let mut engine = CpuEngine::serial();
+let a = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
+let y = a.reduce_max_keepdims(Some(&[0]), &mut engine)?;
+assert_eq!(y.shape(), &[1, 2]);
+assert_eq!(y.as_slice::<f64>()?, &[2.0, 4.0]);
+# Ok::<(), Box<dyn std::error::Error>>(())"#;
+    }
+    op reduce_min_keepdims {
+        summary: "Minimum over `axes` (`None`: every axis), keeping each reduced axis with length 1.";
+        operands: (a, axes: Option<&[isize]>);
+        options: none;
+        output: V;
+        dtypes: "As `reduce_min`; the result has the input dtype.";
+        layers: [concrete, traced, eager];
+        into: [];
+        layout: "Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.";
+        errors: [Validation, Unsupported];
+        omissions: [];
+        signature traced: "pub fn tenferro_runtime::traced::TracedTensor::reduce_min_keepdims(&self, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>";
+        example concrete: r#"use tenferro_cpu::CpuEngine;
+use tenferro_runtime::CoreOps;
+use tenferro_tensor::Tensor;
+
+let mut engine = CpuEngine::serial();
+let a = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
+let y = a.reduce_min_keepdims(Some(&[0]), &mut engine)?;
+assert_eq!(y.shape(), &[1, 2]);
+assert_eq!(y.as_slice::<f64>()?, &[1.0, 3.0]);
+# Ok::<(), Box<dyn std::error::Error>>(())"#;
+    }
+    op reduce_prod_keepdims {
+        summary: "Product over `axes` (`None`: every axis), keeping each reduced axis with length 1.";
+        operands: (a, axes: Option<&[isize]>);
+        options: none;
+        output: V;
+        dtypes: "As `reduce_prod`; the result has the input dtype.";
+        layers: [concrete, traced, eager];
+        into: [];
+        layout: "Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.";
+        errors: [Validation, Unsupported];
+        omissions: [];
+        signature traced: "pub fn tenferro_runtime::traced::TracedTensor::reduce_prod_keepdims(&self, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>";
+        example concrete: r#"use tenferro_cpu::CpuEngine;
+use tenferro_runtime::CoreOps;
+use tenferro_tensor::Tensor;
+
+let mut engine = CpuEngine::serial();
+let a = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
+let y = a.reduce_prod_keepdims(Some(&[0]), &mut engine)?;
+assert_eq!(y.shape(), &[1, 2]);
+assert_eq!(y.as_slice::<f64>()?, &[2.0, 12.0]);
+# Ok::<(), Box<dyn std::error::Error>>(())"#;
+    }
+    op expand_dims {
+        summary: "Insert axes of length 1 at the signed positions `axes` of the result.";
+        operands: (a, axes: &[isize]);
+        options: none;
+        output: V;
+        dtypes: "Any dtype the engine can reshape.";
+        layers: [concrete, traced, eager];
+        into: [];
+        layout: "Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.";
+        errors: [Validation, Unsupported];
+        omissions: [];
+        signature traced: "pub fn tenferro_runtime::traced::TracedTensor::expand_dims(&self, &[isize]) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>";
+        example concrete: r#"use tenferro_cpu::CpuEngine;
+use tenferro_runtime::CoreOps;
+use tenferro_tensor::Tensor;
+
+let mut engine = CpuEngine::serial();
+let a = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
+let y = a.expand_dims(&[0], &mut engine)?;
+assert_eq!(y.shape(), &[1, 2]);
+assert_eq!(y.as_slice::<f64>()?, &[1.0, 2.0]);
+# Ok::<(), Box<dyn std::error::Error>>(())"#;
+    }
+    op squeeze {
+        summary: "Remove the listed axes, each of which must have length 1.";
+        operands: (a, axes: &[isize]);
+        options: none;
+        output: V;
+        dtypes: "Any dtype the engine can reshape.";
+        layers: [concrete, traced, eager];
+        into: [];
+        layout: "Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.";
+        errors: [Validation, Unsupported];
+        omissions: [];
+        signature traced: "pub fn tenferro_runtime::traced::TracedTensor::squeeze(&self, &[isize]) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>";
+        example concrete: r#"use tenferro_cpu::CpuEngine;
+use tenferro_runtime::CoreOps;
+use tenferro_tensor::Tensor;
+
+let mut engine = CpuEngine::serial();
+let a = Tensor::from_vec_col_major(vec![1, 2], vec![1.0_f64, 2.0])?;
+let y = a.squeeze(&[0], &mut engine)?;
+assert_eq!(y.shape(), &[2]);
+assert_eq!(y.as_slice::<f64>()?, &[1.0, 2.0]);
+# Ok::<(), Box<dyn std::error::Error>>(())"#;
+    }
+    op moveaxis {
+        summary: "Move the axes `source` to the positions `destination`, keeping the other axes in order.";
+        operands: (a, source: &[isize], destination: &[isize]);
+        options: none;
+        output: V;
+        dtypes: "Any dtype the engine can transpose.";
+        layers: [concrete, traced, eager];
+        into: [];
+        layout: "Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.";
+        errors: [Validation, Unsupported];
+        omissions: [];
+        signature traced: "pub fn tenferro_runtime::traced::TracedTensor::moveaxis(&self, &[isize], &[isize]) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>";
+        example concrete: r#"use tenferro_cpu::CpuEngine;
+use tenferro_runtime::CoreOps;
+use tenferro_tensor::Tensor;
+
+let mut engine = CpuEngine::serial();
+let a = Tensor::from_vec_col_major(vec![1, 2], vec![1.0_f64, 2.0])?;
+let y = a.moveaxis(&[0], &[1], &mut engine)?;
+assert_eq!(y.shape(), &[2, 1]);
+assert_eq!(y.as_slice::<f64>()?, &[1.0, 2.0]);
+# Ok::<(), Box<dyn std::error::Error>>(())"#;
+    }
 
     exceptions {
         E04 {

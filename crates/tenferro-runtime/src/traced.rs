@@ -3124,6 +3124,7 @@ pub(crate) fn ensure_same_context(lhs: &TracedTensor, rhs: &TracedTensor) -> Res
     ))
 }
 
+mod array_api;
 mod composite_ops;
 
 #[cfg(test)]

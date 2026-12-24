@@ -158,6 +158,110 @@ api_ops! {
         omissions: ["concrete (`CoreOps::xlogy`) and traced (`TracedTensor::xlogy`) are registered in the `core` registry"];
         signature eager: "pub fn tenferro_ad::EagerSession<'_>::xlogy(&mut self, &tenferro_ad::EagerTensor, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
     }
+    op reduce_sum_keepdims {
+        summary: "Sum over `axes` (`None`: every axis), keeping each reduced axis with length 1, on eager tensors.";
+        operands: (a, axes: Option<&[isize]>);
+        options: none;
+        output: EagerTensor;
+        dtypes: "As `reduce_sum`; the result has the input dtype.";
+        layers: [eager];
+        into: [];
+        layout: "Composed from recorded eager operations on the session's engine, so reverse AD follows from them.";
+        errors: [ContextMismatch, Validation, Unsupported];
+        omissions: ["concrete (`CoreOps::reduce_sum_keepdims`) and traced (`TracedTensor::reduce_sum_keepdims`) are registered in the `core` registry"];
+        signature eager: "pub fn tenferro_ad::EagerSession<'_>::reduce_sum_keepdims(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
+    }
+    op reduce_mean_keepdims {
+        summary: "Arithmetic mean over `axes` (`None`: every axis), keeping each reduced axis with length 1, on eager tensors.";
+        operands: (a, axes: Option<&[isize]>);
+        options: none;
+        output: EagerTensor;
+        dtypes: "As `reduce_mean`; the result has the input dtype.";
+        layers: [eager];
+        into: [];
+        layout: "Composed from recorded eager operations on the session's engine, so reverse AD follows from them.";
+        errors: [ContextMismatch, Validation, Unsupported];
+        omissions: ["concrete (`CoreOps::reduce_mean_keepdims`) and traced (`TracedTensor::reduce_mean_keepdims`) are registered in the `core` registry"];
+        signature eager: "pub fn tenferro_ad::EagerSession<'_>::reduce_mean_keepdims(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
+    }
+    op reduce_max_keepdims {
+        summary: "Maximum over `axes` (`None`: every axis), keeping each reduced axis with length 1, on eager tensors.";
+        operands: (a, axes: Option<&[isize]>);
+        options: none;
+        output: EagerTensor;
+        dtypes: "As `reduce_max`; the result has the input dtype.";
+        layers: [eager];
+        into: [];
+        layout: "Composed from recorded eager operations on the session's engine, so reverse AD follows from them.";
+        errors: [ContextMismatch, Validation, Unsupported];
+        omissions: ["concrete (`CoreOps::reduce_max_keepdims`) and traced (`TracedTensor::reduce_max_keepdims`) are registered in the `core` registry"];
+        signature eager: "pub fn tenferro_ad::EagerSession<'_>::reduce_max_keepdims(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
+    }
+    op reduce_min_keepdims {
+        summary: "Minimum over `axes` (`None`: every axis), keeping each reduced axis with length 1, on eager tensors.";
+        operands: (a, axes: Option<&[isize]>);
+        options: none;
+        output: EagerTensor;
+        dtypes: "As `reduce_min`; the result has the input dtype.";
+        layers: [eager];
+        into: [];
+        layout: "Composed from recorded eager operations on the session's engine, so reverse AD follows from them.";
+        errors: [ContextMismatch, Validation, Unsupported];
+        omissions: ["concrete (`CoreOps::reduce_min_keepdims`) and traced (`TracedTensor::reduce_min_keepdims`) are registered in the `core` registry"];
+        signature eager: "pub fn tenferro_ad::EagerSession<'_>::reduce_min_keepdims(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
+    }
+    op reduce_prod_keepdims {
+        summary: "Product over `axes` (`None`: every axis), keeping each reduced axis with length 1, on eager tensors.";
+        operands: (a, axes: Option<&[isize]>);
+        options: none;
+        output: EagerTensor;
+        dtypes: "As `reduce_prod`; the result has the input dtype.";
+        layers: [eager];
+        into: [];
+        layout: "Composed from recorded eager operations on the session's engine, so reverse AD follows from them.";
+        errors: [ContextMismatch, Validation, Unsupported];
+        omissions: ["concrete (`CoreOps::reduce_prod_keepdims`) and traced (`TracedTensor::reduce_prod_keepdims`) are registered in the `core` registry"];
+        signature eager: "pub fn tenferro_ad::EagerSession<'_>::reduce_prod_keepdims(&mut self, &tenferro_ad::EagerTensor, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
+    }
+    op expand_dims {
+        summary: "Insert axes of length 1 at the signed positions `axes` of the result, on eager tensors.";
+        operands: (a, axes: &[isize]);
+        options: none;
+        output: EagerTensor;
+        dtypes: "Any dtype the engine can reshape.";
+        layers: [eager];
+        into: [];
+        layout: "Composed from recorded eager operations on the session's engine, so reverse AD follows from them.";
+        errors: [ContextMismatch, Validation, Unsupported];
+        omissions: ["concrete (`CoreOps::expand_dims`) and traced (`TracedTensor::expand_dims`) are registered in the `core` registry"];
+        signature eager: "pub fn tenferro_ad::EagerSession<'_>::expand_dims(&mut self, &tenferro_ad::EagerTensor, &[isize]) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
+    }
+    op squeeze {
+        summary: "Remove the listed axes, each of which must have length 1, on eager tensors.";
+        operands: (a, axes: &[isize]);
+        options: none;
+        output: EagerTensor;
+        dtypes: "Any dtype the engine can reshape.";
+        layers: [eager];
+        into: [];
+        layout: "Composed from recorded eager operations on the session's engine, so reverse AD follows from them.";
+        errors: [ContextMismatch, Validation, Unsupported];
+        omissions: ["concrete (`CoreOps::squeeze`) and traced (`TracedTensor::squeeze`) are registered in the `core` registry"];
+        signature eager: "pub fn tenferro_ad::EagerSession<'_>::squeeze(&mut self, &tenferro_ad::EagerTensor, &[isize]) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
+    }
+    op moveaxis {
+        summary: "Move the axes `source` to the positions `destination`, keeping the other axes in order, on eager tensors.";
+        operands: (a, source: &[isize], destination: &[isize]);
+        options: none;
+        output: EagerTensor;
+        dtypes: "Any dtype the engine can transpose.";
+        layers: [eager];
+        into: [];
+        layout: "Composed from recorded eager operations on the session's engine, so reverse AD follows from them.";
+        errors: [ContextMismatch, Validation, Unsupported];
+        omissions: ["concrete (`CoreOps::moveaxis`) and traced (`TracedTensor::moveaxis`) are registered in the `core` registry"];
+        signature eager: "pub fn tenferro_ad::EagerSession<'_>::moveaxis(&mut self, &tenferro_ad::EagerTensor, &[isize], &[isize]) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
+    }
 
     exceptions {
         E11 {
