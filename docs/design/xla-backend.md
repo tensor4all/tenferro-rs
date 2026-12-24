@@ -175,13 +175,21 @@ On an A100 host, with `XLA_ROOT` pointing to the site-packages directory
 holding `jax_plugins/xla_cuda12`, `nvidia/cudnn/lib` and `nvidia/cuda_nvcc`
 (defaulting to the active Python environment's `platlib`), and `DUMP_DIR`
 set to a fresh empty directory (both `XLA_ROOT` and `DUMP_DIR`, including
-`TMPDIR` if set, must be whitespace-free because XLA parses `XLA_FLAGS` by
-splitting on whitespace):
+`TMPDIR` if set, must not contain whitespace, quotes, or backslashes because
+XLA parses `XLA_FLAGS` on its own; the script rejects such paths before
+running Cargo):
 
 ```bash
 set -euo pipefail
 XLA_ROOT="${XLA_ROOT:-$(python3 -c 'import sysconfig; print(sysconfig.get_path("platlib"))')}"
 DUMP_DIR="$(mktemp -d)"
+case "${XLA_ROOT}${DUMP_DIR}" in
+  *[[:space:]]* | *\'* | *\"* | *\\*)
+    printf 'error: XLA_ROOT (%s) and DUMP_DIR (%s) must not contain whitespace, quotes, or backslashes\n' "${XLA_ROOT}" "${DUMP_DIR}" >&2
+    rmdir "${DUMP_DIR}" 2>/dev/null || true
+    exit 1
+    ;;
+esac
 export TENFERRO_PJRT_PLUGIN="${XLA_ROOT}/jax_plugins/xla_cuda12/xla_cuda_plugin.so"
 export TENFERRO_XLA_KERNEL_REPORT_DUMP="${DUMP_DIR}"
 export XLA_FLAGS="--xla_gpu_cuda_data_dir=${XLA_ROOT}/nvidia/cuda_nvcc --xla_dump_to=${DUMP_DIR} --xla_dump_hlo_as_text"
