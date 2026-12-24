@@ -8,7 +8,7 @@
 use std::any::Any;
 use std::cell::Cell;
 use std::hash::Hasher;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tenferro_ad::extension::{
     apply_eager, record_eager_in_session, ExtensionOp, RecordEagerExtensionError,
@@ -803,4 +803,137 @@ fn an_output_the_session_engine_cannot_consume_is_refused() {
     };
     assert_eq!(*output, 1);
     assert_eq!(actual, &placement);
+}
+
+fn execute_pair(
+    _op: &PairOp,
+    _session: &mut dyn tenferro_tensor::Engine,
+    _caches: &mut tenferro_runtime::ExtensionCacheStore,
+    inputs: &[TensorRead<'_>],
+) -> tenferro_tensor::Result<Vec<Tensor>> {
+    pair_kernel(inputs[0].shape(), inputs[0].as_slice::<f64>()?)
+}
+
+/// `(-x, x + x)`.
+fn pair_kernel(shape: &[usize], x: &[f64]) -> tenferro_tensor::Result<Vec<Tensor>> {
+    [-1.0, 2.0]
+        .iter()
+        .map(|scale| {
+            Tensor::from_vec_col_major(shape.to_vec(), x.iter().map(|x| scale * x).collect())
+        })
+        .collect()
+}
+
+fn pair_borrowed_engine_supported<B: tenferro_tensor::Engine + 'static>(_op: &PairOp) -> bool {
+    let _ = std::any::TypeId::of::<B>();
+    true
+}
+
+mod pair_runtime {
+    use super::*;
+
+    define_extension_runtime! {
+        runtime = PairRuntime,
+        family_id = PAIR_FAMILY,
+        op_type = PairOp,
+        execute_on_borrowed_engine = execute_pair,
+        borrowed_engine_supported = pair_borrowed_engine_supported,
+    }
+}
+
+/// Emits the tangents of both outputs of [`pair_kernel`] whatever the mask
+/// says, and logs the mask.
+#[derive(Debug, Default)]
+struct PairRule {
+    active_outputs: Mutex<Vec<Vec<bool>>>,
+}
+
+impl SemanticLinearizeRule for PairRule {
+    fn family_id(&self) -> &'static str {
+        PAIR_FAMILY
+    }
+
+    fn linearize(
+        &self,
+        request: SemanticLinearizeRequest<'_>,
+        builder: &mut SemanticProgramBuilder,
+    ) -> Result<SemanticLinearizeResult, SemanticAdError> {
+        self.active_outputs
+            .lock()
+            .unwrap()
+            .push(request.active_outputs().to_vec());
+        let AdValue::Value(dx) = request.tangent_inputs()[0] else {
+            return Ok(SemanticLinearizeResult::new([AdValue::Absent; 2], []));
+        };
+        let negated = builder.add_op(CoreSemanticOp::Neg, &[dx])?[0];
+        let doubled = builder.add_op(CoreSemanticOp::Add, &[dx, dx])?[0];
+        Ok(SemanticLinearizeResult::new(
+            [AdValue::Value(negated), AdValue::Value(doubled)],
+            [],
+        ))
+    }
+}
+
+/// A forward derivative linearizes a multi-output op for the outputs that reach
+/// the differentiated value only, with and without grad recording and when the
+/// derivative is differentiated again.
+#[test]
+fn jvp_marks_only_the_outputs_that_reach_the_root_active() {
+    let rule = Arc::new(PairRule::default());
+    let ad = AdContext::builder()
+        .with_semantic_extension_rules(
+            SemanticExtensionRuleSet::new()
+                .with_linearize(rule.clone())
+                .unwrap(),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+    let ctx = EagerRuntime::with_ad_context(&ad).unwrap();
+    ctx.install_extension_module(
+        pair_runtime::extension_module::<CpuEngine>(tenferro_cpu::runtime_engine_id().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    let vector = |values: [f64; 2]| Tensor::from_vec_col_major(vec![2], values.to_vec()).unwrap();
+    let x = ctx.variable_from(vector([2.0, 3.0])).unwrap();
+    let other = ctx.constant_from(vector([0.0, 0.0])).unwrap();
+    let t = ctx.constant_from(vector([0.5, -1.0])).unwrap();
+    let (x_dot_t, t_dot_t) = (-2.0, 1.25);
+
+    // The loss is the sum of squares of the outputs `read` selects.
+    for read in [[true, false], [false, true], [true, true]] {
+        let scale = f64::from(u8::from(read[0])) + 4.0 * f64::from(u8::from(read[1]));
+        let take_masks = || {
+            // Forget the derived fragments: the next pass asks the rule again.
+            ctx.clear_caches().unwrap();
+            std::mem::take(&mut *rule.active_outputs.lock().unwrap())
+        };
+        ctx.with_eager_session(&mut CpuEngine::serial(), |s| {
+            let outputs = pair_kernel(&[2], x.value()?.as_slice::<f64>()?)?;
+            let pair =
+                record_eager_in_session(s, Arc::new(PairOp { mode: 0 }), &[&x, &other], outputs)?;
+            let mut loss = s.constant_from(Tensor::from_vec_col_major(vec![], vec![0.0_f64])?)?;
+            for (output, _) in pair.iter().zip(read).filter(|(_, read)| *read) {
+                let square = s.mul(output, output)?;
+                let term = s.reduce_sum(&square, None)?;
+                loss = s.add(&loss, &term)?;
+            }
+
+            let first = s.jvp(&loss, &x, &t)?;
+            assert_close(&f64s(&first), &[2.0 * scale * x_dot_t]);
+            assert_eq!(take_masks(), [read], "recorded");
+
+            let second = s.jvp(&first, &x, &t)?;
+            assert_close(&f64s(&second), &[2.0 * scale * t_dot_t]);
+            assert_eq!(take_masks(), [read], "second order");
+
+            let _guard = ctx.no_grad();
+            let value_only = s.jvp(&loss, &x, &t)?;
+            assert_close(&f64s(&value_only), &[2.0 * scale * x_dot_t]);
+            assert_eq!(take_masks(), [read], "no_grad");
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+    }
 }

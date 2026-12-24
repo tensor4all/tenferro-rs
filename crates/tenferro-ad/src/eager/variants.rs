@@ -17,7 +17,8 @@
 //!   extent-1 axis (the VJP of a broadcast reduces exactly the axes it expanded
 //!   from extent 1);
 //! - the active-input mask (which inputs a requested leaf is reachable from) and
-//!   the active-output mask (which outputs receive a cotangent);
+//!   the active-output mask (which outputs receive a cotangent in reverse mode,
+//!   or reach the differentiated value in forward mode);
 //! - the execution context the fragment is prepared for: runtime epoch and
 //!   engine target.
 //!
@@ -1354,7 +1355,7 @@ fn prepared_for(
 ///
 /// Program inputs: the node's primal inputs, then any declared saved primal
 /// outputs (`saved_outputs`), then one tangent seed per active input.
-/// Program outputs: one tangent per node output that has one.
+/// Program outputs: one tangent per active node output that has one.
 /// Binding saved outputs (mirroring [`VariantFragment`]) avoids recomputing
 /// output-reading primals (`exp`, `tanh`, `svd`, ...) in both value-only and
 /// recorded forward mode and preserves their exact producer in recorded graphs.
@@ -1438,11 +1439,15 @@ fn derive_jvp_fragment_inner(ctx: &EagerRuntime, key: &VariantKey) -> Result<Jvp
     let active_inputs: Vec<bool> = (0..key.inputs.len())
         .map(|i| key.active_inputs >> i & 1 == 1)
         .collect();
+    let active_outputs: Vec<bool> = (0..outputs)
+        .map(|o| key.active_outputs >> o & 1 == 1)
+        .collect();
     let saved_outputs = residual_outputs(ctx, &key.op, outputs);
     let (derivative, saved_input_indices) =
         crate::semantic_transform::semantic_jvp_with_saved_outputs(
             &frozen,
             &active_inputs,
+            &active_outputs,
             &ctx.semantic_extension_rules,
             &saved_outputs,
         )
@@ -1499,6 +1504,13 @@ fn plan_jvp_by_variants<'a>(
 ) -> Result<Option<Vec<PlannedJvpNode<'a>>>> {
     let mut has_tangent: Vec<bool> = vec![false; walk.slots()];
     has_tangent[wrt_slot] = true;
+    // Every walked node lies below the root, so a value reaches the root exactly
+    // when it is the root or an input of a walked node.
+    let mut reaches_root: Vec<bool> = vec![false; walk.slots()];
+    reaches_root[root_slot] = true;
+    for &slot in &walk.edges {
+        reaches_root[slot] = true;
+    }
     let mut plan: Vec<PlannedJvpNode<'a>> = Vec::new();
     for walk_node in &walk.nodes {
         let value = walk_node.value;
@@ -1534,7 +1546,7 @@ fn plan_jvp_by_variants<'a>(
             op: parts.op.clone(),
             inputs: signature.into_boxed_slice(),
             active_inputs: mask_bits(&active_inputs),
-            active_outputs: 0,
+            active_outputs: mask_bits(&reaches_root[base..base + outputs]),
             shapes: None,
             epoch,
             target: target.clone(),
