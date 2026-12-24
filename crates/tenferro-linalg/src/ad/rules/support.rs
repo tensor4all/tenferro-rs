@@ -164,22 +164,6 @@ pub(super) fn convert_fixed_ref_to_dtype(
     )
 }
 
-pub(super) fn fixed_scale_with_dtype(
-    builder: &mut dyn PrimitiveRuleBuilder,
-    input: ValueRef<StdTensorOp>,
-    factor: f64,
-    shape: Vec<DimExpr>,
-    dtype: DType,
-    op: &'static str,
-) -> ADRuleResult<LocalValueId> {
-    let constant = broadcast_scalar_constant_with_dtype(builder, factor, shape, dtype, op)?;
-    Ok(builder.add_operation(
-        StdTensorOp::Mul,
-        vec![ValueRef::Local(constant), input],
-        OperationRole::Primary,
-    )[0])
-}
-
 pub(super) fn broadcast_scalar_constant_with_dtype(
     builder: &mut dyn PrimitiveRuleBuilder,
     factor: f64,
@@ -581,6 +565,19 @@ pub(super) fn vector_shape(dim: impl Into<DimExpr>, batch_shape: &[DimExpr]) -> 
     let mut shape = vec![dim.into()];
     shape.extend_from_slice(batch_shape);
     shape
+}
+
+/// Return the matrices with entries `spectrum[i]` and `spectrum[j]`, respectively.
+/// All trailing batch axes keep their order.
+pub(super) fn broadcast_spectrum(
+    builder: &mut dyn PrimitiveRuleBuilder,
+    spectrum: ValueRef<StdTensorOp>,
+    shape: &[DimExpr],
+) -> [LocalValueId; 2] {
+    [0, 1].map(|axis| {
+        let dims = std::iter::once(axis).chain(2..shape.len()).collect();
+        broadcast_in_dim_fixed(builder, spectrum.clone(), shape.to_vec(), dims)
+    })
 }
 
 pub(super) fn vector_to_matrix_broadcast_dims(batch_ndim: usize) -> Vec<usize> {

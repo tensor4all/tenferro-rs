@@ -854,20 +854,9 @@ pub(crate) fn linearize_svd(
         ));
     }
 
-    let diag_s = embed_diag_fixed(builder, s.clone());
-    let ones_mat = one_like_fixed(builder, s_dtype, ValueRef::Local(diag_s), matrix_rank);
-    let s_dim = matmul_fixed(
-        builder,
-        ValueRef::Local(ones_mat),
-        ValueRef::Local(diag_s),
-        matrix_rank,
-    );
-    let s_dim_t = matmul_fixed(
-        builder,
-        ValueRef::Local(diag_s),
-        ValueRef::Local(ones_mat),
-        matrix_rank,
-    );
+    let spectrum_shape = matrix_shape(k.clone(), k.clone(), batch_shape);
+    let [s_dim_t, s_dim] = broadcast_spectrum(builder, s.clone(), &spectrum_shape);
+    let ones_mat = one_like_fixed(builder, s_dtype, ValueRef::Local(s_dim_t), matrix_rank);
     // Use eps from SvdOptions::derivative_eps. With d = s_j - s_i and
     // t = max(|d|, sqrt(eps)), form (s_j^2 - s_i^2)/t^2 and eps/t^2.
     // Multiply each singular value by d/t before dividing by t again.
@@ -876,7 +865,7 @@ pub(crate) fn linearize_svd(
     let root_eps = broadcast_scalar_constant_with_dtype(
         builder,
         eps.sqrt(),
-        matrix_shape(k.clone(), k.clone(), batch_shape),
+        spectrum_shape,
         s_dtype,
         "linearize_svd",
     )?;
@@ -1207,20 +1196,9 @@ pub(crate) fn linearize_eigh(
         None
     };
 
-    let diag_w = embed_diag_fixed(builder, w.clone());
-    let ones_mat = one_like_fixed(builder, w_dtype, ValueRef::Local(diag_w), matrix_rank);
-    let w_col = matmul_fixed(
-        builder,
-        ValueRef::Local(diag_w),
-        ValueRef::Local(ones_mat),
-        matrix_rank,
-    );
-    let w_row = matmul_fixed(
-        builder,
-        ValueRef::Local(ones_mat),
-        ValueRef::Local(diag_w),
-        matrix_rank,
-    );
+    let spectrum_shape = matrix_shape(n.clone(), n.clone(), batch_shape);
+    let [w_col, w_row] = broadcast_spectrum(builder, w.clone(), &spectrum_shape);
+    let ones_mat = one_like_fixed(builder, w_dtype, ValueRef::Local(w_col), matrix_rank);
     let w_ones = one_like_fixed(builder, w_dtype, w.clone(), matrix_rank - 1);
     let diff = fixed_sub(builder, ValueRef::Local(w_row), ValueRef::Local(w_col));
     let f = regularized_offdiag_reciprocal(
@@ -1230,7 +1208,7 @@ pub(crate) fn linearize_eigh(
         w_ones,
         OffdiagReciprocalSpec {
             eps,
-            shape: matrix_shape(n.clone(), n.clone(), batch_shape),
+            shape: spectrum_shape,
             dtype: w_dtype,
             op: "linearize_eigh",
         },
@@ -1272,9 +1250,8 @@ fn regularized_offdiag_reciprocal(
     spec: OffdiagReciprocalSpec,
 ) -> ADRuleResult<LocalValueId> {
     let gap_sq = fixed_mul(builder, ValueRef::Local(gap), ValueRef::Local(gap));
-    let eps_sq = fixed_scale_with_dtype(
+    let eps_sq = broadcast_scalar_constant_with_dtype(
         builder,
-        ValueRef::Local(ones_mat),
         spec.eps * spec.eps,
         spec.shape,
         spec.dtype,
