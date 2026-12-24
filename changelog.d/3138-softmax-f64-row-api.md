@@ -1,0 +1,1 @@
+- **The unmasked `f64` softmax forward runs `strided_nn::row` on the CPU** (#3138 M2): short rows only. Results can differ from before in the last bits, because the sum order changed and the last step multiplies by the reciprocal of the sum. `f32`, the log and masked forms, long rows and the backward are unchanged.
