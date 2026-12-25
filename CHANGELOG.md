@@ -6,6 +6,18 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **New methods on the public `CoreOps` and linalg API traits** (#3295, #3353,
+  #3341, #3375, #3383): `CoreOps` gains
+  `reduce_{sum,mean,max,min,prod}_keepdims`, `expand_dims`, `squeeze`,
+  `moveaxis`, `zeros_like`, `ones_like`, `matmul_into` and `dot_general_into`;
+  the new `outer` method is added to the `LinalgOps`, `TracedLinalgOps` and
+  `EagerLinalgOps` traits. Adding a method to a public trait is a breaking
+  change for implementors: downstream implementors of the non-blanket traits
+  must add them. `cargo semver-checks` reports `trait_method_added` on
+  `CoreOps` and on `LinalgOps`, `TracedLinalgOps` and `EagerLinalgOps`.
+
 ### Added
 
 - **Array API composites** (#3295, #3341, #3383): added
@@ -18,14 +30,23 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   metadata and are non-differentiable; `outer` requires rank-1 operands and
   differentiates through `dot_general`. On the traced surface shapes may be
   symbolic, except that a listed `squeeze` axis must be known to be 1 at trace
-  time. The new `outer` method is added to the `LinalgOps`,
-  `TracedLinalgOps` and `EagerLinalgOps` traits; downstream implementors of the
-  non-blanket traits must add it. Only CPU execution is verified.
+  time. Only CPU execution is verified.
 - **Destination mode matrix** (#3372, #3350): the API registry now carries a
   generated destination mode matrix (current/target/planned modes and
   intentional omissions) for every core and linalg entry, with a workspace
   check that rejects missing decisions and out-of-policy declarations for the
   target. No runtime behavior or signatures changed.
+- **Destination classification for view transforms and aliasing** (#3403,
+  #3359): every core and linalg registry entry now declares
+  `destination_class` (`materializing`, `view_transform`, `non_concrete`,
+  `opaque_state`) and a `destructive_aliasing` decision, with `view_route` and
+  one-line rationales for the eight layout transforms and ten entries without a
+  concrete receiver. The macro rejects a new `destination_policy;` entry
+  without those decisions, the generated destination matrix records the class,
+  route, aliasing and omission reason, and `docs/design/output-modes.md`
+  documents metadata views versus materialization, the copy recipe for views,
+  the external FFT `_in_place` exceptions E01/E23 and the unchanged functional
+  AD boundary.
 - **`matmul_into` and `dot_general_into`** (#3375, #3353): exposed on the
   concrete typed and erased `CoreOps` surfaces with all three `Dest` modes
   (`Overwrite`, `Accumulate`, `Scaled`), dispatching through
@@ -40,6 +61,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `TensorDot::dot_general_read_into_accum` refuses a destination outside host
   memory with `Unsupported` (or `ReadOnlyStorage` for read-only storage) before
   the contraction runs.
+- **Overwrite destinations for solve, lstsq, inv and pinv** (#3392, #3364):
+  `full_piv_lu_solve_into`, `lstsq_into`, `inv_into` and `pinv_into`
+  (`Dest::Overwrite`, concrete layer) write into caller-owned destinations.
+  They keep the algorithm, tolerance and shape rules of the allocating
+  entries; `lstsq_into`, `inv_into` and `pinv_into` still allocate their
+  intermediates. `LinalgBackend` gains the hook
+  `full_piv_lu_solve_read_into` with a copying default. On CUDA, `inv_into`,
+  `lstsq_into`, `solve_into` and `triangular_solve_into` run the owned solve
+  and copy the result on the device; `full_piv_lu_solve_into` stays
+  unsupported there.
 
 ### Changed
 
@@ -48,6 +79,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   last bits, because the sum order changed and the last step multiplies by the
   reciprocal of the sum. `f32`, the log and masked forms, long rows and the
   backward are unchanged.
+- **Warm CPU linalg scratch** (#3393, #3367): the CPU provider scratch of
+  `solve`, `cholesky`, `eigh`, `svd` and the other faer-backed families no
+  longer depends on the operand's dtype. A warm region leased for an `f32` or
+  `Complex32` call now also serves a later `f64` or `Complex64` call that needs
+  no more bytes, which used to allocate a second region. No API or numerical
+  change. The input copies, output-sized temporaries and scratch ownership of
+  the five `_into` paths are now measured by the CPU linalg allocation suite
+  and tabulated next to the direct routes.
 
 ### Fixed
 
@@ -66,6 +105,22 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and runtime-resolved extents, and invalid epsilon is rejected in XLA
   lowering even when the program bypasses eager validation. Positive axis
   lengths retain the same denominator.
+
+### Documentation
+
+- **Reusable CPU solve destination example** (#3390):
+  `crates/tenferro-linalg/examples/reusable_solve.rs` and the linear-algebra
+  guide document reusable solve destinations.
+- **tenferro-sci-rs version pairing and workspace versioning rules** (#3344):
+  the README, repository rules, API index and migration guide document how
+  tenferro-sci-rs versions pair with tenferro-rs and how workspace versions are
+  chosen.
+- **Publish-layout check and MPI/HDF5 README versions** (#3337): align the
+  tenferro-mpi and tenferro-hdf5 README versions to 0.17 and check them in
+  `scripts/check-publish-layout.py`.
+- **XLA fusion report documentation** (#3339, #3343): record the XLA CPU
+  optimized-HLO observation and A100 report command, and make the command
+  block copy-runnable with whitespace-free path validation.
 
 ## [0.17.0]
 

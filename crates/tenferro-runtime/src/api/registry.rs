@@ -1487,101 +1487,125 @@ assert_eq!(y.shape(), &[1]);
 # Ok::<(), Box<dyn std::error::Error>>(())"#;
     }
     op softmax {
-        summary: "Softmax along `axis` (signed).";
+        summary: "Softmax along `axis` (signed). `softmax_into` overwrites a destination.";
         operands: (a, axis: isize);
         options: none;
         output: V;
         dtypes: "f32 or f64.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
         destination_class: materializing;
         destructive_aliasing: forbidden;
-        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.";
+        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `softmax_into` calls the same provider route as `softmax` (the CPU fused `SoftmaxRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its row-reduction scratch from the engine pool. `dest` must have the input shape and dtype, share the input placement, and not overlap the input; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.";
         errors: [Validation, Unsupported];
-        omissions: [];
+        omissions: [
+            "traced and eager: only `softmax`; `softmax_into` exists on the concrete layer only",
+            "`softmax_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched"
+        ];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_runtime::CoreOps;
-use tenferro_tensor::{Tensor};
+use tenferro_tensor::{Dest, Tensor};
 
 let mut engine = CpuEngine::serial();
 let a = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
 let y = a.softmax(-1, &mut engine)?;
 assert_eq!(y.shape(), &[2, 2]);
+let mut out = Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4])?;
+a.softmax_into(-1, &mut engine, Dest::overwrite(&mut out))?;
+assert_eq!(out.as_slice::<f64>()?, y.as_slice::<f64>()?);
 # Ok::<(), Box<dyn std::error::Error>>(())"#;
     }
     op log_softmax {
-        summary: "Log-softmax along `axis` (signed).";
+        summary: "Log-softmax along `axis` (signed). `log_softmax_into` overwrites a destination.";
         operands: (a, axis: isize);
         options: none;
         output: V;
         dtypes: "f32 or f64.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
         destination_class: materializing;
         destructive_aliasing: forbidden;
-        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.";
+        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `log_softmax_into` calls the same provider route as `log_softmax` (the CPU fused `SoftmaxRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its row-reduction scratch from the engine pool. `dest` must have the input shape and dtype, share the input placement, and not overlap the input; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.";
         errors: [Validation, Unsupported];
-        omissions: [];
+        omissions: [
+            "traced and eager: only `log_softmax`; `log_softmax_into` exists on the concrete layer only",
+            "`log_softmax_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched"
+        ];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_runtime::CoreOps;
-use tenferro_tensor::{Tensor};
+use tenferro_tensor::{Dest, Tensor};
 
 let mut engine = CpuEngine::serial();
 let a = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
 let y = a.log_softmax(-1, &mut engine)?;
 assert_eq!(y.shape(), &[2, 2]);
+let mut out = Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4])?;
+a.log_softmax_into(-1, &mut engine, Dest::overwrite(&mut out))?;
+assert_eq!(out.as_slice::<f64>()?, y.as_slice::<f64>()?);
 # Ok::<(), Box<dyn std::error::Error>>(())"#;
     }
     op masked_softmax {
-        summary: "Softmax along `axis` over the entries where `mask` is true.";
+        summary: "Softmax along `axis` over the entries where `mask` is true. `masked_softmax_into` overwrites a destination.";
         operands: (a, mask: &impl tenferro_tensor::AsView, axis: isize);
         options: none;
         output: V;
         dtypes: "Input f32 or f64; mask `bool` of any representation.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
         destination_class: materializing;
         destructive_aliasing: forbidden;
-        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.";
+        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `masked_softmax_into` calls the same provider route as `masked_softmax` (the CPU fused `SoftmaxRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its row-reduction scratch from the engine pool. `dest` must have the input shape and dtype, share the placement of the input and mask, and not overlap either operand; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.";
         errors: [Validation, Unsupported];
-        omissions: [];
+        omissions: [
+            "traced and eager: only `masked_softmax`; `masked_softmax_into` exists on the concrete layer only",
+            "`masked_softmax_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched"
+        ];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_runtime::CoreOps;
-use tenferro_tensor::{Tensor};
+use tenferro_tensor::{Dest, Tensor};
 
 let mut engine = CpuEngine::serial();
 let a = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
 let m = Tensor::from_vec_col_major(vec![2, 2], vec![true, true, false, true])?;
 let y = a.masked_softmax(&m, -1, &mut engine)?;
 assert_eq!(y.shape(), &[2, 2]);
+let mut out = Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4])?;
+a.masked_softmax_into(&m, -1, &mut engine, Dest::overwrite(&mut out))?;
+assert_eq!(out.as_slice::<f64>()?, y.as_slice::<f64>()?);
 # Ok::<(), Box<dyn std::error::Error>>(())"#;
     }
     op masked_log_softmax {
-        summary: "Log-softmax along `axis` over the entries where `mask` is true.";
+        summary: "Log-softmax along `axis` over the entries where `mask` is true. `masked_log_softmax_into` overwrites a destination.";
         operands: (a, mask: &impl tenferro_tensor::AsView, axis: isize);
         options: none;
         output: V;
         dtypes: "Input f32 or f64; mask `bool` of any representation.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
         destination_class: materializing;
         destructive_aliasing: forbidden;
-        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.";
+        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `masked_log_softmax_into` calls the same provider route as `masked_log_softmax` (the CPU fused `SoftmaxRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its row-reduction scratch from the engine pool. `dest` must have the input shape and dtype, share the placement of the input and mask, and not overlap either operand; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.";
         errors: [Validation, Unsupported];
-        omissions: [];
+        omissions: [
+            "traced and eager: only `masked_log_softmax`; `masked_log_softmax_into` exists on the concrete layer only",
+            "`masked_log_softmax_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched"
+        ];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_runtime::CoreOps;
-use tenferro_tensor::{Tensor};
+use tenferro_tensor::{Dest, Tensor};
 
 let mut engine = CpuEngine::serial();
 let a = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
 let m = Tensor::from_vec_col_major(vec![2, 2], vec![true, true, false, true])?;
 let y = a.masked_log_softmax(&m, -1, &mut engine)?;
 assert_eq!(y.shape(), &[2, 2]);
+let mut out = Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4])?;
+a.masked_log_softmax_into(&m, -1, &mut engine, Dest::overwrite(&mut out))?;
+assert_eq!(out.as_slice::<f64>()?, y.as_slice::<f64>()?);
 # Ok::<(), Box<dyn std::error::Error>>(())"#;
     }
     op take_along_axis {
@@ -1610,51 +1634,63 @@ assert_eq!(y.shape(), &[2, 1]);
 # Ok::<(), Box<dyn std::error::Error>>(())"#;
     }
     op layer_norm {
-        summary: "Layer normalization over `axis` (signed) with optional affine `weight` and `bias`.";
+        summary: "Layer normalization over `axis` (signed) with optional affine `weight` and `bias`. `layer_norm_into` overwrites a destination.";
         operands: (a, axis: isize, weight: Option<&Self>, bias: Option<&Self>, eps: f64);
         options: none;
         output: V;
         dtypes: "f32 or f64; weight and bias share the input representation.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
         destination_class: materializing;
         destructive_aliasing: forbidden;
-        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.";
+        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `layer_norm_into` calls the same provider route as `layer_norm` (the CPU fused `NormRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's row-statistic and reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its scratch from the engine pool. `dest` must have the input shape and dtype, share the placement of the input and any supplied weight or bias, and not overlap them; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.";
         errors: [Validation, Unsupported];
-        omissions: [];
+        omissions: [
+            "traced and eager: only `layer_norm`; `layer_norm_into` exists on the concrete layer only",
+            "`layer_norm_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched"
+        ];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_runtime::CoreOps;
-use tenferro_tensor::{Tensor};
+use tenferro_tensor::{Dest, Tensor};
 
 let mut engine = CpuEngine::serial();
 let a = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
 let y = a.layer_norm(-1, None, None, 1e-5, &mut engine)?;
 assert_eq!(y.shape(), &[2, 2]);
+let mut out = Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4])?;
+a.layer_norm_into(-1, None, None, 1e-5, &mut engine, Dest::overwrite(&mut out))?;
+assert_eq!(out.as_slice::<f64>()?, y.as_slice::<f64>()?);
 # Ok::<(), Box<dyn std::error::Error>>(())"#;
     }
     op rms_norm {
-        summary: "RMS normalization over `axis` (signed) with optional affine `weight` and `bias`.";
+        summary: "RMS normalization over `axis` (signed) with optional affine `weight` and `bias`. `rms_norm_into` overwrites a destination.";
         operands: (a, axis: isize, weight: Option<&Self>, bias: Option<&Self>, eps: f64);
         options: none;
         output: V;
         dtypes: "f32 or f64; weight and bias share the input representation.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
         destination_class: materializing;
         destructive_aliasing: forbidden;
-        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.";
+        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `rms_norm_into` calls the same provider route as `rms_norm` (the CPU fused `NormRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's row-statistic and reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its scratch from the engine pool. `dest` must have the input shape and dtype, share the placement of the input and any supplied weight or bias, and not overlap them; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.";
         errors: [Validation, Unsupported];
-        omissions: [];
+        omissions: [
+            "traced and eager: only `rms_norm`; `rms_norm_into` exists on the concrete layer only",
+            "`rms_norm_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched"
+        ];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_runtime::CoreOps;
-use tenferro_tensor::{Tensor};
+use tenferro_tensor::{Dest, Tensor};
 
 let mut engine = CpuEngine::serial();
 let a = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
 let y = a.rms_norm(-1, None, None, 1e-5, &mut engine)?;
 assert_eq!(y.shape(), &[2, 2]);
+let mut out = Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4])?;
+a.rms_norm_into(-1, None, None, 1e-5, &mut engine, Dest::overwrite(&mut out))?;
+assert_eq!(out.as_slice::<f64>()?, y.as_slice::<f64>()?);
 # Ok::<(), Box<dyn std::error::Error>>(())"#;
     }
     op select {

@@ -24,6 +24,11 @@ use crate::LinalgScalar;
 /// let erased = <Erased as LinalgRepr>::wrap_real(s.duplicate()?)?;
 /// let typed = <Typed<f64> as LinalgRepr>::wrap_real(s.duplicate()?)?;
 /// assert_eq!(erased.shape(), typed.shape());
+/// let mut idx = Tensor::from_vec_col_major(vec![1], vec![0_i64])?;
+/// let idx_write = <<Erased as LinalgRepr>::IndexRepr as tenferro_tensor::Repr>::erase_write(
+///     tenferro_tensor::TensorWrite::from_tensor(&mut idx),
+/// );
+/// assert_eq!(idx_write.shape(), &[1]);
 /// // A mismatching dtype is an internal error, not a panic.
 /// assert!(<Typed<f32> as LinalgRepr>::wrap_real(s).is_err());
 /// # Ok::<(), tenferro_tensor::Error>(())
@@ -35,6 +40,12 @@ pub trait LinalgRepr: Repr {
     type Complex;
     /// The index result type (`Tensor` or `TypedTensor<i64>`).
     type Index;
+    /// The representation of `i64` index results (`Erased` or `Typed<i64>`).
+    ///
+    /// Its [`Repr::Write`] is the writable target (`TensorWrite` or
+    /// `TypedTensorWrite<i64>`) for index destinations such as
+    /// `column_permutation` and `rank`.
+    type IndexRepr: Repr<Value = Self::Index>;
     /// The writable target of a real-valued result (`TensorWrite` or
     /// `TypedTensorWrite<T::Real>`), the destination of `eigvalsh_into`,
     /// `svdvals_into`, `norm_into`, the spectrum of `eigh_into` / `svd_into`
@@ -130,6 +141,7 @@ impl LinalgRepr for Erased {
     type Real = Tensor;
     type Complex = Tensor;
     type Index = Tensor;
+    type IndexRepr = Erased;
     type RealWrite<'a> = TensorWrite<'a>;
     type ComplexRepr = Erased;
 
@@ -154,6 +166,7 @@ impl<T: LinalgScalar> LinalgRepr for Typed<T> {
     type Real = TypedTensor<<T as TensorScalar>::Real>;
     type Complex = TypedTensor<<T as LinalgScalar>::Complex>;
     type Index = TypedTensor<i64>;
+    type IndexRepr = Typed<i64>;
     type RealWrite<'a> = TypedTensorWrite<'a, <T as TensorScalar>::Real>;
     type ComplexRepr = Typed<<T as LinalgScalar>::Complex>;
 

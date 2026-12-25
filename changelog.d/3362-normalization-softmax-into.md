@@ -1,0 +1,1 @@
+- `tenferro-runtime`: `softmax_into`, `log_softmax_into`, `masked_softmax_into`, `masked_log_softmax_into`, `layer_norm_into` and `rms_norm_into` (`Dest::Overwrite`, concrete layer) overwrite caller destinations through the existing provider route and validated copy path (#3362).

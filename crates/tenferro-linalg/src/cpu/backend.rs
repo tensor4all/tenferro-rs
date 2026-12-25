@@ -898,6 +898,40 @@ impl LinalgBackend for CpuEngine {
         )
     }
 
+    fn lu_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        out: Lu<TensorWrite<'_>, TensorWrite<'_>>,
+    ) -> tenferro_tensor::Result<()> {
+        read_into::lu(self, input, out)
+    }
+
+    fn full_piv_lu_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        out: FullPivLu<TensorWrite<'_>, TensorWrite<'_>>,
+    ) -> tenferro_tensor::Result<()> {
+        read_into::full_piv_lu(self, input, out)
+    }
+
+    fn full_piv_lu_truncated_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        truncation: crate::FullPivLuTruncation,
+        out: FullPivLuTruncated<TensorWrite<'_>, TensorWrite<'_>, TensorWrite<'_>>,
+    ) -> tenferro_tensor::Result<()> {
+        read_into::full_piv_lu_truncated(self, input, truncation, out)
+    }
+
+    fn rank_revealing_qr_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        options: crate::RankRevealingQrOptions,
+        out: RankRevealingQrResult<TensorWrite<'_>, TensorWrite<'_>>,
+    ) -> tenferro_tensor::Result<()> {
+        read_into::rank_revealing_qr(self, input, options, out)
+    }
+
     fn full_piv_lu_solve_read_into(
         &mut self,
         a: TensorRead<'_>,

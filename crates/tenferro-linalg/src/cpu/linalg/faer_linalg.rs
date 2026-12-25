@@ -23,14 +23,16 @@ use super::{
     compact_host_data, finish_lease, pooled_copy, pooled_output, pooled_zeroed, raw_view,
     reject_negative_strides,
 };
+use crate::validation::{matrix_core_and_batch, matrix_with_batch_shape, vector_with_batch_shape};
 
 mod direct;
 mod with_exec;
 use crate::cpu::tlinalg::PooledWorkspace;
 use crate::cpu::tlinalg_error::map_error;
 pub(crate) use direct::{
-    cholesky_into, eig_into, eig_values_into, eigh_into, eigh_values_into, full_piv_lu_solve_into,
-    qr_into, svd_into, svd_values_into, triangular_solve_into, TriangularFlags,
+    cholesky_into, eig_into, eig_values_into, eigh_into, eigh_values_into, full_piv_lu_into,
+    full_piv_lu_solve_into, full_piv_lu_truncated_into, lu_into, qr_into, rank_revealing_qr_into,
+    svd_into, svd_values_into, triangular_solve_into, TriangularFlags,
 };
 pub(crate) use with_exec::{
     eig_values_typed, eigh_typed, eigh_values_typed, qr_typed, svd_typed, svd_values_typed,
@@ -417,38 +419,6 @@ fn tensor_from_vec_with_template<T: PoolScalar>(
 
 fn has_zero_dim(shape: &[usize]) -> bool {
     shape.contains(&0)
-}
-
-/// `[rows, cols, batch...]` as an inline shape (no heap allocation up to `INLINE_RANK`).
-fn matrix_with_batch_shape(
-    rows: usize,
-    cols: usize,
-    batch_shape: &[usize],
-) -> tenferro_tensor::ShapeVec {
-    let mut shape = tenferro_tensor::ShapeVec::new();
-    shape.push(rows);
-    shape.push(cols);
-    shape.extend_from_slice(batch_shape);
-    shape
-}
-
-/// `[len, batch...]` as an inline shape (no heap allocation up to `INLINE_RANK`).
-fn vector_with_batch_shape(len: usize, batch_shape: &[usize]) -> tenferro_tensor::ShapeVec {
-    let mut shape = tenferro_tensor::ShapeVec::new();
-    shape.push(len);
-    shape.extend_from_slice(batch_shape);
-    shape
-}
-
-/// `(rows, cols, batch shape)` of a rank-`2 + B` operand.
-fn matrix_core_and_batch<'s>(
-    shape: &'s [usize],
-    op: &'static str,
-) -> tenferro_tensor::Result<(usize, usize, &'s [usize])> {
-    if shape.len() < 2 {
-        return Err(tenferro_tensor::Error::rank_mismatch(op, 2, shape.len()));
-    }
-    Ok((shape[0], shape[1], &shape[2..]))
 }
 
 /// `(n, batch shape)` of a batch of square matrices.

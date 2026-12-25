@@ -406,16 +406,7 @@ where
     X::Repr: LinalgRepr,
 {
     // Rejected before `dest` is touched.
-    match dest.mode() {
-        DestMode::Overwrite => {}
-        mode => {
-            return Err(Error::unsupported(
-                "solve_into",
-                format!("destination mode {mode:?} is not supported; solve_into overwrites its destination"),
-            ));
-        }
-    }
-    let out = <X::Repr as Repr>::erase_write(dest.into_target());
+    let out = value_target::<X>("solve_into", dest)?;
     ReadLinalg::solve_read_into(a.as_read(), b.as_read(), out, e)
 }
 
@@ -653,7 +644,9 @@ where
     X::Repr: LinalgRepr,
 {
     check_overwrite(op, &dest)?;
-    Ok(<X::Repr as Repr>::erase_write(dest.into_target()))
+    let out = <X::Repr as Repr>::erase_write(dest.into_target());
+    out.ensure_writable(op)?;
+    Ok(out)
 }
 
 /// The erased write target of a destination for a real-valued output.
@@ -665,7 +658,21 @@ where
     X::Repr: LinalgRepr,
 {
     check_overwrite(op, &dest)?;
-    Ok(<X::Repr as LinalgRepr>::erase_real_write(
+    let out = <X::Repr as LinalgRepr>::erase_real_write(dest.into_target());
+    out.ensure_writable(op)?;
+    Ok(out)
+}
+
+/// The erased write target of a destination for an `i64` index output.
+fn index_target<'a, X: AsView + ?Sized>(
+    op: &'static str,
+    dest: Dest<<<X::Repr as LinalgRepr>::IndexRepr as Repr>::Write<'a>>,
+) -> Res<TensorWrite<'a>>
+where
+    X::Repr: LinalgRepr,
+{
+    check_overwrite(op, &dest)?;
+    Ok(<<X::Repr as LinalgRepr>::IndexRepr as Repr>::erase_write(
         dest.into_target(),
     ))
 }
@@ -713,9 +720,16 @@ fn validate_dest_residency(
     validate_destination_residency(session, op, out, ClosingStep::Contraction)
 }
 
-/// Copies an allocated result into an erased destination (the route of every option set that has
-/// no direct provider write).
-fn copy_into(result: &Tensor, out: TensorWrite<'_>, e: &mut dyn Engine) -> Res<()> {
+/// Validates a result-shaped destination against its result and the read inputs, then copies an
+/// allocated result into it (the route of every option set that has no direct provider write).
+fn copy_into(
+    op: &'static str,
+    result: &Tensor,
+    out: TensorWrite<'_>,
+    inputs: &[TensorRead<'_>],
+    e: &mut dyn Engine,
+) -> Res<()> {
+    crate::provider::validate_result_destination(op, result, &out, inputs)?;
     e.copy_read_into(TensorRead::from_tensor(result), out)
 }
 
@@ -772,9 +786,9 @@ where
             Some(remaining) => out = remaining,
         }
     }
-    let r = eig_body(input, e)?;
-    copy_into(&r.values, out.values, e)?;
-    copy_into(&r.vectors, out.vectors, e)
+    let r = eig_body(input.clone(), e)?;
+    copy_into("eig_into", &r.values, out.values, std::slice::from_ref(&input), e)?;
+    copy_into("eig_into", &r.vectors, out.vectors, std::slice::from_ref(&input), e)
 }
 
 #[allow(clippy::type_complexity)]
@@ -820,9 +834,9 @@ where
     }
     let values = with_linalg_backend(e, "eigvals_into", |backend| match input.as_tensor() {
         Some(t) => backend.eig_values(t),
-        None => backend.eig_values_read(input),
+        None => backend.eig_values_read(input.clone()),
     })?;
-    copy_into(&values, out, e)
+    copy_into("eigvals_into", &values, out, std::slice::from_ref(&input), e)
 }
 
 #[allow(clippy::type_complexity)]
@@ -859,9 +873,9 @@ where
     )?;
     validate_dest_residency(e, "slogdet_into", &sign)?;
     validate_dest_residency(e, "slogdet_into", &log_abs_det)?;
-    let r = slogdet_body(input, e)?;
-    copy_into(&r.sign, sign, e)?;
-    copy_into(&r.log_abs_det, log_abs_det, e)
+    let r = slogdet_body(input.clone(), e)?;
+    copy_into("slogdet_into", &r.sign, sign, std::slice::from_ref(&input), e)?;
+    copy_into("slogdet_into", &r.log_abs_det, log_abs_det, std::slice::from_ref(&input), e)
 }
 
 pub(crate) fn det_into<X: AsView + ?Sized>(
@@ -886,8 +900,8 @@ where
         input.placement(),
     )?;
     validate_dest_residency(e, "det_into", &out)?;
-    let r = det_body(input, e)?;
-    copy_into(&r, out, e)
+    let r = det_body(input.clone(), e)?;
+    copy_into("det_into", &r, out, std::slice::from_ref(&input), e)
 }
 
 pub(crate) fn norm_into<X: AsView + ?Sized>(
@@ -929,8 +943,8 @@ where
         input.placement(),
     )?;
     validate_dest_residency(e, "norm_into", &out)?;
-    let r = norm_body(input, o, e)?;
-    copy_into(&r, out, e)
+    let r = norm_body(input.clone(), o, e)?;
+    copy_into("norm_into", &r, out, std::slice::from_ref(&input), e)
 }
 
 pub(crate) fn cholesky_into<X: AsView + ?Sized>(
@@ -949,8 +963,14 @@ where
         }),
         // The upper factor is the conjugate transpose of the lower one; no provider writes it.
         Uplo::Upper => {
-            let upper = cholesky_body(a.as_read(), o, e)?;
-            copy_into(&upper, out, e)
+            let a_read = a.as_read();
+            tenferro_tensor::backend::validate_read_into_destination(
+                "cholesky_into",
+                std::slice::from_ref(&a_read),
+                &out,
+            )?;
+            let upper = cholesky_body(a_read.clone(), o, e)?;
+            copy_into("cholesky_into", &upper, out, &[a_read], e)
         }
     }
 }
@@ -1075,12 +1095,132 @@ where
     let complex = is_complex(&a);
     if complex && o.op == MatOp::Adjoint {
         // The adjoint of a complex operand conjugates it first; no provider writes that case.
-        let x = triangular_solve_body(a, b, o, e)?;
-        return copy_into(&x, out, e);
+        tenferro_tensor::backend::validate_read_into_destination(
+            "triangular_solve_into",
+            &[a.clone(), b.clone()],
+            &out,
+        )?;
+        let x = triangular_solve_body(a.clone(), b.clone(), o, e)?;
+        return copy_into("triangular_solve_into", &x, out, &[a, b], e);
     }
     let (left, lower, transpose, unit) = triangular_flags(o, complex)?;
     with_linalg_backend(e, "triangular_solve_into", |backend| {
         backend.triangular_solve_read_into(a, b, left, lower, transpose, unit, out)
+    })
+}
+
+pub(crate) fn lu_into<X: AsView + ?Sized>(
+    a: &X,
+    e: &mut dyn Engine,
+    dest: Lu<Dest<<X::Repr as Repr>::Write<'_>>>,
+) -> Res<()>
+where
+    X::Repr: LinalgRepr,
+{
+    check_overwrite("lu_into", &dest.p)?;
+    check_overwrite("lu_into", &dest.l)?;
+    check_overwrite("lu_into", &dest.u)?;
+    check_overwrite("lu_into", &dest.parity)?;
+    let out = Lu {
+        p: value_target::<X>("lu_into", dest.p)?,
+        l: value_target::<X>("lu_into", dest.l)?,
+        u: value_target::<X>("lu_into", dest.u)?,
+        parity: value_target::<X>("lu_into", dest.parity)?,
+    };
+    with_linalg_backend(e, "lu_into", |backend| {
+        backend.lu_read_into(a.as_read(), out)
+    })
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn full_piv_lu_into<X: AsView + ?Sized>(
+    a: &X,
+    e: &mut dyn Engine,
+    dest: FullPivLu<
+        Dest<<X::Repr as Repr>::Write<'_>>,
+        Dest<<X::Repr as LinalgRepr>::RealWrite<'_>>,
+    >,
+) -> Res<()>
+where
+    X::Repr: LinalgRepr,
+{
+    check_overwrite("full_piv_lu_into", &dest.p)?;
+    check_overwrite("full_piv_lu_into", &dest.l)?;
+    check_overwrite("full_piv_lu_into", &dest.u)?;
+    check_overwrite("full_piv_lu_into", &dest.q)?;
+    check_overwrite("full_piv_lu_into", &dest.parity)?;
+    let out = FullPivLu {
+        p: value_target::<X>("full_piv_lu_into", dest.p)?,
+        l: value_target::<X>("full_piv_lu_into", dest.l)?,
+        u: value_target::<X>("full_piv_lu_into", dest.u)?,
+        q: value_target::<X>("full_piv_lu_into", dest.q)?,
+        parity: real_target::<X>("full_piv_lu_into", dest.parity)?,
+    };
+    with_linalg_backend(e, "full_piv_lu_into", |backend| {
+        backend.full_piv_lu_read_into(a.as_read(), out)
+    })
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn full_piv_lu_truncated_into<X: AsView + ?Sized>(
+    a: &X,
+    o: &FullPivLuTruncation,
+    e: &mut dyn Engine,
+    dest: FullPivLuTruncated<
+        Dest<<X::Repr as Repr>::Write<'_>>,
+        Dest<<X::Repr as LinalgRepr>::RealWrite<'_>>,
+        Dest<<<X::Repr as LinalgRepr>::IndexRepr as Repr>::Write<'_>>,
+    >,
+) -> Res<()>
+where
+    X::Repr: LinalgRepr,
+{
+    check_overwrite("full_piv_lu_truncated_into", &dest.p)?;
+    check_overwrite("full_piv_lu_truncated_into", &dest.l)?;
+    check_overwrite("full_piv_lu_truncated_into", &dest.u)?;
+    check_overwrite("full_piv_lu_truncated_into", &dest.q)?;
+    check_overwrite("full_piv_lu_truncated_into", &dest.parity)?;
+    check_overwrite("full_piv_lu_truncated_into", &dest.rank)?;
+    let out = FullPivLuTruncated {
+        p: value_target::<X>("full_piv_lu_truncated_into", dest.p)?,
+        l: value_target::<X>("full_piv_lu_truncated_into", dest.l)?,
+        u: value_target::<X>("full_piv_lu_truncated_into", dest.u)?,
+        q: value_target::<X>("full_piv_lu_truncated_into", dest.q)?,
+        parity: real_target::<X>("full_piv_lu_truncated_into", dest.parity)?,
+        rank: index_target::<X>("full_piv_lu_truncated_into", dest.rank)?,
+    };
+    let o = *o;
+    with_linalg_backend(e, "full_piv_lu_truncated_into", |backend| {
+        backend.full_piv_lu_truncated_read_into(a.as_read(), o, out)
+    })
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn rank_revealing_qr_into<X: AsView + ?Sized>(
+    a: &X,
+    o: &RankRevealingQrOptions,
+    e: &mut dyn Engine,
+    dest: RankRevealingQrResult<
+        Dest<<X::Repr as Repr>::Write<'_>>,
+        Dest<<<X::Repr as LinalgRepr>::IndexRepr as Repr>::Write<'_>>,
+    >,
+) -> Res<()>
+where
+    X::Repr: LinalgRepr,
+{
+    check_overwrite("rank_revealing_qr_into", &dest.q)?;
+    check_overwrite("rank_revealing_qr_into", &dest.r)?;
+    check_overwrite("rank_revealing_qr_into", &dest.column_permutation)?;
+    check_overwrite("rank_revealing_qr_into", &dest.rank)?;
+    let out = RankRevealingQrResult {
+        q: value_target::<X>("rank_revealing_qr_into", dest.q)?,
+        r: value_target::<X>("rank_revealing_qr_into", dest.r)?,
+        column_permutation: index_target::<X>("rank_revealing_qr_into", dest.column_permutation)?,
+        rank: index_target::<X>("rank_revealing_qr_into", dest.rank)?,
+    };
+    let o = *o;
+    with_linalg_backend(e, "rank_revealing_qr_into", |backend| {
+        backend.rank_revealing_qr_read_into(a.as_read(), o, out)
     })
 }
 

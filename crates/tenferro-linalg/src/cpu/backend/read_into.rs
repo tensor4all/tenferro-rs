@@ -11,9 +11,12 @@ use tenferro_cpu::CpuEngine;
 use tenferro_tensor::{DType, TensorRead, TensorView, TensorViewMut, TensorWrite};
 
 use crate::cpu::linalg::faer_linalg as faer;
-use crate::options::{EighOptions, QrOptions, SvdOptions};
+use crate::options::{EighOptions, QrGauge, QrOptions, SvdOptions};
 use crate::provider as defaults;
-use crate::{Eig, Eigh, Qr, Svd};
+use crate::{
+    Eig, Eigh, FullPivLu, FullPivLuTruncated, FullPivLuTruncation, Lu, Qr, RankRevealingQrOptions,
+    RankRevealingQrResult, Svd,
+};
 
 fn linalg_dtype(dtype: DType) -> bool {
     matches!(dtype, DType::F32 | DType::F64 | DType::C32 | DType::C64)
@@ -448,6 +451,312 @@ pub(super) fn triangular_solve(
     fallback(engine, a, b, TensorWrite::from_view(x))
 }
 
+pub(super) fn lu(
+    engine: &mut CpuEngine,
+    input: TensorRead<'_>,
+    out: Lu<TensorWrite<'_>, TensorWrite<'_>>,
+) -> tenferro_tensor::Result<()> {
+    const OP: &str = "lu_read_into";
+    defaults::preflight_lu_read_into(&input, &out)?;
+    if !direct_candidate(&[&input], &[&out.p, &out.l, &out.u, &out.parity]) {
+        return defaults::lu_read_into_default(engine, input, out);
+    }
+    let a = input.clone().try_host(OP)?.into_dynamic();
+    let mut p = out.p.try_mut_host(OP)?.into_dynamic();
+    let mut l = out.l.try_mut_host(OP)?.into_dynamic();
+    let mut u = out.u.try_mut_host(OP)?.into_dynamic();
+    let mut parity = out.parity.try_mut_host(OP)?.into_dynamic();
+    let done = engine.with_linalg_pool(|exec, buffers| {
+        match (&a, &mut p, &mut l, &mut u, &mut parity) {
+            #[cfg(feature = "dtype-f32")]
+            (
+                TensorView::F32(a),
+                TensorViewMut::F32(p),
+                TensorViewMut::F32(l),
+                TensorViewMut::F32(u),
+                TensorViewMut::F32(parity),
+            ) => faer::lu_into(exec, buffers, a, p, l, u, parity),
+            #[cfg(feature = "dtype-f64")]
+            (
+                TensorView::F64(a),
+                TensorViewMut::F64(p),
+                TensorViewMut::F64(l),
+                TensorViewMut::F64(u),
+                TensorViewMut::F64(parity),
+            ) => faer::lu_into(exec, buffers, a, p, l, u, parity),
+            #[cfg(feature = "dtype-c32")]
+            (
+                TensorView::C32(a),
+                TensorViewMut::C32(p),
+                TensorViewMut::C32(l),
+                TensorViewMut::C32(u),
+                TensorViewMut::C32(parity),
+            ) => faer::lu_into(exec, buffers, a, p, l, u, parity),
+            #[cfg(feature = "dtype-c64")]
+            (
+                TensorView::C64(a),
+                TensorViewMut::C64(p),
+                TensorViewMut::C64(l),
+                TensorViewMut::C64(u),
+                TensorViewMut::C64(parity),
+            ) => faer::lu_into(exec, buffers, a, p, l, u, parity),
+            _ => Ok(false),
+        }
+    })?;
+    if done {
+        return Ok(());
+    }
+    defaults::lu_read_into_default(
+        engine,
+        input,
+        Lu {
+            p: TensorWrite::from_view(p),
+            l: TensorWrite::from_view(l),
+            u: TensorWrite::from_view(u),
+            parity: TensorWrite::from_view(parity),
+        },
+    )
+}
+
+pub(super) fn full_piv_lu(
+    engine: &mut CpuEngine,
+    input: TensorRead<'_>,
+    out: FullPivLu<TensorWrite<'_>, TensorWrite<'_>>,
+) -> tenferro_tensor::Result<()> {
+    const OP: &str = "full_piv_lu_read_into";
+    defaults::preflight_full_piv_lu_read_into(&input, &out)?;
+    if !direct_candidate(&[&input], &[&out.p, &out.l, &out.u, &out.q, &out.parity]) {
+        return defaults::full_piv_lu_read_into_default(engine, input, out);
+    }
+    let a = input.clone().try_host(OP)?.into_dynamic();
+    let mut p = out.p.try_mut_host(OP)?.into_dynamic();
+    let mut l = out.l.try_mut_host(OP)?.into_dynamic();
+    let mut u = out.u.try_mut_host(OP)?.into_dynamic();
+    let mut q = out.q.try_mut_host(OP)?.into_dynamic();
+    let mut parity = out.parity.try_mut_host(OP)?.into_dynamic();
+    let done = engine.with_linalg_pool(|exec, buffers| {
+        match (&a, &mut p, &mut l, &mut u, &mut q, &mut parity) {
+            #[cfg(feature = "dtype-f32")]
+            (
+                TensorView::F32(a),
+                TensorViewMut::F32(p),
+                TensorViewMut::F32(l),
+                TensorViewMut::F32(u),
+                TensorViewMut::F32(q),
+                TensorViewMut::F32(parity),
+            ) => faer::full_piv_lu_into(exec, buffers, a, p, l, u, q, parity),
+            #[cfg(feature = "dtype-f64")]
+            (
+                TensorView::F64(a),
+                TensorViewMut::F64(p),
+                TensorViewMut::F64(l),
+                TensorViewMut::F64(u),
+                TensorViewMut::F64(q),
+                TensorViewMut::F64(parity),
+            ) => faer::full_piv_lu_into(exec, buffers, a, p, l, u, q, parity),
+            #[cfg(feature = "dtype-c32")]
+            (
+                TensorView::C32(a),
+                TensorViewMut::C32(p),
+                TensorViewMut::C32(l),
+                TensorViewMut::C32(u),
+                TensorViewMut::C32(q),
+                TensorViewMut::F32(parity),
+            ) => faer::full_piv_lu_into(exec, buffers, a, p, l, u, q, parity),
+            #[cfg(feature = "dtype-c64")]
+            (
+                TensorView::C64(a),
+                TensorViewMut::C64(p),
+                TensorViewMut::C64(l),
+                TensorViewMut::C64(u),
+                TensorViewMut::C64(q),
+                TensorViewMut::F64(parity),
+            ) => faer::full_piv_lu_into(exec, buffers, a, p, l, u, q, parity),
+            _ => Ok(false),
+        }
+    })?;
+    if done {
+        return Ok(());
+    }
+    defaults::full_piv_lu_read_into_default(
+        engine,
+        input,
+        FullPivLu {
+            p: TensorWrite::from_view(p),
+            l: TensorWrite::from_view(l),
+            u: TensorWrite::from_view(u),
+            q: TensorWrite::from_view(q),
+            parity: TensorWrite::from_view(parity),
+        },
+    )
+}
+
+pub(super) fn full_piv_lu_truncated(
+    engine: &mut CpuEngine,
+    input: TensorRead<'_>,
+    truncation: FullPivLuTruncation,
+    out: FullPivLuTruncated<TensorWrite<'_>, TensorWrite<'_>, TensorWrite<'_>>,
+) -> tenferro_tensor::Result<()> {
+    const OP: &str = "full_piv_lu_truncated_read_into";
+    defaults::preflight_full_piv_lu_truncated_read_into(&input, truncation, &out)?;
+    if !direct_candidate(
+        &[&input],
+        &[&out.p, &out.l, &out.u, &out.q, &out.parity, &out.rank],
+    ) {
+        return defaults::full_piv_lu_truncated_read_into_default(engine, input, truncation, out);
+    }
+    let a = input.clone().try_host(OP)?.into_dynamic();
+    let mut p = out.p.try_mut_host(OP)?.into_dynamic();
+    let mut l = out.l.try_mut_host(OP)?.into_dynamic();
+    let mut u = out.u.try_mut_host(OP)?.into_dynamic();
+    let mut q = out.q.try_mut_host(OP)?.into_dynamic();
+    let mut parity = out.parity.try_mut_host(OP)?.into_dynamic();
+    let mut rank = out.rank.try_mut_host(OP)?.into_dynamic();
+    let done = engine.with_linalg_pool(|exec, buffers| {
+        match (&a, &mut p, &mut l, &mut u, &mut q, &mut parity, &mut rank) {
+            #[cfg(feature = "dtype-f32")]
+            (
+                TensorView::F32(a),
+                TensorViewMut::F32(p),
+                TensorViewMut::F32(l),
+                TensorViewMut::F32(u),
+                TensorViewMut::F32(q),
+                TensorViewMut::F32(parity),
+                TensorViewMut::I64(rank),
+            ) => faer::full_piv_lu_truncated_into(
+                exec, buffers, a, truncation, p, l, u, q, parity, rank,
+            ),
+            #[cfg(feature = "dtype-f64")]
+            (
+                TensorView::F64(a),
+                TensorViewMut::F64(p),
+                TensorViewMut::F64(l),
+                TensorViewMut::F64(u),
+                TensorViewMut::F64(q),
+                TensorViewMut::F64(parity),
+                TensorViewMut::I64(rank),
+            ) => faer::full_piv_lu_truncated_into(
+                exec, buffers, a, truncation, p, l, u, q, parity, rank,
+            ),
+            #[cfg(feature = "dtype-c32")]
+            (
+                TensorView::C32(a),
+                TensorViewMut::C32(p),
+                TensorViewMut::C32(l),
+                TensorViewMut::C32(u),
+                TensorViewMut::C32(q),
+                TensorViewMut::F32(parity),
+                TensorViewMut::I64(rank),
+            ) => faer::full_piv_lu_truncated_into(
+                exec, buffers, a, truncation, p, l, u, q, parity, rank,
+            ),
+            #[cfg(feature = "dtype-c64")]
+            (
+                TensorView::C64(a),
+                TensorViewMut::C64(p),
+                TensorViewMut::C64(l),
+                TensorViewMut::C64(u),
+                TensorViewMut::C64(q),
+                TensorViewMut::F64(parity),
+                TensorViewMut::I64(rank),
+            ) => faer::full_piv_lu_truncated_into(
+                exec, buffers, a, truncation, p, l, u, q, parity, rank,
+            ),
+            _ => Ok(false),
+        }
+    })?;
+    if done {
+        return Ok(());
+    }
+    defaults::full_piv_lu_truncated_read_into_default(
+        engine,
+        input,
+        truncation,
+        FullPivLuTruncated {
+            p: TensorWrite::from_view(p),
+            l: TensorWrite::from_view(l),
+            u: TensorWrite::from_view(u),
+            q: TensorWrite::from_view(q),
+            parity: TensorWrite::from_view(parity),
+            rank: TensorWrite::from_view(rank),
+        },
+    )
+}
+
+pub(super) fn rank_revealing_qr(
+    engine: &mut CpuEngine,
+    input: TensorRead<'_>,
+    options: RankRevealingQrOptions,
+    out: RankRevealingQrResult<TensorWrite<'_>, TensorWrite<'_>>,
+) -> tenferro_tensor::Result<()> {
+    const OP: &str = "rank_revealing_qr_read_into";
+    defaults::preflight_rank_revealing_qr_read_into(&input, options, &out)?;
+    // A non-raw gauge rewrites Q and R after the provider ran: the default composes it.
+    if options.gauge != QrGauge::Raw
+        || !direct_candidate(
+            &[&input],
+            &[&out.q, &out.r, &out.column_permutation, &out.rank],
+        )
+    {
+        return defaults::rank_revealing_qr_read_into_default(engine, input, options, out);
+    }
+    let a = input.clone().try_host(OP)?.into_dynamic();
+    let mut q = out.q.try_mut_host(OP)?.into_dynamic();
+    let mut r = out.r.try_mut_host(OP)?.into_dynamic();
+    let mut perm = out.column_permutation.try_mut_host(OP)?.into_dynamic();
+    let mut rank = out.rank.try_mut_host(OP)?.into_dynamic();
+    let done = engine.with_linalg_pool(|exec, buffers| {
+        match (&a, &mut q, &mut r, &mut perm, &mut rank) {
+            #[cfg(feature = "dtype-f32")]
+            (
+                TensorView::F32(a),
+                TensorViewMut::F32(q),
+                TensorViewMut::F32(r),
+                TensorViewMut::I64(perm),
+                TensorViewMut::I64(rank),
+            ) => faer::rank_revealing_qr_into(exec, buffers, a, options, q, r, perm, rank),
+            #[cfg(feature = "dtype-f64")]
+            (
+                TensorView::F64(a),
+                TensorViewMut::F64(q),
+                TensorViewMut::F64(r),
+                TensorViewMut::I64(perm),
+                TensorViewMut::I64(rank),
+            ) => faer::rank_revealing_qr_into(exec, buffers, a, options, q, r, perm, rank),
+            #[cfg(feature = "dtype-c32")]
+            (
+                TensorView::C32(a),
+                TensorViewMut::C32(q),
+                TensorViewMut::C32(r),
+                TensorViewMut::I64(perm),
+                TensorViewMut::I64(rank),
+            ) => faer::rank_revealing_qr_into(exec, buffers, a, options, q, r, perm, rank),
+            #[cfg(feature = "dtype-c64")]
+            (
+                TensorView::C64(a),
+                TensorViewMut::C64(q),
+                TensorViewMut::C64(r),
+                TensorViewMut::I64(perm),
+                TensorViewMut::I64(rank),
+            ) => faer::rank_revealing_qr_into(exec, buffers, a, options, q, r, perm, rank),
+            _ => Ok(false),
+        }
+    })?;
+    if done {
+        return Ok(());
+    }
+    defaults::rank_revealing_qr_read_into_default(
+        engine,
+        input,
+        options,
+        RankRevealingQrResult {
+            q: TensorWrite::from_view(q),
+            r: TensorWrite::from_view(r),
+            column_permutation: TensorWrite::from_view(perm),
+            rank: TensorWrite::from_view(rank),
+        },
+    )
+}
 pub(super) fn full_piv_lu_solve(
     engine: &mut CpuEngine,
     a: TensorRead<'_>,
