@@ -159,6 +159,36 @@ assert_eq!(x.as_slice::<f64>()?, &[2.0, 3.0]);
 ```
 <!-- end-snippet-source -->
 
+### Reusing CPU destinations across a solve
+
+Run from the repository root:
+
+```sh
+cargo run -p tenferro-linalg --example reusable_solve
+```
+
+The example uses one serial CPU engine and allocates the row-scaled matrix and
+solution buffers before the loop. `mul_into` broadcasts a column of row weights
+into the preallocated matrix; `reduce_sum_keepdims` then allocates a new RHS
+column each iteration because there is no public `reduce_sum_keepdims_into`.
+`solve_into` writes directly to the compact column-major solution buffer on
+this path. Provider LU scratch is separate from the caller's buffers, and
+other destination layouts can require a full same-device result followed by a
+copy. The example checks two different RHS inputs, NaN-poisoned initial
+buffers, and the residual against the allocating RHS.
+
+To reproduce the isolated warm solve allocation check (not a measurement of
+all three stages), run:
+
+```sh
+cargo test -p tenferro-linalg --test cpu_linalg_allocation solve_into_and_complex_eigh_into_allocate_nothing_per_call
+```
+
+For the test's warmed 16 × 16 `f64` solve, the Rust allocator observes zero
+allocation calls and thus zero newly allocated temporary bytes per measured
+call. This does not count retained provider scratch or the allocating RHS in
+the example.
+
 ## Conjugated Products
 
 `A^H B` and `A B^H` are one `dot_general_with` call each: contract the rows (or
