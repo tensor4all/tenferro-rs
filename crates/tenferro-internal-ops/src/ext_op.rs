@@ -133,7 +133,7 @@ pub fn invoke_extension_shape_inference_with_subprograms(
     input_shapes: &[&[SymDim]],
     subprogram_outputs: &[Vec<(DType, Vec<SymDim>)>],
 ) -> tenferro_tensor::Result<ExtensionShapeInference> {
-    validate_input_arity(op, input_dtypes, input_shapes)?;
+    validate_input_arity("infer_output_meta", op, input_dtypes, input_shapes)?;
 
     let mut ctx =
         ExtensionShapeContext::new_for_inference(op.family_id(), input_dtypes, input_shapes);
@@ -182,7 +182,7 @@ pub fn invoke_extension_subprogram_inputs(
     input_dtypes: &[DType],
     input_shapes: &[&[SymDim]],
 ) -> tenferro_tensor::Result<ExtensionShapeInference> {
-    validate_input_arity(op, input_dtypes, input_shapes)?;
+    validate_input_arity("infer_subprogram_inputs", op, input_dtypes, input_shapes)?;
     let mut ctx =
         ExtensionShapeContext::new_for_inference(op.family_id(), input_dtypes, input_shapes);
     let output_metas = op.infer_subprogram_inputs(index, &mut ctx)?;
@@ -193,6 +193,7 @@ pub fn invoke_extension_subprogram_inputs(
 }
 
 fn validate_input_arity(
+    callback: &str,
     op: &dyn ExtensionOp,
     input_dtypes: &[DType],
     input_shapes: &[&[SymDim]],
@@ -203,7 +204,7 @@ fn validate_input_arity(
             "extension",
             "input metadata",
             format!(
-                "family_id={:?}: infer_output_meta expects {expected_inputs} input metadata entries, got {} dtypes and {} shapes",
+                "family_id={:?}: {callback} expects {expected_inputs} input metadata entries, got {} dtypes and {} shapes",
                 op.family_id(),
                 input_dtypes.len(),
                 input_shapes.len()

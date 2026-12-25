@@ -354,16 +354,31 @@ fn a_failing_callee_leaves_the_engine_and_its_caches_usable() -> Result<(), Box<
     let error = host.run(Call::Iterate(1), &fragile, &[-1.0]).unwrap_err();
     assert!(error.to_string().contains("negative entries"), "{error}");
     assert_eq!(host.run(Call::Iterate(1), &tally, &[0.0])?, [2.0]);
+    Ok(())
+}
+
+/// A panic breaks the engine, as for any extension command, and the store that
+/// was lent to the nested run is back on it.
+#[test]
+fn a_panicking_callee_gives_the_store_back_and_breaks_the_engine() -> Result<(), Box<dyn StdError>>
+{
+    let mut host = Host::new();
+    let tally = unary(Call::Tally);
+    let fragile = calling(Call::Iterate(1), &unary(Call::Fragile));
+    assert_eq!(host.run(Call::Iterate(1), &tally, &[0.0])?, [1.0]);
 
     let panicked = catch_unwind(AssertUnwindSafe(|| {
-        host.run(Call::Iterate(1), &fragile, &[f64::NAN])
+        host.run(Call::Iterate(2), &fragile, &[f64::NAN])
     }));
     assert!(panicked.is_err());
-    // A panic breaks the engine, as for any extension; the store went back
-    // to it with both entries on the way out.
+
+    let error = host.run(Call::Iterate(1), &tally, &[0.0]).unwrap_err();
+    assert!(error.to_string().contains("engine is broken"), "{error}");
     let mut caches = ExecutionEngine::take_extension_caches(&mut host.engine);
-    assert_eq!(caches.get::<u32>(&RUNS), Some(&2));
-    assert_eq!(caches.get::<u8>(&calls(1)), Some(&1));
+    // The entry from before, and the one the panicking command wrote before
+    // its first call.
+    assert_eq!(caches.get::<u32>(&RUNS), Some(&1));
+    assert_eq!(caches.get::<u8>(&calls(2)), Some(&2));
     Ok(())
 }
 

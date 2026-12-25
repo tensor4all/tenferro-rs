@@ -216,8 +216,11 @@ impl TraceContext {
     /// recording are bound in this context and appended after them. See
     /// [`SemanticProgramBuilder::add_extension_with_subprograms`].
     ///
-    /// Running a program that contains such an operation is not implemented
-    /// yet and fails with a typed error.
+    /// The compiled program runs on a CPU host engine, with an extension
+    /// executor that runs sub-programs (in `define_extension_runtime!`,
+    /// `execute_with_subprograms`). Anything else is a typed error at
+    /// preparation. The limits are listed in the
+    /// [sub-program design](https://github.com/tensor4all/tenferro-rs/blob/main/docs/design/subprograms.md).
     ///
     /// # Examples
     ///

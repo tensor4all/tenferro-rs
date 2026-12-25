@@ -1031,8 +1031,12 @@ impl SemanticProgramBuilder {
     /// inferring its own. With an empty `subprograms` this is
     /// [`Self::add_extension`].
     ///
-    /// Running a program that contains such an operation is not implemented
-    /// yet and fails with a typed error.
+    /// The program runs in traced execution on a CPU host engine, with an
+    /// extension executor that runs sub-programs
+    /// ([`crate::PreparedOperationExecutor::supports_subprograms`]; in
+    /// `define_extension_runtime!`, `execute_with_subprograms`). Anything else
+    /// is a typed error at preparation. The limits are listed in the
+    /// [sub-program design](https://github.com/tensor4all/tenferro-rs/blob/main/docs/design/subprograms.md).
     ///
     /// # Examples
     ///
