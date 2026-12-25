@@ -181,10 +181,12 @@ suite. Neither requires physical GPU hardware. Run
 inspect current versus target progress.
 
 The registry target matrix tracks public concrete method declarations only; it
-does not certify backend execution behavior. At the current baseline (106
-registered core and linalg operations: 14 implemented overwrite targets, 73
-planned targets remaining under `#3349`, and 19 intentional omissions), the 14
-currently declared concrete `*_into` methods behave across backends as follows:
+does not certify backend execution behavior. At the current baseline (109
+registered core and linalg operations: 20 implemented targets, 70 planned
+targets remaining under `#3349`, and 19 intentional omissions), the original 14
+concrete elementwise and factorization `*_into` methods behave across backends
+as follows; contractions (`matmul_into`, `dot_general_into`) and composite
+solution matrices are described in the sections above:
 
 | Backend | Core elementwise (`add`/`sub`/`mul`/`div`/`neg`/`conj`) | Linalg (`svd`/`svdvals`/`qr`/`solve`/`triangular_solve`/`cholesky`/`eigh`/`eigvalsh`) | Verification boundary |
 | --- | --- | --- | --- |
@@ -195,10 +197,8 @@ currently declared concrete `*_into` methods behave across backends as follows:
 
 Limitations:
 
-- 73 target operations remain planned under `#3349` (including `matmul_into`
-  and `dot_general_into` with `overwrite`, `accumulate`, and `scaled`); keep
-  `#3349` open until every agreed `target_into` mode is implemented and
-  verified.
+- 70 target operations remain planned under `#3349`; keep `#3349` open until
+  every agreed `target_into` mode is implemented and verified.
 - Traced tensors remain strictly functional (`TracedTensor`, `TraceContext`,
   and `TracedLinalgOps` expose no `*_into`, `*_in_place`, or `Dest<...>`
   surface). Eager `EagerSession::{add,sub,mul,div,neg,conj}_into` (#2701) write

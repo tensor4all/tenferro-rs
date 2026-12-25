@@ -1062,9 +1062,9 @@ api_ops! {
 
 ### Destination policy
 
-| Op | Current | Target | Planned | Rationale |
-|---|---|---|---|---|
-| `foo` | overwrite | overwrite | — | — |
+| Op | Class | View route | Aliasing | Current | Target | Planned | Rationale |
+|---|---|---|---|---|---|---|---|
+| `foo` | materializing | — | forbidden | overwrite | overwrite | — | — |
 <!-- api-ops:fixture:end -->
 """
     errors = _dest_fixture_run(registry, {"tenferro-fixture.txt": []}, api_ops_md=stale_doc)
@@ -1074,9 +1074,9 @@ api_ops! {
 
 def test_destination_report_flags_unresolved_targets_and_matches_repo() -> None:
     report_text, unresolved = CHECKER.destination_report(ROOT)
-    assert "| `core` | 84 | 6 | 60 | 18 |" in report_text, report_text
-    assert "| `linalg` | 22 | 8 | 13 | 1 |" in report_text, report_text
-    assert unresolved == 73, unresolved
+    assert "| `core` | 86 | 8 | 60 | 18 |" in report_text, report_text
+    assert "| `linalg` | 23 | 12 | 10 | 1 |" in report_text, report_text
+    assert unresolved == 70, unresolved
     assert "UNRESOLVED TARGETS" in report_text and "#3349" in report_text, report_text
     assert "do not certify per-backend" in report_text, report_text
 

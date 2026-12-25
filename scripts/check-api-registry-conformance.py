@@ -153,6 +153,12 @@ LAYERS_RE = re.compile(r"^\s+layers:\s*\[(.*)\];$")
 INTO_RE = re.compile(r"^\s+into:\s*\[(.*)\];$")
 TARGET_INTO_RE = re.compile(r"^\s+target_into:\s*\[(.*)\];$")
 INTO_RATIONALE_RE = re.compile(r'^\s+into_rationale:\s*"((?:[^"\\]|\\.)*)";$')
+DEST_CLASS_RE = re.compile(r"^\s+destination_class:\s*(\w+);$")
+VIEW_ROUTE_RE = re.compile(r"^\s+view_route:\s*(\w+);$")
+ALIASING_RE = re.compile(r"^\s+destructive_aliasing:\s*(allowed|forbidden);$")
+ALIASING_RATIONALE_RE = re.compile(
+    r'^\s+destructive_aliasing_rationale:\s*"((?:[^"\\]|\\.)*)";$'
+)
 EXAMPLE_RAW_START_RE = re.compile(r'^\s+example\s+\w+:\s*r#"')
 SIGNATURE_RE = re.compile(r'^\s+signature (\w+): "(.*)";$')
 EXCEPTION_RE = re.compile(r"^\s{8}(E\d+) \{$")
@@ -194,6 +200,10 @@ class OpSpec:
     into: list[str] = field(default_factory=list)
     target_into: list[str] | None = None
     into_rationale: str | None = None
+    destination_class: str | None = None
+    view_route: str | None = None
+    destructive_aliasing: str | None = None
+    destructive_aliasing_rationale: str | None = None
     options: str | None = None
     dest: str | None = None
     omissions: list[str] = field(default_factory=list)
@@ -379,6 +389,14 @@ def parse_registries(root: pathlib.Path) -> Registry:
                     op.target_into = _parse_ident_list(m.group(1))
                 elif m := INTO_RATIONALE_RE.match(line):
                     op.into_rationale = _unescape_rust_str(m.group(1))
+                elif m := DEST_CLASS_RE.match(line):
+                    op.destination_class = m.group(1)
+                elif m := VIEW_ROUTE_RE.match(line):
+                    op.view_route = m.group(1)
+                elif m := ALIASING_RE.match(line):
+                    op.destructive_aliasing = m.group(1)
+                elif m := ALIASING_RATIONALE_RE.match(line):
+                    op.destructive_aliasing_rationale = _unescape_rust_str(m.group(1))
                 elif line.strip() == "into_rationale:":
                     awaiting_rationale = True
                 elif m := DEST_FIELD_RE.match(line):
@@ -781,7 +799,7 @@ def check_generated_docs(reg: Registry, root: pathlib.Path) -> list[str]:
             )
 
         # 2. Verify `### Destination policy` rows.
-        policy_rows: list[tuple[str, str, str, str, str]] = []
+        policy_rows: list[tuple[str, ...]] = []
         for line in after_policy.splitlines():
             if line.startswith("### "):
                 break
@@ -789,12 +807,31 @@ def check_generated_docs(reg: Registry, root: pathlib.Path) -> list[str]:
                 continue
             # Split unescaped pipe delimiters (`\|` belongs inside rationale text).
             cells = [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
-            if len(cells) == 5:
+            if len(cells) == 8:
                 policy_rows.append(
-                    (cells[0].strip("`"), cells[1], cells[2], cells[3], cells[4])
+                    (
+                        cells[0].strip("`"),
+                        cells[1],
+                        cells[2],
+                        cells[3],
+                        cells[4],
+                        cells[5],
+                        cells[6],
+                        cells[7],
+                    )
                 )
-        expected_rows: list[tuple[str, str, str, str, str]] = []
+        expected_rows: list[tuple[str, ...]] = []
         for op in fam.ops:
+            dest_class = op.destination_class or "unclassified"
+            view_route = op.view_route or "—"
+            if op.destructive_aliasing == "allowed":
+                aliasing = "allowed"
+                if op.destructive_aliasing_rationale is not None:
+                    aliasing += f": {_esc_md(op.destructive_aliasing_rationale)}"
+            elif op.destructive_aliasing == "forbidden":
+                aliasing = "forbidden"
+            else:
+                aliasing = "unclassified"
             current = _mode_list(op.into)
             if op.target_into is None:
                 target, planned = "Undecided", "—"
@@ -802,7 +839,9 @@ def check_generated_docs(reg: Registry, root: pathlib.Path) -> list[str]:
                 target = _mode_list(op.target_into)
                 planned = _mode_list(op.planned_into)
             rationale = _esc_md(op.into_rationale) if op.into_rationale is not None else "—"
-            expected_rows.append((op.name, current, target, planned, rationale))
+            expected_rows.append(
+                (op.name, dest_class, view_route, aliasing, current, target, planned, rationale)
+            )
 
         if policy_rows != expected_rows:
             got_by_op = {row[0]: row for row in policy_rows}
