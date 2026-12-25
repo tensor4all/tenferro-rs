@@ -149,6 +149,30 @@ methods are allowed only when the aliased input/output contract is explicitly
 implemented and tested. Generic `*_into` kernels must not be assumed
 alias-safe unless their owner documents that guarantee.
 
+### Shared concrete destination validation (#3351)
+
+Every concrete overwrite destination passes one shared preflight before any
+provider work: the declared mode must be `Overwrite`, the target must be
+writable, its dtype and (where the result metadata is known before execution)
+shape must match the operation, the write view's reachable range and write
+layout must be valid, the placement must match every input, and its storage must
+be disjoint from every input. Safe view constructors already reject overlapping
+mutable layouts and out-of-range views; the preflight re-checks borrowed
+destinations and rejects cross-tensor allocation overlap through the storage
+identity check. Typed destinations enforce the result dtype statically; erased
+destinations are checked at run time. Rejected modes, metadata, placement,
+read-only storage and overlap leave the destination unchanged, and an overwrite
+never reads previous destination contents (including NaN).
+
+The existing six elementwise overwrite methods (`add_into`, `sub_into`,
+`mul_into`, `div_into`, `neg_into`, `conj_into`) use the shared preflight and
+their direct provider `elementwise_read_into` hooks. The reusable typed and
+erased sentinel cases live in
+`crates/tenferro-runtime/src/api/tests/destination_into.rs`. Provider-specific
+backend validation remains in the provider, which still owns its execution
+layout and device checks; the concrete preflight adds the public boundary checks
+above before the provider is entered.
+
 ## View transforms and non-concrete entries (#3359)
 
 The eight layout transformations intentionally have no `_into` spelling. Each
