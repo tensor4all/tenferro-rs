@@ -1618,15 +1618,15 @@ fn storage_overlaps(lhs: StorageIdentity, rhs: StorageIdentity) -> bool {
 /// Write-layout policy enforced by [`validate_single_destination`].
 ///
 /// Owner-scoped helper shared by concrete `_into` wrappers; it is not user API.
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DestinationLayout {
+pub(crate) enum DestinationLayout {
     /// Accept any injective writable layout whose reachable range fits within
     /// its backing storage (compact, offset, transposed, empty, or supported
     /// signed-stride views).
     AnyStrided,
     /// Require compact column-major strides (allowing a non-zero in-bounds
     /// offset or empty shape).
+    #[cfg(test)]
     CompactColMajor,
 }
 
@@ -1725,14 +1725,20 @@ fn validate_write_layout(
             crate::TensorViewMut::C64(view) => validate_typed_view_mut_layout_and_range(op, view)?,
         }
     }
-    if layout_policy == DestinationLayout::CompactColMajor && !out.is_col_major_contiguous()? {
-        return Err(Error::unsupported(
-            op,
-            format!(
-                "destination must use compact column-major layout, got {}",
-                out.layout_summary()
-            ),
-        ));
+    match layout_policy {
+        DestinationLayout::AnyStrided => {}
+        #[cfg(test)]
+        DestinationLayout::CompactColMajor => {
+            if !out.is_col_major_contiguous()? {
+                return Err(Error::unsupported(
+                    op,
+                    format!(
+                        "destination must use compact column-major layout, got {}",
+                        out.layout_summary()
+                    ),
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -1772,8 +1778,7 @@ fn validate_write_layout(
 /// [`Error::UnsupportedDType`] when a storage identity cannot be established
 /// for an external payload, or [`Error::Validation`] for dtype, shape,
 /// placement, layout, reachable-range, or overlap violations.
-#[doc(hidden)]
-pub fn validate_single_destination(
+pub(crate) fn validate_single_destination(
     op: &'static str,
     inputs: &[TensorRead<'_>],
     expected_dtype: DType,

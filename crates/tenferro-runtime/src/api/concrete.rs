@@ -8,10 +8,12 @@
 
 use num_complex::Complex64;
 use tenferro_ops::broadcast::{broadcast_error_to_validation, broadcast_shape};
-use tenferro_tensor::backend::{validate_single_destination, DestinationLayout};
+use tenferro_tensor::backend::validate_read_into_destination;
+use tenferro_tensor::validate::checked_shape_product;
 use tenferro_tensor::{
     AsView, CompareDir, DType, Dest, DestMode, DotGeneralConfig, DotGeneralOptions, Engine, Error,
-    GatherConfig, PadConfig, Repr, ScatterConfig, SliceConfig, Tensor, TensorRead, TensorWrite,
+    GatherConfig, PadConfig, Repr, ScatterConfig, SliceConfig, Tensor, TensorLayout, TensorRead,
+    TensorViewMut, TensorWrite, TypedTensorViewMut,
 };
 
 use super::{axes, body};
@@ -64,38 +66,33 @@ fn require_same_operand_dtype(op: &'static str, inputs: &[TensorRead<'_>]) -> Re
     Ok(expected)
 }
 
-/// Validate and erase a single-output destination for a concrete `_into` entry.
-///
-/// Validates declared mode (and scaling coefficient dtypes when `Scaled` is
-/// allowed), erases the typed or erased write target through [`Repr::erase_write`],
-/// and delegates writability, dtype, shape, reachable range, write layout,
-/// placement compatibility, and detectable overlap to
-/// [`validate_single_destination`] before any engine call or write.
-///
-/// Provider-owned admission (such as backend residency, op-specific dtype
-/// support like `conj` on integer tensors, and numerical failures like integer
-/// division by zero) stays on the engine side of the boundary.
-fn prepare_single_dest<'a, R: Repr>(
-    op: &'static str,
-    allowed_modes: &[DestMode],
-    inputs: &[TensorRead<'_>],
-    expected_dtype: DType,
-    expected_shape: &[usize],
-    layout_policy: DestinationLayout,
-    dest: Dest<R::Write<'a>>,
-) -> Res<Dest<TensorWrite<'a>>> {
-    dest.validate_mode(op, allowed_modes)?;
-    dest.validate_scaled_scalars(op, expected_dtype)?;
-    let dest = dest.map_target(R::erase_write);
-    validate_single_destination(
-        op,
-        inputs,
-        expected_dtype,
-        expected_shape,
-        layout_policy,
-        dest.target(),
-    )?;
-    Ok(dest)
+fn require_overwrite<W>(op: &'static str, dest: &Dest<W>) -> Res<()> {
+    if dest.mode() != DestMode::Overwrite {
+        return Err(Error::unsupported(
+            op,
+            format!(
+                "destination mode {:?} is not supported; {op} overwrites its destination",
+                dest.mode()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_write_view<T: 'static>(op: &'static str, view: &TypedTensorViewMut<'_, T>) -> Res<()> {
+    let layout = view.layout();
+    let buffer_len = match view.backend_buffer() {
+        Some(buffer) => buffer.len(),
+        None => view.host_storage()?.len(),
+    };
+    TensorLayout::<tenferro_tensor::DynRank>::from_parts(
+        layout.shape().iter().copied().collect(),
+        layout.strides().iter().copied().collect(),
+        layout.offset(),
+        buffer_len,
+    )
+    .and_then(|layout| layout.validate_mutable_no_overlap())
+    .map_err(|err| Error::validation(op, err))
 }
 
 /// Validate and erase an overwrite-only destination accepting any injective
@@ -107,16 +104,43 @@ fn prepare_overwrite_dest<'a, R: Repr>(
     expected_shape: &[usize],
     dest: Dest<R::Write<'a>>,
 ) -> Res<TensorWrite<'a>> {
-    prepare_single_dest::<R>(
-        op,
-        &[DestMode::Overwrite],
-        inputs,
-        expected_dtype,
-        expected_shape,
-        DestinationLayout::AnyStrided,
-        dest,
-    )?
-    .into_overwrite_target(op)
+    require_overwrite(op, &dest)?;
+    let out = R::erase_write(dest.into_target());
+    out.ensure_writable(op)?;
+    if out.dtype() != expected_dtype {
+        return Err(Error::dtype_mismatch(op, expected_dtype, out.dtype()));
+    }
+    if out.shape() != expected_shape {
+        return Err(Error::shape_mismatch(
+            op,
+            expected_shape.to_vec(),
+            out.shape().to_vec(),
+        ));
+    }
+    checked_shape_product(op, "shape", out.shape())?;
+    if let TensorWrite::View(view) = &out {
+        match view {
+            TensorViewMut::F32(view) => validate_write_view(op, view)?,
+            TensorViewMut::F64(view) => validate_write_view(op, view)?,
+            TensorViewMut::I32(view) => validate_write_view(op, view)?,
+            TensorViewMut::I64(view) => validate_write_view(op, view)?,
+            TensorViewMut::Bool(view) => validate_write_view(op, view)?,
+            TensorViewMut::C32(view) => validate_write_view(op, view)?,
+            TensorViewMut::C64(view) => validate_write_view(op, view)?,
+        }
+    }
+    let out_read = out.as_read();
+    for input in inputs {
+        if input.placement() != out_read.placement() {
+            return Err(Error::invalid_argument(
+                op,
+                "placement",
+                "tensor inputs must have compatible placement",
+            ));
+        }
+    }
+    validate_read_into_destination(op, inputs, &out)?;
+    Ok(out)
 }
 
 macro_rules! binary_into {
@@ -131,7 +155,7 @@ macro_rules! binary_into {
             X::Repr: CoreRepr,
         {
             const OP: &str = stringify!($name);
-            dest.validate_mode(OP, &[DestMode::Overwrite])?;
+            require_overwrite(OP, &dest)?;
             let inputs = [a.as_read(), b.as_read()];
             let expected_dtype = require_same_operand_dtype(OP, &inputs)?;
             let broadcast = if inputs[0].shape() == inputs[1].shape() {
