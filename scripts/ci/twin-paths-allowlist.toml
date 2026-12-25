@@ -1710,3 +1710,16 @@ reason = """
 Per-vendor storage trait implementation (design §7/Q3): `BackendStorage::len`
 converts this vendor's allocation byte count to elements.
 """
+
+[[allow]]
+kind = "branches"
+left = "enum:ElementwiseReadOp"
+reason = """
+Two routes of one hook contract, not two implementations of one route:
+`elementwise_read_into_via_allocating_ops` maps each operation to the backend's public
+allocating `*_read` method and copies, while the CPU engine's fallback maps it to the pooled
+kernel or to the kernel that writes the destination directly. Both match every variant of the
+in-workspace enum, and the shared unary table test compares the CPU route with the allocating
+form bit for bit. The unary family of #3355 took the enum past the reporting threshold.
+"""
+issue = "#3355"

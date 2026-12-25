@@ -397,38 +397,27 @@ where
     T: TypedDestination + Copy + 'static,
     R: TensorRank,
 {
-    let out = match T::typed_destination(out) {
-        Ok(mut view) => {
-            let direct = view.host_storage().is_ok()
-                && view.shape() == input.shape()
-                && (!simd_math::has_kernel::<T>(vector)
-                    || view
-                        .layout()
-                        .is_compact_col_major()
-                        .map_err(|err| crate::Error::validation(op, err))?);
-            if direct {
-                let shape = TinyVec::<[usize; 8]>::from(view.shape());
-                let strides = TinyVec::<[isize; 8]>::from(view.strides());
-                let offset = view.offset();
-                // SAFETY: `map_unary` stores only values returned by `f` or by a kernel that
-                // writes every slot of the run it accepts.
-                let slots = unsafe { as_overwrite_slots(view.host_storage_mut()?) };
-                let mut slots =
-                    strided_kernel::StridedViewMut::new(slots, &shape, &strides, offset)
-                        .map_err(|err| crate::Error::backend_source(op, err))?;
-                return map_unary(
-                    op,
-                    &mut slots,
-                    &typed_view_from_view(op, input)?,
-                    f,
-                    vector,
-                    exec,
-                );
-            }
-            TensorWrite::from_view(T::tensor_view_mut(view))
-        }
-        Err(out) => out,
-    };
+    let mut view = T::typed_destination(op, out)?;
+    let direct = view.host_storage().is_ok()
+        && view.shape() == input.shape()
+        && (!simd_math::has_kernel::<T>(vector)
+            || view
+                .layout()
+                .is_compact_col_major()
+                .map_err(|err| crate::Error::validation(op, err))?);
+    if direct {
+        let shape = TinyVec::<[usize; 8]>::from(view.shape());
+        let strides = TinyVec::<[isize; 8]>::from(view.strides());
+        let offset = view.offset();
+        // SAFETY: `map_unary` stores only values returned by `f` or by a kernel that writes every
+        // slot of the run it accepts.
+        let slots = unsafe { as_overwrite_slots(view.host_storage_mut()?) };
+        let mut slots = strided_kernel::StridedViewMut::new(slots, &shape, &strides, offset)
+            .map_err(|err| crate::Error::backend_source(op, err))?;
+        let input = typed_view_from_view(op, input)?;
+        return map_unary(op, &mut slots, &input, f, vector, exec);
+    }
+    let out = TensorWrite::from_view(T::tensor_view_mut(view));
     let staged = typed_unary_view_tensor_with_pool(op, buffers, input, f, vector, exec.reborrow())?;
     copy_staged_into(buffers, staged, out, exec)
 }

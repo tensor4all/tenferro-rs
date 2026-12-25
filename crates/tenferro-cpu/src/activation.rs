@@ -211,35 +211,31 @@ fn activation_into<T: TypedDestination + Copy + Send + Sync>(
     out: TensorWrite<'_>,
     mut exec: Exec<'_>,
 ) -> crate::Result<()> {
-    let out = match T::typed_destination(out) {
-        Ok(mut view) => {
-            if view.shape() == input.shape()
-                && view.host_storage().is_ok()
-                && view.as_read_only().as_slice().is_ok()
-            {
-                let len = view.n_elements();
-                if len == 0 {
-                    return Ok(());
-                }
-                // INVARIANT: `as_slice` accepted the view, so it is one compact in-bounds run of
-                // `len` elements starting at its non-negative offset.
-                let start = view.offset() as usize;
-                let dst = &mut view.host_storage_mut()?[start..start + len];
-                // SAFETY: each kernel stores one computed value in every slot.
-                let dst = unsafe { as_overwrite_slots(dst) };
-                if let Ok(data) = input.as_slice::<T>() {
-                    apply_parallel(kernel, data, dst, exec);
-                    return Ok(());
-                }
-                let staged = materialize_tensor_read(buffers, op.label(), input, exec.reborrow())?;
-                apply_parallel(kernel, staged.as_slice::<T>()?, dst, exec);
-                reclaim_tensor(buffers, staged);
-                return Ok(());
-            }
-            TensorWrite::from_view(T::tensor_view_mut(view))
+    let mut view = T::typed_destination(op.label(), out)?;
+    if view.shape() == input.shape()
+        && view.host_storage().is_ok()
+        && view.as_read_only().as_slice().is_ok()
+    {
+        let len = view.n_elements();
+        if len == 0 {
+            return Ok(());
         }
-        Err(out) => out,
-    };
+        // INVARIANT: `as_slice` accepted the view, so it is one compact in-bounds run of `len`
+        // elements starting at its non-negative offset.
+        let start = view.offset() as usize;
+        let dst = &mut view.host_storage_mut()?[start..start + len];
+        // SAFETY: each kernel stores one computed value in every slot.
+        let dst = unsafe { as_overwrite_slots(dst) };
+        if let Ok(data) = input.as_slice::<T>() {
+            apply_parallel(kernel, data, dst, exec);
+            return Ok(());
+        }
+        let staged = materialize_tensor_read(buffers, op.label(), input, exec.reborrow())?;
+        apply_parallel(kernel, staged.as_slice::<T>()?, dst, exec);
+        reclaim_tensor(buffers, staged);
+        return Ok(());
+    }
+    let out = TensorWrite::from_view(T::tensor_view_mut(view));
     let staged = activation_read_with_pool(buffers, op, input, exec.reborrow())?;
     copy_staged_into(buffers, staged, out, exec)
 }

@@ -124,30 +124,34 @@ pub(crate) fn copy_staged_into(
     copied
 }
 
-/// Recover the typed destination behind an erased write target.
-///
-/// `Err` hands the target back unchanged when it holds another dtype, so the caller can report
-/// the mismatch through the staged copy.
+/// The typed mutable view behind an erased write target.
 pub(crate) trait TypedDestination: PoolScalar + tenferro_tensor::TensorScalar {
-    fn typed_destination(
-        out: TensorWrite<'_>,
-    ) -> Result<TypedTensorViewMut<'_, Self>, TensorWrite<'_>>;
+    /// Refuses a target of another dtype with a dtype mismatch.
+    fn typed_destination<'a>(
+        op: &'static str,
+        out: TensorWrite<'a>,
+    ) -> crate::Result<TypedTensorViewMut<'a, Self>>;
 }
 
 macro_rules! impl_typed_destination {
     ($($ty:ty => $variant:ident;)*) => {$(
         impl TypedDestination for $ty {
-            fn typed_destination(
-                out: TensorWrite<'_>,
-            ) -> Result<TypedTensorViewMut<'_, Self>, TensorWrite<'_>> {
-                match out {
-                    TensorWrite::View(TensorViewMut::$variant(view)) => Ok(view),
-                    TensorWrite::Tensor(tensor) if tensor.as_typed::<$ty>().is_some() => tensor
-                        .as_typed_mut::<$ty>()
-                        .map(|typed| typed.as_view_mut())
-                        .ok_or_else(|| unreachable!("the guard proved the dtype")),
-                    other => Err(other),
-                }
+            fn typed_destination<'a>(
+                op: &'static str,
+                out: TensorWrite<'a>,
+            ) -> crate::Result<TypedTensorViewMut<'a, Self>> {
+                let actual = out.dtype();
+                let view = match out {
+                    TensorWrite::View(TensorViewMut::$variant(view)) => Some(view),
+                    TensorWrite::View(_) => None,
+                    TensorWrite::Tensor(tensor) => {
+                        tensor.as_typed_mut::<$ty>().map(|typed| typed.as_view_mut())
+                    }
+                };
+                view.ok_or_else(|| {
+                    let expected = <$ty as tenferro_tensor::TensorScalar>::dtype();
+                    crate::Error::dtype_mismatch(op, expected, actual)
+                })
             }
         }
     )*};

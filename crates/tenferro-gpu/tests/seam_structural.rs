@@ -1399,7 +1399,9 @@ fn copy_read_into_writes_a_strided_destination_view() {
 #[test]
 #[ignore = "requires CUDA"]
 fn unary_read_into_writes_the_allocating_result() {
-    use tenferro_tensor::{ActivationOp, ElementwiseReadOp as Op, TensorAnalytic};
+    use tenferro_tensor::{
+        ActivationOp, ElementwiseReadOp as Op, TensorAnalytic as _, TensorElementwise as _,
+    };
 
     let Some(mut engine) = engine() else { return };
     let ops = [
