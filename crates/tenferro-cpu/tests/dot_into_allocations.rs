@@ -1,11 +1,12 @@
 //! Destination-taking CPU contractions write into the caller's storage (#3354).
 //!
 //! `K` is fixed and small while `M` and `N` grow, so a temporary of the result's size stands out
-//! from the lower library's packing scratch. Each case reports four things separately: heap
-//! allocations (count, bytes, largest), the engine's retained contraction scratch, the engine's
-//! retained output buffers (where a recycled result temporary would hide from the allocator), and
-//! the result's own size. The control runs the same request through the materializing default
-//! `dot_general_accum_via_temp` and must show the temporary.
+//! from the lower library's packing scratch. Each case reports separately: heap requests per call
+//! (count, bytes, largest) with retention on; the same with retention off, which exposes the
+//! packing scratch a warm engine reuses; the engine's retained output buffers, where a recycled
+//! result temporary would hide from the allocator; and the result's own size. The control runs the
+//! same request through the materializing default `dot_general_accum_via_temp` and must show the
+//! temporary.
 //!
 //! Operands and coefficients are small integers, so every sum is exact and results are compared
 //! with `==` against an independent reference, whatever order or fused step a kernel uses.
@@ -25,7 +26,7 @@ use tenferro_cpu::CpuEngine;
 use tenferro_tensor::backend::dot_general_accum_via_temp;
 use tenferro_tensor::{
     ContractionScalar, DotGeneralAccumulation, DotGeneralConfig, Tensor, TensorDot, TensorRead,
-    TensorScalar, TensorWrite,
+    TensorScalar, TensorViewMut, TensorWrite, TypedTensorViewMut,
 };
 
 struct CountingAllocator;
@@ -94,13 +95,17 @@ fn measure(operation: impl FnOnce()) -> Heap {
     }
 }
 
-trait Element: TensorScalar + Copy + PartialEq + Debug + Add<Output = Self> + Mul<Output = Self> {
+trait Element:
+    TensorScalar + Copy + PartialEq + Debug + Add<Output = Self> + Mul<Output = Self>
+{
     const CONJUGATIONS: &'static [(bool, bool)];
     /// A small (Gaussian) integer.
     fn integer(re: i32, im: i32) -> Self;
     fn poison() -> Self;
+    fn is_poison(&self) -> bool;
     fn conjugate(self, apply: bool) -> Self;
     fn coefficient(self) -> ContractionScalar;
+    fn erase(view: TypedTensorViewMut<'_, Self>) -> TensorViewMut<'_>;
 }
 
 impl Element for f64 {
@@ -111,11 +116,17 @@ impl Element for f64 {
     fn poison() -> Self {
         f64::NAN
     }
+    fn is_poison(&self) -> bool {
+        self.is_nan()
+    }
     fn conjugate(self, _apply: bool) -> Self {
         self
     }
     fn coefficient(self) -> ContractionScalar {
         ContractionScalar::F64(self)
+    }
+    fn erase(view: TypedTensorViewMut<'_, Self>) -> TensorViewMut<'_> {
+        TensorViewMut::F64(view)
     }
 }
 
@@ -128,6 +139,9 @@ impl Element for Complex64 {
     fn poison() -> Self {
         Complex64::new(f64::NAN, f64::NAN)
     }
+    fn is_poison(&self) -> bool {
+        self.re.is_nan() && self.im.is_nan()
+    }
     fn conjugate(self, apply: bool) -> Self {
         if apply {
             self.conj()
@@ -138,12 +152,18 @@ impl Element for Complex64 {
     fn coefficient(self) -> ContractionScalar {
         ContractionScalar::C64(self)
     }
+    fn erase(view: TypedTensorViewMut<'_, Self>) -> TensorViewMut<'_> {
+        TensorViewMut::C64(view)
+    }
 }
 
 const K: usize = 4;
 /// Odd extents, so every blocked kernel also runs its partial edge tiles.
-const SIDES: [(usize, usize); 3] = [(65, 67), (257, 259), (513, 515)];
+const SIDES: [(usize, usize); 3] = [(65, 67), (193, 195), (385, 387)];
 const BATCH: usize = 3;
+/// A first call also builds plan-cache tables, which do not depend on the result's size. Only a
+/// result above this bound tells a temporary from them.
+const TABLE_BOUND: usize = 4 << 20;
 
 fn values<T: Element>(len: usize, salt: usize) -> Vec<T> {
     (0..len)
@@ -194,16 +214,6 @@ fn reference<T: Element>(
         }
     }
     out
-}
-
-/// Bytes of contraction scratch the engine retains.
-fn scratch_bytes(engine: &mut CpuEngine) -> usize {
-    engine
-        .with_exec(|exec| {
-            exec.workspace()
-                .map_or(0, |workspace| workspace.retained_bytes())
-        })
-        .expect("engine")
 }
 
 fn check_shape<T: Element>(
@@ -285,8 +295,7 @@ fn check_shape<T: Element>(
                     .expect("dot into");
             };
 
-            // First use of this conjugation on the engine: plan and scratch may be built, but
-            // nothing of the result's size may be requested.
+            // The first use of a conjugation builds its plan, plan-cache tables and scratch.
             let first = measure(|| run(&mut engine, 0, &mut outputs[0]));
             assert_eq!(
                 outputs[0].as_slice::<T>().expect("host"),
@@ -298,7 +307,7 @@ fn check_shape<T: Element>(
                 untouched
                     .iter()
                     .zip(&start)
-                    .all(|(a, b)| a == b || (a != a && b != b)),
+                    .all(|(a, b)| a == b || (a.is_poison() && b.is_poison())),
                 "{label}: a call wrote the other output"
             );
 
@@ -320,11 +329,23 @@ fn check_shape<T: Element>(
                 .map(|round| measure(|| run(&mut engine, round % 2, &mut outputs[round % 2])))
                 .min_by_key(|heap| (heap.count, heap.bytes))
                 .expect("rounds");
-            let scratch = scratch_bytes(&mut engine);
             let pooled = engine.buffer_pool_stats();
 
-            // The control: the same request through the materializing default.
+            // Packing scratch alone: the plan is warm, but nothing is retained between calls, so
+            // every call requests its scratch again.
+            let limit = engine.buffer_pool_limit_bytes();
+            engine.set_buffer_pool_limit_bytes(0);
+            let scratch = (0..6)
+                .map(|round| measure(|| run(&mut engine, round % 2, &mut outputs[round % 2])))
+                .min_by_key(|heap| (heap.count, heap.bytes))
+                .expect("rounds");
+            engine.set_buffer_pool_limit_bytes(limit);
+
+            // The control: the same request through the materializing default, on an engine whose
+            // plan and scratch are already warm, so what is left is the result temporary.
             let mut control_engine = new_engine();
+            let mut control_out = tensor(&out_shape, start.clone());
+            run(&mut control_engine, 0, &mut control_out);
             let mut control_out = tensor(&out_shape, start.clone());
             let control = measure(|| {
                 dot_general_accum_via_temp(
@@ -345,14 +366,16 @@ fn check_shape<T: Element>(
 
             println!(
                 "{label}: result={result_bytes} first={first:?} second={second:?} warm={warm:?} \
-                 scratch={scratch} pooled_outputs={} control={control:?}",
+                 scratch={scratch:?} pooled_outputs={} control={control:?}",
                 pooled.buffers
             );
-            assert!(
-                control.largest >= result_bytes,
-                "{label}: the control shows no result-sized temporary: {control:?}"
-            );
-            for (call, heap) in [("first", first), ("second", second)] {
+            if result_bytes > TABLE_BOUND {
+                assert!(
+                    first.bytes < result_bytes,
+                    "{label}: the first call requested a result's worth of memory: {first:?}"
+                );
+            }
+            for (call, heap) in [("second", second), ("unretained", scratch)] {
                 assert!(
                     heap.largest < result_bytes,
                     "{label}: the {call} call requested a result-sized block: {heap:?}"
@@ -363,8 +386,64 @@ fn check_shape<T: Element>(
                 pooled.buffers, 0,
                 "{label}: a result temporary went through the engine's output pool"
             );
+            assert!(
+                control.largest >= result_bytes,
+                "{label}: the control shows no result-sized temporary: {control:?}"
+            );
         }
     }
+}
+
+/// A destination with an offset and gaps between elements: values and gaps are checked, and the
+/// request is measured like the compact ones.
+fn check_strided<T: Element>((m, n): (usize, usize)) {
+    let [lhs_shape, rhs_shape, out_shape] = shapes(m, n, None);
+    let (lhs, rhs) = (values::<T>(m * K, 1), values::<T>(K * n, 5));
+    let product = reference(&lhs, &rhs, (m, n), 1, (false, false));
+    let (lhs, rhs) = (tensor(&lhs_shape, lhs), tensor(&rhs_shape, rhs));
+    let (offset, row, column) = (3, 2, 2 * m + 1);
+    let gap = T::integer(77, 0);
+    let mut storage = vec![gap; offset + column * n];
+    let accumulation = DotGeneralAccumulation::overwrite(T::dtype()).expect("overwrite");
+    let config = config(false);
+    let mut engine = CpuEngine::serial();
+    let warm = (0..6)
+        .map(|_| {
+            let view = TypedTensorViewMut::from_slice(
+                out_shape.as_slice(),
+                [row as isize, column as isize],
+                offset as isize,
+                &mut storage,
+            )
+            .expect("view");
+            let out = TensorWrite::from_view(T::erase(view));
+            measure(|| {
+                engine
+                    .dot_general_read_into_accum(
+                        TensorRead::from_tensor(&lhs),
+                        TensorRead::from_tensor(&rhs),
+                        &config,
+                        accumulation,
+                        out,
+                    )
+                    .expect("strided dot into");
+            })
+        })
+        .min_by_key(|heap| (heap.count, heap.bytes))
+        .expect("rounds");
+    let mut expected = vec![gap; storage.len()];
+    for j in 0..n {
+        for i in 0..m {
+            expected[offset + row * i + column * j] = product[i + m * j];
+        }
+    }
+    assert_eq!(storage, expected, "strided {:?}", T::dtype());
+    println!(
+        "serial {:?} {out_shape:?} strided overwrite: result={} warm={warm:?} pooled_outputs={}",
+        T::dtype(),
+        m * n * std::mem::size_of::<T>(),
+        engine.buffer_pool_stats().buffers
+    );
 }
 
 #[test]
@@ -385,4 +464,6 @@ fn dot_into_requests_no_result_sized_temporary() {
             }
         }
     }
+    check_strided::<f64>(SIDES[2]);
+    check_strided::<Complex64>(SIDES[2]);
 }

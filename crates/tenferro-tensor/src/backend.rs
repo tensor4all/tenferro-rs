@@ -3058,6 +3058,10 @@ pub trait TensorDot: TensorElementwise {
     /// This is explicitly read-modify-write when `accumulation.beta` is nonzero:
     /// `out = alpha * dot_general(lhs, rhs) + beta * out`.
     ///
+    /// The default implementation materializes the full product in a temporary
+    /// before updating `out`. A backend that can write into the destination
+    /// overrides it, as the CPU engine does.
+    ///
     /// # Examples
     ///
     /// ```rust
