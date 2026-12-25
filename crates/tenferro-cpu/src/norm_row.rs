@@ -10,7 +10,8 @@
 //!   `inv = 1 / sqrt(sum(x^2) / n + eps)` and `y = (x * inv) * w + b`. The per-row
 //!   statistics are optional outputs (`emit_stats`) for the VJPs.
 //! - **`vjp_input`**: `g = dy * w`, `xhat = (x - mean) * inv` (or `x * inv`),
-//!   `dx = inv * (g - sum(g) / n - xhat * sum(g * xhat) / n)` (no `sum(g)` term for rms).
+//!   `g_c = g - xhat * sum(g * xhat) / n`, `dx = inv * (g_c - sum(g_c) / n)`
+//!   (no `sum(g_c)` term for rms).
 //! - **`vjp_params`**: `dw[j] = sum(dy * xhat)`, `db[j] = sum(dy)` over every
 //!   `(i, o)`, reduced in fixed cells (a function of the shape alone, see [`ParamCells`]) whose
 //!   sums combine in ascending order. A gradient that is not requested is not computed.
@@ -175,6 +176,60 @@ fn lane_sum_pair<T: NormFloat>(
         }
     }
     (combine_lanes(acc.0), combine_lanes(acc.1))
+}
+
+/// The three [`LANES`]-lane sums of `f(x, g)` with `g = dy * w` (or `dy`), in one pass and in the
+/// order of [`lane_sum`].
+#[inline(always)]
+fn lane_sum_triple<T: NormFloat>(
+    xs: &[T],
+    dys: &[T],
+    ws: Option<&[T]>,
+    f: impl Fn(T, T) -> (T, T, T),
+) -> (T, T, T) {
+    let mut acc = ([T::ZERO; LANES], [T::ZERO; LANES], [T::ZERO; LANES]);
+    let (xc, xt) = xs.as_chunks::<LANES>();
+    let (gc, gt) = dys.as_chunks::<LANES>();
+    match ws {
+        Some(ws) => {
+            let (wc, wt) = ws.as_chunks::<LANES>();
+            for ((x, g), w) in xc.iter().zip(gc).zip(wc) {
+                for k in 0..LANES {
+                    let (a, b, c) = f(x[k], g[k] * w[k]);
+                    acc.0[k] = acc.0[k] + a;
+                    acc.1[k] = acc.1[k] + b;
+                    acc.2[k] = acc.2[k] + c;
+                }
+            }
+            for (k, ((&x, &g), &w)) in xt.iter().zip(gt).zip(wt).enumerate() {
+                let (a, b, c) = f(x, g * w);
+                acc.0[k] = acc.0[k] + a;
+                acc.1[k] = acc.1[k] + b;
+                acc.2[k] = acc.2[k] + c;
+            }
+        }
+        None => {
+            for (x, g) in xc.iter().zip(gc) {
+                for k in 0..LANES {
+                    let (a, b, c) = f(x[k], g[k]);
+                    acc.0[k] = acc.0[k] + a;
+                    acc.1[k] = acc.1[k] + b;
+                    acc.2[k] = acc.2[k] + c;
+                }
+            }
+            for (k, (&x, &g)) in xt.iter().zip(gt).enumerate() {
+                let (a, b, c) = f(x, g);
+                acc.0[k] = acc.0[k] + a;
+                acc.1[k] = acc.1[k] + b;
+                acc.2[k] = acc.2[k] + c;
+            }
+        }
+    }
+    (
+        combine_lanes(acc.0),
+        combine_lanes(acc.1),
+        combine_lanes(acc.2),
+    )
 }
 
 /// Add one lane group to both accumulators.
@@ -1065,13 +1120,15 @@ fn vjp_input_typed<T: NormFloat>(
     let width = tree_width(&exec, KernelClass::Reduce, x.len());
     let exec = exec.limit(width);
     let plan = RowPlan::new::<T>(shape, width.get(), exec.budget().get());
-    // Sets of `sum(g)` and `sum(g * xhat)`: per chunk unit, or a total and a partial per task.
+    // Sets of `sum(g)`, `sum(g * xhat)` and, when centered, `sum(xhat)`: per chunk unit, or a
+    // total and a partial per task.
     let sets = if plan.by_chunk {
         plan.units
     } else {
         2 * plan.tasks
     };
-    let mut scratch = PooledScratch::<T>::acquire_zeroed(buffers, 2 * sets * plan.slot());
+    let sums = if mean.is_some() { 3 } else { 2 };
+    let mut scratch = PooledScratch::<T>::acquire_zeroed(buffers, sums * sets * plan.slot());
     fill_pooled::<T>(scratch.pool, &ops.shape, |out| {
         let args = args(out);
         if plan.by_chunk {
@@ -1083,11 +1140,22 @@ fn vjp_input_typed<T: NormFloat>(
     })
 }
 
-/// The passes over entries `js` of `rows`; `s1` and `s2` hold one slot per row.
+/// The passes over entries `js` of `rows`; the sum slices hold one slot per row.
 impl<T: NormFloat> VjpInput<'_, T> {
-    /// `s1 += sum(g)` (centered norms only) and `s2 += sum(g * xhat)`.
+    /// Number of sums per set: `sum(g)`, `sum(g * xhat)` and, when centered, `sum(xhat)`.
     #[inline(always)]
-    fn add_sums(&self, rows: Rows, js: Range<usize>, s1: &mut [T], s2: &mut [T]) {
+    fn sums_per_set(&self) -> usize {
+        if self.mean.is_some() {
+            3
+        } else {
+            2
+        }
+    }
+
+    /// `s1 += sum(g)` (centered norms only), `s2 += sum(g * xhat)` and, when centered,
+    /// `s3 += sum(xhat)`.
+    #[inline(always)]
+    fn add_sums(&self, rows: Rows, js: Range<usize>, s1: &mut [T], s2: &mut [T], s3: &mut [T]) {
         let at = rows.stat(self.shape);
         let inv = &self.inv[at..at + rows.len];
         let mean = self.mean.map(|m| &m[at..at + rows.len]);
@@ -1096,12 +1164,22 @@ impl<T: NormFloat> VjpInput<'_, T> {
             let (x, dy) = (&self.x[at.clone()], &self.dy[at]);
             let w = self.w.map(|w| &w[js]);
             let s = inv[0];
-            let (a, b) = match mean.map(|m| m[0]) {
-                Some(m) => lane_sum_pair(x, dy, w, |v, g| (g, g * ((v - m) * s))),
-                None => lane_sum_pair(x, dy, w, |v, g| (T::ZERO, g * (v * s))),
-            };
-            s1[0] = s1[0] + a;
-            s2[0] = s2[0] + b;
+            match mean.map(|m| m[0]) {
+                Some(m) => {
+                    let (a, b, c) = lane_sum_triple(x, dy, w, |v, g| {
+                        let h = (v - m) * s;
+                        (g, g * h, h)
+                    });
+                    s1[0] = s1[0] + a;
+                    s2[0] = s2[0] + b;
+                    s3[0] = s3[0] + c;
+                }
+                None => {
+                    let (a, b) = lane_sum_pair(x, dy, w, |v, g| (T::ZERO, g * (v * s)));
+                    s1[0] = s1[0] + a;
+                    s2[0] = s2[0] + b;
+                }
+            }
             return;
         }
         for j in js {
@@ -1110,11 +1188,15 @@ impl<T: NormFloat> VjpInput<'_, T> {
             let wj = self.w.map_or(T::ONE, |w| w[j]);
             match mean {
                 Some(mean) => {
-                    let sums = s1.iter_mut().zip(s2.iter_mut());
-                    for (((((a, b), &v), &g), &m), &s) in sums.zip(x).zip(dy).zip(mean).zip(inv) {
+                    let sums = s1.iter_mut().zip(s2.iter_mut()).zip(s3.iter_mut());
+                    for ((((((a, b), c), &v), &g), &m), &s) in
+                        sums.zip(x).zip(dy).zip(mean).zip(inv)
+                    {
                         let g = g * wj;
+                        let h = (v - m) * s;
                         *a = *a + g;
-                        *b = *b + g * ((v - m) * s);
+                        *b = *b + g * h;
+                        *c = *c + h;
                     }
                 }
                 None => {
@@ -1131,7 +1213,7 @@ impl<T: NormFloat> VjpInput<'_, T> {
     /// # Safety
     /// The caller owns entries `js` of `rows` in `out`.
     #[inline(always)]
-    unsafe fn write(&self, rows: Rows, js: Range<usize>, s1: &[T], s2: &[T]) {
+    unsafe fn write(&self, rows: Rows, js: Range<usize>, s1: &[T], s2: &[T], s3: &[T]) {
         let claim = |at: &Range<usize>| {
             // SAFETY: `at` lies in the elements the caller owns.
             unsafe { core::slice::from_raw_parts_mut(self.out.as_ptr().add(at.start), at.len()) }
@@ -1146,7 +1228,10 @@ impl<T: NormFloat> VjpInput<'_, T> {
             let w = self.w.map(|w| &w[js]);
             let (s, a, b) = (inv[0], s1[0], s2[0]);
             match mean.map(|m| m[0]) {
-                Some(m) => write_grad(x, dy, w, dst, |v, g| s * (g - a - ((v - m) * s) * b)),
+                Some(m) => {
+                    let shift = a - s3[0] * b;
+                    write_grad(x, dy, w, dst, |v, g| s * ((g - (v - m) * s * b) - shift));
+                }
                 None => write_grad(x, dy, w, dst, |v, g| s * (g - (v * s) * b)),
             }
             return;
@@ -1158,9 +1243,11 @@ impl<T: NormFloat> VjpInput<'_, T> {
             let wj = self.w.map_or(T::ONE, |w| w[j]);
             match mean {
                 Some(mean) => {
-                    let rows = grads.zip(s1).zip(s2).zip(mean).zip(inv);
-                    for ((((((d, &v), &g), &a), &b), &m), &s) in rows {
-                        *d = MaybeUninit::new(s * (g * wj - a - ((v - m) * s) * b));
+                    let rows = grads.zip(s3).zip(s1).zip(s2).zip(mean).zip(inv);
+                    for (((((((d, &v), &g), &c), &a), &b), &m), &s) in rows {
+                        let g = g * wj;
+                        let xhat = (v - m) * s;
+                        *d = MaybeUninit::new(s * ((g - xhat * b) - (a - c * b)));
                     }
                 }
                 None => {
@@ -1208,7 +1295,7 @@ fn write_grad<T: NormFloat>(
 struct VjpInputWhole<'a, T> {
     args: VjpInput<'a, T>,
     plan: RowPlan,
-    /// Four slots per task: the totals of both sums, then the partial sums of one chunk.
+    /// Two sets of sums per task: the totals, then the partial sums of one chunk.
     sums: SendPtr<T>,
 }
 
@@ -1217,35 +1304,51 @@ impl<T: NormFloat> TaskBody for VjpInputWhole<'_, T> {
     fn run(self, task: usize) {
         let Self { args, plan, sums } = self;
         let slot = plan.slot();
-        // SAFETY: the scratch holds four slots per task.
+        let stride = args.sums_per_set() * slot;
+        // SAFETY: the scratch holds two sets per task, each `args.sums_per_set()` slots.
         let sums = unsafe {
-            core::slice::from_raw_parts_mut(sums.as_ptr().add(task * 4 * slot), 4 * slot)
+            core::slice::from_raw_parts_mut(sums.as_ptr().add(task * 2 * stride), 2 * stride)
         };
-        let (totals, parts) = sums.split_at_mut(2 * slot);
-        let (s1, s2) = totals.split_at_mut(slot);
-        let (p1, p2) = parts.split_at_mut(slot);
+        let (totals, parts) = sums.split_at_mut(stride);
+        let (s1, rest) = totals.split_at_mut(slot);
+        let (s2, s3) = rest.split_at_mut(slot);
+        let (p1, rest) = parts.split_at_mut(slot);
+        let (p2, p3) = rest.split_at_mut(slot);
         for unit in plan.units_of(task) {
             let rows = plan.whole_unit(unit);
-            let (s1, s2) = (&mut s1[..rows.len], &mut s2[..rows.len]);
-            let (p1, p2) = (&mut p1[..rows.len], &mut p2[..rows.len]);
+            let centered_len = if args.mean.is_some() { rows.len } else { 0 };
+            let (s1, s2, s3) = (
+                &mut s1[..rows.len],
+                &mut s2[..rows.len],
+                &mut s3[..centered_len],
+            );
+            let (p1, p2, p3) = (
+                &mut p1[..rows.len],
+                &mut p2[..rows.len],
+                &mut p3[..centered_len],
+            );
             s1.fill(T::ZERO);
             s2.fill(T::ZERO);
+            s3.fill(T::ZERO);
             for c in 0..plan.chunks {
                 let js = plan.chunk_range(c);
                 if plan.chunks > 1 {
                     p1.fill(T::ZERO);
                     p2.fill(T::ZERO);
-                    args.add_sums(rows, js, p1, p2);
+                    p3.fill(T::ZERO);
+                    args.add_sums(rows, js, p1, p2, p3);
                     add_assign(s1, p1);
                     add_assign(s2, p2);
+                    add_assign(s3, p3);
                 } else {
-                    args.add_sums(rows, js, s1, s2);
+                    args.add_sums(rows, js, s1, s2, s3);
                 }
             }
             args.finish_sums(s1);
             args.finish_sums(s2);
+            args.finish_sums(s3);
             // SAFETY: whole units partition the rows; these elements belong to this unit only.
-            unsafe { args.write(rows, 0..args.shape.axis_len, s1, s2) };
+            unsafe { args.write(rows, 0..args.shape.axis_len, s1, s2, s3) };
         }
     }
 }
@@ -1270,22 +1373,25 @@ impl<T: NormFloat> TaskBody for VjpInputChunks<'_, T> {
             write,
         } = self;
         let slot = plan.slot();
+        let stride = args.sums_per_set() * slot;
         for unit in plan.units_of(task) {
             let (rows, js) = plan.chunk_unit(unit);
-            // SAFETY: the summing pass writes the two slots of chunk `unit` only. The writing pass
+            // SAFETY: the summing pass writes the slots of chunk `unit` only. The writing pass
             // runs after the merge, reads slots nobody writes, and owns chunk `unit` of `out`.
             unsafe {
                 if write {
-                    let totals = partials.as_ptr().add(rows.o * plan.chunks * 2 * slot);
-                    let totals = core::slice::from_raw_parts(totals, 2 * slot);
-                    let (s1, s2) = totals.split_at(slot);
-                    args.write(rows, js, s1, s2);
+                    let totals = partials.as_ptr().add(rows.o * plan.chunks * stride);
+                    let totals = core::slice::from_raw_parts(totals, stride);
+                    let (s1, rest) = totals.split_at(slot);
+                    let (s2, s3) = rest.split_at(slot);
+                    args.write(rows, js, s1, s2, s3);
                 } else {
-                    let sums = partials.as_ptr().add(unit * 2 * slot);
-                    let sums = core::slice::from_raw_parts_mut(sums, 2 * slot);
+                    let sums = partials.as_ptr().add(unit * stride);
+                    let sums = core::slice::from_raw_parts_mut(sums, stride);
                     sums.fill(T::ZERO);
-                    let (s1, s2) = sums.split_at_mut(slot);
-                    args.add_sums(rows, js, s1, s2);
+                    let (s1, rest) = sums.split_at_mut(slot);
+                    let (s2, s3) = rest.split_at_mut(slot);
+                    args.add_sums(rows, js, s1, s2, s3);
                 }
             }
         }
@@ -1306,7 +1412,7 @@ fn vjp_input_by_chunk<T: NormFloat>(
         write,
     };
     fan_out_simd(plan.tasks, exec.reborrow(), body(partials, false));
-    let set = 2 * plan.slot();
+    let set = args.sums_per_set() * plan.slot();
     for parts in partials.chunks_exact_mut(plan.chunks * set) {
         let (total, rest) = parts.split_at_mut(set);
         for part in rest.chunks_exact(set) {

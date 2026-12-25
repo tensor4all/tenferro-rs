@@ -161,7 +161,7 @@ uploads once per call from pooled scratch.
 | Inputs | `x`; `weight: [axis_len]` and `bias: [axis_len]` when present | `x`, `mean` (when `center`), `inv`, `weight` (when present), `dy` | `x`, `mean` (when `center`), `inv`, `dy` |
 | Outputs | `y`; with `emit_stats`: `mean: [inner * outer]` (when `center`) and `inv: [inner * outer]` (`inv_std` or `inv_rms`) | `dx` (may alias `dy`) | `dweight: [axis_len]` (when `has_weight`), `dbias: [axis_len]` (when `has_bias`) |
 | Scratch | long-row partials `[rows, chunks, 3]` (`count, mean, M2`) or `[rows, chunks, 1]` (`sum_sq`) | long-row partials | fixed-chunk partials `[chunks, axis_len, 1 or 2]`, combined in ascending chunk order |
-| Semantics | nn-ops-speed §1.2, with `/ n` (D2b), `inv = rsqrt(var + eps)` through `t4a_cuda_rsqrt` on CUDA and `1 / sqrt` on CPU, affine `((x − mean)·inv)·w + b` without contraction | closed form in `xhat`; rms needs only `mean(g·xhat)` | reductions over `i` and `o` for each `j` (nn-ops-speed §1.7) |
+| Semantics | nn-ops-speed §1.2, with `/ n` (D2b), `inv = rsqrt(var + eps)` through `t4a_cuda_rsqrt` on CUDA and `1 / sqrt` on CPU, affine `((x − mean)·inv)·w + b` without contraction | centers the corrected cotangent `g_c = g − xhat·mean(g·xhat)`; rms needs only `mean(g·xhat)` | reductions over `i` and `o` for each `j` (nn-ops-speed §1.7) |
 
 `rms_norm` with `bias` is in the contract (divergence 6). `eps` is not range-checked by the families.
 Tenferro validates it as `composite.rs` does, in the order `ensure_runtime` → dtype → axis →

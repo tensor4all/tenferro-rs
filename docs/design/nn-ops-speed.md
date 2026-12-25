@@ -231,7 +231,9 @@ there; see D2c.
   `backward_by_variants` derives one fragment per op that calls the family's backward entries.
 - **First order.** The VJP of `SoftmaxRow` is one row reduction on the forward axis (`dot` or `sum(dy)`)
   followed by an elementwise pass: the same two schedules, the same long-row policy. `NormRow::vjp_input`
-  is two row reductions on the forward axis (`mean(g)`, `mean(g * xhat)`; RMSNorm needs only the second).
+  centers the corrected cotangent `g_c = g - xhat * mean(g * xhat)`; the CPU kernel accumulates
+  `mean(g)`, `mean(g * xhat)` and `mean(xhat)` in one row pass and forms `mean(g_c) = mean(g) - mean(xhat) *
+  mean(g * xhat)` (RMSNorm needs only `mean(g * xhat)`).
 - **Reductions over the other axes.** `dweight` and `dbias` of both norms reduce over every axis
   *except* the forward axis: in `[inner, axis_len, outer]` terms, over `i` and `o` for each `j`. This is
   `NormRow::vjp_params`, not a row reduction:

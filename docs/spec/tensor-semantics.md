@@ -413,8 +413,8 @@ along one `axis` (real `F32`/`F64`). They subtract the slice maximum before
 and `x / sqrt(mean(x^2) + eps)`, then `* weight + bias`. `weight` and `bias` are
 optional rank-1 tensors of length `shape[axis]` and the input's dtype; `eps`
 must be finite and non-negative (`InvalidArgument` otherwise). A zero-variance
-(layer) or all-zero (RMS) slice normalizes to `0`, then `bias`, with a finite
-gradient when `eps > 0`; with `eps = 0` it is `0/0 = NaN`, as in PyTorch. A
+(layer) or all-zero (RMS) slice normalizes to `0`, then `bias`, and has a finite
+gradient, only when `eps > 0`; with `eps = 0` it is `0/0 = NaN`, as in PyTorch. A
 zero-length `axis` returns an empty result. These are the composed forms; a
 fused CPU kernel is tracked separately (#2006).
 
