@@ -438,17 +438,17 @@ Outer product of two rank-1 tensors: `out[i, j] = a[i] * b[j]` (neither operand 
 | `broadcast_in_dim` | CoreOps | described | described | `broadcast_in_dim` |
 | `transpose` | CoreOps | described | described | `transpose` |
 | `reverse` | CoreOps | described | described | `reverse` |
-| `tril` | CoreOps | described | described | `tril` |
-| `triu` | CoreOps | described | described | `triu` |
-| `extract_diag` | CoreOps | described | described | `extract_diag` |
-| `embed_diag` | CoreOps | described | described | `embed_diag` |
+| `tril` | CoreOps | described | described | `tril`, `tril_into` (overwrite) |
+| `triu` | CoreOps | described | described | `triu`, `triu_into` (overwrite) |
+| `extract_diag` | CoreOps | described | described | `extract_diag`, `extract_diag_into` (overwrite) |
+| `embed_diag` | CoreOps | described | described | `embed_diag`, `embed_diag_into` (overwrite) |
 | `slice` | CoreOps | described | described | `slice` |
-| `pad` | CoreOps | described | described | `pad` |
+| `pad` | CoreOps | described | described | `pad`, `pad_into` (overwrite) |
 | `gather` | CoreOps | described | described | `gather` |
 | `scatter` | CoreOps | described | described | `scatter` |
 | `dynamic_slice` | CoreOps | described | described | `dynamic_slice` |
 | `dynamic_update_slice` | CoreOps | — | — | `dynamic_update_slice` |
-| `concatenate` | CoreOps | described | described | `concatenate` |
+| `concatenate` | CoreOps | described | described | `concatenate`, `concatenate_into` (overwrite) |
 | `convert` | CoreOps | described | described | `convert` |
 | `cast` | CoreOps | described | described | `cast` |
 | `scale_real` | CoreOps | described | described | `scale_real` |
@@ -531,17 +531,17 @@ Current modes come from `into:`. Planned modes are targets not yet declared. Mod
 | `broadcast_in_dim` | — | — | — | Layout transformation; preserve existing view and materialization semantics (#3359). |
 | `transpose` | — | — | — | Layout transformation; preserve existing view and materialization semantics (#3359). |
 | `reverse` | — | — | — | Layout transformation; preserve existing view and materialization semantics (#3359). |
-| `tril` | — | overwrite | overwrite | — |
-| `triu` | — | overwrite | overwrite | — |
-| `extract_diag` | — | overwrite | overwrite | — |
-| `embed_diag` | — | overwrite | overwrite | — |
+| `tril` | overwrite | overwrite | — | — |
+| `triu` | overwrite | overwrite | — | — |
+| `extract_diag` | overwrite | overwrite | — | — |
+| `embed_diag` | overwrite | overwrite | — | — |
 | `slice` | — | — | — | Layout transformation; preserve existing view and materialization semantics (#3359). |
-| `pad` | — | overwrite | overwrite | — |
+| `pad` | overwrite | overwrite | — | — |
 | `gather` | — | overwrite | overwrite | — |
 | `scatter` | — | overwrite | overwrite | — |
 | `dynamic_slice` | — | overwrite | overwrite | — |
 | `dynamic_update_slice` | — | overwrite | overwrite | — |
-| `concatenate` | — | overwrite | overwrite | — |
+| `concatenate` | overwrite | overwrite | — | — |
 | `convert` | — | overwrite | overwrite | — |
 | `cast` | — | overwrite | overwrite | — |
 | `scale_real` | — | overwrite | overwrite | — |
@@ -1076,9 +1076,10 @@ Lower triangle of the two leading axes relative to diagonal `k`.
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `tril_into` is a concrete-layer materialize-and-copy route: it validates the overwrite destination, computes the mask through `tril_read`, and copies the result with `copy_read_into` (one same-placement temporary); it is not a direct destination write and never mutates the source. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `tril`; `tril_into` exists on the concrete layer only
 
 ### triu
 
@@ -1087,9 +1088,10 @@ Upper triangle of the two leading axes relative to diagonal `k`.
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `triu_into` is a concrete-layer materialize-and-copy route: it validates the overwrite destination, computes the mask through `triu_read`, and copies the result with `copy_read_into` (one same-placement temporary); it is not a direct destination write and never mutates the source. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `triu`; `triu_into` exists on the concrete layer only
 
 ### extract_diag
 
@@ -1098,9 +1100,10 @@ Extract the diagonal of axes `axis_a` and `axis_b` (signed).
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. The extracted diagonal may be read as a view internally, but `extract_diag_into` writes independent destination storage: it validates the overwrite destination and rejects storage overlapping the input, computes the diagonal through `extract_diagonal_read`, and copies it with `copy_read_into` (one same-placement temporary); this is a materialize-and-copy route, not a direct write. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `extract_diag`; `extract_diag_into` exists on the concrete layer only
 
 ### embed_diag
 
@@ -1109,9 +1112,10 @@ Embed axis `axis_a` of the receiver as the diagonal of a new axis pair; `axis_b`
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `embed_diag_into` is a concrete-layer materialize-and-copy route: it validates the overwrite destination, computes the embedded diagonal including all structural zeros through `embed_diagonal_read`, and copies the result with `copy_read_into` (one same-placement temporary); it is not a direct destination write and never mutates the source. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `embed_diag`; `embed_diag_into` exists on the concrete layer only
 
 ### slice
 
@@ -1131,9 +1135,10 @@ Pad with edge and interior padding (`PadConfig`).
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `pad_into` is a concrete-layer materialize-and-copy route: it validates the overwrite destination, computes all padded regions (including nonzero edge and interior padding) through `pad_read`, and copies the result with `copy_read_into` (one same-placement temporary); it is not a direct destination write and never mutates the source. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `pad`; `pad_into` exists on the concrete layer only
 
 ### gather
 
@@ -1187,9 +1192,10 @@ Concatenate `inputs` along `axis` (signed). Called as `CoreOps::concatenate(&[&a
 - Options: none
 - Output: `V`
 - Dtypes: All inputs share a dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `concatenate_into` is the associated concrete-layer materialize-and-copy route: it validates the overwrite destination against every input, concatenates along the signed axis through `concatenate_read`, and copies the result with `copy_read_into` (one same-placement temporary); it is not a direct destination write and never mutates any input. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `concatenate`; `concatenate_into` exists on the concrete layer only
 
 ### convert
 

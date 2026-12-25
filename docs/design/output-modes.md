@@ -85,6 +85,23 @@ zero `beta` never reads the destination.
 | Provider using the trait defaults | Result-sized temporary, plus `conj_read` copies unless the provider overrides `dot_general_with_conj_read`; then a host update. A destination outside host memory is `Unsupported` before the provider runs. |
 | Metal | `Unsupported`: it has no contraction yet. |
 
+## Structural Results
+
+The concrete-layer structural destinations `tril_into`, `triu_into`,
+`extract_diag_into`, `embed_diag_into`, `pad_into` and `concatenate_into`
+declare `Dest::Overwrite` only and are materialize-and-copy routes: each
+validates the destination (overwrite mode, dtype, writable storage, storage
+disjoint from every input, and result shape before writing), computes the
+result through the existing structural `*_read` entry, and copies it with the
+provider's `copy_read_into`. They allocate one result-sized temporary on the
+same placement; they are not direct destination writes and do not transfer
+devices. Every defined element is written, including structural zeros and
+padded regions. `extract_diag_into` writes independent destination storage even
+though an extracted diagonal can be read as a view internally; a destination
+overlapping the input is rejected. Traced and eager layers keep only the
+allocating forms. Unsupported destination modes and invalid dimensions fail
+before any destination byte is written.
+
 ## Elementwise
 
 `_into` writes are overwrite unless the `Dest` says otherwise. `_in_place`

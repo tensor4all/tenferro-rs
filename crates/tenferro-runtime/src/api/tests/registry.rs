@@ -164,13 +164,19 @@ fn declared_into_modes_match_core_registry() {
         names,
         [
             "add",
+            "concatenate",
             "conj",
             "div",
             "dot_general",
+            "embed_diag",
+            "extract_diag",
             "matmul",
             "mul",
             "neg",
+            "pad",
             "sub",
+            "tril",
+            "triu",
         ]
     );
     for (name, modes) in into {

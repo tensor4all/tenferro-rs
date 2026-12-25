@@ -1710,3 +1710,43 @@ reason = """
 Per-vendor storage trait implementation (design §7/Q3): `BackendStorage::len`
 converts this vendor's allocation byte count to elements.
 """
+
+
+# #3360: the concrete structural `_into` wrappers are called by the `CoreOps`
+# trait implementation that `api_ops!` expands; the source scanner does not
+# expand proc macros, so the generated call sites are invisible to it.
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-runtime/src/api/concrete.rs::tril_into"
+issue = "#3360"
+reason = "Called by the `CoreOps::tril_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-runtime/src/api/concrete.rs::triu_into"
+issue = "#3360"
+reason = "Called by the `CoreOps::triu_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-runtime/src/api/concrete.rs::extract_diag_into"
+issue = "#3360"
+reason = "Called by the `CoreOps::extract_diag_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-runtime/src/api/concrete.rs::embed_diag_into"
+issue = "#3360"
+reason = "Called by the `CoreOps::embed_diag_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-runtime/src/api/concrete.rs::pad_into"
+issue = "#3360"
+reason = "Called by the `CoreOps::pad_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-runtime/src/api/concrete.rs::concatenate_into"
+issue = "#3360"
+reason = "Called by the `CoreOps::concatenate_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."
