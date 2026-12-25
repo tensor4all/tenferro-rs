@@ -44,9 +44,9 @@ suffix: it is a receiver type, an options field or a `Dest` value.
 | `lu` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `lu` |
 | `full_piv_lu` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `full_piv_lu` |
 | `full_piv_lu_truncated` | LinalgOps | — | — | `full_piv_lu_truncated`, `full_piv_lu_truncated_with` |
-| `full_piv_lu_solve` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `full_piv_lu_solve` |
+| `full_piv_lu_solve` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `full_piv_lu_solve`, `full_piv_lu_solve_into` (overwrite) |
 | `solve` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `solve`, `solve_into` (overwrite) |
-| `lstsq` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `lstsq` |
+| `lstsq` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `lstsq`, `lstsq_into` (overwrite) |
 | `triangular_solve` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `triangular_solve`, `triangular_solve_with`, `triangular_solve_into` (overwrite) |
 | `cholesky` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `cholesky`, `cholesky_with`, `cholesky_into` (overwrite) |
 | `eig` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `eig`, `eig_into` (overwrite) |
@@ -55,8 +55,8 @@ suffix: it is a receiver type, an options field or a `Dest` value.
 | `eigvalsh` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `eigvalsh`, `eigvalsh_with`, `eigvalsh_into` (overwrite) |
 | `slogdet` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `slogdet`, `slogdet_into` (overwrite) |
 | `det` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `det`, `det_into` (overwrite) |
-| `inv` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `inv` |
-| `pinv` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `pinv`, `pinv_with` |
+| `inv` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `inv`, `inv_into` (overwrite) |
+| `pinv` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `pinv`, `pinv_with`, `pinv_into` (overwrite) |
 | `norm` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `norm`, `norm_with`, `norm_into` (overwrite) |
 | `outer` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `outer` |
 
@@ -74,9 +74,9 @@ Current modes come from `into:`. Planned modes are targets not yet declared. Mod
 | `lu` | — | overwrite | overwrite | — |
 | `full_piv_lu` | — | overwrite | overwrite | — |
 | `full_piv_lu_truncated` | — | overwrite | overwrite | — |
-| `full_piv_lu_solve` | — | overwrite | overwrite | — |
+| `full_piv_lu_solve` | overwrite | overwrite | — | — |
 | `solve` | overwrite | overwrite | — | — |
-| `lstsq` | — | overwrite | overwrite | — |
+| `lstsq` | overwrite | overwrite | — | — |
 | `triangular_solve` | overwrite | overwrite | — | — |
 | `cholesky` | overwrite | overwrite | — | — |
 | `eig` | overwrite | overwrite | — | — |
@@ -85,8 +85,8 @@ Current modes come from `into:`. Planned modes are targets not yet declared. Mod
 | `eigvalsh` | overwrite | overwrite | — | — |
 | `slogdet` | overwrite | overwrite | — | — |
 | `det` | overwrite | overwrite | — | — |
-| `inv` | — | overwrite | overwrite | — |
-| `pinv` | — | overwrite | overwrite | — |
+| `inv` | overwrite | overwrite | — | — |
+| `pinv` | overwrite | overwrite | — | — |
 | `norm` | overwrite | overwrite | — | — |
 | `outer` | — | overwrite, accumulate, scaled | overwrite, accumulate, scaled | — |
 
@@ -197,15 +197,16 @@ Rank-truncated complete-pivot LU `p a qᵀ ≈ l u`: the factorization stops at 
 
 ### full_piv_lu_solve
 
-Solves `a x = b` through the complete-pivot LU of `a`; a rank-deficient system is rejected.
+Solves `a x = b` through the complete-pivot LU of `a`; a rank-deficient system is rejected. `full_piv_lu_solve_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: `a` and `b`: the same dtype, one of f32, f64, Complex32 or Complex64. `x` has that dtype.
-- Layout: `a` and `b` that are not owned compact tensors (views, typed tensors) are first made compact (same placement and dtype); owned tensors are read in place. Operands stay on their device; nothing is transferred.
+- Layout: `a` and `b` that are not owned compact tensors (views, typed tensors) are first made compact (same placement and dtype); owned tensors are read in place. Operands stay on their device; nothing is transferred. `full_piv_lu_solve_into` reads a strided operand with non-negative strides in place and writes a single solution straight into `dest` when `dest` is a compact column-major host tensor of the shape of `b`. For a batch with multiple systems, it stages the solutions in pooled scratch and copies them only after every system succeeds. A strided `dest`, a negative-stride or empty operand, a vector right-hand side whose matrix descriptor does not fit inline, or a provider without a destination path uses the allocating solve and a same-device copy. `a` and `b` are never modified. A rejected call or a singular system anywhere in the batch leaves `dest` untouched. CUDA has no complete-pivot solve, so there is no fallback: `full_piv_lu_solve` and `full_piv_lu_solve_into` both return `Unsupported` there, and `dest` is untouched.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(Singular)`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
+  - `full_piv_lu_solve_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### solve
 
@@ -222,16 +223,17 @@ Solves `a x = b` with a partial-pivot LU of `a`; `solve_into` overwrites a desti
 
 ### lstsq
 
-Least-squares solution of `a x = b` for a tall or square, full-column-rank `a` (thin QR, then a triangular solve).
+Least-squares solution of `a x = b` for a tall or square, full-column-rank `a` (thin QR, then a triangular solve). `lstsq_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: `a` and `b`: the same dtype, one of f32, f64, Complex32 or Complex64. `x` has that dtype.
-- Layout: `a` is read like `qr` reads it (rank-2 with non-negative strides in place, otherwise gathered once into a compact buffer of the same placement and dtype); `b` is read in place by the contraction. Operands stay on their device; nothing is transferred.
+- Layout: `a` is read like `qr` reads it (rank-2 with non-negative strides in place, otherwise gathered once into a compact buffer of the same placement and dtype); `b` is read in place by the contraction. Operands stay on their device; nothing is transferred. `lstsq_into` runs the same QR and contraction into same-device intermediates; the closing triangular solve writes straight into `dest` when `dest` is a compact column-major host tensor of the shape of `x`, and otherwise (a strided `dest`, an empty system, a provider without a direct write) solves in a same-device temporary and copies it in; CUDA always takes this copy. `dest` must be on the engine's device, which is checked before the QR. `a` and `b` are never modified. A rejected call leaves `dest` untouched; after a provider failure in the triangular solve its contents are unspecified.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - an underdetermined (wide, `rows < cols`) system returns a `Validation` error
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
+  - `lstsq_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### triangular_solve
 
@@ -340,27 +342,29 @@ Determinant of a square matrix, computed as `sign * exp(log_abs_det)`. `det_into
 
 ### inv
 
-Inverse of a square matrix (a solve against the identity).
+Inverse of a square matrix (a solve against the identity). `inv_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. The result has the dtype of `a`.
-- Layout: A rank-2 `a` is read in place by the solve (the identity right-hand side is allocated compact); any other shape or layout is gathered once into a compact buffer of the same placement and dtype. Operands stay on their device; nothing is transferred.
+- Layout: A rank-2 `a` is read in place by the solve (the identity right-hand side is allocated compact); any other shape or layout is gathered once into a compact buffer of the same placement and dtype. Operands stay on their device; nothing is transferred. `inv_into` allocates the identity and solves straight into `dest` when `a` is a non-empty rank-2 matrix and `dest` is a column-major host matrix (a leading dimension is allowed); a batched `a`, any other `dest` layout or a provider without a direct write computes the inverse in a same-device temporary and copies it in; CUDA always takes this copy. `dest` must be on the engine's device, which is checked before the solve. `a` is never modified. A rejected call leaves `dest` untouched. On the CPU a singular `a` is a `NumericalFailure` and also leaves `dest` untouched; the CUDA solve does not check singularity, so a singular `a` there reports no error and `dest` receives non-finite or meaningless values.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(Singular)`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
+  - `inv_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### pinv
 
-Moore-Penrose pseudoinverse through the SVD; singular values below `rtol * max(s)` are dropped.
+Moore-Penrose pseudoinverse through the SVD; singular values below `rtol * max(s)` are dropped. `pinv_into` overwrites a destination.
 
 - Options: `PinvOptions`
 - Output: `V`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. The result has the dtype of `a`.
-- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the SVD. Operands stay on their device; nothing is transferred.
+- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the SVD. Operands stay on their device; nothing is transferred. `pinv_into` runs the same SVD and scaling into same-device intermediates; the closing contraction overwrites `dest` through the engine's destination-aware `dot_general`, which on the CPU writes compact and strided destinations directly; on CUDA the contraction writes an owned `dest` directly, while for a supported writable view it computes the result in a compact same-device temporary and copies it into the view. `dest` must be on the engine's device, which is checked before the SVD. `a` is never modified. A rejected call or a non-converged SVD leaves `dest` untouched.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(NonConvergence)`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
+  - `pinv_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### norm
 
@@ -429,11 +433,11 @@ Outer product of two rank-1 tensors: `out[i, j] = a[i] * b[j]` (neither operand 
 | `maximum` | CoreOps | described | described | `maximum` |
 | `minimum` | CoreOps | described | described | `minimum` |
 | `add` | CoreOps | described | described | `add`, `add_into` (overwrite) |
-| `matmul` | CoreOps | described | described | `matmul` |
+| `matmul` | CoreOps | described | described | `matmul`, `matmul_into` (overwrite, accumulate, scaled) |
 | `compare` | CoreOps | described | described | `compare` |
 | `clamp` | CoreOps | described | described | `clamp` |
 | `where_select` | CoreOps | described | described | `where_select` |
-| `dot_general` | CoreOps | described | described | `dot_general`, `dot_general_with` |
+| `dot_general` | CoreOps | described | described | `dot_general`, `dot_general_with`, `dot_general_into` (overwrite, accumulate, scaled) |
 | `reduce_sum` | CoreOps | described | described | `reduce_sum` |
 | `reduce_max` | CoreOps | described | described | `reduce_max` |
 | `reduce_min` | CoreOps | described | described | `reduce_min` |
@@ -522,11 +526,11 @@ Current modes come from `into:`. Planned modes are targets not yet declared. Mod
 | `maximum` | — | overwrite | overwrite | — |
 | `minimum` | — | overwrite | overwrite | — |
 | `add` | overwrite | overwrite | — | — |
-| `matmul` | — | overwrite, accumulate, scaled | overwrite, accumulate, scaled | — |
+| `matmul` | overwrite, accumulate, scaled | overwrite, accumulate, scaled | — | — |
 | `compare` | — | overwrite | overwrite | — |
 | `clamp` | — | overwrite | overwrite | — |
 | `where_select` | — | overwrite | overwrite | — |
-| `dot_general` | — | overwrite, accumulate, scaled | overwrite, accumulate, scaled | — |
+| `dot_general` | overwrite, accumulate, scaled | overwrite, accumulate, scaled | — | — |
 | `reduce_sum` | — | overwrite | overwrite | — |
 | `reduce_max` | — | overwrite | overwrite | — |
 | `reduce_min` | — | overwrite | overwrite | — |
@@ -914,9 +918,10 @@ Matrix product of the two leading axes, batched over trailing axes.
 - Options: none
 - Output: `V`
 - Dtypes: Both operands share a numeric dtype; the result has that dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `matmul_into` validates the rank-2 shape helper (`matmul_config_for_shapes`), shared operand/destination dtype, `Dest` scalar dtypes, and non-overlapping destination storage, then dispatches through `Engine::dot_general_read_into_accum` with `Dest::Overwrite`, `Dest::Accumulate`, or `Dest::Scaled` semantics (`Overwrite` and `beta == 0` never read previous destination values; validation and unsupported errors occur before writes).
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `matmul`; `matmul_into` exists on the concrete layer only
 
 ### compare
 
@@ -958,10 +963,11 @@ General contraction with batch dimensions (`DotGeneralConfig`); `DotGeneralOptio
 - Options: `tenferro_tensor::DotGeneralOptions`
 - Output: `V`
 - Dtypes: Both operands share a numeric dtype; the result has that dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `dot_general_into` validates shared operand/destination dtype, `Dest` scalar dtypes, and non-overlapping destination storage, maps `DotGeneralOptions` conjugation and `Dest` through `Dest::into_accumulation`, and dispatches through `Engine::dot_general_read_into_accum` (`Overwrite` and `beta == 0` never read previous destination values; validation and unsupported errors occur before writes).
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - traced: no `dot_general_with`; conjugate an operand with `conj()` first
+  - traced and eager: no `dot_general_into`; `dot_general_into` exists on the concrete layer only
 
 ### reduce_sum
 

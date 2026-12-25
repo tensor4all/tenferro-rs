@@ -152,17 +152,36 @@ fn every_input_kind_returns_the_owned_result() -> TR<()> {
 // ------------------------------------------------------------------ 3. _into
 
 #[test]
-fn elementwise_into_is_declared_for_overwrite_only() {
-    let into: Vec<(&str, &[&str])> = API_OPS
+fn declared_into_modes_match_core_registry() {
+    let mut into: Vec<(&str, &[&str])> = API_OPS
         .iter()
         .filter(|op| !op.into.is_empty())
         .map(|op| (op.name, op.into))
         .collect();
-    let mut names: Vec<&str> = into.iter().map(|(name, _)| *name).collect();
-    names.sort_unstable();
-    assert_eq!(names, ["add", "conj", "div", "mul", "neg", "sub"]);
+    into.sort_unstable_by_key(|(name, _)| *name);
+    let names: Vec<&str> = into.iter().map(|(name, _)| *name).collect();
+    assert_eq!(
+        names,
+        [
+            "add",
+            "conj",
+            "div",
+            "dot_general",
+            "matmul",
+            "mul",
+            "neg",
+            "sub",
+        ]
+    );
     for (name, modes) in into {
-        assert_eq!(modes, ["overwrite"], "{name}");
+        match name {
+            "matmul" | "dot_general" => {
+                assert_eq!(modes, ["overwrite", "accumulate", "scaled"], "{name}");
+            }
+            _ => {
+                assert_eq!(modes, ["overwrite"], "{name}");
+            }
+        }
     }
 }
 
