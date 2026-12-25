@@ -953,12 +953,13 @@ Phase 0 changes the leaf and staging checks to:
   `crates/tenferro-gpu/src/cuda/runtime_adapter.rs` already accepts as resident
   in `input_tensor`). `EagerSession::variable_from` and
   `EagerSession::constant_from` retain compact device leaves in the session's
-  allocation domain as a pooled `RetainedValue` via
-  `retained_record_for_session_value`. An eager read returns a descriptor view
-  (`TensorRead::View`) without allocating device memory or copying data. The
-  pooled value keeps any `ForeignAllocation` alive while the leaf, a view, or a
-  saved backward residual references it. Compact host leaves on a host engine
-  keep an `Owned` `RetainedValue`.
+  allocation domain via `retained_record_for_session_value`. The device leaf
+  holds a pooled descriptor, not an `Owned` tensor: its `RetainedValue` keeps
+  the descriptor in an allocation group, and eager reads expose it as a
+  `TensorRead::View` without allocating device memory or copying data. The
+  allocation group keeps any `ForeignAllocation` alive while the leaf, a view,
+  or a saved backward residual references it. Compact host leaves on a host
+  engine keep an `Owned` `RetainedValue`.
 - Engine-free `EagerRuntime::variable_from` / `constant_from` (no engine
   session) remain unchanged and continue to reject device-resident tensors.
 - A non-compact view or foreign-domain tensor still goes through
