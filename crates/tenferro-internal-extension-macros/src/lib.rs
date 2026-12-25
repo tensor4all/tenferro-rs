@@ -186,6 +186,7 @@ pub fn define_extension_runtime(input: TokenStream) -> TokenStream {
 /// ```text
 /// api_ops! {
 ///     family: linalg;
+///     destination_policy;           // optional: require every op to declare a target
 ///     layer concrete {
 ///         trait_doc: "...";
 ///         trait_def: pub trait LinalgOps: AsView;
@@ -215,6 +216,8 @@ pub fn define_extension_runtime(input: TokenStream) -> TokenStream {
 ///         layers: [concrete];
 ///         into: [];                  // overwrite | accumulate | scaled; with
 ///                                    // `options: none;` the `_into` form takes no options
+///         target_into: [overwrite];  // optional policy metadata; does not generate methods
+///         // `into_rationale: "...";` is required for an empty target and optional otherwise
 ///         // optional: `dest: Svd<WV, WR>;` replaces the layer `dest` for this op's `_into`
 ///         // (one destination per output; layer `types` keys and `Output` are substituted)
 ///         layout: "...";

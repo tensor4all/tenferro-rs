@@ -59,6 +59,35 @@ suffix: it is a receiver type, an options field or a `Dest` value.
 | `pinv` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `pinv`, `pinv_with` |
 | `norm` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `norm`, `norm_with` |
 
+### Destination policy
+
+Current modes come from `into:`. Planned modes are targets not yet declared. Modes outside the target are intentionally out of scope. This matrix does not certify backend, device, layout, dtype, aliasing, or allocation behavior.
+
+| Op | Current | Target | Planned | Rationale |
+|---|---|---|---|---|
+| `svd` | overwrite | overwrite | — | — |
+| `svdvals` | overwrite | overwrite | — | — |
+| `qr` | overwrite | overwrite | — | — |
+| `householder_qr` | — | — | — | Opaque Householder state is not a writable destination (#3366). |
+| `rank_revealing_qr` | — | overwrite | overwrite | — |
+| `lu` | — | overwrite | overwrite | — |
+| `full_piv_lu` | — | overwrite | overwrite | — |
+| `full_piv_lu_truncated` | — | overwrite | overwrite | — |
+| `full_piv_lu_solve` | — | overwrite | overwrite | — |
+| `solve` | overwrite | overwrite | — | — |
+| `lstsq` | — | overwrite | overwrite | — |
+| `triangular_solve` | overwrite | overwrite | — | — |
+| `cholesky` | overwrite | overwrite | — | — |
+| `eig` | — | overwrite | overwrite | — |
+| `eigvals` | — | overwrite | overwrite | — |
+| `eigh` | overwrite | overwrite | — | — |
+| `eigvalsh` | overwrite | overwrite | — | — |
+| `slogdet` | — | overwrite | overwrite | — |
+| `det` | — | overwrite | overwrite | — |
+| `inv` | — | overwrite | overwrite | — |
+| `pinv` | — | overwrite | overwrite | — |
+| `norm` | — | overwrite | overwrite | — |
+
 ### svd
 
 Singular value decomposition `a = u diag(s) vh`; `SvdShape::Full` returns the full-matrices factors. `svd_into` overwrites one destination per output.
@@ -435,6 +464,97 @@ Vector or matrix norm over the chosen axes, selected by `NormOrd`; `NormOrd::Zer
 | `expand_dims` | CoreOps | described | described | `expand_dims` |
 | `squeeze` | CoreOps | described | described | `squeeze` |
 | `moveaxis` | CoreOps | described | described | `moveaxis` |
+
+### Destination policy
+
+Current modes come from `into:`. Planned modes are targets not yet declared. Modes outside the target are intentionally out of scope. This matrix does not certify backend, device, layout, dtype, aliasing, or allocation behavior.
+
+| Op | Current | Target | Planned | Rationale |
+|---|---|---|---|---|
+| `exp` | — | overwrite | overwrite | — |
+| `neg` | overwrite | overwrite | — | — |
+| `sign` | — | overwrite | overwrite | — |
+| `conj` | overwrite | overwrite | — | — |
+| `log` | — | overwrite | overwrite | — |
+| `expm1` | — | overwrite | overwrite | — |
+| `log1p` | — | overwrite | overwrite | — |
+| `erf` | — | overwrite | overwrite | — |
+| `erfc` | — | overwrite | overwrite | — |
+| `sin` | — | overwrite | overwrite | — |
+| `cos` | — | overwrite | overwrite | — |
+| `tanh` | — | overwrite | overwrite | — |
+| `sqrt` | — | overwrite | overwrite | — |
+| `rsqrt` | — | overwrite | overwrite | — |
+| `abs` | — | overwrite | overwrite | — |
+| `sigmoid` | — | overwrite | overwrite | — |
+| `silu` | — | overwrite | overwrite | — |
+| `softplus` | — | overwrite | overwrite | — |
+| `gelu` | — | overwrite | overwrite | — |
+| `gelu_tanh` | — | overwrite | overwrite | — |
+| `mul` | overwrite | overwrite | — | — |
+| `sub` | overwrite | overwrite | — | — |
+| `div` | overwrite | overwrite | — | — |
+| `rem` | — | overwrite | overwrite | — |
+| `pow` | — | overwrite | overwrite | — |
+| `xlogy` | — | overwrite | overwrite | — |
+| `maximum` | — | overwrite | overwrite | — |
+| `minimum` | — | overwrite | overwrite | — |
+| `add` | overwrite | overwrite | — | — |
+| `matmul` | — | overwrite, accumulate, scaled | overwrite, accumulate, scaled | — |
+| `compare` | — | overwrite | overwrite | — |
+| `clamp` | — | overwrite | overwrite | — |
+| `where_select` | — | overwrite | overwrite | — |
+| `dot_general` | — | overwrite, accumulate, scaled | overwrite, accumulate, scaled | — |
+| `reduce_sum` | — | overwrite | overwrite | — |
+| `reduce_max` | — | overwrite | overwrite | — |
+| `reduce_min` | — | overwrite | overwrite | — |
+| `reduce_prod` | — | overwrite | overwrite | — |
+| `reduce_sum_squares` | — | overwrite | overwrite | — |
+| `reduce_mean` | — | overwrite | overwrite | — |
+| `reshape` | — | — | — | Layout transformation; preserve existing view and materialization semantics (#3359). |
+| `broadcast_in_dim` | — | — | — | Layout transformation; preserve existing view and materialization semantics (#3359). |
+| `transpose` | — | — | — | Layout transformation; preserve existing view and materialization semantics (#3359). |
+| `reverse` | — | — | — | Layout transformation; preserve existing view and materialization semantics (#3359). |
+| `tril` | — | overwrite | overwrite | — |
+| `triu` | — | overwrite | overwrite | — |
+| `extract_diag` | — | overwrite | overwrite | — |
+| `embed_diag` | — | overwrite | overwrite | — |
+| `slice` | — | — | — | Layout transformation; preserve existing view and materialization semantics (#3359). |
+| `pad` | — | overwrite | overwrite | — |
+| `gather` | — | overwrite | overwrite | — |
+| `scatter` | — | overwrite | overwrite | — |
+| `dynamic_slice` | — | overwrite | overwrite | — |
+| `dynamic_update_slice` | — | overwrite | overwrite | — |
+| `concatenate` | — | overwrite | overwrite | — |
+| `convert` | — | overwrite | overwrite | — |
+| `cast` | — | overwrite | overwrite | — |
+| `scale_real` | — | overwrite | overwrite | — |
+| `scale_complex` | — | overwrite | overwrite | — |
+| `softmax` | — | overwrite | overwrite | — |
+| `log_softmax` | — | overwrite | overwrite | — |
+| `masked_softmax` | — | overwrite | overwrite | — |
+| `masked_log_softmax` | — | overwrite | overwrite | — |
+| `take_along_axis` | — | overwrite | overwrite | — |
+| `layer_norm` | — | overwrite | overwrite | — |
+| `rms_norm` | — | overwrite | overwrite | — |
+| `select` | — | — | — | No concrete receiver (#3359). |
+| `stack` | — | — | — | No concrete receiver (#3359). |
+| `index_select` | — | — | — | No concrete receiver (#3359). |
+| `slice_axis` | — | — | — | No concrete receiver (#3359). |
+| `take_axis` | — | — | — | No concrete receiver (#3359). |
+| `take_rows` | — | — | — | No concrete receiver (#3359). |
+| `take_cols` | — | — | — | No concrete receiver (#3359). |
+| `take_block` | — | — | — | No concrete receiver (#3359). |
+| `dynamic_truncate` | — | — | — | No concrete receiver (#3359). |
+| `pad_to_match` | — | — | — | No concrete receiver (#3359). |
+| `reduce_sum_keepdims` | — | overwrite | overwrite | — |
+| `reduce_mean_keepdims` | — | overwrite | overwrite | — |
+| `reduce_max_keepdims` | — | overwrite | overwrite | — |
+| `reduce_min_keepdims` | — | overwrite | overwrite | — |
+| `reduce_prod_keepdims` | — | overwrite | overwrite | — |
+| `expand_dims` | — | — | — | Layout transformation; preserve existing view and materialization semantics (#3359). |
+| `squeeze` | — | — | — | Layout transformation; preserve existing view and materialization semantics (#3359). |
+| `moveaxis` | — | — | — | Layout transformation; preserve existing view and materialization semantics (#3359). |
 
 ### exp
 

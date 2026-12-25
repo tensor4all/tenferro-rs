@@ -353,6 +353,7 @@ fn an_op_without_options_has_no_with_form_and_its_into_takes_no_options() {
     assert_eq!(negate.options, "none");
     let md = api_ops_markdown();
     assert!(md.contains("`negate`, `negate_into` (overwrite)"));
+    assert!(!md.contains("### Destination policy"));
     assert!(!md.contains("negate_with"));
 }
 
