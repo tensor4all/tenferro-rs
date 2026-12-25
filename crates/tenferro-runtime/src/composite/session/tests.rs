@@ -125,9 +125,31 @@ fn results_that_are_inputs_or_views_are_returned_as_contiguous_tensors() {
     assert_eq!(values(&viewed), vec![2.0, 4.0, 6.0, 8.0]);
 }
 
+// The observer's enable flag is process-wide, even though the routes are thread-local.
+struct BroadcastObservation {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl BroadcastObservation {
+    fn start() -> Self {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let lock = LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        super::set_broadcast_route_observation(true);
+        Self { _lock: lock }
+    }
+}
+
+impl Drop for BroadcastObservation {
+    fn drop(&mut self) {
+        super::set_broadcast_route_observation(false);
+    }
+}
+
 #[test]
 fn softmax_composite_fallback_broadcasts_as_a_view() {
-    use super::{set_broadcast_route_observation, take_broadcast_routes, BroadcastRoute};
+    use super::{take_broadcast_routes, BroadcastRoute};
 
     let x = Tensor::from_vec_col_major(
         vec![2, 4, 2],
@@ -137,7 +159,7 @@ fn softmax_composite_fallback_broadcasts_as_a_view() {
     let mask = Tensor::from_vec_col_major(vec![1, 2], vec![true, false]).unwrap();
     let mut engine = CpuEngine::serial();
 
-    set_broadcast_route_observation(true);
+    let observation = BroadcastObservation::start();
     let y = run_session_composite(&mut engine, |ops| {
         let input = SessionValue::borrowed(TensorRead::from_tensor(&x));
         crate::composite::softmax(ops, &input, 1)
@@ -151,31 +173,18 @@ fn softmax_composite_fallback_broadcasts_as_a_view() {
     })
     .unwrap();
     let masked_routes = take_broadcast_routes();
-    set_broadcast_route_observation(false);
+    drop(observation);
 
     assert_eq!(y.shape(), &[2, 4, 2]);
     assert_eq!(masked.shape(), &[2, 4, 2]);
-    assert!(
-        !softmax_routes.is_empty(),
-        "the softmax composite broadcasts the reduced maximum and ratio back"
-    );
-    assert!(
-        softmax_routes
-            .iter()
-            .all(|route| *route == BroadcastRoute::View),
-        "every softmax composite broadcast must be a metadata view, got {softmax_routes:?}"
-    );
+    assert_eq!(softmax_routes, [BroadcastRoute::View; 2]);
     assert_eq!(
-        masked_routes
-            .iter()
-            .filter(|route| **route == BroadcastRoute::Materializing)
-            .count(),
-        1,
-        "the mask broadcast is the one materializing route, got {masked_routes:?}"
-    );
-    assert!(
-        masked_routes.contains(&BroadcastRoute::View),
-        "the masked form still takes the view route for its reduced operands"
+        masked_routes,
+        [
+            BroadcastRoute::Materializing,
+            BroadcastRoute::View,
+            BroadcastRoute::View
+        ],
     );
 }
 
@@ -382,14 +391,14 @@ fn norm_row_fallback_matches_the_row_kernel() {
 /// the borrowed `weight` and `bias` are all read as views.
 #[test]
 fn norm_composite_reads_every_broadcast_as_a_view() {
-    use super::{set_broadcast_route_observation, take_broadcast_routes, BroadcastRoute};
+    use super::{take_broadcast_routes, BroadcastRoute};
     use crate::composite::{norm_impl, NormAffine};
 
     let x = Tensor::from_vec_col_major(vec![2, 3], vec![0.5, -1.0, 2.0, 0.1, 3.0, -0.7]).unwrap();
     let (weight, bias) = (vector(&[2.0, 0.5]), vector(&[1.0, -1.0]));
     let mut engine = CpuEngine::serial();
     for (center, broadcasts) in [(true, 4), (false, 3)] {
-        set_broadcast_route_observation(true);
+        let observation = BroadcastObservation::start();
         run_session_composite(&mut engine, |ops| {
             let input = SessionValue::borrowed(TensorRead::from_tensor(&x));
             let weight = SessionValue::borrowed(TensorRead::from_tensor(&weight));
@@ -402,7 +411,7 @@ fn norm_composite_reads_every_broadcast_as_a_view() {
         })
         .unwrap();
         let routes = take_broadcast_routes();
-        set_broadcast_route_observation(false);
+        drop(observation);
         assert_eq!(
             routes,
             vec![BroadcastRoute::View; broadcasts],
