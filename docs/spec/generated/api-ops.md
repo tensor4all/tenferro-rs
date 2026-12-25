@@ -58,6 +58,7 @@ suffix: it is a receiver type, an options field or a `Dest` value.
 | `inv` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `inv` |
 | `pinv` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `pinv`, `pinv_with` |
 | `norm` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `norm`, `norm_with` |
+| `outer` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `outer` |
 
 ### Destination policy
 
@@ -87,6 +88,7 @@ Current modes come from `into:`. Planned modes are targets not yet declared. Mod
 | `inv` | — | overwrite | overwrite | — |
 | `pinv` | — | overwrite | overwrite | — |
 | `norm` | — | overwrite | overwrite | — |
+| `outer` | — | overwrite, accumulate, scaled | overwrite, accumulate, scaled | — |
 
 ### svd
 
@@ -367,6 +369,18 @@ Vector or matrix norm over the chosen axes, selected by `NormOrd`; `NormOrd::Zer
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
 
+### outer
+
+Outer product of two rank-1 tensors: `out[i, j] = a[i] * b[j]` (neither operand is conjugated).
+
+- Options: none
+- Output: `V`
+- Dtypes: Same dtype rules as `dot_general` on the same surface; no implicit dtype promotion. Typed inputs require `LinalgScalar` (f32, f64, Complex32, Complex64).
+- Layout: Composed from `dot_general` with no contracting and no batch dimensions; operands stay on their device and are read through `TensorRead`. Symbolic extents of both rank-1 operands are carried into the traced `[m, n]` result.
+- Errors: `Validation`, `Unsupported`
+- Omissions:
+  - rank-1 operands only; batched products use `dot_general` directly
+
 ### Exceptions
 
 | ID | Status | Symbols | Scope | Category | Owner | Reason | Verification | Exit condition |
@@ -464,6 +478,8 @@ Vector or matrix norm over the chosen axes, selected by `NormOrd`; `NormOrd::Zer
 | `expand_dims` | CoreOps | described | described | `expand_dims` |
 | `squeeze` | CoreOps | described | described | `squeeze` |
 | `moveaxis` | CoreOps | described | described | `moveaxis` |
+| `zeros_like` | CoreOps | described | described | `zeros_like` |
+| `ones_like` | CoreOps | described | described | `ones_like` |
 
 ### Destination policy
 
@@ -555,6 +571,8 @@ Current modes come from `into:`. Planned modes are targets not yet declared. Mod
 | `expand_dims` | — | — | — | Layout transformation; preserve existing view and materialization semantics (#3359). |
 | `squeeze` | — | — | — | Layout transformation; preserve existing view and materialization semantics (#3359). |
 | `moveaxis` | — | — | — | Layout transformation; preserve existing view and materialization semantics (#3359). |
+| `zeros_like` | — | overwrite | overwrite | — |
+| `ones_like` | — | overwrite | overwrite | — |
 
 ### exp
 
@@ -1508,6 +1526,30 @@ Move the axes `source` to the positions `destination`, keeping the other axes in
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
+### zeros_like
+
+Zero-filled tensor with the shape and dtype of the receiver (`false` for `Bool`).
+
+- Options: none
+- Output: `V`
+- Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::zeros_like(&self) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
+- Dtypes: Any built-in dtype (f32, f64, Complex32, Complex64, i32, i64, bool); external scalars return `InvalidArgument`.
+- Layout: Reads only the receiver's shape and dtype metadata; elements are never read and nothing is read back to host. Allocates on the engine in use.
+- Errors: `Validation`, `Unsupported`
+- Omissions: none
+
+### ones_like
+
+One-filled tensor with the shape and dtype of the receiver (`true` for `Bool`).
+
+- Options: none
+- Output: `V`
+- Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::ones_like(&self) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
+- Dtypes: Any built-in dtype (f32, f64, Complex32, Complex64, i32, i64, bool); external scalars return `InvalidArgument`.
+- Layout: Reads only the receiver's shape and dtype metadata; elements are never read and nothing is read back to host. Allocates on the engine in use.
+- Errors: `Validation`, `Unsupported`
+- Omissions: none
+
 ### Exceptions
 
 | ID | Status | Symbols | Scope | Category | Owner | Reason | Verification | Exit condition |
@@ -1569,6 +1611,8 @@ Move the axes `source` to the positions `destination`, keeping the other axes in
 | `expand_dims` | described | `expand_dims` |
 | `squeeze` | described | `squeeze` |
 | `moveaxis` | described | `moveaxis` |
+| `zeros_like` | described | `zeros_like` |
+| `ones_like` | described | `ones_like` |
 
 ### grad
 
@@ -1816,6 +1860,32 @@ Move the axes `source` to the positions `destination`, keeping the other axes in
 - Errors: `ContextMismatch`, `Validation`, `Unsupported`
 - Omissions:
   - concrete (`CoreOps::moveaxis`) and traced (`TracedTensor::moveaxis`) are registered in the `core` registry
+
+### zeros_like
+
+Zero-filled untracked tensor with the shape and dtype of the input (`false` for `Bool`), on eager tensors.
+
+- Options: none
+- Output: `EagerTensor`
+- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::zeros_like(&mut self, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
+- Dtypes: Any built-in dtype (f32, f64, Complex32, Complex64, i32, i64, bool); external scalars return `InvalidArgument`.
+- Layout: Reads only the input's shape and dtype metadata and constructs an untracked constant on the session's engine; no gradient flows to the input.
+- Errors: `ContextMismatch`, `Validation`, `Unsupported`
+- Omissions:
+  - concrete (`CoreOps::zeros_like`) and traced (`TracedTensor::zeros_like`) are registered in the `core` registry
+
+### ones_like
+
+One-filled untracked tensor with the shape and dtype of the input (`true` for `Bool`), on eager tensors.
+
+- Options: none
+- Output: `EagerTensor`
+- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::ones_like(&mut self, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
+- Dtypes: Any built-in dtype (f32, f64, Complex32, Complex64, i32, i64, bool); external scalars return `InvalidArgument`.
+- Layout: Reads only the input's shape and dtype metadata and constructs an untracked constant on the session's engine; no gradient flows to the input.
+- Errors: `ContextMismatch`, `Validation`, `Unsupported`
+- Omissions:
+  - concrete (`CoreOps::ones_like`) and traced (`TracedTensor::ones_like`) are registered in the `core` registry
 
 ### Exceptions
 

@@ -202,3 +202,8 @@ pub(crate) fn norm(a: &T, o: &NormOptions) -> Result<T> {
     let dim = o.unsigned_axes(a.rank())?;
     Old::norm(a, ord, dim.as_deref(), o.keep_dims == KeepDims::Yes)
 }
+
+pub(crate) fn outer(a: &T, b: &T) -> Result<T> {
+    let config = crate::validation::outer_dot_general_config(a.rank(), b.rank())?;
+    a.dot_general(b, config)
+}

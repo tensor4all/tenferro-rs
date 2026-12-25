@@ -202,3 +202,14 @@ pub(crate) fn norm(s: S<'_, '_>, a: &T, o: &NormOptions) -> Result<T> {
     let dim = o.unsigned_axes(a.shape().len())?;
     Old::norm(s, a, ord, dim.as_deref(), o.keep_dims == KeepDims::Yes)
 }
+
+pub(crate) fn outer(s: S<'_, '_>, a: &T, b: &T) -> Result<T> {
+    if !a.same_context(b) {
+        return Err(Error::ContextMismatch {
+            lhs: a.ctx_id(),
+            rhs: b.ctx_id(),
+        });
+    }
+    let config = crate::validation::outer_dot_general_config(a.shape().len(), b.shape().len())?;
+    s.dot_general(a, b, config)
+}

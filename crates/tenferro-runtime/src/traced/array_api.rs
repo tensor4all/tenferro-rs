@@ -262,4 +262,63 @@ impl TracedTensor {
             .map_err(|e| graph_tensor_error("moveaxis", e))?;
         self.transpose(&perm)
     }
+
+    /// Broadcast a rank-0 constant of `self.dtype` filled with `value` to `self`'s shape,
+    /// carrying symbolic extents without reading `self`'s elements.
+    fn full_like(&self, value: f64) -> Result<TracedTensor> {
+        let scalar = self.ctx.full(self.dtype, [0_usize; 0], value)?;
+        if self.rank == 0 {
+            return Ok(scalar);
+        }
+        let shape = self.axis_extents()?;
+        scalar.broadcast_in_dim_sym(&shape, &[], &[self])
+    }
+
+    /// Zero-filled constant with the shape and dtype of `self` (`false` for `Bool`).
+    ///
+    /// Symbolic extents are carried into the result using `self` only as a shape reference;
+    /// `self`'s elements are never read and no gradient flows to `self` through the result.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use tenferro_runtime::TraceContext;
+    /// let trace = TraceContext::new();
+    /// let x = trace.from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
+    /// let y = x.zeros_like()?;
+    /// assert_eq!(y.try_concrete_shape(), Some(vec![2, 2]));
+    /// # Ok::<(), tenferro_runtime::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidArgument` when `self`'s dtype is an externally defined scalar, or a
+    /// graph-registration error.
+    pub fn zeros_like(&self) -> Result<TracedTensor> {
+        self.full_like(0.0)
+    }
+
+    /// One-filled constant with the shape and dtype of `self` (`true` for `Bool`).
+    ///
+    /// Symbolic extents are carried into the result using `self` only as a shape reference;
+    /// `self`'s elements are never read and no gradient flows to `self` through the result.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use tenferro_runtime::TraceContext;
+    /// let trace = TraceContext::new();
+    /// let x = trace.from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
+    /// let y = x.ones_like()?;
+    /// assert_eq!(y.try_concrete_shape(), Some(vec![2, 2]));
+    /// # Ok::<(), tenferro_runtime::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidArgument` when `self`'s dtype is an externally defined scalar, or a
+    /// graph-registration error.
+    pub fn ones_like(&self) -> Result<TracedTensor> {
+        self.full_like(1.0)
+    }
 }

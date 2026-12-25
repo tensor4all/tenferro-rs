@@ -1803,6 +1803,68 @@ assert!((rt.as_slice::<f64>()?[0] - 33.0_f64.sqrt()).abs() < 1e-12);
 assert!((wt.as_slice::<f64>()?[0] - 6.0).abs() < 1e-12);
 # Ok::<(), tenferro_ad::Error>(())"#;
     }
+    op outer {
+        summary: "Outer product of two rank-1 tensors: `out[i, j] = a[i] * b[j]` (neither operand is conjugated).";
+        operands: (a, b);
+        options: none;
+        output: V;
+        dtypes: "Same dtype rules as `dot_general` on the same surface; no implicit dtype promotion. Typed inputs require `LinalgScalar` (f32, f64, Complex32, Complex64).";
+        layers: [concrete, traced, eager];
+        into: [];
+        target_into: [overwrite, accumulate, scaled];
+        layout: "Composed from `dot_general` with no contracting and no batch dimensions; operands stay on their device and are read through `TensorRead`. Symbolic extents of both rank-1 operands are carried into the traced `[m, n]` result.";
+        errors: [Validation, Unsupported];
+        omissions: ["rank-1 operands only; batched products use `dot_general` directly"];
+        example concrete: r#"use tenferro_cpu::CpuEngine;
+use tenferro_linalg::LinalgOps;
+use tenferro_tensor::Tensor;
+
+let mut engine = CpuEngine::serial();
+let a = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
+let b = Tensor::from_vec_col_major(vec![3], vec![3.0_f64, 4.0, 5.0])?;
+let y = a.outer(&b, &mut engine)?;
+assert_eq!(y.shape(), &[2, 3]);
+assert_eq!(y.as_slice::<f64>()?, &[3.0, 6.0, 4.0, 8.0, 5.0, 10.0]);
+# Ok::<(), tenferro_tensor::Error>(())"#;
+        example traced: r#"use tenferro_cpu::CpuEngine;
+use tenferro_linalg::TracedLinalgOps;
+use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext};
+
+let trace = TraceContext::new();
+let a = trace.from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
+let b = trace.from_vec_col_major(vec![3], vec![3.0_f64, 4.0, 5.0])?;
+let y = a.outer(&b)?;
+
+let program = GraphCompiler::new().compile(&[&y], &[])?;
+let mut engine = CpuEngine::serial();
+let mut builder = Runtime::builder();
+builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
+let runtime = builder.build()?;
+let prepared = runtime.prepare(&program, &[], &[engine.target()])?;
+let outputs = {
+    let mut engines: [&mut dyn ExecutionEngine; 1] = [&mut engine];
+    runtime.run(&mut engines, &prepared, &[])?
+};
+let out = outputs.into_iter().next().ok_or("missing output")?.into_tensor(&mut engine)?;
+assert_eq!(out.shape(), &[2, 3]);
+assert_eq!(out.as_slice::<f64>()?, &[3.0, 6.0, 4.0, 8.0, 5.0, 10.0]);
+# Ok::<(), Box<dyn std::error::Error>>(())"#;
+        example eager: r#"use tenferro_ad::EagerRuntime;
+use tenferro_cpu::CpuEngine;
+use tenferro_linalg::EagerLinalgOps;
+use tenferro_tensor::Tensor;
+
+let runtime = EagerRuntime::new()?;
+let y = runtime.with_eager_session(&mut CpuEngine::serial(), |s| {
+    let a = s.constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?)?;
+    let b = s.constant_from(Tensor::from_vec_col_major(vec![3], vec![3.0_f64, 4.0, 5.0])?)?;
+    s.outer(&a, &b)
+})?;
+let out = y.value()?;
+assert_eq!(out.shape(), &[2, 3]);
+assert_eq!(out.as_slice::<f64>()?, &[3.0, 6.0, 4.0, 8.0, 5.0, 10.0]);
+# Ok::<(), tenferro_ad::Error>(())"#;
+    }
 
     exceptions {
         E08 {
