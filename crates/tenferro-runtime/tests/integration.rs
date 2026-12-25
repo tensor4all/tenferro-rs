@@ -32,6 +32,8 @@ mod session_ops_parity;
 mod signed_axes;
 #[path = "integration/subprogram_calls.rs"]
 mod subprogram_calls;
+#[path = "integration/subprogram_fixed_point.rs"]
+mod subprogram_fixed_point;
 #[path = "integration/subprogram_prepare.rs"]
 mod subprogram_prepare;
 #[path = "integration/subprogram_run.rs"]
