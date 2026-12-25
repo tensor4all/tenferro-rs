@@ -622,7 +622,6 @@ fn view_transforms_and_non_concrete_entries_keep_their_surface_and_routes() {
 fn view_transform_semantics_stay_unchanged() -> TR<()> {
     let mut e = CpuEngine::serial();
     let a = base()?;
-    let owned = Tensor::from_typed(a.duplicate()?);
 
     // A compact reshape returns the column-major element order in distinct storage.
     let reshaped = Tensor::from_typed(a.reshape(&[6], &mut e)?);
@@ -633,7 +632,7 @@ fn view_transform_semantics_stay_unchanged() -> TR<()> {
     );
     assert_ne!(
         reshaped.as_slice::<f64>()?.as_ptr(),
-        owned.as_slice::<f64>()?.as_ptr(),
+        a.host_data()?.as_ptr(),
         "compact reshape must return an owned result, not alias the input"
     );
 

@@ -219,7 +219,8 @@ pub fn define_extension_runtime(input: TokenStream) -> TokenStream {
 ///         target_into: [overwrite];  // optional policy metadata; does not generate methods
 ///         // `into_rationale: "...";` is required for an empty target and optional otherwise
 ///         destination_class: materializing; // materializing | view_transform | non_concrete | opaque_state
-///         view_route: metadata_view; // required for view_transform: metadata_view | conditional_view | materializing
+///         // `view_route: metadata_view;` is required only for view_transform:
+///         // metadata_view | conditional_view | materializing
 ///         destructive_aliasing: forbidden; // forbidden | allowed
 ///         // `destructive_aliasing_rationale: "...";` is required with `allowed`
 ///         // optional: `dest: Svd<WV, WR>;` replaces the layer `dest` for this op's `_into`

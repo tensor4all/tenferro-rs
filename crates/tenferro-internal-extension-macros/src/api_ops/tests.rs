@@ -420,29 +420,9 @@ fn destination_policy_rejects_unknown_target_mode() {
     );
 }
 
-fn policy_registry(op_body: proc_macro2::TokenStream) -> Registry {
-    parse(quote! {
-        family: fixture;
-        destination_policy;
-        layer concrete { describe_only; }
-        op example {
-            summary: "Example.";
-            operands: (x);
-            options: none;
-            output: Output;
-            dtypes: "all";
-            layers: [concrete];
-            #op_body
-            layout: "any";
-            errors: [];
-            omissions: [];
-        }
-    })
-}
-
 #[test]
 fn destination_policy_requires_a_classification_and_aliasing_decision() {
-    let missing_class = policy_registry(quote! {
+    let missing_class = registry(quote! {
         into: []; target_into: [overwrite]; destructive_aliasing: forbidden;
     });
     assert_eq!(
@@ -450,7 +430,7 @@ fn destination_policy_requires_a_classification_and_aliasing_decision() {
         "op `example`: missing `destination_class` decision"
     );
 
-    let missing_aliasing = policy_registry(quote! {
+    let missing_aliasing = registry(quote! {
         into: []; target_into: [overwrite]; destination_class: materializing;
     });
     assert_eq!(
@@ -458,7 +438,7 @@ fn destination_policy_requires_a_classification_and_aliasing_decision() {
         "op `example`: missing `destructive_aliasing` decision"
     );
 
-    let unknown_class = policy_registry(quote! {
+    let unknown_class = registry(quote! {
         into: []; target_into: [overwrite];
         destination_class: alias_view;
         destructive_aliasing: forbidden;
@@ -471,7 +451,7 @@ fn destination_policy_requires_a_classification_and_aliasing_decision() {
 
 #[test]
 fn view_transform_requires_route_and_rejects_destination_modes() {
-    let missing_route = policy_registry(quote! {
+    let missing_route = registry(quote! {
         into: []; target_into: [];
         destination_class: view_transform;
         destructive_aliasing: forbidden;
@@ -482,7 +462,7 @@ fn view_transform_requires_route_and_rejects_destination_modes() {
         "op `example`: a `view_transform` requires `view_route`"
     );
 
-    let unknown_route = policy_registry(quote! {
+    let unknown_route = registry(quote! {
         into: []; target_into: [];
         destination_class: view_transform;
         view_route: zero_copy;
@@ -494,7 +474,7 @@ fn view_transform_requires_route_and_rejects_destination_modes() {
         "op `example`: unknown `view_route` `zero_copy`; expected metadata_view, conditional_view or materializing"
     );
 
-    let with_target = policy_registry(quote! {
+    let with_target = registry(quote! {
         into: []; target_into: [overwrite];
         destination_class: view_transform;
         view_route: metadata_view;
@@ -505,7 +485,7 @@ fn view_transform_requires_route_and_rejects_destination_modes() {
         "op `example`: `view_transform` ops must declare empty `into` and `target_into`"
     );
 
-    let route_on_materializing = policy_registry(quote! {
+    let route_on_materializing = registry(quote! {
         into: []; target_into: [overwrite];
         destination_class: materializing;
         view_route: metadata_view;
@@ -548,7 +528,7 @@ fn non_concrete_rejects_the_concrete_layer() {
 
 #[test]
 fn destructive_aliasing_allowed_requires_a_rationale() {
-    let missing = policy_registry(quote! {
+    let missing = registry(quote! {
         into: []; target_into: [overwrite];
         destination_class: materializing;
         destructive_aliasing: allowed;
@@ -558,7 +538,7 @@ fn destructive_aliasing_allowed_requires_a_rationale() {
         "op `example`: `destructive_aliasing: allowed` requires `destructive_aliasing_rationale`"
     );
 
-    let blank = policy_registry(quote! {
+    let blank = registry(quote! {
         into: []; target_into: [overwrite];
         destination_class: materializing;
         destructive_aliasing: allowed;
@@ -569,7 +549,7 @@ fn destructive_aliasing_allowed_requires_a_rationale() {
         "`destructive_aliasing_rationale` must not be blank"
     );
 
-    let forbidden_with_reason = policy_registry(quote! {
+    let forbidden_with_reason = registry(quote! {
         into: []; target_into: [overwrite];
         destination_class: materializing;
         destructive_aliasing: forbidden;
@@ -580,7 +560,7 @@ fn destructive_aliasing_allowed_requires_a_rationale() {
         "op `example`: `destructive_aliasing_rationale` requires `destructive_aliasing: allowed`"
     );
 
-    let allowed = policy_registry(quote! {
+    let allowed = registry(quote! {
         into: []; target_into: [overwrite];
         destination_class: materializing;
         destructive_aliasing: allowed;

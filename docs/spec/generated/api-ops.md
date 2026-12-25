@@ -71,7 +71,7 @@ the external FFT exceptions E01/E23 (`_in_place`), never as `_into`; see
 
 ### Destination policy
 
-Current modes come from `into:`. Planned modes are targets not yet declared. Modes outside the target are intentionally out of scope. This matrix does not certify backend, device, layout, dtype, allocation, or destructive-aliasing behavior; aliasing is recorded per op in the `Aliasing` column and no registered `_into` entry allows destructive input/destination aliasing.
+Current modes come from `into:`. Planned modes are targets not yet declared. Modes outside the target are intentionally out of scope. This matrix does not certify backend, device, layout, dtype, allocation, or destructive-aliasing behavior; aliasing is recorded per op in the `Aliasing` column.
 
 Classification counts: `materializing` 22, `view_transform` 0, `non_concrete` 0, `opaque_state` 1.
 
@@ -498,7 +498,7 @@ Outer product of two rank-1 tensors: `out[i, j] = a[i] * b[j]` (neither operand 
 
 ### Destination policy
 
-Current modes come from `into:`. Planned modes are targets not yet declared. Modes outside the target are intentionally out of scope. This matrix does not certify backend, device, layout, dtype, allocation, or destructive-aliasing behavior; aliasing is recorded per op in the `Aliasing` column and no registered `_into` entry allows destructive input/destination aliasing.
+Current modes come from `into:`. Planned modes are targets not yet declared. Modes outside the target are intentionally out of scope. This matrix does not certify backend, device, layout, dtype, allocation, or destructive-aliasing behavior; aliasing is recorded per op in the `Aliasing` column.
 
 Classification counts: `materializing` 68, `view_transform` 8, `non_concrete` 10, `opaque_state` 0.
 
@@ -544,15 +544,15 @@ Classification counts: `materializing` 68, `view_transform` 8, `non_concrete` 10
 | `reduce_prod` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `reduce_sum_squares` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `reduce_mean` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `reshape` | view_transform | conditional_view | forbidden | — | — | — | View transform: no destination spelling; concrete execution calls `Engine::reshape_read` and returns an owned compact result (a copy); traced `Reshape` folds as a metadata input view only from a compact engine result with no pending view, and materializes for a strided/noncompact source (#3359). |
-| `broadcast_in_dim` | view_transform | metadata_view | forbidden | — | — | — | View transform: no destination spelling; concrete execution calls `Engine::broadcast_in_dim_read` and materializes an owned compact result; traced `BroadcastInDim` folds as a zero-stride metadata input view when its single consumer reads through a view and otherwise materializes (#3359). |
-| `transpose` | view_transform | metadata_view | forbidden | — | — | — | View transform: no destination spelling; concrete execution calls `Engine::transpose_read` and returns an owned compact result; traced `Transpose` folds as a metadata input view when its single consumer reads through a view and otherwise materializes (#3359). |
-| `reverse` | view_transform | materializing | forbidden | — | — | — | Materializing transform: no destination spelling; concrete execution calls `Engine::reverse_read` and returns an owned compact result, and traced `Reverse` is not a metadata view so it always materializes (#3359). |
+| `reshape` | view_transform | conditional_view | forbidden | — | — | — | Conditional view transform: no destination spelling; concrete returns an owned copy, eager shares a retained view when the layout can express it and otherwise materializes, and traced `Reshape` folds/reuses a compact source only conditionally (#3359). |
+| `broadcast_in_dim` | view_transform | metadata_view | forbidden | — | — | — | View transform: no destination spelling; concrete returns an owned copy, eager shares a stride-0 retained view, and traced `BroadcastInDim` folds as a metadata input view or reads a borrowed input as a view and otherwise materializes (#3359). |
+| `transpose` | view_transform | metadata_view | forbidden | — | — | — | View transform: no destination spelling; concrete returns an owned copy, eager shares a retained view, and traced `Transpose` folds as a metadata input view or reads a borrowed input as a view and otherwise materializes (#3359). |
+| `reverse` | view_transform | materializing | forbidden | — | — | — | Materializing transform: no destination spelling; concrete, eager and traced `Reverse` materialize an owned result because reverse has no metadata view form (#3359). |
 | `tril` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `triu` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `extract_diag` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `embed_diag` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `slice` | view_transform | metadata_view | forbidden | — | — | — | View transform: no destination spelling; concrete execution calls `Engine::slice_read` and returns an owned compact result; traced `Slice` folds as a metadata input view when its single consumer reads through a view and otherwise materializes (#3359). |
+| `slice` | view_transform | metadata_view | forbidden | — | — | — | View transform: no destination spelling; concrete returns an owned copy, eager shares a retained view, and traced `Slice` folds as a metadata input view or reads a borrowed input as a view and otherwise materializes (#3359). |
 | `pad` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `gather` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `scatter` | materializing | — | forbidden | — | overwrite | overwrite | — |
@@ -585,9 +585,9 @@ Classification counts: `materializing` 68, `view_transform` 8, `non_concrete` 10
 | `reduce_max_keepdims` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `reduce_min_keepdims` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `reduce_prod_keepdims` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `expand_dims` | view_transform | conditional_view | forbidden | — | — | — | Conditional view transform: no destination spelling; composed from `reshape`, so concrete/eager execution returns an owned copy, traced execution folds only on a compact source, and a noncompact source materializes (#3359). |
-| `squeeze` | view_transform | conditional_view | forbidden | — | — | — | Conditional view transform: no destination spelling; composed from `reshape`, so concrete/eager execution returns an owned copy, traced execution folds only on a compact source, and a noncompact source materializes (#3359). |
-| `moveaxis` | view_transform | metadata_view | forbidden | — | — | — | View transform: no destination spelling; composed from `transpose`, so concrete/eager execution returns an owned copy and traced execution folds it as a metadata input view when its single consumer reads through a view (#3359). |
+| `expand_dims` | view_transform | conditional_view | forbidden | — | — | — | Conditional view transform: no destination spelling; composed from `reshape`, so concrete copies, eager shares a retained view only when the layout is expressible, and traced follows the conditional reshape route (#3359). |
+| `squeeze` | view_transform | conditional_view | forbidden | — | — | — | Conditional view transform: no destination spelling; composed from `reshape`, so concrete copies, eager shares a retained view only when the layout is expressible, and traced follows the conditional reshape route (#3359). |
+| `moveaxis` | view_transform | metadata_view | forbidden | — | — | — | View transform: no destination spelling; composed from `transpose`, so concrete copies, eager shares a retained view, and traced follows the metadata transpose view route and otherwise materializes (#3359). |
 | `zeros_like` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `ones_like` | materializing | — | forbidden | — | overwrite | overwrite | — |
 
@@ -1049,7 +1049,7 @@ Reshape to `shape` in column-major element order.
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: View transform: no destination spelling; concrete execution calls `Engine::reshape_read` and returns an owned compact result (a copy); traced `Reshape` folds as a metadata input view only from a compact engine result with no pending view, and materializes for a strided/noncompact source (#3359).
+- Layout: Concrete execution calls `Engine::reshape_read` and returns an owned compact result (a copy). Eager execution shares the retained container as a view when its layout can express the new shape and otherwise materializes through the engine. Traced execution records `Reshape`: the compiler folds it as an input view only from a compact engine result with no pending view, reads a standalone borrowed input as a view when the view form applies, relabels a last-use owned compact tensor in place, and otherwise materializes; a noncompact strided source materializes.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1060,7 +1060,7 @@ Broadcast to `shape`; `dims[i]` is the output axis of input axis `i` (an IR-leve
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: View transform: no destination spelling; concrete execution calls `Engine::broadcast_in_dim_read` and materializes an owned compact result; traced `BroadcastInDim` folds as a zero-stride metadata input view when its single consumer reads through a view and otherwise materializes (#3359).
+- Layout: Concrete execution calls `Engine::broadcast_in_dim_read` and materializes an owned compact result (zero-stride reads, copied on output). Eager execution shares the retained container as a stride-0 view without copying. Traced execution records `BroadcastInDim`: the compiler folds it as a zero-stride metadata input view when its single consumer reads through a view, reads a standalone borrowed input as a view via `view_backend_op`, and otherwise materializes.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1071,7 +1071,7 @@ Permute axes; `perm` is signed (`-1` is the last axis).
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: View transform: no destination spelling; concrete execution calls `Engine::transpose_read` and returns an owned compact result; traced `Transpose` folds as a metadata input view when its single consumer reads through a view and otherwise materializes (#3359).
+- Layout: Concrete execution calls `Engine::transpose_read` and returns an owned compact result. Eager execution shares the retained container as a view without copying. Traced execution records `Transpose`: the compiler folds it as a metadata input view when its single consumer reads through a view, reads a standalone borrowed input as a view via `view_backend_op`, and otherwise materializes.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1082,7 +1082,7 @@ Reverse the order of elements along `axes` (signed).
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: Materializing transform: no destination spelling; concrete execution calls `Engine::reverse_read` and returns an owned compact result, and traced `Reverse` is not a metadata view so it always materializes (#3359).
+- Layout: Concrete execution calls `Engine::reverse_read` and returns an owned compact result; eager execution runs the engine op and returns an owned result. Traced execution records `Reverse` as a materializing command; reverse is not in `InputView`, so it never folds to a metadata view.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1137,7 +1137,7 @@ Static strided slice (`SliceConfig`).
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: View transform: no destination spelling; concrete execution calls `Engine::slice_read` and returns an owned compact result; traced `Slice` folds as a metadata input view when its single consumer reads through a view and otherwise materializes (#3359).
+- Layout: Concrete execution calls `Engine::slice_read` and returns an owned compact result. Eager execution shares the retained container as a view without copying. Traced execution records `Slice`: the compiler folds it as a metadata input view when its single consumer reads through a view, reads a standalone borrowed input as a view via `view_backend_op`, and otherwise materializes.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1517,7 +1517,7 @@ Insert axes of length 1 at the signed positions `axes` of the result.
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::expand_dims(&self, &[isize]) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
 - Dtypes: Any dtype the engine can reshape.
-- Layout: Conditional view transform: no destination spelling; composed from `reshape`, so concrete/eager execution returns an owned copy, traced execution folds only on a compact source, and a noncompact source materializes (#3359).
+- Layout: Composed from `reshape`: concrete execution calls the reshape path and returns an owned compact copy; eager execution shares a retained view when the retained layout can express the reshaped layout and otherwise materializes; traced execution builds `Reshape` and follows its conditional fold, borrowed-view and last-use in-place routes.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1529,7 +1529,7 @@ Remove the listed axes, each of which must have length 1.
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::squeeze(&self, &[isize]) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
 - Dtypes: Any dtype the engine can reshape.
-- Layout: Conditional view transform: no destination spelling; composed from `reshape`, so concrete/eager execution returns an owned copy, traced execution folds only on a compact source, and a noncompact source materializes (#3359).
+- Layout: Composed from `reshape`: concrete execution calls the reshape path and returns an owned compact copy; eager execution shares a retained view when the retained layout can express the reshaped layout and otherwise materializes; traced execution builds `Reshape` and follows its conditional fold, borrowed-view and last-use in-place routes.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1541,7 +1541,7 @@ Move the axes `source` to the positions `destination`, keeping the other axes in
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::moveaxis(&self, &[isize], &[isize]) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
 - Dtypes: Any dtype the engine can transpose.
-- Layout: View transform: no destination spelling; composed from `transpose`, so concrete/eager execution returns an owned copy and traced execution folds it as a metadata input view when its single consumer reads through a view (#3359).
+- Layout: Composed from `transpose`: concrete execution calls the transpose path and returns an owned compact copy; eager execution shares a retained view; traced execution builds `Transpose` and follows its metadata fold and borrowed-view routes, materializing otherwise.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 

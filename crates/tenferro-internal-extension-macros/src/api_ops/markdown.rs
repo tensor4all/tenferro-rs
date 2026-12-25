@@ -67,7 +67,7 @@ pub(crate) fn render(reg: &Registry) -> String {
             "Current modes come from `into:`. Planned modes are targets not yet declared. ",
         );
         out.push_str("Modes outside the target are intentionally out of scope. ");
-        out.push_str("This matrix does not certify backend, device, layout, dtype, allocation, or destructive-aliasing behavior; aliasing is recorded per op in the `Aliasing` column and no registered `_into` entry allows destructive input/destination aliasing.\n\n");
+        out.push_str("This matrix does not certify backend, device, layout, dtype, allocation, or destructive-aliasing behavior; aliasing is recorded per op in the `Aliasing` column.\n\n");
         if reg.ops.iter().any(|op| op.destination_class.is_some()) {
             let classes = [
                 "materializing",

@@ -125,16 +125,16 @@ is classified in its family registry, and the generated destination matrix in
 zero-copy promise for every input: the compiler folds a transform only when it
 has one reading consumer and a view form exists.
 
-| Entry | Route | Concrete/eager result | Traced/compiler route |
-| --- | --- | --- | --- |
-| `reshape` | conditional view | Owned compact copy | Folds as a metadata input view only from a compact engine result with no pending view; a strided/noncompact source materializes |
-| `broadcast_in_dim` | metadata view | Owned compact copy of the broadcast values | Folds as a zero-stride metadata input view; otherwise materializes |
-| `transpose` | metadata view | Owned compact copy | Folds as a metadata input view; otherwise materializes |
-| `reverse` | materializing | Owned compact copy | Materializing command; reverse has no metadata view form |
-| `slice` | metadata view | Owned compact copy | Folds as a metadata input view; otherwise materializes |
-| `expand_dims` | conditional view | Owned compact copy | Built from `reshape`: folds only from a compact source, materializes otherwise |
-| `squeeze` | conditional view | Owned compact copy | Built from `reshape`: folds only from a compact source, materializes otherwise |
-| `moveaxis` | metadata view | Owned compact copy | Built from `transpose`: folds as a metadata input view; otherwise materializes |
+| Entry | Route | Concrete result | Eager result | Traced/compiler route |
+| --- | --- | --- | --- | --- |
+| `reshape` | conditional view | Owned compact copy | Shared retained view when the layout is expressible, otherwise materializes | `Reshape` folds only from a compact engine result with no pending view; a standalone borrowed input is read as a view when expressible; a last-use owned compact tensor is relabeled in place; a strided/noncompact source materializes |
+| `broadcast_in_dim` | metadata view | Owned compact copy of the broadcast values | Shared stride-0 retained view | Folds as a zero-stride metadata input view; a standalone borrowed input is read as a view; otherwise materializes |
+| `transpose` | metadata view | Owned compact copy | Shared retained view | Folds as a metadata input view; a standalone borrowed input is read as a view; otherwise materializes |
+| `reverse` | materializing | Owned compact copy | Engine result (materializes) | Materializing command; reverse has no metadata view form |
+| `slice` | metadata view | Owned compact copy | Shared retained view | Folds as a metadata input view; a standalone borrowed input is read as a view; otherwise materializes |
+| `expand_dims` | conditional view | Owned compact copy | Via `reshape`: shared retained view when expressible, otherwise materializes | Built from `reshape`: follows its conditional fold, borrowed-view and last-use in-place routes |
+| `squeeze` | conditional view | Owned compact copy | Via `reshape`: shared retained view when expressible, otherwise materializes | Built from `reshape`: follows its conditional fold, borrowed-view and last-use in-place routes |
+| `moveaxis` | metadata view | Owned compact copy | Via `transpose`: shared retained view | Built from `transpose`: follows its metadata fold and borrowed-view routes, materializing otherwise |
 
 To copy a view into distinct storage, use a supported public copy operation:
 `TypedTensorView::to_col_major()` for a strided or offset host view,
