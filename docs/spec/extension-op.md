@@ -323,8 +323,8 @@ folded instruction is its only reader and the program does not return it
 
 The body carries no scalar constants: a composition that needs one (the
 `0.044715` of `gelu_tanh`, for example) uses a core op that owns the
-constant, such as `GeluTanh`, or stays a boundary until the elementwise
-program carries constants.
+constant, such as `GeluTanh`, or stays a boundary. Constants in the builder
+follow later, once the elementwise program carries them.
 
 ### Carrier traits: how `StdTensorOp::Extension` gets `Clone + Hash + Eq`
 
