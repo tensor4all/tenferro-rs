@@ -173,6 +173,24 @@ backend validation remains in the provider, which still owns its execution
 layout and device checks; the concrete preflight adds the public boundary checks
 above before the provider is entered.
 
+### Reduction and keepdims overwrite destinations (#3358)
+
+`reduce_sum_into`, `reduce_max_into`, `reduce_min_into`, `reduce_prod_into`,
+`reduce_sum_squares_into`, `reduce_mean_into` and the five `*_keepdims_into`
+variants declare `Dest::Overwrite` on the concrete layer only. Each normalizes
+the signed axes with the same duplicate and range rules as the allocating
+entry, computes the exact output shape from the allocating rules (including the
+retained unit axes for keepdims), and validates the destination dtype, shape,
+placement, write layout and overlap with the shared preflight before any
+provider work. The existing allocating reduction lowering then runs into one
+same-device result temporary and is copied into the destination through the
+engine's validated `copy_read_into` path; the provider exposes no reduction
+read-into hook, so these are materialize-and-copy routes. Reduction order,
+accumulator dtypes, dtype admission and empty-domain behavior are unchanged from
+the allocating entry; an invalid axis, shape, dtype or empty-domain error leaves
+the destination untouched. Accumulation and scaled updates are not declared, and
+no new keepdims operation or reduction algorithm is introduced.
+
 ### Result-typed overwrite destinations (#3357)
 
 `abs_into`, `compare_into`, `where_select_into`, `convert_into` and `cast_into`

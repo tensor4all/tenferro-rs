@@ -287,6 +287,31 @@ fn ternary_result_shape(
         })
 }
 
+fn reduced_result_shape(shape: &[usize], axes: Option<&[usize]>) -> Vec<usize> {
+    match axes {
+        Some(axes) => shape
+            .iter()
+            .enumerate()
+            .filter(|(axis, _)| !axes.contains(axis))
+            .map(|(_, &extent)| extent)
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+fn keepdims_result_shape(shape: &[usize], axes: Option<&[usize]>) -> Vec<usize> {
+    match axes {
+        Some(axes) => {
+            let mut out = shape.to_vec();
+            for &axis in axes {
+                out[axis] = 1;
+            }
+            out
+        }
+        None => vec![1; shape.len()],
+    }
+}
+
 macro_rules! binary_into {
     ($($name:ident => $body:ident;)*) => {$(
         pub(crate) fn $name<X: AsView + ?Sized>(
@@ -1109,6 +1134,86 @@ where
             e,
         )?,
     )
+}
+
+/// Concrete overwrite reductions: validate the exact reduced result shape and
+/// destination before running the allocating reduction, then copy the
+/// same-device result temporary through the engine's validated copy path.
+macro_rules! reduction_into {
+    ($($name:ident => $body:ident, $input_op:literal;)*) => {$(
+        pub(crate) fn $name<X: AsView + ?Sized>(
+            a: &X,
+            axes: Option<&[isize]>,
+            e: &mut dyn Engine,
+            dest: Dest<<X::Repr as Repr>::Write<'_>>,
+        ) -> Res<()>
+        where
+            X::Repr: CoreRepr,
+        {
+            let op = stringify!($name);
+            let a = a.as_read();
+            let normalized = axes::opt_axes($input_op, axes, a.shape().len())?;
+            let shape = reduced_result_shape(a.shape(), normalized.as_deref());
+            let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
+            let out = prepare_overwrite_dest(
+                op,
+                std::slice::from_ref(&a),
+                Some(&shape),
+                Some(a.dtype()),
+                out,
+            )?;
+            let result = body::$body(a, normalized.as_deref(), e)?;
+            copy_result_into(op, result, out, e)
+        }
+    )*};
+}
+
+reduction_into! {
+    reduce_sum_into => reduce_sum, "reduce_sum";
+    reduce_max_into => reduce_max, "reduce_max";
+    reduce_min_into => reduce_min, "reduce_min";
+    reduce_prod_into => reduce_prod, "reduce_prod";
+    reduce_sum_squares_into => reduce_sum_squares, "reduce_sum_squares";
+    reduce_mean_into => reduce_mean, "reduce_mean";
+}
+
+/// Keepdims overwrite reductions: the output shape is the input shape with
+/// every reduced axis replaced by one (or all ones when axes are omitted).
+macro_rules! reduction_keepdims_into {
+    ($($name:ident => $body:ident, $input_op:literal;)*) => {$(
+        pub(crate) fn $name<X: AsView + ?Sized>(
+            a: &X,
+            axes: Option<&[isize]>,
+            e: &mut dyn Engine,
+            dest: Dest<<X::Repr as Repr>::Write<'_>>,
+        ) -> Res<()>
+        where
+            X::Repr: CoreRepr,
+        {
+            let op = stringify!($name);
+            let a = a.as_read();
+            let normalized = axes::opt_axes($input_op, axes, a.shape().len())?;
+            let shape = keepdims_result_shape(a.shape(), normalized.as_deref());
+            let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
+            let out = prepare_overwrite_dest(
+                op,
+                std::slice::from_ref(&a),
+                Some(&shape),
+                Some(a.dtype()),
+                out,
+            )?;
+            let result = body::$body(a, axes, e)?;
+            copy_result_into(op, result, out, e)
+        }
+    )*};
+}
+
+reduction_keepdims_into! {
+    reduce_sum_keepdims_into => reduce_sum_keepdims, "reduce_sum_keepdims";
+    reduce_mean_keepdims_into => reduce_mean_keepdims, "reduce_mean_keepdims";
+    reduce_max_keepdims_into => reduce_max_keepdims, "reduce_max_keepdims";
+    reduce_min_keepdims_into => reduce_min_keepdims, "reduce_min_keepdims";
+    reduce_prod_keepdims_into => reduce_prod_keepdims, "reduce_prod_keepdims";
 }
 
 pub(crate) fn reshape<X: AsView + ?Sized>(a: &X, shape: &[usize], e: &mut dyn Engine) -> Res<Val<X>>

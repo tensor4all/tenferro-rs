@@ -454,12 +454,12 @@ Outer product of two rank-1 tensors: `out[i, j] = a[i] * b[j]` (neither operand 
 | `clamp` | CoreOps | described | described | `clamp`, `clamp_into` (overwrite) |
 | `where_select` | CoreOps | described | described | `where_select`, `where_select_into` (overwrite) |
 | `dot_general` | CoreOps | described | described | `dot_general`, `dot_general_with`, `dot_general_into` (overwrite, accumulate, scaled) |
-| `reduce_sum` | CoreOps | described | described | `reduce_sum` |
-| `reduce_max` | CoreOps | described | described | `reduce_max` |
-| `reduce_min` | CoreOps | described | described | `reduce_min` |
-| `reduce_prod` | CoreOps | described | described | `reduce_prod` |
-| `reduce_sum_squares` | CoreOps | described | described | `reduce_sum_squares` |
-| `reduce_mean` | CoreOps | described | described | `reduce_mean` |
+| `reduce_sum` | CoreOps | described | described | `reduce_sum`, `reduce_sum_into` (overwrite) |
+| `reduce_max` | CoreOps | described | described | `reduce_max`, `reduce_max_into` (overwrite) |
+| `reduce_min` | CoreOps | described | described | `reduce_min`, `reduce_min_into` (overwrite) |
+| `reduce_prod` | CoreOps | described | described | `reduce_prod`, `reduce_prod_into` (overwrite) |
+| `reduce_sum_squares` | CoreOps | described | described | `reduce_sum_squares`, `reduce_sum_squares_into` (overwrite) |
+| `reduce_mean` | CoreOps | described | described | `reduce_mean`, `reduce_mean_into` (overwrite) |
 | `reshape` | CoreOps | described | described | `reshape` |
 | `broadcast_in_dim` | CoreOps | described | described | `broadcast_in_dim` |
 | `transpose` | CoreOps | described | described | `transpose` |
@@ -496,11 +496,11 @@ Outer product of two rank-1 tensors: `out[i, j] = a[i] * b[j]` (neither operand 
 | `take_block` | — | — | described | `take_block` |
 | `dynamic_truncate` | — | described | — | `dynamic_truncate` |
 | `pad_to_match` | — | described | — | `pad_to_match` |
-| `reduce_sum_keepdims` | CoreOps | described | described | `reduce_sum_keepdims` |
-| `reduce_mean_keepdims` | CoreOps | described | described | `reduce_mean_keepdims` |
-| `reduce_max_keepdims` | CoreOps | described | described | `reduce_max_keepdims` |
-| `reduce_min_keepdims` | CoreOps | described | described | `reduce_min_keepdims` |
-| `reduce_prod_keepdims` | CoreOps | described | described | `reduce_prod_keepdims` |
+| `reduce_sum_keepdims` | CoreOps | described | described | `reduce_sum_keepdims`, `reduce_sum_keepdims_into` (overwrite) |
+| `reduce_mean_keepdims` | CoreOps | described | described | `reduce_mean_keepdims`, `reduce_mean_keepdims_into` (overwrite) |
+| `reduce_max_keepdims` | CoreOps | described | described | `reduce_max_keepdims`, `reduce_max_keepdims_into` (overwrite) |
+| `reduce_min_keepdims` | CoreOps | described | described | `reduce_min_keepdims`, `reduce_min_keepdims_into` (overwrite) |
+| `reduce_prod_keepdims` | CoreOps | described | described | `reduce_prod_keepdims`, `reduce_prod_keepdims_into` (overwrite) |
 | `expand_dims` | CoreOps | described | described | `expand_dims` |
 | `squeeze` | CoreOps | described | described | `squeeze` |
 | `moveaxis` | CoreOps | described | described | `moveaxis` |
@@ -549,12 +549,12 @@ Classification counts: `materializing` 68, `view_transform` 8, `non_concrete` 10
 | `clamp` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `where_select` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `dot_general` | materializing | — | forbidden | overwrite, accumulate, scaled | overwrite, accumulate, scaled | — | — |
-| `reduce_sum` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `reduce_max` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `reduce_min` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `reduce_prod` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `reduce_sum_squares` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `reduce_mean` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `reduce_sum` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `reduce_max` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `reduce_min` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `reduce_prod` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `reduce_sum_squares` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `reduce_mean` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `reshape` | view_transform | conditional_view | forbidden | — | — | — | Conditional view transform: no destination spelling; concrete returns an owned copy, eager shares a retained view when the layout can express it and otherwise materializes, and traced `Reshape` folds/reuses a compact source only conditionally (#3359). |
 | `broadcast_in_dim` | view_transform | metadata_view | forbidden | — | — | — | View transform: no destination spelling; concrete returns an owned copy, eager shares a stride-0 retained view, and traced `BroadcastInDim` folds as a metadata input view or reads a borrowed input as a view and otherwise materializes (#3359). |
 | `transpose` | view_transform | metadata_view | forbidden | — | — | — | View transform: no destination spelling; concrete returns an owned copy, eager shares a retained view, and traced `Transpose` folds as a metadata input view or reads a borrowed input as a view and otherwise materializes (#3359). |
@@ -591,11 +591,11 @@ Classification counts: `materializing` 68, `view_transform` 8, `non_concrete` 10
 | `take_block` | non_concrete | — | forbidden | — | — | — | No concrete receiver: eager-only helper; concrete and traced forms are intentionally omitted (#3359). |
 | `dynamic_truncate` | non_concrete | — | forbidden | — | — | — | No concrete receiver: traced-only graph op; concrete and eager forms are intentionally omitted (#3359). |
 | `pad_to_match` | non_concrete | — | forbidden | — | — | — | No concrete receiver: traced-only graph op; concrete and eager forms are intentionally omitted (#3359). |
-| `reduce_sum_keepdims` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `reduce_mean_keepdims` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `reduce_max_keepdims` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `reduce_min_keepdims` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `reduce_prod_keepdims` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `reduce_sum_keepdims` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `reduce_mean_keepdims` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `reduce_max_keepdims` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `reduce_min_keepdims` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `reduce_prod_keepdims` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `expand_dims` | view_transform | conditional_view | forbidden | — | — | — | Conditional view transform: no destination spelling; composed from `reshape`, so concrete copies, eager shares a retained view only when the layout is expressible, and traced follows the conditional reshape route (#3359). |
 | `squeeze` | view_transform | conditional_view | forbidden | — | — | — | Conditional view transform: no destination spelling; composed from `reshape`, so concrete copies, eager shares a retained view only when the layout is expressible, and traced follows the conditional reshape route (#3359). |
 | `moveaxis` | view_transform | metadata_view | forbidden | — | — | — | View transform: no destination spelling; composed from `transpose`, so concrete copies, eager shares a retained view, and traced follows the metadata transpose view route and otherwise materializes (#3359). |
@@ -994,7 +994,7 @@ Sum over `axes` (`None`: every axis); axes are signed, `-1` is the last axis.
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `reduce_sum_into` normalizes the signed axes with the same rules as `reduce_sum`, computes the exact output metadata (including keepdims where applicable), validates the overwrite destination before provider work, runs the existing allocating reduction lowering into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route because the provider exposes no reduction read-into hook. Empty-domain and dtype admission errors match the allocating entry and leave the destination untouched. Accumulation and scaled updates are not declared. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1005,7 +1005,7 @@ Maximum over `axes` (`None`: every axis); axes are signed, `-1` is the last axis
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `reduce_max_into` normalizes the signed axes with the same rules as `reduce_max`, computes the exact output metadata (including keepdims where applicable), validates the overwrite destination before provider work, runs the existing allocating reduction lowering into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route because the provider exposes no reduction read-into hook. Empty-domain and dtype admission errors match the allocating entry and leave the destination untouched. Accumulation and scaled updates are not declared. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1016,7 +1016,7 @@ Minimum over `axes` (`None`: every axis); axes are signed, `-1` is the last axis
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `reduce_min_into` normalizes the signed axes with the same rules as `reduce_min`, computes the exact output metadata (including keepdims where applicable), validates the overwrite destination before provider work, runs the existing allocating reduction lowering into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route because the provider exposes no reduction read-into hook. Empty-domain and dtype admission errors match the allocating entry and leave the destination untouched. Accumulation and scaled updates are not declared. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1027,7 +1027,7 @@ Product over `axes` (`None`: every axis); axes are signed, `-1` is the last axis
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `reduce_prod_into` normalizes the signed axes with the same rules as `reduce_prod`, computes the exact output metadata (including keepdims where applicable), validates the overwrite destination before provider work, runs the existing allocating reduction lowering into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route because the provider exposes no reduction read-into hook. Empty-domain and dtype admission errors match the allocating entry and leave the destination untouched. Accumulation and scaled updates are not declared. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1038,7 +1038,7 @@ Sum of squared magnitudes over `axes` (`None`: every axis); axes are signed, `-1
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `reduce_sum_squares_into` normalizes the signed axes with the same rules as `reduce_sum_squares`, computes the exact output metadata (including keepdims where applicable), validates the overwrite destination before provider work, runs the existing allocating reduction lowering into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route because the provider exposes no reduction read-into hook. Empty-domain and dtype admission errors match the allocating entry and leave the destination untouched. Accumulation and scaled updates are not declared. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1049,7 +1049,7 @@ Mean over `axes` (`None`: every axis); axes are signed, `-1` is the last axis.
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `reduce_mean_into` normalizes the signed axes with the same rules as `reduce_mean`, computes the exact output metadata (including keepdims where applicable), validates the overwrite destination before provider work, runs the existing allocating reduction lowering into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route because the provider exposes no reduction read-into hook. Empty-domain and dtype admission errors match the allocating entry and leave the destination untouched. Accumulation and scaled updates are not declared. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1486,7 +1486,7 @@ Sum over `axes` (`None`: every axis), keeping each reduced axis with length 1.
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::reduce_sum_keepdims(&self, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
 - Dtypes: As `reduce_sum`; the result has the input dtype.
-- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations. `reduce_sum_keepdims_into` normalizes the signed axes with the same rules as `reduce_sum_keepdims`, computes the exact output metadata (including keepdims where applicable), validates the overwrite destination before provider work, runs the existing allocating reduction lowering into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route because the provider exposes no reduction read-into hook. Empty-domain and dtype admission errors match the allocating entry and leave the destination untouched. Accumulation and scaled updates are not declared. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1498,7 +1498,7 @@ Arithmetic mean over `axes` (`None`: every axis), keeping each reduced axis with
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::reduce_mean_keepdims(&self, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
 - Dtypes: As `reduce_mean`; the result has the input dtype.
-- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations. `reduce_mean_keepdims_into` normalizes the signed axes with the same rules as `reduce_mean_keepdims`, computes the exact output metadata (including keepdims where applicable), validates the overwrite destination before provider work, runs the existing allocating reduction lowering into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route because the provider exposes no reduction read-into hook. Empty-domain and dtype admission errors match the allocating entry and leave the destination untouched. Accumulation and scaled updates are not declared. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1510,7 +1510,7 @@ Maximum over `axes` (`None`: every axis), keeping each reduced axis with length 
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::reduce_max_keepdims(&self, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
 - Dtypes: As `reduce_max`; the result has the input dtype.
-- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations. `reduce_max_keepdims_into` normalizes the signed axes with the same rules as `reduce_max_keepdims`, computes the exact output metadata (including keepdims where applicable), validates the overwrite destination before provider work, runs the existing allocating reduction lowering into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route because the provider exposes no reduction read-into hook. Empty-domain and dtype admission errors match the allocating entry and leave the destination untouched. Accumulation and scaled updates are not declared. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1522,7 +1522,7 @@ Minimum over `axes` (`None`: every axis), keeping each reduced axis with length 
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::reduce_min_keepdims(&self, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
 - Dtypes: As `reduce_min`; the result has the input dtype.
-- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations. `reduce_min_keepdims_into` normalizes the signed axes with the same rules as `reduce_min_keepdims`, computes the exact output metadata (including keepdims where applicable), validates the overwrite destination before provider work, runs the existing allocating reduction lowering into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route because the provider exposes no reduction read-into hook. Empty-domain and dtype admission errors match the allocating entry and leave the destination untouched. Accumulation and scaled updates are not declared. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1534,7 +1534,7 @@ Product over `axes` (`None`: every axis), keeping each reduced axis with length 
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::reduce_prod_keepdims(&self, core::option::Option<&[isize]>) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
 - Dtypes: As `reduce_prod`; the result has the input dtype.
-- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations. `reduce_prod_keepdims_into` normalizes the signed axes with the same rules as `reduce_prod_keepdims`, computes the exact output metadata (including keepdims where applicable), validates the overwrite destination before provider work, runs the existing allocating reduction lowering into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route because the provider exposes no reduction read-into hook. Empty-domain and dtype admission errors match the allocating entry and leave the destination untouched. Accumulation and scaled updates are not declared. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
