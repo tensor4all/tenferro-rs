@@ -139,6 +139,10 @@ path = "tests/reduced_dtype_features.rs"
 name = "prepared_dot"
 path = "tests/prepared_dot.rs"
 
+[[test]]
+name = "dot_into_allocations"
+path = "tests/dot_into_allocations.rs"
+
 [[bench]]
 name = "prepared_dot_replay"
 harness = false
