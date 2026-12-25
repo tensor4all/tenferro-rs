@@ -84,6 +84,10 @@ pub(crate) struct Op {
     pub dtypes: LitStr,
     pub layers: Vec<Ident>,
     pub into: Vec<Ident>,
+    /// `target_into: [...]`: policy modes, independent of the generated methods.
+    pub target_into: Option<Vec<Ident>>,
+    /// `into_rationale: "..."`: policy explanation, required for an empty target.
+    pub into_rationale: Option<LitStr>,
     /// `dest: <type>;`: the destination type of `_into` for an op whose destination is not the
     /// layer's single-tensor `dest` (a multi-output op takes one destination per output). The
     /// layer `types` names and `Output` are substituted as in the layer `dest`.
@@ -118,6 +122,7 @@ pub(crate) struct Exception {
 
 pub(crate) struct Registry {
     pub family: Ident,
+    pub destination_policy: bool,
     pub layers: Vec<Layer>,
     pub ops: Vec<Op>,
     pub exceptions: Vec<Exception>,
@@ -159,6 +164,9 @@ pub(crate) fn error_text(entry: &ErrorEntry) -> String {
         None => path,
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 impl Registry {
     pub(crate) fn layer(&self, name: &str) -> Option<&Layer> {
@@ -212,7 +220,7 @@ impl Registry {
                     ));
                 }
             }
-            for mode in &op.into {
+            for mode in op.into.iter().chain(op.target_into.iter().flatten()) {
                 if !matches!(
                     mode.to_string().as_str(),
                     "overwrite" | "accumulate" | "scaled"
@@ -223,6 +231,45 @@ impl Registry {
                             "op `{}`: unknown `into` mode `{mode}`; expected overwrite, accumulate or scaled",
                             op.name
                         ),
+                    ));
+                }
+            }
+            match &op.target_into {
+                Some(target) => {
+                    for mode in &op.into {
+                        if !target.contains(mode) {
+                            return Err(syn::Error::new_spanned(
+                                mode,
+                                format!(
+                                    "op `{}`: declared mode `{mode}` is outside `target_into`",
+                                    op.name
+                                ),
+                            ));
+                        }
+                    }
+                    if target.is_empty() && op.into_rationale.is_none() {
+                        return Err(syn::Error::new_spanned(
+                            &op.name,
+                            format!(
+                                "op `{}`: an empty `target_into` requires `into_rationale`",
+                                op.name
+                            ),
+                        ));
+                    }
+                }
+                None if self.destination_policy || op.into_rationale.is_some() => {
+                    return Err(syn::Error::new_spanned(
+                        &op.name,
+                        format!("op `{}`: missing `target_into` decision", op.name),
+                    ));
+                }
+                None => {}
+            }
+            if let Some(reason) = &op.into_rationale {
+                if reason.value().trim().is_empty() {
+                    return Err(syn::Error::new_spanned(
+                        reason,
+                        "`into_rationale` must not be blank",
                     ));
                 }
             }
