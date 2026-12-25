@@ -626,3 +626,41 @@ fn axpby_validation_rejects_coefficient_dtype_mismatches() {
     }
     assert_eq!(y.as_slice::<f64>().unwrap(), &[3.0, 4.0]);
 }
+
+#[test]
+fn dot_accum_default_refuses_a_non_host_destination_before_running() {
+    let lhs = f64_tensor(vec![1], vec![1.0]);
+    let rhs = f64_tensor(vec![1], vec![2.0]);
+    let mut out = Tensor::from_typed(
+        TypedTensor::<f64>::from_buffer_col_major(
+            vec![],
+            StorageBuffer::Backend(Box::new(
+                crate::BackendStorageHandle::<f64>::new_with_len(1, 1),
+            )),
+            Placement {
+                memory_kind: crate::MemoryKind::Device,
+                device: None,
+                cpu_affinity: None,
+            },
+        )
+        .unwrap(),
+    );
+    let accumulation = DotGeneralAccumulation {
+        lhs_conj: true,
+        ..DotGeneralAccumulation::overwrite(DType::F64).unwrap()
+    };
+
+    for slot in [None, Some(2)] {
+        let mut backend = backend_with_dot(6.5);
+        let (a, b) = (TensorRead::from_tensor(&lhs), TensorRead::from_tensor(&rhs));
+        let config = vector_contract_config();
+        let write = TensorWrite::from_tensor(&mut out);
+        let result = if slot.is_some() {
+            backend.dot_general_read_into_accum_cached(slot, a, b, &config, accumulation, write)
+        } else {
+            backend.dot_general_read_into_accum(a, b, &config, accumulation, write)
+        };
+        assert_eq!(result.unwrap_err().kind(), crate::ErrorKind::Unsupported);
+        assert!(backend.calls.is_empty());
+    }
+}
