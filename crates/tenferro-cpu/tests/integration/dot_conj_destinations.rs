@@ -252,12 +252,15 @@ fn rejected_requests_leave_the_destination_unchanged() {
     check_errors(&mut LegacyProvider(CpuEngine::serial()));
 }
 
-/// One slot, one geometry: a flag change must miss, while new coefficients and
-/// new operand and output buffers must hit and still use the current values.
+/// One slot, one geometry: changing either flag alone must miss, while new
+/// coefficients and new operand and output buffers must hit and use the current
+/// values.
 #[test]
 fn a_cached_plan_keeps_neither_flags_nor_coefficients_nor_buffers() {
     let mut engine = CpuEngine::serial();
     let slot = Some(5);
+    // Returns the call's three tensors, so that the caller decides how long their
+    // addresses stay in use, with the expected output and the (hits, misses).
     let mut run = |salt: usize, flags: (Conj, Conj), alpha: Complex64, beta: Complex64| {
         let (a_data, b_data) = (values(M * K, salt), values(K * N, salt + 3));
         let old = values(M * N, salt + 6);
@@ -277,18 +280,33 @@ fn a_cached_plan_keeps_neither_flags_nor_coefficients_nor_buffers() {
             expected,
             "{flags:?} salt {salt}"
         );
-        (after.hits - before.hits, after.misses - before.misses)
+        let counts = (after.hits - before.hits, after.misses - before.misses);
+        ([a, b, out], expected, counts)
     };
-    for flags in FLAGS {
-        assert_eq!(run(1, flags, c(1.0, 0.0), c(0.0, 0.0)), (0, 1), "{flags:?}");
+    // Each step, including the one back to the first pair, changes one flag:
+    // left, right, left, right.
+    for flags in [
+        (Conj::No, Conj::No),
+        (Conj::Yes, Conj::No),
+        (Conj::Yes, Conj::Yes),
+        (Conj::No, Conj::Yes),
+        (Conj::No, Conj::No),
+    ] {
+        let (first, first_expected, counts) = run(1, flags, c(1.0, 0.0), c(0.0, 0.0));
+        assert_eq!(counts, (0, 1), "{flags:?}");
+        // `first` is still alive, so none of its addresses can be reused here.
+        let (second, _, counts) = run(2, flags, c(0.5, 2.0), c(-1.0, 1.0));
+        assert_eq!(counts, (1, 0), "{flags:?}");
+        for (old, new) in first.iter().zip(&second) {
+            let address = |t: &Tensor| t.as_slice::<Complex64>().unwrap().as_ptr();
+            assert_ne!(address(old), address(new), "{flags:?}");
+        }
         assert_eq!(
-            run(2, flags, c(0.5, 2.0), c(-1.0, 1.0)),
-            (1, 0),
-            "{flags:?}"
+            first[2].as_slice::<Complex64>().unwrap(),
+            first_expected,
+            "the hit wrote to the first destination, {flags:?}"
         );
     }
-    // Back to the first pair: the slot holds the last one, not a stale match.
-    assert_eq!(run(3, FLAGS[0], c(1.0, 0.0), c(1.0, 0.0)), (0, 1));
 }
 
 #[test]
