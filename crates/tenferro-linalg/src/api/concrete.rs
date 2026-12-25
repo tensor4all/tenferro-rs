@@ -787,8 +787,20 @@ where
         }
     }
     let r = eig_body(input.clone(), e)?;
-    copy_into("eig_into", &r.values, out.values, std::slice::from_ref(&input), e)?;
-    copy_into("eig_into", &r.vectors, out.vectors, std::slice::from_ref(&input), e)
+    copy_into(
+        "eig_into",
+        &r.values,
+        out.values,
+        std::slice::from_ref(&input),
+        e,
+    )?;
+    copy_into(
+        "eig_into",
+        &r.vectors,
+        out.vectors,
+        std::slice::from_ref(&input),
+        e,
+    )
 }
 
 #[allow(clippy::type_complexity)]
@@ -836,7 +848,13 @@ where
         Some(t) => backend.eig_values(t),
         None => backend.eig_values_read(input.clone()),
     })?;
-    copy_into("eigvals_into", &values, out, std::slice::from_ref(&input), e)
+    copy_into(
+        "eigvals_into",
+        &values,
+        out,
+        std::slice::from_ref(&input),
+        e,
+    )
 }
 
 #[allow(clippy::type_complexity)]
@@ -874,8 +892,20 @@ where
     validate_dest_residency(e, "slogdet_into", &sign)?;
     validate_dest_residency(e, "slogdet_into", &log_abs_det)?;
     let r = slogdet_body(input.clone(), e)?;
-    copy_into("slogdet_into", &r.sign, sign, std::slice::from_ref(&input), e)?;
-    copy_into("slogdet_into", &r.log_abs_det, log_abs_det, std::slice::from_ref(&input), e)
+    copy_into(
+        "slogdet_into",
+        &r.sign,
+        sign,
+        std::slice::from_ref(&input),
+        e,
+    )?;
+    copy_into(
+        "slogdet_into",
+        &r.log_abs_det,
+        log_abs_det,
+        std::slice::from_ref(&input),
+        e,
+    )
 }
 
 pub(crate) fn det_into<X: AsView + ?Sized>(
