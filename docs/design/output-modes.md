@@ -109,6 +109,22 @@ destination untouched. The CUDA forward solve does not check singularity, so
 there the call reports no error and the destination receives the solver's
 non-finite or meaningless values.
 
+## Composite normalization and softmax
+
+`softmax_into`, `log_softmax_into`, `masked_softmax_into`,
+`masked_log_softmax_into`, `layer_norm_into` and `rms_norm_into` accept only
+`Dest::Overwrite`. Each runs the same provider route as its allocating entry
+(the CPU fused `SoftmaxRow` or `NormRow` kernel when available, otherwise the
+shared composite reference), then copies the same-device, output-sized result
+temporary into the caller destination through the engine's validated
+`copy_read_into` path. The provider's reduction or row-statistic scratch is
+separate from that output temporary and from the destination; on the CPU the
+fused kernel takes it from the engine pool. Destination shape, dtype,
+placement and non-overlap with the operands are validated before the provider
+runs, and invalid modes or metadata leave the destination untouched. The
+temporary and copy path do not transfer devices. A provider or copy failure
+after validation leaves the destination contents unspecified.
+
 ## Structural Results
 
 The concrete-layer structural destinations `tril_into`, `triu_into`,

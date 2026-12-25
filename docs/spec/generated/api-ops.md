@@ -49,10 +49,10 @@ the external FFT exceptions E01/E23 (`_in_place`), never as `_into`; see
 | `svdvals` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `svdvals`, `svdvals_with`, `svdvals_into` (overwrite) |
 | `qr` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `qr`, `qr_with`, `qr_into` (overwrite) |
 | `householder_qr` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `householder_qr` |
-| `rank_revealing_qr` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `rank_revealing_qr`, `rank_revealing_qr_with` |
-| `lu` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `lu` |
-| `full_piv_lu` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `full_piv_lu` |
-| `full_piv_lu_truncated` | LinalgOps | — | — | `full_piv_lu_truncated`, `full_piv_lu_truncated_with` |
+| `rank_revealing_qr` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `rank_revealing_qr`, `rank_revealing_qr_with`, `rank_revealing_qr_into` (overwrite) |
+| `lu` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `lu`, `lu_into` (overwrite) |
+| `full_piv_lu` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `full_piv_lu`, `full_piv_lu_into` (overwrite) |
+| `full_piv_lu_truncated` | LinalgOps | — | — | `full_piv_lu_truncated`, `full_piv_lu_truncated_with`, `full_piv_lu_truncated_into` (overwrite) |
 | `full_piv_lu_solve` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `full_piv_lu_solve`, `full_piv_lu_solve_into` (overwrite) |
 | `solve` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `solve`, `solve_into` (overwrite) |
 | `lstsq` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `lstsq`, `lstsq_into` (overwrite) |
@@ -81,10 +81,10 @@ Classification counts: `materializing` 22, `view_transform` 0, `non_concrete` 0,
 | `svdvals` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `qr` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `householder_qr` | opaque_state | — | forbidden | — | — | — | Opaque Householder state is not a writable destination (#3366). |
-| `rank_revealing_qr` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `lu` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `full_piv_lu` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `full_piv_lu_truncated` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `rank_revealing_qr` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `lu` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `full_piv_lu` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `full_piv_lu_truncated` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `full_piv_lu_solve` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `solve` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `lstsq` | materializing | — | forbidden | overwrite | overwrite | — | — |
@@ -108,7 +108,7 @@ Singular value decomposition `a = u diag(s) vh`; `SvdShape::Full` returns the fu
 - Options: `SvdOptions`
 - Output: `Svd<V, R>`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. `u` and `vh` have the dtype of `a`; `s` is real.
-- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane. `svd_into` writes straight into the destinations when all are compact column-major tensors of the output shapes and the options are the defaults (thin); otherwise it computes the decomposition and copies it in. The contents of the destinations are unspecified when the call fails.
+- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane. `svd_into` writes straight into the destinations when all are compact column-major tensors of the output shapes and the options are the defaults (thin); otherwise it computes the decomposition and copies it in. `a` is never modified. A rejected call (including an unsupported destination mode, shape, dtype, placement or storage overlap) leaves every destination untouched; after a provider failure the contents of the destinations are unspecified.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(NonConvergence)`
 - Omissions:
   - `SvdShape::Full` combined with a non-default `gauge`, `derivative_eps` or `driver` returns `Unsupported`: the full-matrices route has no gauge or derivative regularization yet
@@ -123,7 +123,7 @@ Singular values only, in descending order. `svdvals_into` overwrites a destinati
 - Options: `SvdvalsOptions`
 - Output: `R`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. The result is real.
-- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane. `svdvals_into` writes straight into `dest` when it is a compact column-major tensor of the shape of the result; otherwise it computes the singular values and copies them in. The contents of `dest` are unspecified when the call fails.
+- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane. `svdvals_into` writes straight into `dest` when it is a compact column-major tensor of the shape of the result; otherwise it computes the singular values and copies them in. `a` is never modified. A rejected call (including an unsupported destination mode, shape, dtype, placement or storage overlap) leaves `dest` untouched; after a provider failure the contents of `dest` are unspecified.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(NonConvergence)`
 - Omissions:
   - `driver` is a hint for providers that can choose a driver; the current CPU provider ignores it
@@ -136,7 +136,7 @@ Thin QR factorization `a = q r`. `qr_into` overwrites one destination per output
 - Options: `QrOptions`
 - Output: `Qr<V>`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. `q` and `r` have the dtype of `a`.
-- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane. `qr_into` writes straight into the destinations when both are compact column-major tensors of the output shapes and the options are the defaults; otherwise it computes the factorization and copies it in. The contents of the destinations are unspecified when the call fails.
+- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane. `qr_into` writes straight into the destinations when both are compact column-major tensors of the output shapes and the options are the defaults; otherwise it computes the factorization and copies it in. `a` is never modified. A rejected call (including an unsupported destination mode, shape, dtype, placement or storage overlap) leaves every destination untouched; after a provider failure the contents of the destinations are unspecified.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): only the default `QrOptions` run in a lane; a non-default gauge returns `Unsupported`
@@ -155,56 +155,61 @@ Compact Householder QR: an opaque factorization state from which `r`, `q_columns
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
   - `apply_q_left` (concrete `HouseholderQr<Tensor>` only): no eager or traced form and no automatic differentiation rule; the CPU provider implements it and every other provider returns `Unsupported`
+  - `householder_qr_into` is intentionally omitted: `HouseholderQr` is opaque factorization state whose private buffers are not exposed as writable destinations
 
 ### rank_revealing_qr
 
-Column-pivoted QR with a numerical rank: `q`, `r`, `column_permutation` and `rank`.
+Column-pivoted QR with a numerical rank: `q`, `r`, `column_permutation` and `rank`. `rank_revealing_qr_into` overwrites one destination per output.
 
 - Options: `RankRevealingQrOptions`
 - Output: `RankRevealingQrResult<V, I>`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. `q` and `r` have the dtype of `a`; `column_permutation` and `rank` are i64.
-- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred.
+- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. `rank_revealing_qr_into` preflights all four destinations before any write; on CPU it writes straight into compact column-major destinations when `options.gauge == QrGauge::Raw` and the operand is non-empty with non-negative strides, and otherwise (non-compact destinations, a non-raw gauge, negative-stride or empty operands, or CUDA) computes the factorization and copies all four outputs on the same device. The contents of the destinations are unspecified when execution fails after preflight.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
+  - `rank_revealing_qr_into` accepts only `Dest::Overwrite` (for every destination); `Accumulate` and `Scaled` return `Unsupported` before any destination is touched
 
 ### lu
 
-Partial-pivot LU `a = p l u`; `p` is a permutation matrix and `parity` is the real sign of the permutation.
+Partial-pivot LU `a = p l u`; `p` is a permutation matrix and `parity` is the real sign of the permutation. `lu_into` overwrites one destination per output.
 
 - Options: none
 - Output: `Lu<V>`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. `p`, `l`, `u` and `parity` (+1 or -1) have the dtype of `a`.
-- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred.
+- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. `lu_into` preflights all four destinations before any write; on CPU it writes straight into compact column-major destinations for non-empty operands with non-negative strides, and otherwise (non-compact destinations, negative-stride or empty operands, or CUDA) computes the factorization and copies all four outputs on the same device. The contents of the destinations are unspecified when execution fails after preflight.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
+  - `lu_into` accepts only `Dest::Overwrite` (for every destination); `Accumulate` and `Scaled` return `Unsupported` before any destination is touched
 
 ### full_piv_lu
 
-Complete-pivot LU `p a qᵀ = l u` (`a = pᵀ l u q`) of an `m x n` matrix, square or rectangular: with `k = min(m, n)`, `p` is the `m x m` and `q` the `n x n` permutation matrix, `l` the unit-lower `m x k` and `u` the upper `k x n` factor, and `parity` the real sign of the permutations.
+Complete-pivot LU `p a qᵀ = l u` (`a = pᵀ l u q`) of an `m x n` matrix, square or rectangular: with `k = min(m, n)`, `p` is the `m x m` and `q` the `n x n` permutation matrix, `l` the unit-lower `m x k` and `u` the upper `k x n` factor, and `parity` the real sign of the permutations. `full_piv_lu_into` overwrites one destination per output.
 
 - Options: none
 - Output: `FullPivLu<V, R>`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. `p`, `l`, `u` and `q` have the dtype of `a`; `parity` (+1 or -1) is real for every input dtype and both routes.
-- Layout: A rank-2 matrix with non-negative strides is read in place; a negative stride or a batched input (rank >= 3) is gathered once into a compact buffer of the same placement and dtype. Operands stay on their device; nothing is transferred.
+- Layout: A rank-2 matrix with non-negative strides is read in place; a negative stride or a batched input (rank >= 3) is gathered once into a compact buffer of the same placement and dtype. Operands stay on their device; nothing is transferred. `full_piv_lu_into` preflights all five destinations before any write; on CPU it writes `p`, `l`, `u` and `q` straight into compact column-major destinations for non-empty operands with non-negative strides (converting the scalar parity through a pooled batch-sized buffer), and otherwise (non-compact destinations, negative-stride or empty operands) computes the factorization and copies all five outputs on the same device. The contents of the destinations are unspecified when execution fails after preflight.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
+  - `full_piv_lu_into` accepts only `Dest::Overwrite` (for every destination); `Accumulate` and `Scaled` return `Unsupported` before any destination is touched
 
 ### full_piv_lu_truncated
 
-Rank-truncated complete-pivot LU `p a qᵀ ≈ l u`: the factorization stops at `max_rank` pivots or at the first pivot that fails the absolute/relative tolerance, and reports the accepted `rank`. With default options it is `full_piv_lu` plus `rank = min(m, n)`.
+Rank-truncated complete-pivot LU `p a qᵀ ≈ l u`: the factorization stops at `max_rank` pivots or at the first pivot that fails the absolute/relative tolerance, and reports the accepted `rank`. With default options it is `full_piv_lu` plus `rank = min(m, n)`. `full_piv_lu_truncated_into` overwrites one destination per output.
 
 - Options: `FullPivLuTruncation`
 - Output: `FullPivLuTruncated<V, R, I>`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. `p`, `l`, `u` and `q` have the dtype of `a`; `parity` (+1 or -1) is real for every input; `rank` is i64. `l` is `m x c` and `u` is `c x n` with the capacity `c = min(m, n, max_rank)`; columns of `l` and rows of `u` past an item's rank are zero.
-- Layout: A rank-2 matrix with non-negative strides is read in place; a negative stride or a batched input (rank >= 3) is gathered once into a compact buffer of the same placement and dtype. Operands stay on their device; nothing is transferred.
+- Layout: A rank-2 matrix with non-negative strides is read in place; a negative stride or a batched input (rank >= 3) is gathered once into a compact buffer of the same placement and dtype. Operands stay on their device; nothing is transferred. `full_piv_lu_truncated_into` preflights all six destinations against the declared capacity `c = min(m, n, max_rank)` before any write; on CPU it writes `p`, `l`, `u` and `q` (including the zero-filled unused factor tails past `rank`) straight into compact column-major destinations for non-empty operands with `c > 0` and non-negative strides, and otherwise (non-compact destinations, `c == 0`, negative-stride or empty operands) computes the factorization and copies all six outputs on the same device. The contents of the destinations are unspecified when execution fails after preflight.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - traced and eager layers: not available (no derivative is defined for a data-dependent rank)
   - CUDA: returns `Unsupported`, as `full_piv_lu` does
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
+  - `full_piv_lu_truncated_into` accepts only `Dest::Overwrite` (for every destination); `Accumulate` and `Scaled` return `Unsupported` before any destination is touched
 
 ### full_piv_lu_solve
 
@@ -226,7 +231,7 @@ Solves `a x = b` with a partial-pivot LU of `a`; `solve_into` overwrites a desti
 - Options: none
 - Output: `V`
 - Dtypes: `a` and `b`: the same dtype, one of f32, f64, Complex32 or Complex64. `x` has that dtype.
-- Layout: A rank-2 `a` with a rank-1 or rank-2 non-empty `b` is read in place (`b` is gathered straight into the right-hand side); any other shape or layout is gathered once into compact buffers of the same placement and dtype. `solve_into` writes the solution into `dest` directly when `dest` is a column-major matrix of the shape of `b`; otherwise it computes the solution and copies it in. Operands and `dest` must be on the same device; nothing is transferred.
+- Layout: A non-empty rank-2 `a` with a non-empty rank-1 or rank-2 `b` is read in place (`b` is gathered straight into the right-hand side); any other shape or layout is gathered once into compact buffers of the same placement and dtype. `solve_into` writes the solution into `dest` directly when `dest` is a column-major matrix of the shape of `b` (a padded leading dimension is allowed); otherwise it computes the solution and copies it in. Operands and `dest` must be on the same device; nothing is transferred. `a` and `b` are never modified. A rejected call (including an unsupported destination mode, shape, dtype, placement or storage overlap) leaves `dest` untouched; after a provider failure the contents of `dest` are unspecified.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(Singular)`
 - Omissions:
   - `solve_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
@@ -253,7 +258,7 @@ Solves a triangular system with `a` (or its transpose) on the chosen side; only 
 - Options: `TriangularSolveOptions`
 - Output: `V`
 - Dtypes: `a` and `b`: the same dtype, one of f32, f64, Complex32 or Complex64. `x` has that dtype.
-- Layout: A rank-2 `a` with non-negative strides is read in place and a rank-2 `b` is gathered straight into the right-hand side; any other shape or layout is gathered once into compact buffers of the same placement and dtype. Operands stay on their device; nothing is transferred. `triangular_solve_into` writes the solution straight into `dest` when `dest` is a compact column-major tensor of the shape of `b`; otherwise, and for the adjoint of a complex `a`, it computes the solution and copies it in. The contents of `dest` are unspecified when the call fails.
+- Layout: A rank-2 `a` with non-negative strides is read in place and a rank-2 `b` is gathered straight into the right-hand side; any other shape or layout is gathered once into compact buffers of the same placement and dtype. Operands stay on their device; nothing is transferred. `triangular_solve_into` writes the solution straight into `dest` when `dest` is a compact column-major tensor of the shape of `b`; otherwise, and for the adjoint of a complex `a`, it computes the solution and copies it in. `a` and `b` are never modified. A rejected call (including an unsupported destination mode, shape, dtype, placement or storage overlap) leaves `dest` untouched; after a provider failure the contents of `dest` are unspecified.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(Singular)`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
@@ -266,7 +271,7 @@ Cholesky factor of a Hermitian positive-definite matrix: `l` (lower) or `u = l^H
 - Options: `CholeskyOptions`
 - Output: `V`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. `l` has the dtype of `a`.
-- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. `cholesky_into` writes the lower factor straight into `dest` when `dest` is a compact column-major tensor of the shape of `a` (batched inputs included); otherwise, and for the upper factor, it computes the factor and copies it in. The contents of `dest` are unspecified when the call fails.
+- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. `cholesky_into` writes the lower factor straight into `dest` when `dest` is a compact column-major tensor of the shape of `a` (batched inputs included); otherwise, and for the upper factor, it computes the factor and copies it in. `a` is never modified. A rejected call (including an unsupported destination mode, shape, dtype, placement or storage overlap) leaves `dest` untouched; after a provider failure the contents of `dest` are unspecified.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(NonConvergence)`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
@@ -302,7 +307,7 @@ Eigendecomposition of a Hermitian matrix (the triangle named by `EighOptions::up
 - Options: `EighOptions`
 - Output: `Eigh<V, R>`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. `vectors` has the dtype of `a`; `values` is real.
-- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane. `eigh_into` writes straight into the destinations when both are compact column-major tensors of the output shapes and the options are the defaults; otherwise it computes the decomposition and copies it in. The contents of the destinations are unspecified when the call fails.
+- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane. `eigh_into` writes straight into the destinations when both are compact column-major tensors of the output shapes and the options are the defaults; otherwise it computes the decomposition and copies it in. `a` is never modified. A rejected call (including an unsupported destination mode, shape, dtype, placement or storage overlap) leaves every destination untouched; after a provider failure the contents of the destinations are unspecified.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(NonConvergence)`
 - Omissions:
   - `driver` is a hint for providers that can choose a driver; the current CPU provider ignores it
@@ -316,7 +321,7 @@ Eigenvalues of a Hermitian matrix (the lower triangle is read), real and ascendi
 - Options: `EigvalshOptions`
 - Output: `R`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. The result is real.
-- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane. `eigvalsh_into` writes straight into `dest` when it is a compact column-major tensor of the shape of the result; otherwise it computes the eigenvalues and copies them in. The contents of `dest` are unspecified when the call fails.
+- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane. `eigvalsh_into` writes straight into `dest` when it is a compact column-major tensor of the shape of the result; otherwise it computes the eigenvalues and copies them in. `a` is never modified. A rejected call (including an unsupported destination mode, shape, dtype, placement or storage overlap) leaves `dest` untouched; after a provider failure the contents of `dest` are unspecified.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(NonConvergence)`
 - Omissions:
   - `driver` is a hint for providers that can choose a driver; the current CPU provider ignores it
@@ -468,13 +473,13 @@ Outer product of two rank-1 tensors: `out[i, j] = a[i] * b[j]` (neither operand 
 | `cast` | CoreOps | described | described | `cast` |
 | `scale_real` | CoreOps | described | described | `scale_real` |
 | `scale_complex` | CoreOps | described | described | `scale_complex` |
-| `softmax` | CoreOps | described | described | `softmax` |
-| `log_softmax` | CoreOps | described | described | `log_softmax` |
-| `masked_softmax` | CoreOps | described | described | `masked_softmax` |
-| `masked_log_softmax` | CoreOps | described | described | `masked_log_softmax` |
+| `softmax` | CoreOps | described | described | `softmax`, `softmax_into` (overwrite) |
+| `log_softmax` | CoreOps | described | described | `log_softmax`, `log_softmax_into` (overwrite) |
+| `masked_softmax` | CoreOps | described | described | `masked_softmax`, `masked_softmax_into` (overwrite) |
+| `masked_log_softmax` | CoreOps | described | described | `masked_log_softmax`, `masked_log_softmax_into` (overwrite) |
 | `take_along_axis` | CoreOps | described | described | `take_along_axis` |
-| `layer_norm` | CoreOps | described | described | `layer_norm` |
-| `rms_norm` | CoreOps | described | described | `rms_norm` |
+| `layer_norm` | CoreOps | described | described | `layer_norm`, `layer_norm_into` (overwrite) |
+| `rms_norm` | CoreOps | described | described | `rms_norm`, `rms_norm_into` (overwrite) |
 | `select` | — | described | described | `select` |
 | `stack` | — | described | described | `stack` |
 | `index_select` | — | described | described | `index_select` |
@@ -563,13 +568,13 @@ Classification counts: `materializing` 68, `view_transform` 8, `non_concrete` 10
 | `cast` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `scale_real` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `scale_complex` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `softmax` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `log_softmax` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `masked_softmax` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `masked_log_softmax` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `log_softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `masked_softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `masked_log_softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `take_along_axis` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `layer_norm` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `rms_norm` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `layer_norm` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `rms_norm` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `select` | non_concrete | — | forbidden | — | — | — | No concrete receiver: traced/eager alias of `where_select`; the concrete form is intentionally omitted (#3359). |
 | `stack` | non_concrete | — | forbidden | — | — | — | No concrete receiver: traced/eager only; the concrete form is intentionally omitted in favor of `reshape` and `concatenate` (#3359). |
 | `index_select` | non_concrete | — | forbidden | — | — | — | No concrete receiver: traced/eager only; the concrete form is intentionally omitted in favor of `gather` (#3359). |
@@ -1260,47 +1265,55 @@ Multiply by a complex scalar.
 
 ### softmax
 
-Softmax along `axis` (signed).
+Softmax along `axis` (signed). `softmax_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `softmax_into` calls the same provider route as `softmax` (the CPU fused `SoftmaxRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its row-reduction scratch from the engine pool. `dest` must have the input shape and dtype, share the input placement, and not overlap the input; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `softmax`; `softmax_into` exists on the concrete layer only
+  - `softmax_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### log_softmax
 
-Log-softmax along `axis` (signed).
+Log-softmax along `axis` (signed). `log_softmax_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `log_softmax_into` calls the same provider route as `log_softmax` (the CPU fused `SoftmaxRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its row-reduction scratch from the engine pool. `dest` must have the input shape and dtype, share the input placement, and not overlap the input; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `log_softmax`; `log_softmax_into` exists on the concrete layer only
+  - `log_softmax_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### masked_softmax
 
-Softmax along `axis` over the entries where `mask` is true.
+Softmax along `axis` over the entries where `mask` is true. `masked_softmax_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: Input f32 or f64; mask `bool` of any representation.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `masked_softmax_into` calls the same provider route as `masked_softmax` (the CPU fused `SoftmaxRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its row-reduction scratch from the engine pool. `dest` must have the input shape and dtype, share the placement of the input and mask, and not overlap either operand; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `masked_softmax`; `masked_softmax_into` exists on the concrete layer only
+  - `masked_softmax_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### masked_log_softmax
 
-Log-softmax along `axis` over the entries where `mask` is true.
+Log-softmax along `axis` over the entries where `mask` is true. `masked_log_softmax_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: Input f32 or f64; mask `bool` of any representation.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `masked_log_softmax_into` calls the same provider route as `masked_log_softmax` (the CPU fused `SoftmaxRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its row-reduction scratch from the engine pool. `dest` must have the input shape and dtype, share the placement of the input and mask, and not overlap either operand; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `masked_log_softmax`; `masked_log_softmax_into` exists on the concrete layer only
+  - `masked_log_softmax_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### take_along_axis
 
@@ -1315,25 +1328,29 @@ Gather along `axis` (signed) with per-position integer `indices`.
 
 ### layer_norm
 
-Layer normalization over `axis` (signed) with optional affine `weight` and `bias`.
+Layer normalization over `axis` (signed) with optional affine `weight` and `bias`. `layer_norm_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64; weight and bias share the input representation.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `layer_norm_into` calls the same provider route as `layer_norm` (the CPU fused `NormRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's row-statistic and reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its scratch from the engine pool. `dest` must have the input shape and dtype, share the placement of the input and any supplied weight or bias, and not overlap them; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `layer_norm`; `layer_norm_into` exists on the concrete layer only
+  - `layer_norm_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### rms_norm
 
-RMS normalization over `axis` (signed) with optional affine `weight` and `bias`.
+RMS normalization over `axis` (signed) with optional affine `weight` and `bias`. `rms_norm_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64; weight and bias share the input representation.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `rms_norm_into` calls the same provider route as `rms_norm` (the CPU fused `NormRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's row-statistic and reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its scratch from the engine pool. `dest` must have the input shape and dtype, share the placement of the input and any supplied weight or bias, and not overlap them; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `rms_norm`; `rms_norm_into` exists on the concrete layer only
+  - `rms_norm_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### select
 
