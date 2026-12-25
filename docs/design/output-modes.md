@@ -173,6 +173,28 @@ backend validation remains in the provider, which still owns its execution
 layout and device checks; the concrete preflight adds the public boundary checks
 above before the provider is entered.
 
+### Binary, clamp and scalar-scaling overwrite destinations (#3356)
+
+`add_into`, `sub_into`, `mul_into` and `div_into` keep their direct
+`elementwise_read_into` provider hooks. `rem_into`, `pow_into`, `xlogy_into`,
+`maximum_into`, `minimum_into` and `clamp_into` validate the broadcast result
+shape and destination with the shared preflight before provider work, then run
+the allocating route into one same-device result temporary and copy it through
+`copy_read_into`; they are materialize-and-copy routes. The preflight uses the
+full broadcast result shape (including unequal ranks and zero-stride broadcast
+inputs), preserves the existing no-promotion rule (all operands share the
+destination dtype), and rejects an invalid broadcast before touching the
+destination.
+
+`scale_real_into` and `scale_complex_into` validate the destination and the
+converted coefficient through the existing `scale` helpers. Floating and complex
+dtypes write directly through `Engine::scale_read_into` with the converted
+scalar, keeping the operation factor distinct from destination coefficients.
+`scale_real_into` on integer dtypes (and the unsupported `Bool` case, which
+fails like the allocating route) uses the allocating route and copies its
+same-device temporary through `copy_read_into`. `scale_complex_into` rejects
+non-complex dtypes before any write. All entries declare `Dest::Overwrite` only.
+
 ### Same-dtype unary overwrite destinations (#3355)
 
 `exp_into`, `sign_into`, `log_into`, `expm1_into`, `log1p_into`, `erf_into`,

@@ -166,6 +166,7 @@ fn declared_into_modes_match_core_registry() {
         names,
         [
             "add",
+            "clamp",
             "concatenate",
             "conj",
             "cos",
@@ -186,11 +187,17 @@ fn declared_into_modes_match_core_registry() {
             "masked_log_softmax",
             "masked_softmax",
             "matmul",
+            "maximum",
+            "minimum",
             "mul",
             "neg",
             "pad",
+            "pow",
+            "rem",
             "rms_norm",
             "rsqrt",
+            "scale_complex",
+            "scale_real",
             "sigmoid",
             "sign",
             "silu",
@@ -202,6 +209,7 @@ fn declared_into_modes_match_core_registry() {
             "tanh",
             "tril",
             "triu",
+            "xlogy",
         ]
     );
     for (name, modes) in into {

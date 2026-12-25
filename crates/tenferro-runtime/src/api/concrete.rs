@@ -252,6 +252,21 @@ fn binary_result_shape(a: &TensorRead<'_>, b: &TensorRead<'_>) -> Res<Vec<usize>
         })
 }
 
+fn ternary_result_shape(
+    a: &TensorRead<'_>,
+    b: &TensorRead<'_>,
+    c: &TensorRead<'_>,
+) -> Res<Vec<usize>> {
+    tenferro_ops::broadcast::broadcast_shapes([a.shape(), b.shape(), c.shape()])
+        .map(|shape| shape.to_vec())
+        .map_err(|err| {
+            Error::validation(
+                "broadcast",
+                tenferro_ops::broadcast::broadcast_error_to_validation(err),
+            )
+        })
+}
+
 macro_rules! binary_into {
     ($($name:ident => $body:ident;)*) => {$(
         pub(crate) fn $name<X: AsView + ?Sized>(
@@ -367,6 +382,129 @@ unary_copy_into! {
     softplus_into => softplus;
     gelu_into => gelu;
     gelu_tanh_into => gelu_tanh;
+}
+
+/// Same-dtype binary operations without a provider read-into hook: validate the
+/// broadcast result destination first, evaluate the allocating `*_read` entry
+/// into one same-device temporary, and copy it with the engine's validated copy
+/// path.
+macro_rules! binary_copy_into {
+    ($($name:ident => $body:ident;)*) => {$(
+        pub(crate) fn $name<X: AsView + ?Sized>(
+            a: &X,
+            b: &impl AsView<Repr = X::Repr>,
+            e: &mut dyn Engine,
+            dest: Dest<<X::Repr as Repr>::Write<'_>>,
+        ) -> Res<()>
+        where
+            X::Repr: CoreRepr,
+        {
+            let op = stringify!($name);
+            let (a, b) = (a.as_read(), b.as_read());
+            let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
+            same_dtype_as_destination(op, &[&a, &b], &out)?;
+            let shape = binary_result_shape(&a, &b)?;
+            let out = prepare_overwrite_dest(
+                op,
+                &[a.clone(), b.clone()],
+                Some(&shape),
+                Some(a.dtype()),
+                out,
+            )?;
+            let result = body::$body(a, b, e)?;
+            copy_result_into(op, result, out, e)
+        }
+    )*};
+}
+
+binary_copy_into! {
+    rem_into => rem;
+    pow_into => pow;
+    xlogy_into => xlogy;
+    maximum_into => maximum;
+    minimum_into => minimum;
+}
+
+pub(crate) fn clamp_into<X: AsView + ?Sized>(
+    a: &X,
+    lower: &impl AsView<Repr = X::Repr>,
+    upper: &impl AsView<Repr = X::Repr>,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let op = "clamp_into";
+    let (a, lower, upper) = (a.as_read(), lower.as_read(), upper.as_read());
+    let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
+    same_dtype_as_destination(op, &[&a, &lower, &upper], &out)?;
+    let shape = ternary_result_shape(&a, &lower, &upper)?;
+    let out = prepare_overwrite_dest(
+        op,
+        &[a.clone(), lower.clone(), upper.clone()],
+        Some(&shape),
+        Some(a.dtype()),
+        out,
+    )?;
+    let result = body::clamp(a, lower, upper, e)?;
+    copy_result_into(op, result, out, e)
+}
+
+pub(crate) fn scale_real_into<X: AsView + ?Sized>(
+    a: &X,
+    factor: f64,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let op = "scale_real_into";
+    let a = a.as_read();
+    let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
+    same_dtype_as_destination(op, &[&a], &out)?;
+    let out = prepare_overwrite_dest(
+        op,
+        std::slice::from_ref(&a),
+        Some(a.shape()),
+        Some(a.dtype()),
+        out,
+    )?;
+    let scalar = crate::scale::real_scale_scalar(a.dtype(), factor)?;
+    if let Some(alpha) = crate::scale::contraction_scalar(&scalar)? {
+        return e.scale_read_into(alpha, a, out);
+    }
+    let result = body::scale_real(a, factor, e)?;
+    copy_result_into(op, result, out, e)
+}
+
+pub(crate) fn scale_complex_into<X: AsView + ?Sized>(
+    a: &X,
+    factor: Complex64,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let op = "scale_complex_into";
+    let a = a.as_read();
+    let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
+    same_dtype_as_destination(op, &[&a], &out)?;
+    let out = prepare_overwrite_dest(
+        op,
+        std::slice::from_ref(&a),
+        Some(a.shape()),
+        Some(a.dtype()),
+        out,
+    )?;
+    let scalar = crate::scale::complex_scale_scalar(a.dtype(), factor)?;
+    if let Some(alpha) = crate::scale::contraction_scalar(&scalar)? {
+        return e.scale_read_into(alpha, a, out);
+    }
+    let result = body::scale_complex(a, factor, e)?;
+    copy_result_into(op, result, out, e)
 }
 
 pub(crate) fn where_select<X: AsView + ?Sized, Y: SelectOperand<X::Repr> + ?Sized>(
