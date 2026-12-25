@@ -345,6 +345,27 @@ pub(crate) fn expand(reg: &Registry) -> syn::Result<TokenStream> {
         let layout = op.layout.value();
         let errors = op.errors.iter().map(error_text);
         let omissions = op.omissions.iter().map(LitStr::value);
+        let target_into = op.target_into.iter().flatten().map(ToString::to_string);
+        let into_rationale = op
+            .into_rationale
+            .as_ref()
+            .map_or_else(String::new, LitStr::value);
+        let destination_class = op
+            .destination_class
+            .as_ref()
+            .map_or_else(|| "unclassified".to_owned(), ToString::to_string);
+        let view_route = op
+            .view_route
+            .as_ref()
+            .map_or_else(String::new, ToString::to_string);
+        let destructive_aliasing = op
+            .destructive_aliasing
+            .as_ref()
+            .map_or_else(|| "unclassified".to_owned(), ToString::to_string);
+        let destructive_aliasing_rationale = op
+            .destructive_aliasing_rationale
+            .as_ref()
+            .map_or_else(String::new, LitStr::value);
         let signatures = op.signatures.iter().map(|(l, s)| {
             let l = l.to_string();
             let s = s.value();
@@ -360,6 +381,12 @@ pub(crate) fn expand(reg: &Registry) -> syn::Result<TokenStream> {
                 dtypes: #dtypes,
                 layers: &[#(#layers),*],
                 into: &[#(#into),*],
+                target_into: &[#(#target_into),*],
+                into_rationale: #into_rationale,
+                destination_class: #destination_class,
+                view_route: #view_route,
+                destructive_aliasing: #destructive_aliasing,
+                destructive_aliasing_rationale: #destructive_aliasing_rationale,
                 layout: #layout,
                 errors: &[#(#errors),*],
                 omissions: &[#(#omissions),*],
@@ -412,6 +439,12 @@ pub(crate) fn expand(reg: &Registry) -> syn::Result<TokenStream> {
             pub dtypes: &'static str,
             pub layers: &'static [&'static str],
             pub into: &'static [&'static str],
+            pub target_into: &'static [&'static str],
+            pub into_rationale: &'static str,
+            pub destination_class: &'static str,
+            pub view_route: &'static str,
+            pub destructive_aliasing: &'static str,
+            pub destructive_aliasing_rationale: &'static str,
             pub layout: &'static str,
             pub errors: &'static [&'static str],
             pub omissions: &'static [&'static str],

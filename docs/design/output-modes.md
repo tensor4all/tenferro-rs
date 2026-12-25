@@ -85,9 +85,87 @@ zero `beta` never reads the destination.
 | Provider using the trait defaults | Result-sized temporary, plus `conj_read` copies unless the provider overrides `dot_general_with_conj_read`; then a host update. A destination outside host memory is `Unsupported` before the provider runs. |
 | Metal | `Unsupported`: it has no contraction yet. |
 
+## Composite solution matrices
+
+`inv_into`, `lstsq_into` and `pinv_into` run the algorithm of their allocating
+entry and hand the destination to its last step: the solve against the identity,
+the triangular solve, and the contraction `(v diag(s⁺)) uᴴ`. The identity, the QR
+and SVD factors and the scaled products remain same-device intermediates, so a
+destination does not make these calls allocation-free. The destination's shape,
+dtype, overlap with the operands and residency on the executing engine are
+checked before the first factorization. `full_piv_lu_solve_into`
+is one provider call (`LinalgBackend::full_piv_lu_solve_read_into`). The registry
+`layout` entry of each operation states when its last step copies instead of
+writing directly.
+
+| Entry | CUDA execution |
+| --- | --- |
+| `inv_into`, `lstsq_into` | The existing owned solve, then one device-local copy into the destination. |
+| `pinv_into` | The contraction hook: an owned destination is written directly, a supported destination view goes through a compact device scratch. |
+| `full_piv_lu_solve_into` | Intentionally `Unsupported`, like the allocating entry. |
+
+A singular input of `inv_into` is a numerical failure on the CPU and leaves the
+destination untouched. The CUDA forward solve does not check singularity, so
+there the call reports no error and the destination receives the solver's
+non-finite or meaningless values.
+
 ## Elementwise
 
 `_into` writes are overwrite unless the `Dest` says otherwise. `_in_place`
 methods are allowed only when the aliased input/output contract is explicitly
 implemented and tested. Generic `*_into` kernels must not be assumed
 alias-safe unless their owner documents that guarantee.
+
+## View transforms and non-concrete entries (#3359)
+
+The eight layout transformations intentionally have no `_into` spelling. Each
+is classified in its family registry, and the generated destination matrix in
+[`docs/spec/generated/api-ops.md`](../spec/generated/api-ops.md) records its
+`view_transform` class and route. A metadata view in a traced schedule is not a
+zero-copy promise for every input: the compiler folds a transform only when it
+has one reading consumer and a view form exists.
+
+| Entry | Route | Concrete result | Eager result | Traced/compiler route |
+| --- | --- | --- | --- | --- |
+| `reshape` | conditional view | Owned compact copy | Shared retained view when the layout is expressible, otherwise materializes | `Reshape` folds only from a compact engine result with no pending view; a standalone borrowed input is read as a view when expressible; a last-use owned compact tensor is relabeled in place; a strided/noncompact source materializes |
+| `broadcast_in_dim` | metadata view | Owned compact copy of the broadcast values | Shared stride-0 retained view | Folds as a zero-stride metadata input view; a standalone borrowed input is read as a view; otherwise materializes |
+| `transpose` | metadata view | Owned compact copy | Shared retained view | Folds as a metadata input view; a standalone borrowed input is read as a view; otherwise materializes |
+| `reverse` | materializing | Owned compact copy | Engine result (materializes) | Materializing command; reverse has no metadata view form |
+| `slice` | metadata view | Owned compact copy | Shared retained view | Folds as a metadata input view; a standalone borrowed input is read as a view; otherwise materializes |
+| `expand_dims` | conditional view | Owned compact copy | Via `reshape`: shared retained view when expressible, otherwise materializes | Built from `reshape`: follows its conditional fold, borrowed-view and last-use in-place routes |
+| `squeeze` | conditional view | Owned compact copy | Via `reshape`: shared retained view when expressible, otherwise materializes | Built from `reshape`: follows its conditional fold, borrowed-view and last-use in-place routes |
+| `moveaxis` | metadata view | Owned compact copy | Via `transpose`: shared retained view | Built from `transpose`: follows its metadata fold and borrowed-view routes, materializing otherwise |
+
+To copy a view into distinct storage, use a supported public copy operation:
+`TypedTensorView::to_col_major()` for a strided or offset host view,
+`TypedTensorView::duplicate()` for a compact host view, `Engine::to_contiguous_read`
+on a `TensorRead` (the concrete erased path), or `EagerSession::duplicate_value`
+on an eager value; `EagerTensor::into_value()` consumes an eager handle without
+copying. Do not rely on a `_view` or layout transform to allocate writable
+storage.
+
+The ten entries without a concrete receiver are classified as `non_concrete`.
+Their existing layer restrictions are preserved: `select`, `stack`,
+`index_select`, `slice_axis` and `take_axis` are traced and eager only;
+`take_rows`, `take_cols` and `take_block` are eager-only helpers; and
+`dynamic_truncate` and `pad_to_match` are traced-only graph operations. Their
+`into_rationale` and `layout` fields record the concrete omission and the
+actual execution route (aliases to `where_select`, `reshape`/`concatenate`,
+`gather`, `slice`, or the traced graph op). No destination spelling is
+generated for any of them.
+
+## Destructive aliasing exceptions
+
+Every registered core and linalg operation declares
+`destructive_aliasing: forbidden`. Their `_into` paths validate destination
+storage and reject overlap with an input (`validate_read_into_destination` or
+the equivalent linalg preflight) before writing. The only destructive in-place
+spellings are the existing external FFT exceptions E01 (consuming eager
+`fft_in_place`/`ifft_in_place`) and E23 (`FftExecutor` C2C FFT on a borrowed CPU
+or CUDA buffer); they are `_in_place` forms of the external FFT family, not
+`_into`, and are intentionally not added to the core or linalg registries.
+External einsum and FFT registries stay source-compatible because
+`destination_policy;` and its classification fields are optional in `api_ops!`.
+The functional AD boundary is unchanged: traced tensors have no mutable
+destination surface, and eager `_into` writes a caller-owned `Tensor` and
+rejects tracked operands or active trace capture before touching storage.

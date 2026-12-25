@@ -28,7 +28,8 @@ tenferro-linalg
 - shape and option validation
 - the registry-generated `LinalgOps` (concrete, any `AsView` receiver),
   `TracedLinalgOps` (on `TracedTensor`), and `EagerLinalgOps` (on
-  `EagerSession`) traits, spelled `op` / `op_with` (and `solve_into`), see
+  `EagerSession`) traits, spelled `op` / `op_with` (and, where the
+  registry declares it, the concrete `op_into`), see
   `docs/spec/generated/api-ops.md`
 - named result structs (`Svd`, `Qr`, `Lu`, `FullPivLu`, `Eig`, `Eigh`,
   `Slogdet`) and typed real/complex output mappings

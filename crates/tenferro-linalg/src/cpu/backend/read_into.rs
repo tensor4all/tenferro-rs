@@ -679,3 +679,42 @@ pub(super) fn rank_revealing_qr(
         },
     )
 }
+pub(super) fn full_piv_lu_solve(
+    engine: &mut CpuEngine,
+    a: TensorRead<'_>,
+    b: TensorRead<'_>,
+    out: TensorWrite<'_>,
+) -> tenferro_tensor::Result<()> {
+    const OP: &str = "full_piv_lu_solve_read_into";
+    defaults::validate_solve_read_into(OP, &a, &b, &out)?;
+    if !direct_candidate(&[&a, &b], &[&out]) || a.dtype() != b.dtype() {
+        return defaults::full_piv_lu_solve_read_into_default(engine, a, b, out);
+    }
+    let vector_rhs = super::is_vector_rhs(a.shape(), b.shape());
+    let av = a.clone().try_host(OP)?.into_dynamic();
+    let bv = b.clone().try_host(OP)?.into_dynamic();
+    let mut x = out.try_mut_host(OP)?.into_dynamic();
+    let done = engine.with_linalg_pool(|exec, buffers| match (&av, &bv, &mut x) {
+        #[cfg(feature = "dtype-f32")]
+        (TensorView::F32(a), TensorView::F32(b), TensorViewMut::F32(x)) => {
+            faer::full_piv_lu_solve_into(exec, buffers, a, b, vector_rhs, x)
+        }
+        #[cfg(feature = "dtype-f64")]
+        (TensorView::F64(a), TensorView::F64(b), TensorViewMut::F64(x)) => {
+            faer::full_piv_lu_solve_into(exec, buffers, a, b, vector_rhs, x)
+        }
+        #[cfg(feature = "dtype-c32")]
+        (TensorView::C32(a), TensorView::C32(b), TensorViewMut::C32(x)) => {
+            faer::full_piv_lu_solve_into(exec, buffers, a, b, vector_rhs, x)
+        }
+        #[cfg(feature = "dtype-c64")]
+        (TensorView::C64(a), TensorView::C64(b), TensorViewMut::C64(x)) => {
+            faer::full_piv_lu_solve_into(exec, buffers, a, b, vector_rhs, x)
+        }
+        _ => Ok(false),
+    })?;
+    if done {
+        return Ok(());
+    }
+    defaults::full_piv_lu_solve_read_into_default(engine, a, b, TensorWrite::from_view(x))
+}
