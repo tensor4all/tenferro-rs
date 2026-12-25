@@ -18,7 +18,7 @@
 #![cfg(not(feature = "ledger"))]
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::cell::Cell;
 
 use num_complex::Complex64;
 use tenferro_cpu::{with_cpu_engine, CpuEngine};
@@ -29,14 +29,22 @@ use tenferro_tensor::{Engine, Tensor, TypedTensor};
 #[path = "cpu_linalg_allocation/warm_into.rs"]
 mod warm_into;
 
-/// Counts allocations and live bytes while armed.
+/// Counts allocations and live bytes made by the measuring thread while armed.
 struct CountingAllocator;
 
-static ARMED: AtomicBool = AtomicBool::new(false);
-static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-static ALLOCATED_BYTES: AtomicUsize = AtomicUsize::new(0);
-static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
-static PEAK_BYTES: AtomicUsize = AtomicUsize::new(0);
+// Per-thread so allocations made by the test harness or another test on a shared process are not
+// attributed to the measured call.
+thread_local! {
+    static ARMED: Cell<bool> = const { Cell::new(false) };
+    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    static ALLOCATED_BYTES: Cell<usize> = const { Cell::new(0) };
+    static LIVE_BYTES: Cell<usize> = const { Cell::new(0) };
+    static PEAK_BYTES: Cell<usize> = const { Cell::new(0) };
+}
+
+fn armed() -> bool {
+    ARMED.try_with(Cell::get).unwrap_or(false)
+}
 
 // SAFETY: every method forwards to the system allocator with the caller's original layout and
 // pointer; the counters only observe.
@@ -44,18 +52,15 @@ unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: `layout` is the caller's, forwarded unchanged.
         let pointer = unsafe { System.alloc(layout) };
-        if !pointer.is_null() && ARMED.load(Ordering::Relaxed) {
+        if !pointer.is_null() && armed() {
             record_allocation(layout.size());
         }
         pointer
     }
 
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        if ARMED.load(Ordering::Relaxed) {
-            LIVE_BYTES.fetch_sub(
-                layout.size().min(LIVE_BYTES.load(Ordering::Relaxed)),
-                Ordering::Relaxed,
-            );
+        if armed() {
+            let _ = LIVE_BYTES.try_with(|live| live.set(live.get().saturating_sub(layout.size())));
         }
         // SAFETY: `pointer`/`layout` are the caller's, forwarded unchanged.
         unsafe { System.dealloc(pointer, layout) }
@@ -64,7 +69,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         // SAFETY: all three arguments are the caller's, forwarded unchanged.
         let new_pointer = unsafe { System.realloc(pointer, layout, new_size) };
-        if !new_pointer.is_null() && ARMED.load(Ordering::Relaxed) && new_size > layout.size() {
+        if !new_pointer.is_null() && armed() && new_size > layout.size() {
             record_allocation(new_size - layout.size());
         }
         new_pointer
@@ -72,17 +77,23 @@ unsafe impl GlobalAlloc for CountingAllocator {
 }
 
 fn record_allocation(size: usize) {
-    ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-    ALLOCATED_BYTES.fetch_add(size, Ordering::Relaxed);
-    let live = LIVE_BYTES.fetch_add(size, Ordering::Relaxed) + size;
-    PEAK_BYTES.fetch_max(live, Ordering::Relaxed);
+    let _ = ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
+    let _ = ALLOCATED_BYTES.try_with(|bytes| bytes.set(bytes.get() + size));
+    let live = LIVE_BYTES
+        .try_with(|live| {
+            let updated = live.get() + size;
+            live.set(updated);
+            updated
+        })
+        .unwrap_or(size);
+    let _ = PEAK_BYTES.try_with(|peak| peak.set(peak.get().max(live)));
 }
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
-/// The counting allocator sees every thread, so the tests of this binary must not
-/// overlap: each holds this lock for its whole run.
+/// The tests of this binary take this lock for their whole run, so a runner that shares one
+/// process between test threads cannot interleave their measurements.
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn serial_test() -> std::sync::MutexGuard<'static, ()> {
@@ -98,22 +109,22 @@ struct AllocationReport {
     peak_live_bytes: usize,
 }
 
-/// Measure one call with the counters armed.
+/// Measure one call with the counters armed on the calling thread.
 ///
-/// Single-threaded by construction: the backends below are built with one thread, and the counters
-/// are process-wide.
+/// The backends below are built with one thread, so the call stays on the measuring thread; other
+/// threads of the process (the test harness, for one) are ignored by the per-thread counters.
 fn measure(operation: impl FnOnce()) -> AllocationReport {
-    ALLOCATIONS.store(0, Ordering::Relaxed);
-    ALLOCATED_BYTES.store(0, Ordering::Relaxed);
-    LIVE_BYTES.store(0, Ordering::Relaxed);
-    PEAK_BYTES.store(0, Ordering::Relaxed);
-    ARMED.store(true, Ordering::Relaxed);
+    let _ = ALLOCATIONS.try_with(|count| count.set(0));
+    let _ = ALLOCATED_BYTES.try_with(|bytes| bytes.set(0));
+    let _ = LIVE_BYTES.try_with(|live| live.set(0));
+    let _ = PEAK_BYTES.try_with(|peak| peak.set(0));
+    let _ = ARMED.try_with(|armed| armed.set(true));
     operation();
-    ARMED.store(false, Ordering::Relaxed);
+    let _ = ARMED.try_with(|armed| armed.set(false));
     AllocationReport {
-        allocations: ALLOCATIONS.load(Ordering::Relaxed),
-        allocated_bytes: ALLOCATED_BYTES.load(Ordering::Relaxed),
-        peak_live_bytes: PEAK_BYTES.load(Ordering::Relaxed),
+        allocations: ALLOCATIONS.try_with(Cell::get).unwrap_or(0),
+        allocated_bytes: ALLOCATED_BYTES.try_with(Cell::get).unwrap_or(0),
+        peak_live_bytes: PEAK_BYTES.try_with(Cell::get).unwrap_or(0),
     }
 }
 

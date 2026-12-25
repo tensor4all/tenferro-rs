@@ -7,7 +7,9 @@
 //! the pooled workspace the allocating entries already use, so a warm session pool serves it
 //! again on the next call.
 //!
-//! The contents of a destination are unspecified when the provider fails midway.
+//! The contents of a destination are unspecified when the provider fails midway, except for
+//! `eig_into` and batched `eigvals_into`, which stage in pooled scratch and publish only on
+//! success.
 //!
 //! # What a call holds besides the caller's buffers
 //!
@@ -206,6 +208,110 @@ pub(crate) fn eigh_values_into<T: FaerLinalg>(
     )?;
     T::eigh_values_into(raw_view(OP, input)?, values, workspace.bytes_mut(), exec)
         .map_err(provider(Op::EighValues))?;
+    Ok(true)
+}
+
+pub(crate) fn eig_into<T: FaerLinalg>(
+    exec: &mut Exec<'_>,
+    buffers: &mut BufferPool,
+    input: &TypedTensorView<'_, T>,
+    values: &mut TypedTensorViewMut<'_, T::ComplexScalar>,
+    vectors: &mut TypedTensorViewMut<'_, T::ComplexScalar>,
+) -> tenferro_tensor::Result<bool> {
+    const OP: &str = "eig_into";
+    let (n, batch_shape) = square_core_and_batch(input.shape(), OP)?;
+    if input.strides().iter().any(|&s| s < 0) || has_zero_dim(input.shape()) {
+        return Ok(false);
+    }
+    let values_shape = vector_with_batch_shape(n, batch_shape);
+    let vectors_shape = matrix_with_batch_shape(n, n, batch_shape);
+    let (Some(values_slice), Some(vectors_slice)) = (
+        direct_slice(values, &values_shape)?,
+        direct_slice(vectors, &vectors_shape)?,
+    ) else {
+        return Ok(false);
+    };
+    let batch = checked_product(OP, "batch shape", batch_shape)?;
+    let mut workspace = pooled_workspace(
+        buffers,
+        tlinalg::eig::eig_workspace::<T>(n, true, batch, exec).map_err(provider(Op::Eig)),
+    )?;
+    // A later failing batch item, or a failing eigenvector normalization, must not publish
+    // earlier outputs into the caller's destinations.
+    let mut values_stage =
+        pooled_output::<T::ComplexScalar>(buffers, OP, "eigenvalues", &values_shape)?;
+    let mut vectors_stage =
+        pooled_output::<T::ComplexScalar>(buffers, OP, "eigenvectors", &vectors_shape)?;
+    T::eig_batch(
+        raw_view(OP, input)?,
+        values_stage.as_uninit_slice_mut(),
+        Some(vectors_stage.as_uninit_slice_mut()),
+        workspace.bytes_mut(),
+        exec,
+    )
+    .map_err(provider(Op::Eig))?;
+    let values_out = finish_lease(values_stage)?;
+    let mut vectors_out = finish_lease(vectors_stage)?;
+    T::normalize_eig_vectors(vectors_out.host_data_mut()?, n, batch)?;
+    for (dst, &src) in values_slice.iter_mut().zip(values_out.host_data()?) {
+        dst.write(src);
+    }
+    for (dst, &src) in vectors_slice.iter_mut().zip(vectors_out.host_data()?) {
+        dst.write(src);
+    }
+    Ok(true)
+}
+
+pub(crate) fn eig_values_into<T: FaerLinalg>(
+    exec: &mut Exec<'_>,
+    buffers: &mut BufferPool,
+    input: &TypedTensorView<'_, T>,
+    values: &mut TypedTensorViewMut<'_, T::ComplexScalar>,
+) -> tenferro_tensor::Result<bool> {
+    const OP: &str = "eigvals_into";
+    let (n, batch_shape) = square_core_and_batch(input.shape(), OP)?;
+    if input.strides().iter().any(|&s| s < 0) || has_zero_dim(input.shape()) {
+        return Ok(false);
+    }
+    let values_shape = vector_with_batch_shape(n, batch_shape);
+    let Some(values_slice) = direct_slice(values, &values_shape)? else {
+        return Ok(false);
+    };
+    let batch = checked_product(OP, "batch shape", batch_shape)?;
+    let mut workspace = pooled_workspace(
+        buffers,
+        tlinalg::eig::eig_values_workspace::<T>(n, batch, exec).map_err(provider(Op::EigValues)),
+    )?;
+    // A later failing batch item must not publish earlier eigenvalues. A single matrix fails
+    // before writing anything, so it keeps the direct destination.
+    let mut stage = if batch > 1 {
+        Some(pooled_output::<T::ComplexScalar>(
+            buffers,
+            OP,
+            "eigenvalues",
+            &values_shape,
+        )?)
+    } else {
+        None
+    };
+    let target = match stage.as_mut() {
+        Some(lease) => lease.as_uninit_slice_mut(),
+        None => values_slice,
+    };
+    T::eig_batch(
+        raw_view(OP, input)?,
+        target,
+        None,
+        workspace.bytes_mut(),
+        exec,
+    )
+    .map_err(provider(Op::EigValues))?;
+    if let Some(lease) = stage {
+        let values_out = finish_lease(lease)?;
+        for (dst, &src) in values_slice.iter_mut().zip(values_out.host_data()?) {
+            dst.write(src);
+        }
+    }
     Ok(true)
 }
 

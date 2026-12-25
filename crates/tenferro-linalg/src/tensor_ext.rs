@@ -743,6 +743,14 @@ fn det_impl<B: LinalgBackend + ?Sized>(
     backend: &mut B,
 ) -> tenferro_tensor::Result<Tensor> {
     let magnitude = backend.exp_read(TensorRead::from_tensor(&logabsdet))?;
+    // Complex inputs yield a complex `sign` and a real `logabsdet`; `mul_read`
+    // requires matching dtypes for batched (non-scalar) outputs, so cast the
+    // real magnitude to `sign`'s dtype before multiplying.
+    let magnitude = if magnitude.dtype() == sign.dtype() {
+        magnitude
+    } else {
+        backend.convert_read(TensorRead::from_tensor(&magnitude), sign.dtype())?
+    };
     backend.mul_read(
         TensorRead::from_tensor(&sign),
         TensorRead::from_tensor(&magnitude),
@@ -788,7 +796,7 @@ fn pinv_read<B: LinalgBackend + ?Sized>(
 
 /// Which rule the closing step of a composite puts on a host destination.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ClosingStep {
+pub(crate) enum ClosingStep {
     /// A solve: the destination carries the placement the CPU engine gives its results.
     Solve,
     /// A contraction: any host memory.
@@ -797,14 +805,13 @@ enum ClosingStep {
 
 /// Checks a composite's destination before anything is computed: shape, dtype and writability,
 /// storage overlap with the operands, and residency on the engine that will write it.
-fn validate_composite_destination(
-    session: &mut dyn Engine,
+pub(crate) fn validate_composite_destination_metadata(
     op: &'static str,
     shape: &[usize],
     dtype: DType,
     inputs: &[TensorRead<'_>],
     out: &TensorWrite<'_>,
-    closing: ClosingStep,
+    expected_placement: Option<&Placement>,
 ) -> tenferro_tensor::Result<()> {
     if out.shape() != shape {
         return Err(tenferro_tensor::Error::shape_mismatch(
@@ -820,14 +827,39 @@ fn validate_composite_destination(
             out.dtype(),
         ));
     }
+    if let Some(expected_placement) = expected_placement
+        && out.as_read().placement() != expected_placement
+    {
+        return Err(tenferro_tensor::Error::invalid_argument(
+            op,
+            "out",
+            format!(
+                "destination placement {:?} does not match input placement {:?}",
+                out.as_read().placement(),
+                expected_placement
+            ),
+        ));
+    }
     out.ensure_writable(op)?;
-    tenferro_tensor::backend::validate_read_into_destination(op, inputs, out)?;
+    tenferro_tensor::backend::validate_read_into_destination(op, inputs, out)
+}
+
+pub(crate) fn validate_composite_destination(
+    session: &mut dyn Engine,
+    op: &'static str,
+    shape: &[usize],
+    dtype: DType,
+    inputs: &[TensorRead<'_>],
+    out: &TensorWrite<'_>,
+    closing: ClosingStep,
+) -> tenferro_tensor::Result<()> {
+    validate_composite_destination_metadata(op, shape, dtype, inputs, out, None)?;
     validate_destination_residency(session, op, out, closing)
 }
 
 /// Refuses a destination the closing step could not write on `session`, so that no factorization
 /// runs first. A session without a linalg capability is left to [`with_linalg_backend`].
-fn validate_destination_residency(
+pub(crate) fn validate_destination_residency(
     session: &mut dyn Engine,
     op: &'static str,
     out: &TensorWrite<'_>,
@@ -1032,7 +1064,10 @@ fn eye_like<B: LinalgBackend + ?Sized>(
     backend.embed_diagonal_read(TensorRead::from_tensor(&diagonal), 0, 1)
 }
 
-fn ensure_float_or_complex(op: &'static str, dtype: DType) -> tenferro_tensor::Result<()> {
+pub(crate) fn ensure_float_or_complex(
+    op: &'static str,
+    dtype: DType,
+) -> tenferro_tensor::Result<()> {
     match dtype {
         DType::F32 | DType::F64 | DType::C32 | DType::C64 => Ok(()),
         _ => Err(crate::error::unsupported_dtype(op, dtype)),

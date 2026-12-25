@@ -9,3 +9,11 @@ pub(crate) fn real_values_dtype(dtype: DType) -> DType {
         other => other,
     }
 }
+
+pub(crate) fn complex_values_dtype(dtype: DType) -> DType {
+    match dtype {
+        DType::F64 | DType::C64 => DType::C64,
+        DType::F32 | DType::C32 => DType::C32,
+        other => other,
+    }
+}

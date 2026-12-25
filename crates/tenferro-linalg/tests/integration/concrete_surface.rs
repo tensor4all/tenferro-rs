@@ -1577,3 +1577,78 @@ fn matrix_one_and_inf_norms_handle_non_leading_axes_and_batches() {
     assert_eq!(norm(NormOrd::Inf, &mut host), vec![11.0, 15.0]);
     assert_eq!(norm(NormOrd::NegInf, &mut host), vec![3.0, 7.0]);
 }
+
+#[test]
+fn public_overwrite_destinations_for_eig_eigvals_det_slogdet_and_norm() {
+    let mut host = CpuEngine::serial();
+    let c_nan = Complex64::new(f64::NAN, f64::NAN);
+
+    // Real rotation-scaled matrix [[1, -2], [2, 1]] has conjugate eigenvalues 1 ± 2i.
+    let rot =
+        TypedTensor::<f64>::from_vec_col_major(vec![2, 2], vec![1.0, 2.0, -2.0, 1.0]).unwrap();
+    let mut eig_vals =
+        TypedTensor::<Complex64>::from_vec_col_major(vec![2], vec![c_nan; 2]).unwrap();
+    let mut eig_vecs =
+        TypedTensor::<Complex64>::from_vec_col_major(vec![2, 2], vec![c_nan; 4]).unwrap();
+    rot.eig_into(
+        &mut host,
+        Eig {
+            values: Dest::overwrite(&mut eig_vals),
+            vectors: Dest::overwrite(&mut eig_vecs),
+        },
+    )
+    .unwrap();
+    let mut vals_only =
+        TypedTensor::<Complex64>::from_vec_col_major(vec![2], vec![c_nan; 2]).unwrap();
+    rot.eigvals_into(&mut host, Dest::overwrite(&mut vals_only))
+        .unwrap();
+    for v in eig_vals.host_data().unwrap() {
+        assert!((v.re - 1.0).abs() < 1e-12 && (v.im.abs() - 2.0).abs() < 1e-12);
+    }
+    assert_eq!(
+        vals_only.host_data().unwrap(),
+        eig_vals.host_data().unwrap()
+    );
+
+    // Singular matrix: det = 0, sign = 0, log_abs_det = -inf.
+    let singular = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 2.0, 4.0]).unwrap();
+    let mut det_out = Tensor::from_vec_col_major(vec![], vec![f64::NAN]).unwrap();
+    singular
+        .det_into(&mut host, Dest::overwrite(&mut det_out))
+        .unwrap();
+    assert_eq!(det_out.as_slice::<f64>().unwrap(), &[0.0]);
+
+    let mut sign_out = Tensor::from_vec_col_major(vec![], vec![f64::NAN]).unwrap();
+    let mut log_out = Tensor::from_vec_col_major(vec![], vec![f64::NAN]).unwrap();
+    singular
+        .slogdet_into(
+            &mut host,
+            Slogdet {
+                sign: Dest::overwrite(&mut sign_out),
+                log_abs_det: Dest::overwrite(&mut log_out),
+            },
+        )
+        .unwrap();
+    assert_eq!(sign_out.as_slice::<f64>().unwrap(), &[0.0]);
+    assert_eq!(log_out.as_slice::<f64>().unwrap(), &[f64::NEG_INFINITY]);
+
+    // Complex norm into real magnitude destination.
+    let cmat = TypedTensor::<Complex64>::from_vec_col_major(
+        vec![2, 2],
+        vec![
+            Complex64::new(3.0, 4.0),
+            Complex64::new(0.0, 0.0),
+            Complex64::new(0.0, 0.0),
+            Complex64::new(0.0, 12.0),
+        ],
+    )
+    .unwrap();
+    let mut norm_out = TypedTensor::<f64>::from_vec_col_major(vec![], vec![f64::NAN]).unwrap();
+    cmat.norm_into(
+        &NormOptions::default(),
+        &mut host,
+        Dest::overwrite(&mut norm_out),
+    )
+    .unwrap();
+    assert!((norm_out.host_data().unwrap()[0] - 13.0).abs() < 1e-12);
+}

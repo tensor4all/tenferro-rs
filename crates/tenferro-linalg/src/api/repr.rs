@@ -48,8 +48,13 @@ pub trait LinalgRepr: Repr {
     type IndexRepr: Repr<Value = Self::Index>;
     /// The writable target of a real-valued result (`TensorWrite` or
     /// `TypedTensorWrite<T::Real>`), the destination of `eigvalsh_into`,
-    /// `svdvals_into` and the spectrum of `eigh_into` / `svd_into`.
+    /// `svdvals_into`, `norm_into`, the spectrum of `eigh_into` / `svd_into`
+    /// and `log_abs_det` of `slogdet_into`.
     type RealWrite<'a>;
+    /// The representation of complex-valued results (`Erased` or
+    /// `Typed<T::Complex>`), whose [`Repr::Write`] is the writable target of
+    /// `eig_into` and `eigvals_into`.
+    type ComplexRepr: Repr<Value = Self::Complex>;
 
     /// Erase a writable real-valued target to [`TensorWrite`]. Metadata only.
     ///
@@ -138,6 +143,7 @@ impl LinalgRepr for Erased {
     type Index = Tensor;
     type IndexRepr = Erased;
     type RealWrite<'a> = TensorWrite<'a>;
+    type ComplexRepr = Erased;
 
     fn erase_real_write<'a>(w: Self::RealWrite<'a>) -> TensorWrite<'a> {
         w
@@ -162,6 +168,7 @@ impl<T: LinalgScalar> LinalgRepr for Typed<T> {
     type Index = TypedTensor<i64>;
     type IndexRepr = Typed<i64>;
     type RealWrite<'a> = TypedTensorWrite<'a, <T as TensorScalar>::Real>;
+    type ComplexRepr = Typed<<T as LinalgScalar>::Complex>;
 
     fn erase_real_write<'a>(w: Self::RealWrite<'a>) -> TensorWrite<'a> {
         w.into_tensor_write()
