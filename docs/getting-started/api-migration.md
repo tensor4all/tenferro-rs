@@ -20,8 +20,9 @@ and `use tenferro_fft::...` stay as they are; only the dependency changes:
 | `tenferro-ext-tropical` from this repository (path or git) | `tenferro-ext-tropical = "0.17"` |
 | a `git` or `path` dependency on any of the three that points at tenferro-rs | the crates.io releases above, or a `git` dependency on tenferro-sci-rs |
 
-Pair tenferro 0.17 with tenferro-sci-rs 0.18 (release in progress), and
-tenferro 0.16 with tenferro-sci-rs 0.17.
+Pair tenferro 0.17 with tenferro-sci-rs 0.18.0 (published to crates.io on
+2026-12-25 JST; tag `v0.18.0` at `b60fccb8637ca6656607bfe6f13f2baf6cffe08d`),
+and tenferro 0.16 with tenferro-sci-rs 0.17.
 
 tenferro-sci-rs 0.17.0 builds against tenferro 0.16. Keep `tenferro-tensor`,
 `tenferro-runtime` and the other tenferro crates on `0.16` with it; mixing in a
