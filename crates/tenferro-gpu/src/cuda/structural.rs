@@ -7,8 +7,8 @@
 //! back to a host round trip.
 
 use tenferro_tensor::{
-    DType, MemoryKind, StorageBuffer, Tensor, TensorRead, TensorScalar, TensorStructural,
-    TensorView, TensorViewMut, TensorWrite, TypedTensor,
+    AllocationDomainId, DType, MemoryKind, StorageBuffer, Tensor, TensorRead, TensorScalar,
+    TensorStructural, TensorView, TensorViewMut, TensorWrite, TypedTensor,
 };
 
 use t4a_cuda_kernels::{
@@ -5367,6 +5367,59 @@ impl CudaEngine {
     }
 }
 
+/// Admit a contraction destination before any operand is staged, scratch allocated or
+/// destination written.
+///
+/// Metadata validation runs before this call. Here the destination is checked for read-only
+/// storage, host memory (never an implicit transfer), allocation domain, the view copy-ABI rank
+/// ceiling, and finally a contraction dtype. A strided or offset destination view is admitted:
+/// its caller computes in a compact same-device scratch and copies once into the view.
+fn admit_dot_destination(
+    domain: AllocationDomainId,
+    dtype: DType,
+    out: &TensorWrite<'_>,
+    op: &'static str,
+) -> crate::Result<()> {
+    out.ensure_writable(op)?;
+    if out.is_host_memory() {
+        let refusal = match out {
+            TensorWrite::Tensor(_) => "a host tensor would need an implicit transfer",
+            TensorWrite::View(_) => "a host view would need an implicit transfer",
+        };
+        return Err(crate::Error::unsupported(op, refusal));
+    }
+    match out.as_read().allocation_domain() {
+        Some(found) if found == domain => {}
+        Some(_) => {
+            return Err(crate::Error::runtime_state(
+                op,
+                "expected a CUDA allocation of this runtime",
+            ))
+        }
+        None => {
+            return Err(crate::Error::runtime_state(
+                op,
+                "expected a CUDA allocation of this backend",
+            ))
+        }
+    }
+    if matches!(out, TensorWrite::View(_)) {
+        let rank = out.shape().len();
+        let limit = t4a_cuda_kernels::MAX_RANK;
+        if rank > limit {
+            return Err(crate::Error::unsupported(
+                op,
+                format!(
+                    "destination view rank {rank} is not served: the CUDA dot scratch-to-view \
+                     copy ABI supports at most {limit} modes; use an owned Tensor destination instead"
+                ),
+            ));
+        }
+    }
+    contraction_dtype(dtype, op)?;
+    Ok(())
+}
+
 /// The kernel crate's dtype tag for a contraction, which cuTENSOR serves for all four.
 fn contraction_dtype(dtype: DType, op: &'static str) -> crate::Result<t4a_cuda_kernels::DType> {
     Ok(match dtype {
@@ -7019,26 +7072,6 @@ fn scalar_pair(value: tenferro_tensor::ContractionScalar) -> (f64, f64) {
 }
 
 impl CudaEngine {
-    /// Resolve a dot destination whose scratch-to-view copy uses the fixed-rank ABI.
-    fn dot_write_region<'v, 'a: 'v>(
-        &self,
-        output: &'v TensorWrite<'a>,
-        op: &'static str,
-    ) -> crate::Result<Region<'v>> {
-        let rank = output.shape().len();
-        let limit = t4a_cuda_kernels::MAX_RANK;
-        if matches!(output, TensorWrite::View(_)) && rank > limit {
-            return Err(crate::Error::unsupported(
-                op,
-                format!(
-                    "destination view rank {rank} is not served: the CUDA dot scratch-to-view \
-                     copy ABI supports at most {limit} modes; use an owned Tensor destination instead"
-                ),
-            ));
-        }
-        self.write_region(output, op)
-    }
-
     /// Submit one dot-general into an already allocated destination and wait for it.
     ///
     /// # Errors
@@ -7289,7 +7322,10 @@ impl tenferro_tensor::TensorDot for CudaEngine {
         out: TensorWrite<'_>,
     ) -> crate::Result<()> {
         let op = "dot_general_read_into";
-        out.ensure_writable(op)?;
+        drop(tenferro_tensor::backend::validate_dot_general_read_into(
+            &lhs, &rhs, config, &out, op,
+        )?);
+        admit_dot_destination(self.runtime().allocation_domain_id(), lhs.dtype(), &out, op)?;
         match out {
             TensorWrite::Tensor(output) => {
                 let left = self.dot_operand(&lhs, op)?;
@@ -7310,14 +7346,9 @@ impl tenferro_tensor::TensorDot for CudaEngine {
             view @ TensorWrite::View(_) => {
                 // cuTENSOR is handed one destination, so the product lands in a compact scratch
                 // of the caller's shape and `ContiguousToView` writes the region once. The
-                // shared validator settles dtype and shape against the destination, and the
-                // contraction dtype is refused before either operand is staged or the scratch is
-                // allocated: cuTENSOR serves four dtypes and nothing else.
-                let destination = self.dot_write_region(&view, op)?;
-                drop(tenferro_tensor::backend::validate_dot_general_read_into(
-                    &lhs, &rhs, config, &view, op,
-                )?);
-                contraction_dtype(lhs.dtype(), op)?;
+                // destination admission above settles validation, residency, rank and dtype
+                // before either operand is staged or the scratch is allocated.
+                let destination = self.write_region(&view, op)?;
                 let left = self.dot_operand(&lhs, op)?;
                 let right = self.dot_operand(&rhs, op)?;
                 let scratch = self.submit_dot_allocating(
@@ -7371,7 +7402,7 @@ impl tenferro_tensor::TensorDot for CudaEngine {
             &out,
             op,
         )?);
-        out.ensure_writable(op)?;
+        admit_dot_destination(self.runtime().allocation_domain_id(), lhs.dtype(), &out, op)?;
         match out {
             TensorWrite::Tensor(output) => {
                 let left = self.dot_operand(&lhs, op)?;
@@ -7390,7 +7421,7 @@ impl tenferro_tensor::TensorDot for CudaEngine {
                 )
             }
             view @ TensorWrite::View(_) => {
-                let destination = self.dot_write_region(&view, op)?;
+                let destination = self.write_region(&view, op)?;
                 let left = self.dot_operand(&lhs, op)?;
                 let right = self.dot_operand(&rhs, op)?;
                 let beta = scalar_pair(accumulation.beta);

@@ -540,6 +540,24 @@ const NON_CONCRETE: [(&str, &[&str]); 10] = [
 ];
 
 #[test]
+fn contraction_destination_policy_is_recorded() {
+    for name in ["matmul", "dot_general"] {
+        let op = API_OPS
+            .iter()
+            .find(|op| op.name == name)
+            .unwrap_or_else(|| panic!("missing contraction {name}"));
+        assert_eq!(op.destination_class, "materializing", "{name}");
+        assert_eq!(op.destructive_aliasing, "forbidden", "{name}");
+        assert_eq!(op.into, ["overwrite", "accumulate", "scaled"], "{name}");
+        assert_eq!(
+            op.target_into,
+            ["overwrite", "accumulate", "scaled"],
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn destination_classification_covers_every_core_entry() {
     let mut counts = BTreeMap::new();
     for op in API_OPS {

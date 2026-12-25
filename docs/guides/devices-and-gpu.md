@@ -519,7 +519,7 @@ Legend:
 | `softplus` | `F32`, `F64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |
 | `gelu` | `F32`, `F64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |
 | `gelu_tanh` | `F32`, `F64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |
-| `dot_general` | `F32`, `F64`, `C32`, `C64` | none | same as input | result Native; read FallbackCopy; write Native; strided Unsupported; accumulation Native |
+| `dot_general` | `F32`, `F64`, `C32`, `C64` | none | same as input | result Native; read FallbackCopy; write Native; strided FallbackCopy; accumulation Native |
 | `reduce_sum` | `F32`, `F64`, `I32`, `I64`, `C32`, `C64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |
 | `reduce_sum_squares` | `F32`, `F64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |
 | `reduce_prod` | `F32`, `F64`, `I32`, `I64`, `C32`, `C64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |
@@ -545,11 +545,20 @@ disagree.
 CUDA dot conjugation flags are accepted for all four supported scalar dtypes:
 `F32`/`F64` conjugation is the identity, while `C32`/`C64` conjugate the
 selected operands. `dot_general_read_into` and `dot_general_read_into_accum`
-currently accept destination **views of at most 8 modes**. The limit belongs
-to the scratch-to-view copy ABI, not cuTENSOR contraction. A wider destination
-view returns `Unsupported` with its rank and the supported limit before any
-output is modified. Use an owned `Tensor` destination (or the allocating dot
-entry) instead; owned outputs are not subject to this copy-ABI ceiling.
+write an owned compact `Tensor` destination directly through cuTENSOR, including
+the overwrite, accumulate and scaled modes with conjugation flags. A strided or
+offset destination view is admitted up to `t4a_cuda_kernels::MAX_RANK` modes
+(25 in the pinned catalogue): the product lands in a same-device compact scratch
+of the destination's shape and one `ContiguousToView` launch writes the region,
+so nothing transfers to the host. The limit belongs to that scratch-to-view copy
+ABI, not cuTENSOR contraction; a wider destination view returns `Unsupported`
+with its rank and the supported limit before any operand is staged or output
+modified. Use an owned `Tensor` destination (or the allocating dot entry)
+instead; owned outputs are not subject to this copy-ABI ceiling. Host
+destinations, foreign allocations, read-only storage and non-contraction dtypes
+(`I32`, `I64`, `Bool`) are refused explicitly before staging or writing. The
+capability table records direct owned writes as `write_output: Native` and view
+copies as `strided_output: FallbackCopy`.
 
 Additional CUDA coverage outside the core descriptor is tracked below; these
 operation families are not modeled by the backend capability descriptor.

@@ -395,6 +395,17 @@ memory above its release threshold. The next large allocation then mapped that
 memory again. A workload with more distinct shapes than the cache holds paid
 both costs on every miss.
 
+Contraction destinations follow the same no-transfer rule. An owned compact
+`Tensor` destination is written directly by cuTENSOR; a `TensorWrite::View`
+destination contracts into a compact same-device scratch of the view's shape and
+writes the region once through `ContiguousToView`, up to
+`t4a_cuda_kernels::MAX_RANK` modes. `admit_dot_destination` refuses read-only
+storage, host tensors or views (never an implicit transfer), foreign allocations,
+views past that rank and dtypes outside `F32`/`F64`/`C32`/`C64` before staging an
+operand or allocating scratch. The capability table records the direct owned
+route as `write_output: Native` and the view scratch route as
+`strided_output: FallbackCopy`.
+
 A contraction plan is created with a workspace limit. The plan cache keeps only
 the bytes each call needs: once the plan exists, the plan's own
 `CUTENSOR_PLAN_REQUIRED_WORKSPACE` ("exact required workspace in bytes that is

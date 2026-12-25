@@ -81,7 +81,7 @@ zero `beta` never reads the destination.
 | Provider | Execution with either flag set |
 | --- | --- |
 | CPU (`f32`, `f64`, `c32`, `c64`) | Direct write to compact and strided host destinations. The flags are part of the plan key; coefficients and buffers are arguments of each call. |
-| CUDA | Native flags. A compact destination is written directly; a strided one goes through a same-device compact scratch. The cached entry ignores the slot. |
+| CUDA | Native flags. An owned compact destination is written directly; a strided or offset destination view contracts into a same-device compact scratch and is copied once (capability `strided_output: FallbackCopy`). Host destinations, foreign allocations, read-only storage, view ranks above the copy ABI and non-contraction dtypes are refused before any operand is staged or destination written. The cached entry ignores the slot. |
 | Provider using the trait defaults | Result-sized temporary, plus `conj_read` copies unless the provider overrides `dot_general_with_conj_read`; then a host update. A destination outside host memory is `Unsupported` before the provider runs. |
 | Metal | `Unsupported`: it has no contraction yet. |
 
