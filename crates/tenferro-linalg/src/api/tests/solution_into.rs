@@ -605,11 +605,12 @@ impl BackendStorage<f64> for ReadOnlyBackend {
     }
 }
 
-/// The complete-pivot fallback refuses an unwritable destination before factorizing `a`: a
-/// singular matrix that would be a numerical failure reports the destination error instead, and a
+/// The complete-pivot destination path refuses an unwritable destination before factorizing `a`:
+/// the shared validator rejects read-only storage, the CPU fallback rejects storage the CPU engine
+/// cannot write, a singular matrix would be a numerical failure if factorization ran, and a
 /// rejected host destination keeps its sentinel bytes.
 #[test]
-fn full_pivot_fallback_rejects_an_unwritable_destination_before_factorizing() -> TestResult<()> {
+fn full_pivot_solve_rejects_an_unwritable_destination_before_factorizing() -> TestResult<()> {
     let mut e = CpuEngine::serial();
     let singular = tensor::<f64>((vec![2, 2], vec![1.0, 2.0, 2.0, 4.0]))?;
     let b = tensor::<f64>(rhs())?;

@@ -852,26 +852,31 @@ pub(crate) fn validate_composite_destination(
     inputs: &[TensorRead<'_>],
     out: &TensorWrite<'_>,
     closing: ClosingStep,
-) -> tenferro_tensor::Result<()> {
+) -> tenferro_tensor::Result<bool> {
     validate_composite_destination_metadata(op, shape, dtype, inputs, out, None)?;
     validate_destination_residency(session, op, out, closing)
 }
 
 /// Refuses a destination the closing step could not write on `session`, so that no factorization
-/// runs first. A session without a linalg capability is left to [`with_linalg_backend`].
+/// runs first. Returns whether the closing contraction must stage its result into an owned
+/// temporary: the CUDA contraction writes through a raw submission whose seal can fail after
+/// cuTENSOR has already enqueued the write, so computing into a temporary and copying only after
+/// the contraction succeeds keeps `out` untouched on every error path. A session without a linalg
+/// capability is left to [`with_linalg_backend`].
 pub(crate) fn validate_destination_residency(
     session: &mut dyn Engine,
     op: &'static str,
     out: &TensorWrite<'_>,
     closing: ClosingStep,
-) -> tenferro_tensor::Result<()> {
+) -> tenferro_tensor::Result<bool> {
     #[cfg(feature = "cuda")]
-    if let Some(checked) = with_cuda_engine(session, |backend| -> tenferro_tensor::Result<()> {
+    if let Some(checked) = with_cuda_engine(session, |backend| -> tenferro_tensor::Result<bool> {
         crate::gpu::ensure_device_resident_read(backend, op, &out.as_read())?;
-        if closing == ClosingStep::Contraction {
+        let stage_contraction = closing == ClosingStep::Contraction;
+        if stage_contraction {
             backend.preflight_dot_destination(op, out)?;
         }
-        Ok(())
+        Ok(stage_contraction)
     }) {
         return checked;
     }
@@ -890,24 +895,7 @@ pub(crate) fn validate_destination_residency(
             ));
         }
     }
-    Ok(())
-}
-
-/// Whether a closing contraction must stage its result into an owned temporary.
-///
-/// The CUDA contraction writes through a raw submission whose seal can fail after cuTENSOR has
-/// already enqueued the write. Computing into a temporary and copying only after the contraction
-/// succeeds keeps `out` untouched on every error path.
-fn contraction_stages_on_session(session: &mut dyn Engine) -> bool {
-    #[cfg(feature = "cuda")]
-    {
-        with_cuda_engine(session, |_| ()).is_some()
-    }
-    #[cfg(not(feature = "cuda"))]
-    {
-        let _ = session;
-        false
-    }
+    Ok(false)
 }
 
 /// [`inv_read`] into a caller-owned destination: the solve against the identity writes `out`.
@@ -952,7 +940,7 @@ pub(crate) fn pinv_read_into(
     }
     let mut shape = a.shape().to_vec();
     shape.swap(0, 1);
-    validate_composite_destination(
+    let stage_contraction = validate_composite_destination(
         session,
         OP,
         &shape,
@@ -961,7 +949,6 @@ pub(crate) fn pinv_read_into(
         &out,
         ClosingStep::Contraction,
     )?;
-    let stage_contraction = contraction_stages_on_session(session);
     with_linalg_backend(session, OP, |backend| {
         let rtol = rtol.unwrap_or_else(|| default_pinv_rtol(a.dtype(), a.shape()));
         let outputs = three(backend.svd_read(a)?, OP)?;
