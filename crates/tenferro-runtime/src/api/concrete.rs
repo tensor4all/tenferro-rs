@@ -75,15 +75,6 @@ fn same_dtype_as_destination(
     Ok(())
 }
 
-/// The real-valued result dtype of `abs` for a runtime input dtype.
-fn abs_result_dtype(dtype: DType) -> DType {
-    match dtype {
-        DType::C32 => DType::F32,
-        DType::C64 => DType::F64,
-        other => other,
-    }
-}
-
 /// Check that two operands share a dtype before provider work.
 fn same_dtype_operands(op: &'static str, operands: &[&TensorRead<'_>]) -> Res<DType> {
     let expected = operands[0].dtype();
@@ -496,16 +487,17 @@ where
     copy_result_into(op, result, out, e)
 }
 
-pub(crate) fn scale_real_into<X: AsView + ?Sized>(
+fn scale_into_with_factor<'a, X: AsView + ?Sized>(
+    op: &'static str,
     a: &X,
-    factor: f64,
+    scalar: Tensor,
+    fallback: impl FnOnce(TensorRead<'_>, &mut dyn Engine) -> Res<Tensor>,
     e: &mut dyn Engine,
-    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+    dest: Dest<<X::Repr as Repr>::Write<'a>>,
 ) -> Res<()>
 where
     X::Repr: CoreRepr,
 {
-    let op = "scale_real_into";
     let a = a.as_read();
     let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
     same_dtype_as_destination(op, &[&a], &out)?;
@@ -516,12 +508,31 @@ where
         Some(a.dtype()),
         out,
     )?;
-    let scalar = crate::scale::real_scale_scalar(a.dtype(), factor)?;
     if let Some(alpha) = crate::scale::contraction_scalar(&scalar)? {
         return e.scale_read_into(alpha, a, out);
     }
-    let result = body::scale_real(a, factor, e)?;
+    let result = fallback(a, e)?;
     copy_result_into(op, result, out, e)
+}
+
+pub(crate) fn scale_real_into<X: AsView + ?Sized>(
+    a: &X,
+    factor: f64,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let scalar = crate::scale::real_scale_scalar(a.as_read().dtype(), factor)?;
+    scale_into_with_factor(
+        "scale_real_into",
+        a,
+        scalar,
+        |a, e| body::scale_real(a, factor, e),
+        e,
+        dest,
+    )
 }
 
 pub(crate) fn scale_complex_into<X: AsView + ?Sized>(
@@ -533,23 +544,15 @@ pub(crate) fn scale_complex_into<X: AsView + ?Sized>(
 where
     X::Repr: CoreRepr,
 {
-    let op = "scale_complex_into";
-    let a = a.as_read();
-    let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
-    same_dtype_as_destination(op, &[&a], &out)?;
-    let out = prepare_overwrite_dest(
-        op,
-        std::slice::from_ref(&a),
-        Some(a.shape()),
-        Some(a.dtype()),
-        out,
-    )?;
-    let scalar = crate::scale::complex_scale_scalar(a.dtype(), factor)?;
-    if let Some(alpha) = crate::scale::contraction_scalar(&scalar)? {
-        return e.scale_read_into(alpha, a, out);
-    }
-    let result = body::scale_complex(a, factor, e)?;
-    copy_result_into(op, result, out, e)
+    let scalar = crate::scale::complex_scale_scalar(a.as_read().dtype(), factor)?;
+    scale_into_with_factor(
+        "scale_complex_into",
+        a,
+        scalar,
+        |a, e| body::scale_complex(a, factor, e),
+        e,
+        dest,
+    )
 }
 
 pub(crate) fn where_select<X: AsView + ?Sized, Y: SelectOperand<X::Repr> + ?Sized>(
@@ -768,7 +771,7 @@ where
         op,
         std::slice::from_ref(&a),
         Some(a.shape()),
-        Some(abs_result_dtype(a.dtype())),
+        Some(crate::shape_infer::real_dtype_for_abs(a.dtype())),
         out,
     )?;
     let result = body::abs(a, e)?;
@@ -1541,6 +1544,29 @@ where
     body::cast(a.as_read(), to, e)
 }
 
+fn conversion_into<X: AsView + ?Sized>(
+    op: &'static str,
+    a: &X,
+    to: DType,
+    e: &mut dyn Engine,
+    dest: Dest<TensorWrite<'_>>,
+    run: fn(TensorRead<'_>, DType, &mut dyn Engine) -> Res<Tensor>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let a = a.as_read();
+    let out = prepare_overwrite_dest(
+        op,
+        std::slice::from_ref(&a),
+        Some(a.shape()),
+        Some(to),
+        overwrite_target(op, dest)?,
+    )?;
+    let result = run(a, to, e)?;
+    copy_result_into(op, result, out, e)
+}
+
 pub(crate) fn convert_into<X: AsView + ?Sized>(
     a: &X,
     to: DType,
@@ -1550,17 +1576,7 @@ pub(crate) fn convert_into<X: AsView + ?Sized>(
 where
     X::Repr: CoreRepr,
 {
-    let op = "convert_into";
-    let a = a.as_read();
-    let out = prepare_overwrite_dest(
-        op,
-        std::slice::from_ref(&a),
-        Some(a.shape()),
-        Some(to),
-        overwrite_target(op, dest)?,
-    )?;
-    let result = body::convert(a, to, e)?;
-    copy_result_into(op, result, out, e)
+    conversion_into("convert_into", a, to, e, dest, body::convert)
 }
 
 pub(crate) fn cast_into<X: AsView + ?Sized>(
@@ -1572,17 +1588,7 @@ pub(crate) fn cast_into<X: AsView + ?Sized>(
 where
     X::Repr: CoreRepr,
 {
-    let op = "cast_into";
-    let a = a.as_read();
-    let out = prepare_overwrite_dest(
-        op,
-        std::slice::from_ref(&a),
-        Some(a.shape()),
-        Some(to),
-        overwrite_target(op, dest)?,
-    )?;
-    let result = body::cast(a, to, e)?;
-    copy_result_into(op, result, out, e)
+    conversion_into("cast_into", a, to, e, dest, body::cast)
 }
 
 pub(crate) fn scale_real<X: AsView + ?Sized>(a: &X, factor: f64, e: &mut dyn Engine) -> Res<Val<X>>

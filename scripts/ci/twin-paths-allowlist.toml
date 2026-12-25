@@ -1750,3 +1750,55 @@ kind = "dead"
 left = "crates/tenferro-runtime/src/api/concrete.rs::concatenate_into"
 issue = "#3360"
 reason = "Called by the `CoreOps::concatenate_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."
+
+# #3356/#3357: the concrete result-typed, clamp and scaling `_into` wrappers
+# are called by the `CoreOps` trait implementation that `api_ops!` expands; the
+# source scanner does not expand proc macros, so the generated call sites are
+# invisible to it.
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-runtime/src/api/concrete.rs::clamp_into"
+issue = "#3356"
+reason = "Called by the `CoreOps::clamp_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-runtime/src/api/concrete.rs::scale_real_into"
+issue = "#3356"
+reason = "Called by the `CoreOps::scale_real_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-runtime/src/api/concrete.rs::scale_complex_into"
+issue = "#3356"
+reason = "Called by the `CoreOps::scale_complex_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-runtime/src/api/concrete.rs::abs_into"
+issue = "#3357"
+reason = "Called by the `CoreOps::abs_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-runtime/src/api/concrete.rs::compare_into"
+issue = "#3357"
+reason = "Called by the `CoreOps::compare_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-runtime/src/api/concrete.rs::where_select_into"
+issue = "#3357"
+reason = "Called by the `CoreOps::where_select_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-runtime/src/api/concrete.rs::convert_into"
+issue = "#3357"
+reason = "Called by the `CoreOps::convert_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-runtime/src/api/concrete.rs::cast_into"
+issue = "#3357"
+reason = "Called by the `CoreOps::cast_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."
