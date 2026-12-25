@@ -72,15 +72,71 @@ REINTRODUCED = {
 RETIRED_LINALG = "tenferro_linalg::svd_with_exec"
 
 
-def _concrete_into_sig(crate: str, trait: str, op_name: str) -> str:
-    dest = "tenferro_tensor::dest::Dest<<Self::Repr as tenferro_tensor::view::Repr>::Write<'_>>"
-    if trait == "LinalgOps" and op_name in ("svd", "qr", "eigh"):
-        real = "tenferro_tensor::dest::Dest<<Self::Repr as tenferro_linalg::LinalgRepr>::RealWrite>"
-        dest = f"{crate}::{op_name.title()}<{dest}{', ' + real if op_name != 'qr' else ''}>"
+DEFAULT_CONCRETE_DEST = (
+    "tenferro_tensor::dest::Dest<<Self::Repr as tenferro_tensor::Repr>::Write<'_>>"
+)
+
+
+def _synthesize_dest_type(
+    expr: str,
+    layer: CHECKER.LayerSpec,
+    crate: str,
+    seen: frozenset[str] = frozenset(),
+) -> str:
+    """Synthesize a compiled destination parameter type from registry metadata."""
+    raw = expr.strip().rstrip(";").strip()
+    if raw in seen:
+        return re.sub(r"\bcrate::", f"{crate}::", raw)
+    next_seen = seen | ({raw} if raw in layer.types else set())
+    resolved = CHECKER._resolve_type_alias(raw, layer.types, seen)
+    parsed = CHECKER._parse_type_expr(resolved)
+    if parsed is None:
+        return re.sub(r"\bcrate::", f"{crate}::", resolved)
+    path, args, rest = parsed
+    if rest.strip():
+        return re.sub(r"\bcrate::", f"{crate}::", resolved)
+    canonical = CHECKER._canonical_dest_path(path, crate)
+    if args is None:
+        return canonical
+    rendered_args = [
+        _synthesize_dest_type(arg, layer, crate, next_seen) for arg in args
+    ]
+    return f"{canonical}<{', '.join(rendered_args)}>"
+
+
+def _concrete_into_sig(
+    crate: str,
+    trait: str,
+    op_name: str,
+    dest: str = DEFAULT_CONCRETE_DEST,
+) -> str:
     return (
         f"pub fn {crate}::{trait}::{op_name}_into(&self, {ENGINE}, {dest}) "
         f"-> {TR}<()> where Self::Repr: {crate}::Repr"
     )
+
+
+def _registry_dest_type(
+    crate: str,
+    trait: str,
+    op_name: str,
+    root: pathlib.Path = ROOT,
+) -> str:
+    reg = CHECKER.parse_registries(root)
+    for fam in reg.families:
+        if fam.crate != crate:
+            continue
+        for layer in fam.layers.values():
+            if not (layer.has_dest and layer.trait_name == trait):
+                continue
+            for op in fam.ops:
+                if op.name == op_name:
+                    expected_expr = op.dest or layer.dest_expr or ""
+                    assert expected_expr, (
+                        f"missing dest expression for {crate}::{trait}::{op_name}"
+                    )
+                    return _synthesize_dest_type(expected_expr, layer, fam.crate)
+    raise AssertionError(f"op not found in registries: {crate}::{trait}::{op_name}")
 
 
 def _eager_session_into_sig(op_name: str) -> str:
@@ -92,7 +148,7 @@ def _eager_session_into_sig(op_name: str) -> str:
     )
 
 
-def baseline_surface(tmp: pathlib.Path) -> pathlib.Path:
+def baseline_surface(tmp: pathlib.Path, root: pathlib.Path = ROOT) -> pathlib.Path:
     """A conforming surface synthesized from the parsed registries.
 
     Rule 1 applies per profile, so every declared signature of a crate goes
@@ -101,7 +157,7 @@ def baseline_surface(tmp: pathlib.Path) -> pathlib.Path:
     declared concrete `into:` method on its layer trait in every profile of the
     owning crate.
     """
-    reg = CHECKER.parse_registries(ROOT)
+    reg = CHECKER.parse_registries(root)
     surface = tmp / "surface"
     surface.mkdir()
     profiles: dict[str, list[str]] = {
@@ -120,8 +176,13 @@ def baseline_surface(tmp: pathlib.Path) -> pathlib.Path:
                 continue
             for op in fam.ops:
                 if layer.name in op.layers and op.into:
+                    expected_expr = op.dest or layer.dest_expr or ""
+                    assert expected_expr, (
+                        f"missing dest expression for {fam.crate}::{layer.trait_name}::{op.name}"
+                    )
+                    dest = _synthesize_dest_type(expected_expr, layer, fam.crate)
                     profiles.setdefault(profile_name, []).append(
-                        _concrete_into_sig(fam.crate, layer.trait_name, op.name)
+                        _concrete_into_sig(fam.crate, layer.trait_name, op.name, dest)
                     )
     ad = sorted(
         s
@@ -789,7 +850,8 @@ def _dest_fixture_run(
 
 def test_destination_advertised_mode_without_compiled_method_fails() -> None:
     # Missing compiled concrete CoreOps::add_into in tenferro-runtime.txt fails rule 7.
-    add_sig = _concrete_into_sig("tenferro_runtime", "CoreOps", "add")
+    add_dest = _registry_dest_type("tenferro_runtime", "CoreOps", "add")
+    add_sig = _concrete_into_sig("tenferro_runtime", "CoreOps", "add", add_dest)
     errors = errors_after(remove=[add_sig], file="tenferro-runtime.txt")
     assert any(
         "advertised destination mode(s) [overwrite] for `add`" in e
@@ -798,7 +860,8 @@ def test_destination_advertised_mode_without_compiled_method_fails() -> None:
     ), errors
 
     # Missing compiled concrete LinalgOps::svd_into in either profile fails rule 7.
-    svd_sig = _concrete_into_sig("tenferro_linalg", "LinalgOps", "svd")
+    svd_dest = _registry_dest_type("tenferro_linalg", "LinalgOps", "svd")
+    svd_sig = _concrete_into_sig("tenferro_linalg", "LinalgOps", "svd", svd_dest)
     for profile in ("tenferro-linalg.txt", "tenferro-linalg+autodiff-cuda.txt"):
         errors = errors_after(remove=[svd_sig], file=profile)
         assert any(
@@ -811,12 +874,12 @@ def test_destination_advertised_mode_without_compiled_method_fails() -> None:
 
 def test_destination_compiled_method_with_wrong_signature_fails() -> None:
     # A compiled `*_into` method missing `Dest<...>` or returning a tensor fails rule 7.
-    add_sig = _concrete_into_sig("tenferro_runtime", "CoreOps", "add")
+    dest = _registry_dest_type("tenferro_runtime", "CoreOps", "add")
+    add_sig = _concrete_into_sig("tenferro_runtime", "CoreOps", "add", dest)
     bad_no_dest = f"pub fn tenferro_runtime::CoreOps::add_into(&self, {ENGINE}) -> {TR}<()>"
     errors = errors_after(add=[bad_no_dest], remove=[add_sig], file="tenferro-runtime.txt")
     assert any("does not take `Dest<...>` and return `Result<()>`" in e for e in errors), errors
 
-    dest = "tenferro_tensor::dest::Dest<<Self::Repr as tenferro_tensor::view::Repr>::Write<'_>>"
     for replacement in (
         f"core::option::Option<{dest}>",
         f"{dest}, u8",
@@ -840,12 +903,9 @@ def test_destination_compiled_method_with_wrong_signature_fails() -> None:
 
     # Composite destination containers must carry `Dest<...>` at every
     # destination payload position.
-    svd_sig = _concrete_into_sig("tenferro_linalg", "LinalgOps", "svd")
-    real_dest = (
-        "tenferro_tensor::dest::Dest<<Self::Repr as tenferro_linalg::LinalgRepr>::RealWrite>"
-    )
-    svd_dest = f"tenferro_linalg::Svd<{dest}, {real_dest}>"
-    assert svd_dest in svd_sig
+    svd_dest = _registry_dest_type("tenferro_linalg", "LinalgOps", "svd")
+    svd_sig = _concrete_into_sig("tenferro_linalg", "LinalgOps", "svd", svd_dest)
+    assert svd_dest.startswith("tenferro_linalg::Svd<") and svd_dest in svd_sig
     for replacement in (
         "tenferro_linalg::Svd<u8, u8>",
         f"tenferro_linalg::Svd<{dest}, u8>",
@@ -855,6 +915,151 @@ def test_destination_compiled_method_with_wrong_signature_fails() -> None:
         assert bad_dest != svd_sig
         errors = errors_after(add=[bad_dest], remove=[svd_sig], file="tenferro-linalg.txt")
         assert any("does not take `Svd<...>` and return `Result<()>`" in e for e in errors), errors
+
+
+def test_baseline_surface_synthesizes_arbitrary_composite_dest_containers() -> None:
+    # Regression guard: baseline_surface() must synthesize destination types
+    # directly from op.dest / layer.dest_expr + layer.types rather than a
+    # hardcoded op-name table (such as only svd/qr/eigh).
+    linalg_registry = """\
+api_ops! {
+    family: linalg;
+    destination_policy;
+
+    layer concrete {
+        trait_def: pub trait LinalgOps: tenferro_tensor::AsView;
+        dest: tenferro_tensor::Dest<<Self::Repr as tenferro_tensor::Repr>::Write<'_>>;
+        types {
+            WV = tenferro_tensor::Dest<<Self::Repr as tenferro_tensor::Repr>::Write<'_>>,
+            WR = tenferro_tensor::Dest<<Self::Repr as crate::LinalgRepr>::RealWrite<'_>>,
+            WI = tenferro_tensor::Dest<<<Self::Repr as crate::LinalgRepr>::IndexRepr as tenferro_tensor::Repr>::Write<'_>>
+        }
+    }
+
+    op rank_revealing_qr {
+        options: none;
+        layers: [concrete];
+        into: [overwrite];
+        target_into: [overwrite];
+        dest: crate::RankRevealingQrResult<WV, WI>;
+    }
+    op lu {
+        options: none;
+        layers: [concrete];
+        into: [overwrite];
+        target_into: [overwrite];
+        dest: crate::Lu<WV>;
+    }
+    op full_piv_lu {
+        options: none;
+        layers: [concrete];
+        into: [overwrite];
+        target_into: [overwrite];
+        dest: crate::FullPivLu<WV, WR>;
+    }
+    op full_piv_lu_truncated {
+        options: none;
+        layers: [concrete];
+        into: [overwrite];
+        target_into: [overwrite];
+        dest: crate::FullPivLuTruncated<WV, WR, WI>;
+    }
+    op svdvals {
+        options: none;
+        layers: [concrete];
+        into: [overwrite];
+        target_into: [overwrite];
+        dest: WR;
+    }
+    op cholesky {
+        options: none;
+        layers: [concrete];
+        into: [overwrite];
+        target_into: [overwrite];
+    }
+}
+"""
+    fixture_registry = """\
+api_ops! {
+    family: fixture;
+    destination_policy;
+
+    layer concrete {
+        trait_def: pub trait FixtureOps;
+        dest: tenferro_tensor::Dest<<Self::Repr as tenferro_tensor::Repr>::Write<'_>>;
+        types {
+            WV = tenferro_tensor::Dest<<Self::Repr as tenferro_tensor::Repr>::Write<'_>>,
+            WR = tenferro_tensor::Dest<<Self::Repr as crate::FixtureRepr>::RealWrite<'_>>
+        }
+    }
+
+    op decompose {
+        options: none;
+        layers: [concrete];
+        into: [overwrite];
+        target_into: [overwrite];
+        dest: crate::FactorPair<WV, WR>;
+    }
+}
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = pathlib.Path(tmp)
+        root = tmp_path / "root"
+        for rel, text in (
+            ("crates/tenferro-linalg/src/api/registry.rs", linalg_registry),
+            ("crates/tenferro-fixture/src/api/registry.rs", fixture_registry),
+        ):
+            reg_path = root / rel
+            reg_path.parent.mkdir(parents=True)
+            reg_path.write_text(text, encoding="utf-8")
+
+        surface = baseline_surface(tmp_path, root=root)
+        assert CHECKER.check(surface, root) == []
+
+        linalg_lines = (surface / "tenferro-linalg.txt").read_text(encoding="utf-8").splitlines()
+        cuda_lines = (
+            (surface / "tenferro-linalg+autodiff-cuda.txt")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        )
+        assert linalg_lines == cuda_lines
+        for op_name, expected_container in (
+            ("rank_revealing_qr", "tenferro_linalg::RankRevealingQrResult<"),
+            ("lu", "tenferro_linalg::Lu<"),
+            ("full_piv_lu", "tenferro_linalg::FullPivLu<"),
+            ("full_piv_lu_truncated", "tenferro_linalg::FullPivLuTruncated<"),
+        ):
+            matching = [line for line in linalg_lines if f"::{op_name}_into(" in line]
+            assert len(matching) == 1 and expected_container in matching[0], matching
+
+        fixture_lines = (surface / "tenferro-fixture.txt").read_text(encoding="utf-8").splitlines()
+        decompose_lines = [line for line in fixture_lines if "::decompose_into(" in line]
+        assert len(decompose_lines) == 1 and "tenferro_fixture::FactorPair<" in decompose_lines[0]
+
+        # Replacing a composite destination with the plain fallback Dest<...>
+        # (what a hardcoded op-name table emits) must fail rule 7.
+        rrqr_sig = next(line for line in linalg_lines if "::rank_revealing_qr_into(" in line)
+        fallback_rrqr = _concrete_into_sig("tenferro_linalg", "LinalgOps", "rank_revealing_qr")
+        edit(surface / "tenferro-linalg.txt", add=[fallback_rrqr], remove=[rrqr_sig])
+        errors = CHECKER.check(surface, root)
+        assert any(
+            "tenferro_linalg::LinalgOps::rank_revealing_qr_into" in e
+            and "does not take `RankRevealingQrResult<...>` and return `Result<()>`" in e
+            for e in errors
+        ), errors
+
+        fallback_decompose = _concrete_into_sig("tenferro_fixture", "FixtureOps", "decompose")
+        edit(
+            surface / "tenferro-fixture.txt",
+            add=[fallback_decompose],
+            remove=[decompose_lines[0]],
+        )
+        errors = CHECKER.check(surface, root)
+        assert any(
+            "tenferro_fixture::FixtureOps::decompose_into" in e
+            and "does not take `FactorPair<...>` and return `Result<()>`" in e
+            for e in errors
+        ), errors
 
 
 def test_destination_trait_identity_includes_full_path() -> None:
