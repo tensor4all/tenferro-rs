@@ -198,9 +198,15 @@ pub(crate) fn eig_into<T: FaerLinalg>(
         tenferro_tensor::Error::invalid_argument(OP, "vectors", "negative destination offset")
     })?;
     let storage = vectors.host_storage_mut()?;
-    let window = storage.get_mut(offset..offset.saturating_add(len)).ok_or_else(|| {
-        tenferro_tensor::Error::invalid_argument(OP, "vectors", "destination storage out of bounds")
-    })?;
+    let window = storage
+        .get_mut(offset..offset.saturating_add(len))
+        .ok_or_else(|| {
+            tenferro_tensor::Error::invalid_argument(
+                OP,
+                "vectors",
+                "destination storage out of bounds",
+            )
+        })?;
     T::normalize_eig_vectors(window, n, batch)?;
     Ok(true)
 }

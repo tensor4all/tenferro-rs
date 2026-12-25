@@ -28,6 +28,7 @@ use crate::options::{
 };
 use crate::provider::with_linalg_backend;
 use crate::results::{Eig, Eigh, FullPivLu, Lu, Qr, Slogdet, Svd};
+use crate::tensor_ext::ensure_float_or_complex;
 use crate::{
     lane, EighDriver, FullPivLuTruncated, FullPivLuTruncation, HouseholderQr, OwnedLinalg,
     RankRevealingQrOptions, RankRevealingQrResult, ReadLinalg, SvdShape,
@@ -678,13 +679,6 @@ where
     Ok(<<X::Repr as LinalgRepr>::ComplexRepr as Repr>::erase_write(
         dest.into_target(),
     ))
-}
-
-fn ensure_float_or_complex(op: &'static str, dtype: DType) -> Res<()> {
-    match dtype {
-        DType::F32 | DType::F64 | DType::C32 | DType::C64 => Ok(()),
-        _ => Err(crate::error::unsupported_dtype(op, dtype)),
-    }
 }
 
 /// Validate one destination's shape, dtype, placement and storage non-overlap before any write.

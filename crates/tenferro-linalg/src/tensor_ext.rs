@@ -764,6 +764,14 @@ fn det_impl<B: LinalgBackend + ?Sized>(
     backend: &mut B,
 ) -> tenferro_tensor::Result<Tensor> {
     let magnitude = backend.exp_read(TensorRead::from_tensor(&logabsdet))?;
+    // Complex inputs yield a complex `sign` and a real `logabsdet`; `mul_read`
+    // requires matching dtypes for batched (non-scalar) outputs, so cast the
+    // real magnitude to `sign`'s dtype before multiplying.
+    let magnitude = if magnitude.dtype() == sign.dtype() {
+        magnitude
+    } else {
+        backend.convert_read(TensorRead::from_tensor(&magnitude), sign.dtype())?
+    };
     backend.mul_read(
         TensorRead::from_tensor(&sign),
         TensorRead::from_tensor(&magnitude),
@@ -917,7 +925,10 @@ fn eye_like<B: LinalgBackend + ?Sized>(
     backend.embed_diagonal_read(TensorRead::from_tensor(&diagonal), 0, 1)
 }
 
-fn ensure_float_or_complex(op: &'static str, dtype: DType) -> tenferro_tensor::Result<()> {
+pub(crate) fn ensure_float_or_complex(
+    op: &'static str,
+    dtype: DType,
+) -> tenferro_tensor::Result<()> {
     match dtype {
         DType::F32 | DType::F64 | DType::C32 | DType::C64 => Ok(()),
         _ => Err(crate::error::unsupported_dtype(op, dtype)),
