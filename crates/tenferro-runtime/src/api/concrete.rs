@@ -143,23 +143,6 @@ fn prepare_overwrite_dest<'a, R: Repr>(
     Ok(out)
 }
 
-/// Validate a mutable destination view's storage layout before any write.
-fn validate_write_view<T: 'static>(op: &'static str, view: &TypedTensorViewMut<'_, T>) -> Res<()> {
-    let layout = view.layout();
-    let buffer_len = match view.backend_buffer() {
-        Some(buffer) => buffer.len(),
-        None => view.host_storage()?.len(),
-    };
-    TensorLayout::<DynRank>::from_parts(
-        layout.shape().iter().copied().collect(),
-        layout.strides().iter().copied().collect(),
-        layout.offset(),
-        buffer_len,
-    )
-    .and_then(|layout| layout.validate_mutable_no_overlap())
-    .map_err(|err| Error::validation(op, err))
-}
-
 /// Validate and erase an overwrite-only destination for the composite
 /// normalization and softmax families before any provider work.
 fn prepare_composite_overwrite_dest<'a, X: AsView + ?Sized>(
@@ -172,7 +155,8 @@ fn prepare_composite_overwrite_dest<'a, X: AsView + ?Sized>(
 where
     X::Repr: CoreRepr,
 {
-    let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
+    require_overwrite(op, &dest)?;
+    let out = <X::Repr as Repr>::erase_write(dest.into_target());
     out.ensure_writable(op)?;
     if out.dtype() != expected_dtype {
         return Err(Error::dtype_mismatch(op, expected_dtype, out.dtype()));
@@ -228,7 +212,11 @@ where
 {
     let (out, accumulation) = dest.into_accumulation(a.dtype(), lhs, rhs)?;
     let out = <X::Repr as Repr>::erase_write(out);
-    same_dtype_as_destination(op, &[a, b], &out)?;
+    for operand in [a, b] {
+        if operand.dtype() != out.dtype() {
+            return Err(Error::dtype_mismatch(op, out.dtype(), operand.dtype()));
+        }
+    }
     Ok((out, accumulation))
 }
 
