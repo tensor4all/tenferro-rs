@@ -70,6 +70,21 @@ A public `Dest::accumulate` or `Dest::scaled` on a dot/GEMM-shaped operation is
 lowered onto the `_read_into_accum` hook (`Dest::into_accumulation`, exception
 E06); there is no separate `_linear_into` vocabulary.
 
+### Conjugated operands with a destination
+
+`DotGeneralAccumulation` is the only carrier of the conjugation flags on the
+destination path. `Dest::into_accumulation(dtype, lhs, rhs)` fills it, and the
+same value goes to `dot_general_read_into_accum` or, with a plan slot, to
+`dot_general_read_into_accum_cached`. The flags apply to the product only, and a
+zero `beta` never reads the destination.
+
+| Provider | Execution with either flag set |
+| --- | --- |
+| CPU (`f32`, `f64`, `c32`, `c64`) | Direct write to compact and strided host destinations. The flags are part of the plan key; coefficients and buffers are arguments of each call. |
+| CUDA | Native flags. A compact destination is written directly; a strided one goes through a same-device compact scratch. The cached entry ignores the slot. |
+| Provider using the trait defaults | Result-sized temporary, plus `conj_read` copies unless the provider overrides `dot_general_with_conj_read`; then a host update. A destination outside host memory is `Unsupported` before the provider runs. |
+| Metal | `Unsupported`: it has no contraction yet. |
+
 ## Elementwise
 
 `_into` writes are overwrite unless the `Dest` says otherwise. `_in_place`
