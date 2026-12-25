@@ -629,7 +629,7 @@ fn full_pivot_solve_rejects_an_unwritable_destination_before_factorizing() -> Te
         .full_piv_lu_solve_into(&b, &mut e, Dest::overwrite(&mut out))
         .expect_err("read-only destination");
     assert!(
-        matches!(&err, Error::ReadOnlyStorage { op } if *op == "full_piv_lu_solve_read_into"),
+        matches!(&err, Error::ReadOnlyStorage { op } if *op == "full_piv_lu_solve_into"),
         "{err}"
     );
 
