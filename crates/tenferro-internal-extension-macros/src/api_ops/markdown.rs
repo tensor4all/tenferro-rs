@@ -67,8 +67,29 @@ pub(crate) fn render(reg: &Registry) -> String {
             "Current modes come from `into:`. Planned modes are targets not yet declared. ",
         );
         out.push_str("Modes outside the target are intentionally out of scope. ");
-        out.push_str("This matrix does not certify backend, device, layout, dtype, aliasing, or allocation behavior.\n\n");
-        out.push_str("| Op | Current | Target | Planned | Rationale |\n|---|---|---|---|---|\n");
+        out.push_str("This matrix does not certify backend, device, layout, dtype, allocation, or destructive-aliasing behavior; aliasing is recorded per op in the `Aliasing` column and no registered `_into` entry allows destructive input/destination aliasing.\n\n");
+        if reg.ops.iter().any(|op| op.destination_class.is_some()) {
+            let classes = [
+                "materializing",
+                "view_transform",
+                "non_concrete",
+                "opaque_state",
+            ];
+            let counts = classes
+                .iter()
+                .map(|class| {
+                    let count = reg
+                        .ops
+                        .iter()
+                        .filter(|op| op.destination_class.as_ref().is_some_and(|c| c == class))
+                        .count();
+                    format!("`{class}` {count}")
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!("Classification counts: {counts}.\n\n"));
+        }
+        out.push_str("| Op | Class | View route | Aliasing | Current | Target | Planned | Rationale |\n|---|---|---|---|---|---|---|---|\n");
         for op in &reg.ops {
             let current = mode_list(op.into.iter());
             let (target, planned) = op.target_into.as_ref().map_or_else(
@@ -84,8 +105,32 @@ pub(crate) fn render(reg: &Registry) -> String {
                 .into_rationale
                 .as_ref()
                 .map_or_else(|| "—".to_owned(), |s| esc(&s.value()));
+            let class = op
+                .destination_class
+                .as_ref()
+                .map_or_else(|| "unclassified".to_owned(), ToString::to_string);
+            let view_route = op
+                .view_route
+                .as_ref()
+                .map_or_else(|| "—".to_owned(), ToString::to_string);
+            let aliasing = match op
+                .destructive_aliasing
+                .as_ref()
+                .map(ToString::to_string)
+                .as_deref()
+            {
+                Some("allowed") => {
+                    let reason = op
+                        .destructive_aliasing_rationale
+                        .as_ref()
+                        .map_or_else(String::new, |s| format!(": {}", esc(&s.value())));
+                    format!("allowed{reason}")
+                }
+                Some("forbidden") => "forbidden".to_owned(),
+                _ => "unclassified".to_owned(),
+            };
             out.push_str(&format!(
-                "| `{}` | {current} | {target} | {planned} | {rationale} |\n",
+                "| `{}` | {class} | {view_route} | {aliasing} | {current} | {target} | {planned} | {rationale} |\n",
                 op.name
             ));
         }

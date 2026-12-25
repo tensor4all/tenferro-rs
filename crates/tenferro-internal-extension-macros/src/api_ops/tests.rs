@@ -85,12 +85,24 @@ fn destination_policy_rejects_outside_mode() {
 fn destination_policy_distinguishes_planned_modes_and_omissions() {
     for (modes, row) in [
         (
-            quote! { into: [overwrite]; target_into: [overwrite, accumulate, scaled]; },
-            "| `example` | overwrite | overwrite, accumulate, scaled | accumulate, scaled | — |",
+            quote! {
+                into: [overwrite];
+                target_into: [overwrite, accumulate, scaled];
+                destination_class: materializing;
+                destructive_aliasing: forbidden;
+            },
+            "| `example` | materializing | — | forbidden | overwrite | overwrite, accumulate, scaled | accumulate, scaled | — |",
         ),
         (
-            quote! { into: []; target_into: []; into_rationale: "Layout transformation."; },
-            "| `example` | — | — | — | Layout transformation. |",
+            quote! {
+                into: [];
+                target_into: [];
+                destination_class: view_transform;
+                view_route: metadata_view;
+                destructive_aliasing: forbidden;
+                into_rationale: "Layout transformation.";
+            },
+            "| `example` | view_transform | metadata_view | forbidden | — | — | — | Layout transformation. |",
         ),
     ] {
         let reg = registry(modes);
@@ -98,7 +110,7 @@ fn destination_policy_distinguishes_planned_modes_and_omissions() {
         assert_eq!(
             markdown::render(&reg)
                 .lines()
-                .find(|line| line.starts_with("| `example` |") && line.matches('|').count() == 6),
+                .find(|line| line.starts_with("| `example` |") && line.matches('|').count() == 9),
             Some(row)
         );
     }
@@ -408,6 +420,220 @@ fn destination_policy_rejects_unknown_target_mode() {
     );
 }
 
+fn policy_registry(op_body: proc_macro2::TokenStream) -> Registry {
+    parse(quote! {
+        family: fixture;
+        destination_policy;
+        layer concrete { describe_only; }
+        op example {
+            summary: "Example.";
+            operands: (x);
+            options: none;
+            output: Output;
+            dtypes: "all";
+            layers: [concrete];
+            #op_body
+            layout: "any";
+            errors: [];
+            omissions: [];
+        }
+    })
+}
+
+#[test]
+fn destination_policy_requires_a_classification_and_aliasing_decision() {
+    let missing_class = policy_registry(quote! {
+        into: []; target_into: [overwrite]; destructive_aliasing: forbidden;
+    });
+    assert_eq!(
+        missing_class.validate().unwrap_err().to_string(),
+        "op `example`: missing `destination_class` decision"
+    );
+
+    let missing_aliasing = policy_registry(quote! {
+        into: []; target_into: [overwrite]; destination_class: materializing;
+    });
+    assert_eq!(
+        missing_aliasing.validate().unwrap_err().to_string(),
+        "op `example`: missing `destructive_aliasing` decision"
+    );
+
+    let unknown_class = policy_registry(quote! {
+        into: []; target_into: [overwrite];
+        destination_class: alias_view;
+        destructive_aliasing: forbidden;
+    });
+    assert_eq!(
+        unknown_class.validate().unwrap_err().to_string(),
+        "op `example`: unknown `destination_class` `alias_view`; expected materializing, view_transform, non_concrete or opaque_state"
+    );
+}
+
+#[test]
+fn view_transform_requires_route_and_rejects_destination_modes() {
+    let missing_route = policy_registry(quote! {
+        into: []; target_into: [];
+        destination_class: view_transform;
+        destructive_aliasing: forbidden;
+        into_rationale: "View transform.";
+    });
+    assert_eq!(
+        missing_route.validate().unwrap_err().to_string(),
+        "op `example`: a `view_transform` requires `view_route`"
+    );
+
+    let unknown_route = policy_registry(quote! {
+        into: []; target_into: [];
+        destination_class: view_transform;
+        view_route: zero_copy;
+        destructive_aliasing: forbidden;
+        into_rationale: "View transform.";
+    });
+    assert_eq!(
+        unknown_route.validate().unwrap_err().to_string(),
+        "op `example`: unknown `view_route` `zero_copy`; expected metadata_view, conditional_view or materializing"
+    );
+
+    let with_target = policy_registry(quote! {
+        into: []; target_into: [overwrite];
+        destination_class: view_transform;
+        view_route: metadata_view;
+        destructive_aliasing: forbidden;
+    });
+    assert_eq!(
+        with_target.validate().unwrap_err().to_string(),
+        "op `example`: `view_transform` ops must declare empty `into` and `target_into`"
+    );
+
+    let route_on_materializing = policy_registry(quote! {
+        into: []; target_into: [overwrite];
+        destination_class: materializing;
+        view_route: metadata_view;
+        destructive_aliasing: forbidden;
+    });
+    assert_eq!(
+        route_on_materializing.validate().unwrap_err().to_string(),
+        "op `example`: `view_route` is only valid with `destination_class: view_transform`"
+    );
+}
+
+#[test]
+fn non_concrete_rejects_the_concrete_layer() {
+    let reg = parse(quote! {
+        family: fixture;
+        destination_policy;
+        layer concrete { describe_only; }
+        op example {
+            summary: "Example.";
+            operands: (x);
+            options: none;
+            output: Output;
+            dtypes: "all";
+            layers: [concrete];
+            into: [];
+            target_into: [];
+            destination_class: non_concrete;
+            destructive_aliasing: forbidden;
+            into_rationale: "No concrete receiver.";
+            layout: "any";
+            errors: [];
+            omissions: [];
+        }
+    });
+    assert_eq!(
+        reg.validate().unwrap_err().to_string(),
+        "op `example`: a `non_concrete` op must not list the `concrete` layer"
+    );
+}
+
+#[test]
+fn destructive_aliasing_allowed_requires_a_rationale() {
+    let missing = policy_registry(quote! {
+        into: []; target_into: [overwrite];
+        destination_class: materializing;
+        destructive_aliasing: allowed;
+    });
+    assert_eq!(
+        missing.validate().unwrap_err().to_string(),
+        "op `example`: `destructive_aliasing: allowed` requires `destructive_aliasing_rationale`"
+    );
+
+    let blank = policy_registry(quote! {
+        into: []; target_into: [overwrite];
+        destination_class: materializing;
+        destructive_aliasing: allowed;
+        destructive_aliasing_rationale: "  ";
+    });
+    assert_eq!(
+        blank.validate().unwrap_err().to_string(),
+        "`destructive_aliasing_rationale` must not be blank"
+    );
+
+    let forbidden_with_reason = policy_registry(quote! {
+        into: []; target_into: [overwrite];
+        destination_class: materializing;
+        destructive_aliasing: forbidden;
+        destructive_aliasing_rationale: "Not allowed.";
+    });
+    assert_eq!(
+        forbidden_with_reason.validate().unwrap_err().to_string(),
+        "op `example`: `destructive_aliasing_rationale` requires `destructive_aliasing: allowed`"
+    );
+
+    let allowed = policy_registry(quote! {
+        into: []; target_into: [overwrite];
+        destination_class: materializing;
+        destructive_aliasing: allowed;
+        destructive_aliasing_rationale: "Documented in-place exception.";
+    });
+    allowed.validate().unwrap();
+    let md = markdown::render(&allowed);
+    assert!(md.contains("| allowed: Documented in-place exception. |"));
+}
+
+#[test]
+fn ops_without_into_generate_no_synthetic_into_method() {
+    let reg = parse(quote! {
+        family: sample;
+        destination_policy;
+        layer concrete {
+            trait_doc: "Sample ops.";
+            trait_def: pub trait SampleOps;
+            impl_def: impl SampleOps for Tensor;
+            method_where: [];
+            receiver: self;
+            tensor_arg: &Tensor;
+            exec: &mut Engine;
+            dest: &mut Output;
+            result: Result;
+            types { V = Tensor }
+            forward: self::impls;
+        }
+        op view_only {
+            summary: "View transform without a destination.";
+            operands: (a);
+            options: none;
+            output: V;
+            dtypes: "all";
+            layers: [concrete];
+            into: [];
+            target_into: [];
+            destination_class: view_transform;
+            view_route: metadata_view;
+            destructive_aliasing: forbidden;
+            into_rationale: "View transform.";
+            layout: "Metadata view.";
+            errors: [];
+            omissions: [];
+            example concrete: "let _ = 1;";
+        }
+    });
+    reg.validate().unwrap();
+    let expanded = tidy(&expand(&reg).unwrap());
+    assert!(expanded.contains("fn view_only("));
+    assert!(!expanded.contains("view_only_into"));
+}
+
 fn generated_registry() -> Registry {
     parse(quote! {
         family: sample;
@@ -435,6 +661,8 @@ fn generated_registry() -> Registry {
             layers: [concrete, described];
             into: [overwrite, accumulate];
             target_into: [overwrite, accumulate, scaled];
+            destination_class: materializing;
+            destructive_aliasing: forbidden;
             layout: "Any strided layout.";
             errors: [Validation, NumericalFailure(Overflow)];
             omissions: ["scaled mode planned"];
