@@ -26,14 +26,14 @@ mod linalg;
 pub(crate) use linalg::ensure_device_resident_read;
 
 use tenferro_gpu::cuda::CudaEngine;
-use tenferro_tensor::{Tensor, TensorRead, TensorView};
+use tenferro_tensor::{Tensor, TensorRead, TensorStructural, TensorView, TensorWrite};
 
 use crate::error::gpu_error;
 use crate::options::{
     apply_eigh_gauge, apply_svd_gauge, eigh_uplo_operand, validate_derivative_eps, EighBatchPolicy,
     EighDriver, EighOptions, SvdDriver, SvdOptions,
 };
-use crate::provider::{unsupported_dtype, LinalgBackend};
+use crate::provider::{unsupported_dtype, validate_solve_read_into, LinalgBackend};
 use crate::results::positional::{GaugeInPlace, Positional};
 use crate::{
     Eig, Eigh, FullPivLu, Lu, LuFactor, Qr, QrOptions, RankRevealingQrOptions,
@@ -49,6 +49,34 @@ pub(crate) fn batched_eigh_available() -> tenferro_tensor::Result<bool> {
             .map_err(gpu_error)?
             .xsyev_batched_available(),
     )
+}
+
+/// The owned tensor behind a solve operand: an owned operand is used as it is, a borrowed view is
+/// gathered once on the device into `gathered`.
+fn owned_operand<'t>(
+    session: &mut CudaEngine,
+    operand: &'t TensorRead<'_>,
+    gathered: &'t mut Option<Tensor>,
+) -> tenferro_tensor::Result<&'t Tensor> {
+    if let Some(tensor) = operand.as_tensor() {
+        return Ok(tensor);
+    }
+    let compact = session.to_contiguous_read(operand.clone())?;
+    Ok(gathered.insert(compact))
+}
+
+/// Checks a solve destination before any device work: shape and dtype of the right-hand side, no
+/// overlap with an operand, and residency on this engine's runtime.
+fn validate_solve_destination(
+    session: &CudaEngine,
+    op: &'static str,
+    a: &TensorRead<'_>,
+    b: &TensorRead<'_>,
+    out: &TensorWrite<'_>,
+) -> tenferro_tensor::Result<()> {
+    validate_solve_read_into(op, a, b, out)?;
+    out.ensure_writable(op)?;
+    ensure_device_resident_read(session, op, &out.as_read())
 }
 
 /// cuSOLVER needs compact column-major device storage, so a borrowed view is
@@ -799,6 +827,40 @@ impl LinalgBackend for CudaEngine {
 
     fn solve(&mut self, a: &Tensor, b: &Tensor) -> tenferro_tensor::Result<Tensor> {
         linalg::solve(self, a, b)
+    }
+
+    // cuSOLVER and cuBLAS solve in place on a compact right-hand side, so there is no direct
+    // write into a caller's destination: the owned solve runs and one device copy fills `out`.
+    fn solve_read_into(
+        &mut self,
+        a: TensorRead<'_>,
+        b: TensorRead<'_>,
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        validate_solve_destination(self, "solve_read_into", &a, &b, &out)?;
+        let (mut a_gathered, mut b_gathered) = (None, None);
+        let a = owned_operand(self, &a, &mut a_gathered)?;
+        let b = owned_operand(self, &b, &mut b_gathered)?;
+        let x = linalg::solve(self, a, b)?;
+        self.copy_read_into(TensorRead::from_tensor(&x), out)
+    }
+
+    fn triangular_solve_read_into(
+        &mut self,
+        a: TensorRead<'_>,
+        b: TensorRead<'_>,
+        left_side: bool,
+        lower: bool,
+        transpose_a: bool,
+        unit_diagonal: bool,
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        validate_solve_destination(self, "triangular_solve_read_into", &a, &b, &out)?;
+        let (mut a_gathered, mut b_gathered) = (None, None);
+        let a = owned_operand(self, &a, &mut a_gathered)?;
+        let b = owned_operand(self, &b, &mut b_gathered)?;
+        let x = linalg::triangular_solve(self, a, b, left_side, lower, transpose_a, unit_diagonal)?;
+        self.copy_read_into(TensorRead::from_tensor(&x), out)
     }
 
     fn lu_solve_prepared(

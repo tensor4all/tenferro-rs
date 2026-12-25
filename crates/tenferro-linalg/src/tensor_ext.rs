@@ -11,7 +11,7 @@ use tenferro_cpu::with_cpu_engine;
 #[cfg(feature = "cuda")]
 use tenferro_gpu::cuda::raw::with_cuda_engine;
 use tenferro_tensor::{
-    CompareDir, ContractionScalar, DType, DotGeneralConfig, Engine, ScalarBinaryOp,
+    CompareDir, ContractionScalar, DType, DotGeneralConfig, Engine, Placement, ScalarBinaryOp,
     ScalarOperandSide, Tensor, TensorRead, TensorWrite,
 };
 
@@ -786,15 +786,25 @@ fn pinv_read<B: LinalgBackend + ?Sized>(
     pinv_from_svd(outputs, rtol.unwrap_or(default_rtol), backend)
 }
 
-/// Checks a composite's destination against the result's shape and dtype and against the
-/// operands' storage, before anything is computed. The step that writes `out` checks its
-/// placement against the intermediates it combines, also before the first write.
+/// Which rule the closing step of a composite puts on a host destination.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClosingStep {
+    /// A solve: the destination carries the placement the CPU engine gives its results.
+    Solve,
+    /// A contraction: any host memory.
+    Contraction,
+}
+
+/// Checks a composite's destination before anything is computed: shape, dtype and writability,
+/// storage overlap with the operands, and residency on the engine that will write it.
 fn validate_composite_destination(
+    session: &mut dyn Engine,
     op: &'static str,
     shape: &[usize],
     dtype: DType,
     inputs: &[TensorRead<'_>],
     out: &TensorWrite<'_>,
+    closing: ClosingStep,
 ) -> tenferro_tensor::Result<()> {
     if out.shape() != shape {
         return Err(tenferro_tensor::Error::shape_mismatch(
@@ -810,7 +820,41 @@ fn validate_composite_destination(
             out.dtype(),
         ));
     }
-    tenferro_tensor::backend::validate_read_into_destination(op, inputs, out)
+    out.ensure_writable(op)?;
+    tenferro_tensor::backend::validate_read_into_destination(op, inputs, out)?;
+    validate_destination_residency(session, op, out, closing)
+}
+
+/// Refuses a destination the closing step could not write on `session`, so that no factorization
+/// runs first. A session without a linalg capability is left to [`with_linalg_backend`].
+fn validate_destination_residency(
+    session: &mut dyn Engine,
+    op: &'static str,
+    out: &TensorWrite<'_>,
+    closing: ClosingStep,
+) -> tenferro_tensor::Result<()> {
+    let out = out.as_read();
+    #[cfg(feature = "cuda")]
+    if let Some(checked) = with_cuda_engine(session, |backend| {
+        crate::gpu::ensure_device_resident_read(backend, op, &out)
+    }) {
+        return checked;
+    }
+    if with_cpu_engine(session, |_| ()).is_some() {
+        let placement = out.placement().clone();
+        out.try_host(op)?;
+        let expected = Placement::default();
+        if closing == ClosingStep::Solve && placement != expected {
+            return Err(tenferro_tensor::Error::invalid_argument(
+                op,
+                "out",
+                format!(
+                    "destination placement {placement:?} does not match result placement {expected:?}"
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// [`inv_read`] into a caller-owned destination: the solve against the identity writes `out`.
@@ -820,10 +864,18 @@ pub(crate) fn inv_read_into(
     session: &mut dyn Engine,
 ) -> tenferro_tensor::Result<()> {
     const OP: &str = "inv_into";
+    ensure_float_or_complex(OP, a.dtype())?;
+    validate_square_matrix(OP, a.shape())?;
+    validate_composite_destination(
+        session,
+        OP,
+        a.shape(),
+        a.dtype(),
+        std::slice::from_ref(&a),
+        &out,
+        ClosingStep::Solve,
+    )?;
     with_linalg_backend(session, OP, |backend| {
-        ensure_float_or_complex(OP, a.dtype())?;
-        crate::validation::validate_square_matrix(OP, a.shape())?;
-        validate_composite_destination(OP, a.shape(), a.dtype(), std::slice::from_ref(&a), &out)?;
         let eye = eye_like(a.dtype(), a.shape(), backend)?;
         backend.solve_read_into(a, TensorRead::from_tensor(&eye), out)
     })
@@ -837,18 +889,26 @@ pub(crate) fn pinv_read_into(
     session: &mut dyn Engine,
 ) -> tenferro_tensor::Result<()> {
     const OP: &str = "pinv_into";
+    ensure_float_or_complex(OP, a.dtype())?;
+    if a.shape().len() < 2 {
+        return Err(tenferro_tensor::Error::rank_mismatch(
+            OP,
+            2,
+            a.shape().len(),
+        ));
+    }
+    let mut shape = a.shape().to_vec();
+    shape.swap(0, 1);
+    validate_composite_destination(
+        session,
+        OP,
+        &shape,
+        a.dtype(),
+        std::slice::from_ref(&a),
+        &out,
+        ClosingStep::Contraction,
+    )?;
     with_linalg_backend(session, OP, |backend| {
-        ensure_float_or_complex(OP, a.dtype())?;
-        if a.shape().len() < 2 {
-            return Err(tenferro_tensor::Error::rank_mismatch(
-                OP,
-                2,
-                a.shape().len(),
-            ));
-        }
-        let mut shape = a.shape().to_vec();
-        shape.swap(0, 1);
-        validate_composite_destination(OP, &shape, a.dtype(), std::slice::from_ref(&a), &out)?;
         let rtol = rtol.unwrap_or_else(|| default_pinv_rtol(a.dtype(), a.shape()));
         let outputs = three(backend.svd_read(a)?, OP)?;
         let (vs, uh) = pinv_factors_from_svd(outputs, rtol, backend)?;
@@ -1217,10 +1277,18 @@ pub(crate) fn lstsq_read_into(
 ) -> tenferro_tensor::Result<()> {
     const OP: &str = "lstsq_into";
     validate_lstsq_operands(OP, &a, &b)?;
+    let mut shape = b.shape().to_vec();
+    shape[0] = a.shape()[1];
+    validate_composite_destination(
+        session,
+        OP,
+        &shape,
+        a.dtype(),
+        &[a.clone(), b.clone()],
+        &out,
+        ClosingStep::Solve,
+    )?;
     with_linalg_backend(session, OP, |backend| {
-        let mut shape = b.shape().to_vec();
-        shape[0] = a.shape()[1];
-        validate_composite_destination(OP, &shape, a.dtype(), &[a.clone(), b.clone()], &out)?;
         let (r, qh_b) = lstsq_triangular_system(OP, a, b, backend)?;
         backend.triangular_solve_read_into(
             TensorRead::from_tensor(&r),

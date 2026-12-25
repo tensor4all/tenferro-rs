@@ -6,8 +6,9 @@
 use num_complex::{Complex32, Complex64};
 use tenferro_cpu::CpuEngine;
 use tenferro_tensor::{
-    AsView, DType, Dest, Engine, ErrorKind, StridedSliceSpec, Tensor, TensorRead, TensorWrite,
-    TypedTensor, TypedTensorView, TypedTensorViewMut,
+    AsView, BackendStorageHandle, DType, Dest, Engine, Error, ErrorKind, MemoryKind, Placement,
+    StorageBuffer, StridedSliceSpec, Tensor, TensorRead, TensorWrite, TypedTensor, TypedTensorView,
+    TypedTensorViewMut,
 };
 
 use super::support::*;
@@ -493,6 +494,71 @@ fn a_singular_system_is_a_numerical_failure_and_keeps_the_destination() -> TestR
         let kind = refused(op, &singular, &b, &mut out, |t| Dest::overwrite(t))?;
         assert_eq!(kind, want.kind(), "{op:?}");
         assert!(matches!(kind, ErrorKind::NumericalFailure), "{kind:?}");
+    }
+    Ok(())
+}
+
+/// A destination the closing step could not write is refused at the entry, before any numerical
+/// work: the error carries the entry's own name, not that of the step that writes, and a matrix
+/// that would fail numerically still reports the destination.
+#[test]
+fn a_destination_on_another_placement_is_refused_before_any_numerical_work() -> TestResult<()> {
+    let mut e = CpuEngine::serial();
+    let singular = tensor::<f64>((vec![2, 2], vec![1.0, 2.0, 2.0, 4.0]))?;
+    let b = tensor::<f64>(rhs())?;
+    for (op, name, shape) in [
+        (Op::Lstsq, "lstsq_into", [2, 1]),
+        (Op::Inv, "inv_into", [2, 2]),
+        (Op::Pinv(None), "pinv_into", [2, 2]),
+    ] {
+        let len = shape.iter().product();
+        let mut device = Tensor::from_typed(TypedTensor::<f64>::from_buffer_col_major(
+            shape.to_vec(),
+            StorageBuffer::Backend(Box::new(BackendStorageHandle::<f64>::new_with_len(11, len))),
+            Placement {
+                memory_kind: MemoryKind::Device,
+                device: None,
+                cpu_affinity: None,
+            },
+        )?);
+        let err = op
+            .into(
+                &singular.as_read(),
+                &b.as_read(),
+                &mut e,
+                Dest::overwrite(&mut device),
+            )
+            .expect_err("device destination on a CPU engine");
+        assert!(
+            matches!(&err, Error::RuntimeState { op, .. } if *op == name),
+            "{op:?}: {err}"
+        );
+    }
+
+    // Pinned host memory is readable, so the sentinel itself is checked for the solves.
+    for (op, name, shape) in [
+        (Op::Lstsq, "lstsq_into", [2, 1]),
+        (Op::Inv, "inv_into", [2, 2]),
+    ] {
+        let len = shape.iter().product();
+        let mut pinned = TypedTensor::<f64>::from_vec_col_major(shape.to_vec(), vec![7.5; len])?;
+        pinned.set_placement(Placement {
+            memory_kind: MemoryKind::PinnedHost,
+            device: None,
+            cpu_affinity: None,
+        })?;
+        let mut pinned = Tensor::from_typed(pinned);
+        let err = op
+            .into(
+                &singular.as_read(),
+                &b.as_read(),
+                &mut e,
+                Dest::overwrite(&mut pinned),
+            )
+            .expect_err("pinned destination");
+        assert!(err.to_string().contains(name), "{op:?}: {err}");
+        assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
+        assert_eq!(pinned.as_slice::<f64>()?, vec![7.5; len], "{op:?}");
     }
     Ok(())
 }
