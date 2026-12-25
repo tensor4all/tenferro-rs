@@ -320,6 +320,9 @@ solves your problem.
 Einsum (`tenferro-einsum`), FFT (`tenferro-fft`) and the tropical semiring
 (`tenferro-ext-tropical`) are published from
 [tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs).
+Pair tenferro 0.17 with tenferro-sci-rs 0.18.0 (published to crates.io on
+2026-12-25 JST; tag `v0.18.0` at `b60fccb8637ca6656607bfe6f13f2baf6cffe08d`),
+and tenferro 0.16 with tenferro-sci-rs 0.17.
 
 ### Implementation Crates
 

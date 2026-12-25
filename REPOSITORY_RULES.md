@@ -462,6 +462,16 @@ constraints.
   dependency, and publication-cycle rules; a violating manifest or release
   change fails the check before tagging.
 
+### Versioning
+
+- All crates in this repository share one version and are bumped together on
+  every release, including crates with no source changes.
+- The next breaking release skips `0.18` and goes directly to `0.19.0`,
+  aligning with `tenferro-sci-rs` `0.19.0`; thereafter, matching `0.x` versions
+  remain compatible and can be used together.
+- Whether to version `cbrng` and `tenferro-tensor-core` independently will be
+  decided when planning `1.0`; do not change this for now.
+
 ## Standard Extension Boundary
 
 - Standard operation families (`tenferro-linalg` here; `tenferro-einsum` and
