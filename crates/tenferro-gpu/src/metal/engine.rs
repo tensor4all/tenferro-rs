@@ -12,13 +12,14 @@ use std::sync::Arc;
 use t4a_cuda_kernels::{metal, Entry, UnaryOp};
 use t4a_metal_runtime::{Arg, CompileRequest, LaunchConfig, Runtime};
 use tenferro_tensor::{
-    BackendId, DType, DotGeneralConfig, ElementwiseReadOp, Engine, Error, OperationCapability,
-    Result as TensorResult, Tensor, TensorAnalytic, TensorBackendCapability, TensorBuffer,
-    TensorDeviceTransfer, TensorDot, TensorElementwise, TensorFusion, TensorIndexing, TensorRead,
-    TensorReduction, TensorScalar, TensorStructural, TensorWrite,
+    BackendId, DType, DotGeneralAccumulation, DotGeneralConfig, ElementwiseReadOp, Engine, Error,
+    OperationCapability, Result as TensorResult, Tensor, TensorAnalytic, TensorBackendCapability,
+    TensorBuffer, TensorDeviceTransfer, TensorDot, TensorElementwise, TensorFusion, TensorIndexing,
+    TensorRead, TensorReduction, TensorScalar, TensorStructural, TensorWrite,
 };
 
 use super::context::{check_own_domain, require_compact, MetalContext};
+use super::contraction::refuse_destination;
 use super::pending::PendingTouches;
 use super::storage::MetalStorage;
 
@@ -42,7 +43,10 @@ impl MetalEngine {
     }
 
     /// Refuse a dtype this backend does not compute, naming who does.
-    fn kernel_dtype(dtype: DType, op: &'static str) -> TensorResult<t4a_cuda_kernels::DType> {
+    pub(super) fn kernel_dtype(
+        dtype: DType,
+        op: &'static str,
+    ) -> TensorResult<t4a_cuda_kernels::DType> {
         match dtype {
             DType::F32 => Ok(t4a_cuda_kernels::DType::F32),
             DType::C32 => Ok(t4a_cuda_kernels::DType::C32),
@@ -438,6 +442,14 @@ impl MetalEngine {
         Error::unsupported(
             op,
             format!("the Metal backend does not serve this yet: {who}"),
+        )
+    }
+
+    /// The refusal of every contraction form, allocating or into a destination.
+    pub(super) fn no_contraction(op: &'static str) -> Error {
+        Self::not_yet(
+            op,
+            "contractions, which go through MPSMatrixMultiplication (U5)",
         )
     }
 }
@@ -915,10 +927,39 @@ impl TensorDot for MetalEngine {
         _rhs: TensorRead<'_>,
         _config: &DotGeneralConfig,
     ) -> TensorResult<Tensor> {
-        Err(Self::not_yet(
-            "dot_general_read",
-            "contractions, which go through MPSMatrixMultiplication (U5)",
-        ))
+        Err(Self::no_contraction("dot_general_read"))
+    }
+
+    // The trait default materializes `conj_read` copies first, which would submit GPU work
+    // for a contraction that is then refused.
+    fn dot_general_with_conj_read(
+        &mut self,
+        _lhs: TensorRead<'_>,
+        _rhs: TensorRead<'_>,
+        _config: &DotGeneralConfig,
+        _lhs_conj: bool,
+        _rhs_conj: bool,
+    ) -> TensorResult<Tensor> {
+        Err(Self::no_contraction("dot_general_with_conj_read"))
+    }
+
+    // `dot_general_read_into` and the cached entry reach this through their defaults.
+    fn dot_general_read_into_accum(
+        &mut self,
+        lhs: TensorRead<'_>,
+        rhs: TensorRead<'_>,
+        config: &DotGeneralConfig,
+        accumulation: DotGeneralAccumulation,
+        out: TensorWrite<'_>,
+    ) -> TensorResult<()> {
+        refuse_destination(
+            self.context.allocation_domain(),
+            &lhs,
+            &rhs,
+            config,
+            accumulation,
+            &out,
+        )
     }
 }
 

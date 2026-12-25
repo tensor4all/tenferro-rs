@@ -83,7 +83,7 @@ zero `beta` never reads the destination.
 | CPU (`f32`, `f64`, `c32`, `c64`) | Direct write to compact and strided host destinations. The flags are part of the plan key; coefficients and buffers are arguments of each call. |
 | CUDA | Native flags. A compact destination is written directly; a strided one goes through a same-device compact scratch. The cached entry ignores the slot. |
 | Provider using the trait defaults | Result-sized temporary, plus `conj_read` copies unless the provider overrides `dot_general_with_conj_read`; then a host update. A destination outside host memory is `Unsupported` before the provider runs. |
-| Metal | `Unsupported`: it has no contraction yet. |
+| Metal | `Unsupported` for every dtype, coefficient, conjugation flag and destination layout: it has no contraction yet. Metadata, read-only, dtype and allocation-domain errors are reported first, from metadata alone; nothing is allocated, submitted or written. |
 
 ## Composite solution matrices
 
@@ -124,6 +124,23 @@ placement and non-overlap with the operands are validated before the provider
 runs, and invalid modes or metadata leave the destination untouched. The
 temporary and copy path do not transfer devices. A provider or copy failure
 after validation leaves the destination contents unspecified.
+
+## Structural Results
+
+The concrete-layer structural destinations `tril_into`, `triu_into`,
+`extract_diag_into`, `embed_diag_into`, `pad_into` and `concatenate_into`
+declare `Dest::Overwrite` only and are materialize-and-copy routes: each
+validates the destination before computing (overwrite mode, dtype, writable
+storage, placement compatibility, and storage disjoint from every input),
+computes the result through the existing structural `*_read` entry, checks the
+result shape, and copies it with the provider's `copy_read_into`. They allocate one result-sized temporary on the
+same placement; they are not direct destination writes and do not transfer
+devices. Every defined element is written, including structural zeros and
+padded regions. `extract_diag_into` writes independent destination storage even
+though an extracted diagonal can be read as a view internally; a destination
+overlapping the input is rejected. Traced and eager layers keep only the
+allocating forms. Unsupported destination modes and invalid dimensions fail
+before any destination byte is written.
 
 ## Elementwise
 
