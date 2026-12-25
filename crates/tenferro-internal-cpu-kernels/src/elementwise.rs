@@ -95,7 +95,7 @@ fn dtype_pair_error(op: &'static str, lhs: DType, rhs: DType) -> crate::Error {
         let supported = match op {
             "clamp" => "F32/F64",
             "maximum" | "minimum" | "rem" => "F32/F64/I32/I64",
-            "add" | "mul" | "sub" => "F32/F64/I32/I64/C32/C64",
+            "add" | "mul" | "sub" | "div" => "F32/F64/I32/I64/C32/C64",
             _ => unreachable!("dtype_pair_error has no supported-dtype contract for {op}"),
         };
         crate::Error::unsupported(
@@ -1727,11 +1727,7 @@ pub fn div_with_pool(
             let out = typed_div_with_pool(buffers, first, &scalar, exec)?;
             Ok(Tensor::from_typed::<Complex<f64>>(out))
         }
-        _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
-            "div",
-            lhs.dtype(),
-            rhs.dtype(),
-        )),
+        _ => Err(dtype_pair_error("div", lhs.dtype(), rhs.dtype())),
     }
 }
 
@@ -1801,9 +1797,7 @@ pub fn div_read_with_pool(
                 buffers, &complex, &scalar, exec,
             )?))
         }
-        _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
-            "div", lhs_dtype, rhs_dtype,
-        )),
+        _ => Err(dtype_pair_error("div", lhs_dtype, rhs_dtype)),
     }
 }
 
@@ -3010,10 +3004,9 @@ pub fn clamp_read_with_pool(
                 buffers, &input, &lower, &upper, exec,
             )?))
         }
-        _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
+        _ => Err(ternary_dtype_error(
             "clamp",
-            input_dtype,
-            lower_dtype,
+            [input_dtype, lower_dtype, upper_dtype],
         )),
     }
 }

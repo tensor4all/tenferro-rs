@@ -733,11 +733,11 @@ assert_eq!(y.shape(), &[2, 2]);
 # Ok::<(), Box<dyn std::error::Error>>(())"#;
     }
     op matmul {
-        summary: "Matrix product of the two leading axes, batched over trailing axes.";
+        summary: "Matrix product of two rank-2 operands; use `dot_general` for batched products.";
         operands: (a, b);
         options: none;
         output: V;
-        dtypes: "Both operands share a numeric dtype; the result has that dtype.";
+        dtypes: "Both operands share a floating-point or complex dtype; the result has that dtype.";
         layers: [concrete, traced, eager];
         into: [overwrite, accumulate, scaled];
         target_into: [overwrite, accumulate, scaled];
@@ -843,7 +843,7 @@ assert_eq!(z.host_data()?, &[1.0, 4.0]);
         operands: (a, b, config: tenferro_tensor::DotGeneralConfig);
         options: tenferro_tensor::DotGeneralOptions;
         output: V;
-        dtypes: "Both operands share a numeric dtype; the result has that dtype.";
+        dtypes: "Both operands share a floating-point or complex dtype; the result has that dtype.";
         layers: [concrete, traced, eager];
         into: [overwrite, accumulate, scaled];
         target_into: [overwrite, accumulate, scaled];

@@ -925,11 +925,11 @@ Elementwise sum with broadcasting.
 
 ### matmul
 
-Matrix product of the two leading axes, batched over trailing axes.
+Matrix product of two rank-2 operands; use `dot_general` for batched products.
 
 - Options: none
 - Output: `V`
-- Dtypes: Both operands share a numeric dtype; the result has that dtype.
+- Dtypes: Both operands share a floating-point or complex dtype; the result has that dtype.
 - Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `matmul_into` validates the rank-2 shape helper (`matmul_config_for_shapes`), shared operand/destination dtype, `Dest` scalar dtypes, and non-overlapping destination storage, then dispatches through `Engine::dot_general_read_into_accum` with `Dest::Overwrite`, `Dest::Accumulate`, or `Dest::Scaled` semantics (`Overwrite` and `beta == 0` never read previous destination values; validation and unsupported errors occur before writes).
 - Errors: `Validation`, `Unsupported`
 - Omissions:
@@ -974,7 +974,7 @@ General contraction with batch dimensions (`DotGeneralConfig`); `DotGeneralOptio
 
 - Options: `tenferro_tensor::DotGeneralOptions`
 - Output: `V`
-- Dtypes: Both operands share a numeric dtype; the result has that dtype.
+- Dtypes: Both operands share a floating-point or complex dtype; the result has that dtype.
 - Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `dot_general_into` validates shared operand/destination dtype, `Dest` scalar dtypes, and non-overlapping destination storage, maps `DotGeneralOptions` conjugation and `Dest` through `Dest::into_accumulation`, and dispatches through `Engine::dot_general_read_into_accum` (`Overwrite` and `beta == 0` never read previous destination values; validation and unsupported errors occur before writes).
 - Errors: `Validation`, `Unsupported`
 - Omissions:
