@@ -1,4 +1,5 @@
 use tenferro_core_ops::PrimitiveOpKind;
+use tenferro_tensor::validate::checked_shape_product;
 use tenferro_tensor::{
     capability_entry, AllocationId, BackendStorage, CapabilityAxis, CapabilityQuery,
     ContractionScalar, DType, Error, MemoryKind, Placement, StorageBuffer, Tensor, TensorScalar,
@@ -44,7 +45,7 @@ where
 {
     let storage = Untouchable {
         domain,
-        len: shape.iter().product(),
+        len: checked_shape_product("test", "shape", shape).expect("a small test shape"),
         read_only,
     };
     let placement = Placement {

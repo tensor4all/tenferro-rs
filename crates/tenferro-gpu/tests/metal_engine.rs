@@ -25,6 +25,13 @@ fn complexes(tensor: &Tensor) -> Vec<num_complex::Complex32> {
         .to_vec()
 }
 
+/// A host copy of a shared tensor. It counts as a download, so take counters first.
+fn downloaded(context: &MetalContext, tensor: &Tensor) -> Tensor {
+    context
+        .download(TensorRead::from_tensor(tensor))
+        .expect("download")
+}
+
 /// The allocation identity behind a tensor, for "a fresh allocation" assertions.
 fn allocation(tensor: &Tensor) -> tenferro_tensor::AllocationId {
     tensor
@@ -1009,8 +1016,11 @@ fn a_destination_contraction_is_refused_before_any_work() {
         );
     }
     assert_eq!(stats_of(&context), before, "a refusal does no work");
-    assert_eq!(floats(&out), [1.0, 2.0, 3.0, 4.0]);
-    assert_eq!(complexes(&complex_out), [Complex32::new(1.0, 2.0); 4]);
+    assert_eq!(floats(&downloaded(&context, &out)), [1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(
+        complexes(&downloaded(&context, &complex_out)),
+        [Complex32::new(1.0, 2.0); 4]
+    );
     assert_eq!(complexes(&host_out), [Complex32::new(1.0, 2.0); 4]);
 }
 
@@ -1050,6 +1060,115 @@ fn alternating_elementwise_destinations_are_overwritten() {
     let values = host_values(len);
     let sum: Vec<f32> = values.iter().map(|value| value + value).collect();
     let product: Vec<f32> = values.iter().map(|value| value * value).collect();
-    assert_eq!(floats(&outs[0]), sum);
-    assert_eq!(floats(&outs[1]), product);
+    assert_eq!(floats(&downloaded(&context, &outs[0])), sum);
+    assert_eq!(floats(&downloaded(&context, &outs[1])), product);
+}
+
+/// A destination the device cannot serve is refused by the contraction and the elementwise
+/// entries alike, with every element of the destination unchanged.
+#[test]
+fn a_rejected_destination_keeps_its_contents() {
+    use tenferro_tensor::{
+        DotGeneralAccumulation, DotGeneralConfig, TensorDot, TensorViewMut, TensorWrite,
+    };
+
+    let Some(context) = context() else { return };
+    let other = MetalContext::open(Default::default()).expect("a second context");
+    let mut engine = context.engine();
+    let matmul = DotGeneralConfig {
+        lhs_contracting_dims: [1].as_slice().into(),
+        rhs_contracting_dims: [0].as_slice().into(),
+        lhs_batch_dims: Default::default(),
+        rhs_batch_dims: Default::default(),
+    };
+    let add_to = |dtype| DotGeneralAccumulation::add_to(dtype).expect("a contraction dtype");
+    let single = Tensor::from_vec_col_major(vec![2, 2], vec![7.0_f32; 4]).expect("f32");
+    let double = Tensor::from_vec_col_major(vec![2, 2], vec![7.0_f64; 4]).expect("f64");
+    let upload = |owner: &MetalContext, host: &Tensor| {
+        owner
+            .upload(TensorRead::from_tensor(host))
+            .expect("upload a test tensor")
+    };
+    let a = upload(&context, &single);
+    let a64 = upload(&context, &double);
+    let mut foreign = upload(&other, &single);
+    let mut out64 = upload(&context, &double);
+    let mut host = Tensor::from_vec_col_major(vec![2, 2], vec![7.0_f32; 4]).expect("f32");
+    let mut root = upload(&context, &host_f32(8));
+    let mut wrong_shape = upload(&context, &host_f32(3));
+
+    let before = stats_of(&context);
+    let foreign_before = stats_of(&other);
+    let read = || TensorRead::from_tensor(&a);
+    let read64 = || TensorRead::from_tensor(&a64);
+
+    // Device: another context's allocation.
+    let error = engine
+        .dot_general_read_into_accum(
+            read(),
+            read(),
+            &matmul,
+            add_to(DType::F32),
+            TensorWrite::from_tensor(&mut foreign),
+        )
+        .expect_err("a foreign contraction destination");
+    assert!(matches!(error, Error::RuntimeState { .. }), "got {error}");
+    let error = engine
+        .add_read_into(read(), read(), TensorWrite::from_tensor(&mut foreign))
+        .expect_err("a foreign elementwise destination");
+    assert!(matches!(error, Error::RuntimeState { .. }), "got {error}");
+
+    // Device: host memory.
+    let error = engine
+        .add_read_into(read(), read(), TensorWrite::from_tensor(&mut host))
+        .expect_err("a host elementwise destination");
+    assert!(matches!(error, Error::Unsupported { .. }), "got {error}");
+
+    // Dtype: f64 has no Apple GPU path.
+    let error = engine
+        .dot_general_read_into_accum(
+            read64(),
+            read64(),
+            &matmul,
+            add_to(DType::F64),
+            TensorWrite::from_tensor(&mut out64),
+        )
+        .expect_err("an f64 contraction");
+    assert!(matches!(error, Error::Unsupported { .. }), "got {error}");
+    let error = engine
+        .add_read_into(read64(), read64(), TensorWrite::from_tensor(&mut out64))
+        .expect_err("an f64 elementwise destination");
+    assert!(matches!(error, Error::Unsupported { .. }), "got {error}");
+
+    // Layout: a strided region of an allocation in the right domain.
+    for contraction in [true, false] {
+        let region = root
+            .as_typed_mut::<f32>()
+            .expect("an f32 root")
+            .backend_region_view_mut(vec![2, 2], vec![2, 4], 1)
+            .expect("a strided region");
+        let out = TensorWrite::from_view(TensorViewMut::F32(region));
+        let error = if contraction {
+            engine.dot_general_read_into_accum(read(), read(), &matmul, add_to(DType::F32), out)
+        } else {
+            engine.add_read_into(read(), read(), out)
+        }
+        .expect_err("a strided destination");
+        assert!(matches!(error, Error::Unsupported { .. }), "got {error}");
+    }
+    assert_eq!(stats_of(&context), before, "a refusal does no work");
+    assert_eq!(stats_of(&other), foreign_before);
+
+    // An elementwise shape mismatch is found after the temporary is computed, so only the
+    // destination contents are promised here, not the counters.
+    engine
+        .add_read_into(read(), read(), TensorWrite::from_tensor(&mut wrong_shape))
+        .expect_err("a destination of another shape");
+
+    assert_eq!(floats(&downloaded(&other, &foreign)), [7.0; 4]);
+    assert_eq!(floats(&host), [7.0; 4]);
+    let kept = downloaded(&context, &out64);
+    assert_eq!(kept.as_slice::<f64>().expect("f64 elements"), [7.0; 4]);
+    assert_eq!(floats(&downloaded(&context, &root)), host_values(8));
+    assert_eq!(floats(&downloaded(&context, &wrong_shape)), host_values(3));
 }
