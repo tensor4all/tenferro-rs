@@ -407,7 +407,9 @@ fn expand_extension_runtime(args: RuntimeArgs) -> syn::Result<proc_macro2::Token
                         extension_caches,
                         subprograms,
                     );
-                    Ok(#path(&self.op, inputs, &mut ctx)?)
+                    // Not `Ok(..?)`: the callback may already return this error.
+                    let outputs = #path(&self.op, inputs, &mut ctx)?;
+                    Ok(outputs)
                 }
             }
         }

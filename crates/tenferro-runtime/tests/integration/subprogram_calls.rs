@@ -232,7 +232,7 @@ fn twice() -> RecordedProgram {
 fn as_long_as_three_entries() -> RecordedProgram {
     TraceContext::record(&[(DType::F64, 1)], |trace, inputs| {
         let c = trace.from_vec_col_major(vec![3], vec![2.0_f64, 3.0, 5.0])?;
-        Ok(extension::apply(Arc::new(Apply::Match), &[&inputs[0], &c])?)
+        extension::apply(Arc::new(Apply::Match), &[&inputs[0], &c])
     })
     .unwrap()
 }
@@ -350,7 +350,7 @@ fn calls_that_do_not_fit_are_rejected_at_build_time() {
     assert!(error.to_string().contains("unstated"), "{error}");
 
     let effectful = TraceContext::record(&[(DType::F64, 1)], |_, inputs| {
-        Ok(extension::apply(Arc::new(Apply::Effect), &[&inputs[0]])?)
+        extension::apply(Arc::new(Apply::Effect), &[&inputs[0]])
     })
     .unwrap();
     assert!(matches!(

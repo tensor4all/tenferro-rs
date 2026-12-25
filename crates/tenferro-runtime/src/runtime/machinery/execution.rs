@@ -781,7 +781,7 @@ impl<'e, 'r> EngineSet<'e, 'r> {
             return;
         }
         if let Some(lease) = self.lease.as_deref_mut() {
-            self.caches = vec![std::mem::replace(lease, ExtensionCacheStore::new())];
+            self.caches = vec![std::mem::take(lease)];
         } else {
             self.caches = self
                 .engines

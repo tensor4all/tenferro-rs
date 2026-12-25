@@ -226,7 +226,7 @@ fn runtime(engine: &CpuEngine) -> Runtime {
 /// `x -> op(x)`.
 fn unary(op: Call) -> RecordedProgram {
     TraceContext::record(&[(DType::F64, 1)], |_, inputs| {
-        Ok(extension::apply(Arc::new(op), &[&inputs[0]])?)
+        extension::apply(Arc::new(op), &[&inputs[0]])
     })
     .unwrap()
 }

@@ -148,7 +148,7 @@ fn operator<T: TensorScalar>(n: usize, matrices: &[Vec<T>]) -> RecordedProgram {
             let matrix = trace.from_vec_col_major(vec![n, n], matrix.clone())?;
             value = matrix.matmul(&value)?;
         }
-        Ok(extension::apply(Arc::new(Fixture::Counted), &[&value])?)
+        extension::apply(Arc::new(Fixture::Counted), &[&value])
     })
     .unwrap()
 }

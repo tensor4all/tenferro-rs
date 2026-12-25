@@ -980,7 +980,7 @@ fn prepare_callees(
                 let metadata = frozen
                     .program
                     .value_metadata(value)
-                    .map_err(|source| engine_prepare_error(source))?;
+                    .map_err(engine_prepare_error)?;
                 metadata
                     .shape()
                     .iter()

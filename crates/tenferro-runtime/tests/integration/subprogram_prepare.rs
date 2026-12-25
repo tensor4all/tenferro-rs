@@ -44,10 +44,7 @@ fn prepare(
 /// its plan is a single cache entry.
 fn identity() -> RecordedProgram {
     TraceContext::record(&[(DType::F64, 1)], |_, inputs| {
-        Ok(extension::apply(
-            Arc::new(Apply::Match),
-            &[&inputs[0], &inputs[0]],
-        )?)
+        extension::apply(Arc::new(Apply::Match), &[&inputs[0], &inputs[0]])
     })
     .unwrap()
 }
