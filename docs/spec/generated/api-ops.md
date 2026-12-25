@@ -468,13 +468,13 @@ Outer product of two rank-1 tensors: `out[i, j] = a[i] * b[j]` (neither operand 
 | `cast` | CoreOps | described | described | `cast` |
 | `scale_real` | CoreOps | described | described | `scale_real` |
 | `scale_complex` | CoreOps | described | described | `scale_complex` |
-| `softmax` | CoreOps | described | described | `softmax` |
-| `log_softmax` | CoreOps | described | described | `log_softmax` |
-| `masked_softmax` | CoreOps | described | described | `masked_softmax` |
-| `masked_log_softmax` | CoreOps | described | described | `masked_log_softmax` |
+| `softmax` | CoreOps | described | described | `softmax`, `softmax_into` (overwrite) |
+| `log_softmax` | CoreOps | described | described | `log_softmax`, `log_softmax_into` (overwrite) |
+| `masked_softmax` | CoreOps | described | described | `masked_softmax`, `masked_softmax_into` (overwrite) |
+| `masked_log_softmax` | CoreOps | described | described | `masked_log_softmax`, `masked_log_softmax_into` (overwrite) |
 | `take_along_axis` | CoreOps | described | described | `take_along_axis` |
-| `layer_norm` | CoreOps | described | described | `layer_norm` |
-| `rms_norm` | CoreOps | described | described | `rms_norm` |
+| `layer_norm` | CoreOps | described | described | `layer_norm`, `layer_norm_into` (overwrite) |
+| `rms_norm` | CoreOps | described | described | `rms_norm`, `rms_norm_into` (overwrite) |
 | `select` | — | described | described | `select` |
 | `stack` | — | described | described | `stack` |
 | `index_select` | — | described | described | `index_select` |
@@ -563,13 +563,13 @@ Classification counts: `materializing` 68, `view_transform` 8, `non_concrete` 10
 | `cast` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `scale_real` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `scale_complex` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `softmax` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `log_softmax` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `masked_softmax` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `masked_log_softmax` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `log_softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `masked_softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `masked_log_softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `take_along_axis` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `layer_norm` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `rms_norm` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `layer_norm` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `rms_norm` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `select` | non_concrete | — | forbidden | — | — | — | No concrete receiver: traced/eager alias of `where_select`; the concrete form is intentionally omitted (#3359). |
 | `stack` | non_concrete | — | forbidden | — | — | — | No concrete receiver: traced/eager only; the concrete form is intentionally omitted in favor of `reshape` and `concatenate` (#3359). |
 | `index_select` | non_concrete | — | forbidden | — | — | — | No concrete receiver: traced/eager only; the concrete form is intentionally omitted in favor of `gather` (#3359). |
@@ -1254,47 +1254,55 @@ Multiply by a complex scalar.
 
 ### softmax
 
-Softmax along `axis` (signed).
+Softmax along `axis` (signed). `softmax_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `softmax_into` calls the same provider route as `softmax` (the CPU fused `SoftmaxRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its row-reduction scratch from the engine pool. `dest` must have the input shape and dtype, share the input placement, and not overlap the input; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `softmax`; `softmax_into` exists on the concrete layer only
+  - `softmax_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### log_softmax
 
-Log-softmax along `axis` (signed).
+Log-softmax along `axis` (signed). `log_softmax_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `log_softmax_into` calls the same provider route as `log_softmax` (the CPU fused `SoftmaxRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its row-reduction scratch from the engine pool. `dest` must have the input shape and dtype, share the input placement, and not overlap the input; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `log_softmax`; `log_softmax_into` exists on the concrete layer only
+  - `log_softmax_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### masked_softmax
 
-Softmax along `axis` over the entries where `mask` is true.
+Softmax along `axis` over the entries where `mask` is true. `masked_softmax_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: Input f32 or f64; mask `bool` of any representation.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `masked_softmax_into` calls the same provider route as `masked_softmax` (the CPU fused `SoftmaxRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its row-reduction scratch from the engine pool. `dest` must have the input shape and dtype, share the placement of the input and mask, and not overlap either operand; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `masked_softmax`; `masked_softmax_into` exists on the concrete layer only
+  - `masked_softmax_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### masked_log_softmax
 
-Log-softmax along `axis` over the entries where `mask` is true.
+Log-softmax along `axis` over the entries where `mask` is true. `masked_log_softmax_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: Input f32 or f64; mask `bool` of any representation.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `masked_log_softmax_into` calls the same provider route as `masked_log_softmax` (the CPU fused `SoftmaxRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its row-reduction scratch from the engine pool. `dest` must have the input shape and dtype, share the placement of the input and mask, and not overlap either operand; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `masked_log_softmax`; `masked_log_softmax_into` exists on the concrete layer only
+  - `masked_log_softmax_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### take_along_axis
 
@@ -1309,25 +1317,29 @@ Gather along `axis` (signed) with per-position integer `indices`.
 
 ### layer_norm
 
-Layer normalization over `axis` (signed) with optional affine `weight` and `bias`.
+Layer normalization over `axis` (signed) with optional affine `weight` and `bias`. `layer_norm_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64; weight and bias share the input representation.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `layer_norm_into` calls the same provider route as `layer_norm` (the CPU fused `NormRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's row-statistic and reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its scratch from the engine pool. `dest` must have the input shape and dtype, share the placement of the input and any supplied weight or bias, and not overlap them; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `layer_norm`; `layer_norm_into` exists on the concrete layer only
+  - `layer_norm_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### rms_norm
 
-RMS normalization over `axis` (signed) with optional affine `weight` and `bias`.
+RMS normalization over `axis` (signed) with optional affine `weight` and `bias`. `rms_norm_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64; weight and bias share the input representation.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `rms_norm_into` calls the same provider route as `rms_norm` (the CPU fused `NormRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's row-statistic and reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its scratch from the engine pool. `dest` must have the input shape and dtype, share the placement of the input and any supplied weight or bias, and not overlap them; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `rms_norm`; `rms_norm_into` exists on the concrete layer only
+  - `rms_norm_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### select
 
