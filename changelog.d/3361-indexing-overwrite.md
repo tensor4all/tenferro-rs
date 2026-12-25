@@ -1,0 +1,1 @@
+- `tenferro-runtime`: `gather_into`, `scatter_into`, `dynamic_slice_into`, `dynamic_update_slice_into` and `take_along_axis_into` (`Dest::Overwrite`, concrete layer) overwrite caller destinations through the existing allocating route and validated copy path (#3361).

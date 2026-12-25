@@ -169,6 +169,9 @@ fn declared_into_modes_match_core_registry() {
             "conj",
             "div",
             "dot_general",
+            "dynamic_slice",
+            "dynamic_update_slice",
+            "gather",
             "layer_norm",
             "log_softmax",
             "masked_log_softmax",
@@ -177,8 +180,10 @@ fn declared_into_modes_match_core_registry() {
             "mul",
             "neg",
             "rms_norm",
+            "scatter",
             "softmax",
             "sub",
+            "take_along_axis",
         ]
     );
     for (name, modes) in into {

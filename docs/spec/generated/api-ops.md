@@ -459,10 +459,10 @@ Outer product of two rank-1 tensors: `out[i, j] = a[i] * b[j]` (neither operand 
 | `embed_diag` | CoreOps | described | described | `embed_diag` |
 | `slice` | CoreOps | described | described | `slice` |
 | `pad` | CoreOps | described | described | `pad` |
-| `gather` | CoreOps | described | described | `gather` |
-| `scatter` | CoreOps | described | described | `scatter` |
-| `dynamic_slice` | CoreOps | described | described | `dynamic_slice` |
-| `dynamic_update_slice` | CoreOps | — | — | `dynamic_update_slice` |
+| `gather` | CoreOps | described | described | `gather`, `gather_into` (overwrite) |
+| `scatter` | CoreOps | described | described | `scatter`, `scatter_into` (overwrite) |
+| `dynamic_slice` | CoreOps | described | described | `dynamic_slice`, `dynamic_slice_into` (overwrite) |
+| `dynamic_update_slice` | CoreOps | — | — | `dynamic_update_slice`, `dynamic_update_slice_into` (overwrite) |
 | `concatenate` | CoreOps | described | described | `concatenate` |
 | `convert` | CoreOps | described | described | `convert` |
 | `cast` | CoreOps | described | described | `cast` |
@@ -472,7 +472,7 @@ Outer product of two rank-1 tensors: `out[i, j] = a[i] * b[j]` (neither operand 
 | `log_softmax` | CoreOps | described | described | `log_softmax`, `log_softmax_into` (overwrite) |
 | `masked_softmax` | CoreOps | described | described | `masked_softmax`, `masked_softmax_into` (overwrite) |
 | `masked_log_softmax` | CoreOps | described | described | `masked_log_softmax`, `masked_log_softmax_into` (overwrite) |
-| `take_along_axis` | CoreOps | described | described | `take_along_axis` |
+| `take_along_axis` | CoreOps | described | described | `take_along_axis`, `take_along_axis_into` (overwrite) |
 | `layer_norm` | CoreOps | described | described | `layer_norm`, `layer_norm_into` (overwrite) |
 | `rms_norm` | CoreOps | described | described | `rms_norm`, `rms_norm_into` (overwrite) |
 | `select` | — | described | described | `select` |
@@ -554,10 +554,10 @@ Classification counts: `materializing` 68, `view_transform` 8, `non_concrete` 10
 | `embed_diag` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `slice` | view_transform | metadata_view | forbidden | — | — | — | View transform: no destination spelling; concrete returns an owned copy, eager shares a retained view, and traced `Slice` folds as a metadata input view or reads a borrowed input as a view and otherwise materializes (#3359). |
 | `pad` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `gather` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `scatter` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `dynamic_slice` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `dynamic_update_slice` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `gather` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `scatter` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `dynamic_slice` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `dynamic_update_slice` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `concatenate` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `convert` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `cast` | materializing | — | forbidden | — | overwrite | overwrite | — |
@@ -567,7 +567,7 @@ Classification counts: `materializing` 68, `view_transform` 8, `non_concrete` 10
 | `log_softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `masked_softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `masked_log_softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
-| `take_along_axis` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `take_along_axis` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `layer_norm` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `rms_norm` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `select` | non_concrete | — | forbidden | — | — | — | No concrete receiver: traced/eager alias of `where_select`; the concrete form is intentionally omitted (#3359). |
@@ -1159,9 +1159,11 @@ XLA-style gather (`GatherConfig`); `indices` is an integer tensor of any represe
 - Options: none
 - Output: `V`
 - Dtypes: Operand: any dtype; indices: an integer dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `gather_into` accepts only `Dest::Overwrite` and is a concrete-layer materialize-and-copy route: it validates destination mode, dtype, result shape (from the gather configuration and operand/index shapes), writable storage, placement and non-overlap with the operand and indices before the provider runs, computes the gather through `gather_read`, and copies the result with the engine's `copy_read_into` (one same-placement temporary). It preserves the allocating operation's index representation, dimension numbers and clamping of out-of-range index values; the base operand is never mutated. The temporary and copy path do not transfer devices; a provider or copy failure after validation leaves the destination contents unspecified. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `gather`; `gather_into` exists on the concrete layer only
+  - `gather_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### scatter
 
@@ -1170,9 +1172,11 @@ XLA-style scatter (`ScatterConfig`); `indices` and `updates` may have any repres
 - Options: none
 - Output: `V`
 - Dtypes: Operand and updates share a dtype; indices: an integer dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `scatter_into` accepts only `Dest::Overwrite` and is a concrete-layer materialize-and-copy route: it validates destination mode, dtype, operand shape, writable storage, placement and non-overlap with the operand, indices and updates before the provider runs, computes the scatter through `scatter_read`, and copies the complete result with the engine's `copy_read_into` (one same-placement temporary). It preserves the allocating operation's index representation, dimension numbers, clamping of out-of-range indices and duplicate-index semantics; every untouched element equals the allocating result even when the destination initially holds garbage, and the additive scatter within the operation does not enable `Dest::Accumulate`. The base operand is never mutated. The temporary and copy path do not transfer devices; a provider or copy failure after validation leaves the destination contents unspecified. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `scatter`; `scatter_into` exists on the concrete layer only
+  - `scatter_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### dynamic_slice
 
@@ -1181,9 +1185,11 @@ Slice of `sizes` starting at the run-time `starts` (an integer vector).
 - Options: none
 - Output: `V`
 - Dtypes: Operand: any dtype; starts: an integer dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `dynamic_slice_into` accepts only `Dest::Overwrite` and is a concrete-layer materialize-and-copy route: it validates destination mode, dtype, result shape (`sizes`), writable storage, placement and non-overlap with the operand and starts before the provider runs, computes the slice through `dynamic_slice_read`, and copies the result with the engine's `copy_read_into` (one same-placement temporary). It preserves the allocating operation's index representation, range clamping and empty-selection behavior; the base operand is never mutated. The temporary and copy path do not transfer devices; a provider or copy failure after validation leaves the destination contents unspecified. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `dynamic_slice`; `dynamic_slice_into` exists on the concrete layer only
+  - `dynamic_slice_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### dynamic_update_slice
 
@@ -1192,10 +1198,11 @@ Copy of the receiver with `update` written at the run-time `starts`.
 - Options: none
 - Output: `V`
 - Dtypes: Operand and update share a dtype; starts: an integer dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `dynamic_update_slice_into` accepts only `Dest::Overwrite` and is a concrete-layer materialize-and-copy route: it validates destination mode, dtype, operand shape, writable storage, placement and non-overlap with the operand, update and starts before the provider runs, computes the updated tensor through `dynamic_update_slice_read`, and copies the complete result with the engine's `copy_read_into` (one same-placement temporary). It preserves the allocating operation's index representation and start clamping; every untouched element equals the allocating result even when the destination initially holds garbage, and the base operand is never mutated. The temporary and copy path do not transfer devices; a provider or copy failure after validation leaves the destination contents unspecified. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - traced and eager: not available
+  - `dynamic_update_slice_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### concatenate
 
@@ -1311,9 +1318,11 @@ Gather along `axis` (signed) with per-position integer `indices`.
 - Options: none
 - Output: `V`
 - Dtypes: Input: any dtype; indices: an integer dtype.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `take_along_axis_into` accepts only `Dest::Overwrite` and is a concrete-layer materialize-and-copy route: it validates destination mode, dtype, result shape (the operand shape with `indices.shape[axis]` along `axis`), writable storage, placement and non-overlap with the operand and indices before the provider runs, runs the same composite gather route as `take_along_axis`, and copies the result with the engine's `copy_read_into` (one same-placement temporary). It preserves the allocating operation's index representation, signed axis normalization and out-of-range index behavior; the base operand is never mutated. The temporary and copy path do not transfer devices; a provider or copy failure after validation leaves the destination contents unspecified. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `take_along_axis`; `take_along_axis_into` exists on the concrete layer only
+  - `take_along_axis_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### layer_norm
 
