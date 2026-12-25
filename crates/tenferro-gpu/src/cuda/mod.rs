@@ -125,6 +125,8 @@ mod vmm;
 
 mod capability;
 pub use capability::cuda_capabilities;
+#[cfg(feature = "test-hooks")]
+pub use cutensor::fail_next_contraction_seal_after_enqueue;
 pub use cutensor::{Contraction, Cutensor, Operand};
 pub use engine::{CudaEngine, CudaEngineError};
 pub use fusion::PreparedFusion;

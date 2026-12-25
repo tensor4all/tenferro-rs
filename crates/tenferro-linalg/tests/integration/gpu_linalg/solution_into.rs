@@ -246,3 +246,47 @@ fn cuda_pinv_into_refuses_a_wide_destination_view_and_keeps_it_unchanged() {
         sentinels.as_slice()
     );
 }
+
+/// A contraction submission that reports a seal failure after its enqueue must leave the
+/// destination untouched: the staged product lives in the owned temporary, and the copy into
+/// `out` never runs. Without the staging, the direct write is already enqueued into `out`.
+#[test]
+#[ignore = "requires CUDA"]
+fn cuda_pinv_into_keeps_its_destination_when_the_contraction_seal_fails_after_enqueue() {
+    assert!(gpu_available(), "CUDA test requires an available device");
+    let mut gpu = gpu_backend();
+    let a = upload(
+        &gpu,
+        &tensor_f64(vec![3, 2], vec![4.0, 1.0, 0.5, 2.0, 3.0, -1.0]),
+    );
+    let sentinels = vec![7.5_f64; 6];
+    let mut out = upload(&gpu, &tensor_f64(vec![2, 3], sentinels.clone()));
+    tenferro_gpu::cuda::fail_next_contraction_seal_after_enqueue();
+    let error = TensorRead::from_tensor(&a)
+        .pinv_into(
+            &PinvOptions::default(),
+            &mut gpu,
+            Dest::overwrite(TensorWrite::from_tensor(&mut out)),
+        )
+        .expect_err("injected contraction seal failure after enqueue");
+    assert!(
+        matches!(
+            &error,
+            Error::RuntimeState { op, .. }
+                if *op == "dot_general_read" || *op == "dot_general_read_into"
+        ),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("injected contraction seal failure"),
+        "{error}"
+    );
+    let kept = download(&gpu, &out);
+    assert_eq!(
+        kept.as_slice::<f64>().unwrap(),
+        sentinels.as_slice(),
+        "a failed contraction submission must leave the destination untouched"
+    );
+}
