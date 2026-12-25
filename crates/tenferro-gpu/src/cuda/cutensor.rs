@@ -1932,6 +1932,12 @@ thread_local! {
 ///
 /// This models the raw-scope seal failing after the vendor call was enqueued, the failure mode
 /// `pinv_into` stages its closing contraction for (#3401). The arm is one-shot and thread-local.
+///
+/// # Examples
+///
+/// ```
+/// tenferro_gpu::cuda::fail_next_contraction_seal_after_enqueue();
+/// ```
 #[cfg(feature = "test-hooks")]
 pub fn fail_next_contraction_seal_after_enqueue() {
     FAIL_NEXT_CONTRACTION_SEAL.with(|armed| armed.set(true));
