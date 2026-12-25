@@ -126,9 +126,20 @@ COPY_SHAPE = re.compile(r"&tenferro_ad::EagerTensor\b.*\)\s*->.*\btenferro_tenso
 EAGER_TYPE = re.compile(r"\b(?:Eager\w+|GradientValue|Gradients)\b")
 UNIT_RESULT_RE = re.compile(r"(?:^|::)Result<\(\)(?:\s*,.*)?>$")
 DEST_PARAM_RE = re.compile(r"\bDest<")
-TENSOR_WRITE_RE = re.compile(r"\bTensorWrite\b")
-MUT_EAGER_OR_TRACED_RE = re.compile(r"&mut\s+(?:[\w:]+::)?(?:TracedTensor|EagerTensor)\b")
-MUT_SELF_RE = re.compile(r"^\s*&mut\s+self\b")
+MUT_REF = r"&\s*(?:'\w+\s+)?mut\s+"
+MUT_EAGER_OR_TRACED_RE = re.compile(MUT_REF + r"(?:[\w:]+::)?(?:TracedTensor|EagerTensor)\b")
+MUT_SELF_RE = re.compile(r"^\s*" + MUT_REF + r"self\b")
+
+# The six #2701 untracked, caller-owned destinations; registry prose cannot
+# grant additional exceptions. Match the complete cargo-public-api signature.
+LEGACY_EAGER_DEST_SIGNATURES = {
+    f"pub fn tenferro_ad::EagerSession<'_>::{op}_into(&mut self, "
+    + "&tenferro_ad::EagerTensor, " * arity
+    + "tenferro_tensor::dest::Dest<tenferro_tensor::types::TensorWrite<'_>>) "
+    + "-> tenferro_runtime::error::Result<()>"
+    for ops, arity in (("add sub mul div", 2), ("neg conj", 1))
+    for op in ops.split()
+}
 
 FAMILY_RE = re.compile(r"^\s{4}family:\s*(\w+);$")
 DEST_POLICY_RE = re.compile(r"^\s{4}destination_policy;$")
@@ -219,22 +230,6 @@ class Registry:
             self.exception_lines[symbol] = ex
         else:
             self.exceptions[symbol] = ex
-
-    def documented_eager_session_into_ops(self) -> set[str]:
-        """EagerSession::<op>_into methods explicitly documented in a
-        destination_policy registry's omissions (the #2701 untracked
-        caller-owned `TensorWrite` elementwise entries)."""
-        allowed: set[str] = set()
-        for fam in self.families:
-            if not fam.destination_policy:
-                continue
-            for op in fam.ops:
-                if not op.into:
-                    continue
-                marker = f"`EagerSession::{op.name}_into`"
-                if any(marker in om for om in op.omissions):
-                    allowed.add(f"{op.name}_into")
-        return allowed
 
     def generated_layer_traits(self, layer_name: str, *, with_dest: bool | None = None) -> set[str]:
         traits: set[str] = set()
@@ -508,6 +503,19 @@ def parse_fn(line: str) -> Item | None:
     return Item(line=line, path=path_parts, params=tail[1:end], ret=ret)
 
 
+def last_param(params: str) -> str:
+    """The generator appends `dest` after all other parameters."""
+    depth, start = 0, 0
+    for i, c in enumerate(params):
+        if c in "<([{":
+            depth += 1
+        elif c in ")]}>" and not (c == ">" and i > 0 and params[i - 1] == "-"):
+            depth -= 1
+        elif c == "," and depth == 0:
+            start = i + 1
+    return params[start:].strip()
+
+
 def trait_impls_for(lines: list[str], target_receivers: tuple[str, ...] | set[str]) -> dict[str, set[str]]:
     """Trait name -> implementing receivers in `target_receivers`, from `impl X for Y` lines."""
     impls: dict[str, set[str]] = {}
@@ -660,11 +668,15 @@ def check_compiled_destination_methods(
 
             for layer in dest_layers:
                 assert layer.trait_name is not None
-                expect_dest_type = bool(layer.dest_expr and "Dest" in layer.dest_expr)
                 declared_into_ops: set[str] = set()
                 for op in fam.ops:
                     if layer.name not in op.layers or not op.into:
                         continue
+                    # Bare override parameters (e.g. WR) are substituted by codegen
+                    # and retain the layer's outer type. Named containers override it.
+                    expected = re.match(r"(?:\w+::)*(\w+)\s*<", op.dest or "") or re.match(
+                        r"(?:\w+::)*(\w+)\s*<", layer.dest_expr or ""
+                    )
                     method = f"{op.name}_into"
                     declared_into_ops.add(method)
                     matches = trait_methods.get((layer.trait_name, method), [])
@@ -677,7 +689,8 @@ def check_compiled_destination_methods(
                         continue
                     valid = False
                     for item in matches:
-                        has_dest = (not expect_dest_type) or bool(DEST_PARAM_RE.search(item.params))
+                        actual = re.match(r"(?:\w+::)*(\w+)\s*<", last_param(item.params))
+                        has_dest = expected is None or (actual is not None and actual[1] == expected[1])
                         has_unit_res = bool(UNIT_RESULT_RE.search(item.ret))
                         if has_dest and has_unit_res:
                             valid = True
@@ -685,7 +698,7 @@ def check_compiled_destination_methods(
                     if not valid:
                         errors.append(
                             f"{path.name}: compiled destination method "
-                            f"`{fam.crate}::{layer.trait_name}::{method}` does not take `Dest<...>` "
+                            f"`{fam.crate}::{layer.trait_name}::{method}` does not take `{expected[1] if expected else 'destination'}<...>` "
                             f"and return `Result<()>` ({fam.where}):\n    {matches[0].line}"
                         )
                 # Reject unadvertised `*_into` methods compiled onto the concrete layer trait.
@@ -837,7 +850,6 @@ def check(surface: pathlib.Path, root: pathlib.Path) -> list[str]:
 
     traced_traits = reg.generated_layer_traits("traced", with_dest=False)
     eager_traits = reg.generated_layer_traits("eager", with_dest=False)
-    allowed_eager_session_into = reg.documented_eager_session_into_ops()
 
     for path in files:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -919,20 +931,12 @@ def check(surface: pathlib.Path, root: pathlib.Path) -> list[str]:
                                 f"{path.name}: accidental eager mutation method "
                                 f"`{item.owner}::{item.name}`:\n    {raw}"
                             )
-                        elif is_eager_session:
-                            legacy_ok = (
-                                item.owner == "EagerSession"
-                                and item.name in allowed_eager_session_into
-                                and bool(DEST_PARAM_RE.search(item.params))
-                                and bool(TENSOR_WRITE_RE.search(item.params))
-                                and bool(UNIT_RESULT_RE.search(item.ret))
+                        elif is_eager_session and raw not in LEGACY_EAGER_DEST_SIGNATURES:
+                            errors.append(
+                                f"{path.name}: accidental eager mutation method "
+                                f"`{item.owner}::{item.name}` (undeclared eager destination or "
+                                f"in-place mutation):\n    {raw}"
                             )
-                            if not legacy_ok:
-                                errors.append(
-                                    f"{path.name}: accidental eager mutation method "
-                                    f"`{item.owner}::{item.name}` (undeclared eager destination or "
-                                    f"in-place mutation):\n    {raw}"
-                                )
 
     # 4. stale exceptions, in every tenferro-ad profile
     for profile in sorted(surface.glob("tenferro-ad*.txt")):

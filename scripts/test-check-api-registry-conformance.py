@@ -73,17 +73,21 @@ RETIRED_LINALG = "tenferro_linalg::svd_with_exec"
 
 
 def _concrete_into_sig(crate: str, trait: str, op_name: str) -> str:
+    dest = "tenferro_tensor::dest::Dest<<Self::Repr as tenferro_tensor::view::Repr>::Write<'_>>"
+    if trait == "LinalgOps" and op_name in ("svd", "qr", "eigh"):
+        real = "tenferro_tensor::dest::Dest<<Self::Repr as tenferro_linalg::LinalgRepr>::RealWrite>"
+        dest = f"{crate}::{op_name.title()}<{dest}{', ' + real if op_name != 'qr' else ''}>"
     return (
-        f"pub fn {crate}::{trait}::{op_name}_into(&self, {ENGINE}, "
-        "tenferro_tensor::dest::Dest<<Self::Repr as tenferro_tensor::view::Repr>::Write<'_>>) "
+        f"pub fn {crate}::{trait}::{op_name}_into(&self, {ENGINE}, {dest}) "
         f"-> {TR}<()> where Self::Repr: {crate}::Repr"
     )
 
 
 def _eager_session_into_sig(op_name: str) -> str:
     return (
-        f"{SESSION}{op_name}(&mut self, &{ET}, "
-        "tenferro_tensor::dest::Dest<tenferro_tensor::types::erased::read_write::TensorWrite<'_>>) "
+        f"{SESSION}{op_name}(&mut self, "
+        + f"&{ET}, " * (1 if op_name in ("neg_into", "conj_into") else 2)
+        + "tenferro_tensor::dest::Dest<tenferro_tensor::types::TensorWrite<'_>>) "
         f"-> {R}<()>"
     )
 
@@ -122,14 +126,14 @@ def baseline_surface(tmp: pathlib.Path) -> pathlib.Path:
     ad = sorted(
         s
         for s in list(reg.signatures) + list(reg.exception_lines)
-        if CHECKER.fn_crate(s) == "tenferro_ad"
+        if CHECKER.fn_crate(s) == "tenferro_ad" or "::TracedTensor::checkpoint(" in s
     )
     # Any bare-path `tenferro_ad` exception symbol must be a public function of
     # each profile.
     ad += sorted(f"pub fn {s}(&self)" for s in reg.exceptions if s.startswith("tenferro_ad::"))
     # The six explicitly documented #2701 untracked EagerSession::*_into methods
     # writing caller-owned `TensorWrite` destinations.
-    ad += sorted(_eager_session_into_sig(name) for name in reg.documented_eager_session_into_ops())
+    ad += [_eager_session_into_sig(f"{op}_into") for op in ("add", "sub", "mul", "div", "neg", "conj")]
     for profile in ("tenferro-ad.txt", "tenferro-ad+cuda.txt"):
         profiles[profile] = list(ad)
     # Rule 1 and rule 7 apply per profile: the autodiff+cuda profile of
@@ -812,6 +816,13 @@ def test_destination_compiled_method_with_wrong_signature_fails() -> None:
     errors = errors_after(add=[bad_no_dest], remove=[add_sig], file="tenferro-runtime.txt")
     assert any("does not take `Dest<...>` and return `Result<()>`" in e for e in errors), errors
 
+    dest = "tenferro_tensor::dest::Dest<<Self::Repr as tenferro_tensor::view::Repr>::Write<'_>>"
+    for replacement in (f"core::option::Option<{dest}>", f"{dest}, u8"):
+        bad_dest = add_sig.replace(dest, replacement)
+        assert bad_dest != add_sig
+        errors = errors_after(add=[bad_dest], remove=[add_sig], file="tenferro-runtime.txt")
+        assert any("does not take `Dest<...>` and return `Result<()>`" in e for e in errors), errors
+
     bad_return = (
         f"pub fn tenferro_runtime::CoreOps::add_into(&self, {ENGINE}, "
         "tenferro_tensor::dest::Dest<tenferro_tensor::TensorWrite<'_>>) "
@@ -856,6 +867,16 @@ def test_destination_accidental_eager_and_traced_mutation_fails() -> None:
             [f"pub fn tenferro_runtime::traced::mutate(&mut {traced}) -> {R}<()>"],
             "accidental eager/traced mutation",
         ),
+        "free fn taking &'a mut TracedTensor": (
+            "tenferro-runtime.txt",
+            [f"pub fn tenferro_runtime::traced::mutate<'a>(&'a mut {traced}) -> {R}<()>"],
+            "accidental eager/traced mutation",
+        ),
+        "eager tensor &'a mut self": (
+            "tenferro-ad.txt",
+            [f"pub fn {ET}::zero_out<'a>(&'a mut self) -> {R}<()>"],
+            "accidental eager/traced mutation",
+        ),
         "traced linalg trait _into": (
             "tenferro-linalg.txt",
             [f"pub fn tenferro_linalg::TracedLinalgOps::svd_into(&self, {dest_arg}) -> {R}<()>"],
@@ -895,6 +916,48 @@ def test_destination_accidental_eager_and_traced_mutation_fails() -> None:
     for label, (profile, lines, expected) in cases.items():
         errors = errors_after(add=lines, file=profile)
         assert any(expected in e for e in errors), (label, profile, errors)
+
+
+def test_destination_legacy_eager_signature_must_match_exactly() -> None:
+    good = _eager_session_into_sig("add_into")
+    dest = "tenferro_tensor::dest::Dest<tenferro_tensor::types::TensorWrite<'_>>"
+    for bad in (
+        good.replace(dest, f"core::option::Option<{dest}>"),
+        good.replace(f"&{ET}, &{ET},", f"&{ET},"),
+    ):
+        assert bad != good
+        errors = errors_after(add=[bad], remove=[good], file="tenferro-ad.txt")
+        assert any("accidental eager mutation method `EagerSession::add_into`" in e for e in errors), errors
+
+
+def test_destination_registry_prose_does_not_extend_legacy_allowlist() -> None:
+    registry = """\
+api_ops! {
+    family: fixture;
+    destination_policy;
+
+    layer concrete {
+        trait_def: pub trait FixtureOps;
+        dest: tenferro_tensor::Dest<W>;
+    }
+
+    op mystery {
+        options: none;
+        layers: [concrete];
+        into: [overwrite];
+        target_into: [overwrite];
+        omissions: ["eager: `EagerSession::mystery_into`"];
+    }
+}
+"""
+    errors = _dest_fixture_run(
+        registry,
+        {
+            "tenferro-fixture.txt": [_concrete_into_sig("tenferro_fixture", "FixtureOps", "mystery")],
+            "tenferro-ad.txt": [_eager_session_into_sig("add_into").replace("add_into", "mystery_into")],
+        },
+    )
+    assert any("accidental eager mutation method `EagerSession::mystery_into`" in e for e in errors), errors
 
 
 def test_destination_unclassified_new_operation_fails() -> None:

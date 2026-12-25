@@ -174,8 +174,9 @@ rejects tracked operands or active trace capture before touching storage.
 
 `scripts/check-api-registry-conformance.py` enforces agreement between the
 `destination_policy;` registries, `docs/spec/generated/api-ops.md`, and the
-compiled concrete, eager, and traced public surfaces in CI (`api-surface` and
-`ci-config` lanes) without requiring physical GPU hardware on CPU jobs. Run
+compiled concrete, eager, and traced public surfaces. The `api-surface` lane
+runs the checker on freshly compiled snapshots; `ci-config` runs the fixture
+suite. Neither requires physical GPU hardware. Run
 `python3 scripts/check-api-registry-conformance.py --destination-report` to
 inspect current versus target progress.
 
