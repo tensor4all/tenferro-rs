@@ -498,6 +498,18 @@ fn a_singular_system_is_a_numerical_failure_and_keeps_the_destination() -> TestR
     Ok(())
 }
 
+#[test]
+fn a_late_singular_batch_item_keeps_the_entire_destination() -> TestResult<()> {
+    let a = tensor::<f64>((vec![2, 2, 2], vec![2., 0., 0., 1., 1., 2., 2., 4.]))?;
+    for shape in [&[2, 1, 2][..], &[2, 2][..]] {
+        let b = filled::<f64>(shape, 1.0)?;
+        let mut out = filled::<f64>(shape, 7.5)?;
+        let kind = refused(Op::FullPivLuSolve, &a, &b, &mut out, |t| Dest::overwrite(t))?;
+        assert_eq!(kind, ErrorKind::NumericalFailure);
+    }
+    Ok(())
+}
+
 /// A destination the closing step could not write is refused at the entry, before any numerical
 /// work: the error carries the entry's own name, not that of the step that writes, and a matrix
 /// that would fail numerically still reports the destination.

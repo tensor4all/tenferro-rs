@@ -2662,21 +2662,21 @@ fn batched_vector_rhs_shape(a: &HostOperand<'_>, b: &HostOperand<'_>) -> Option<
 
 /// The matrix RHS shape `[n, 1, batch...]` a vector RHS `b` is solved as.
 fn batched_vector_rhs_shape_of(a_shape: &[usize], b_shape: &[usize]) -> Option<Vec<usize>> {
-    if b_shape.len() == 1 {
-        return Some(vec![b_shape[0], 1]);
-    }
-
-    let is_batched_vector_rhs = a_shape.len() == b_shape.len() + 1
-        && !b_shape.is_empty()
-        && b_shape[0] == a_shape[0]
-        && b_shape[1..] == a_shape[2..];
-    if !is_batched_vector_rhs {
+    if !is_vector_rhs(a_shape, b_shape) {
         return None;
     }
 
     let mut rhs_shape = vec![b_shape[0], 1];
     rhs_shape.extend_from_slice(&b_shape[1..]);
     Some(rhs_shape)
+}
+
+fn is_vector_rhs(a_shape: &[usize], b_shape: &[usize]) -> bool {
+    b_shape.len() == 1
+        || (a_shape.len() == b_shape.len() + 1
+            && !b_shape.is_empty()
+            && b_shape[0] == a_shape[0]
+            && b_shape[1..] == a_shape[2..])
 }
 
 #[cfg(feature = "dtype-c32")]

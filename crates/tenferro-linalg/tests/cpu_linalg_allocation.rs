@@ -769,6 +769,22 @@ fn solution_destinations_do_not_allocate_a_result_sized_buffer() {
     });
     assert_eq!(report.allocations, 0, "full_piv_lu_solve_into: {report:?}");
 
+    let rhs_storage: Vec<f64> = (0..2 * n).map(|i| i as f64).collect();
+    let rhs = tenferro_tensor::TypedTensorView::from_slice([n], [2], 1, &rhs_storage).unwrap();
+    let a_typed = a.as_typed::<f64>().unwrap();
+    let expected = a_typed.full_piv_lu_solve(&rhs, &mut host).unwrap();
+    let mut vector_out = TypedTensor::from_vec_col_major([n], vec![f64::NAN; n]).unwrap();
+    let report = warm(&mut host, &mut |e| {
+        a_typed
+            .full_piv_lu_solve_into(&rhs, e, Dest::overwrite(&mut vector_out))
+            .unwrap()
+    });
+    assert_eq!(report.allocations, 0, "full-pivot vector RHS: {report:?}");
+    assert_eq!(
+        vector_out.host_data().unwrap(),
+        expected.host_data().unwrap()
+    );
+
     let options = PinvOptions::default();
     type Call<'c> = Box<dyn FnMut(&mut dyn Engine) + 'c>;
     type IntoCall<'c> = Box<dyn FnMut(&mut dyn Engine, &mut Tensor) + 'c>;

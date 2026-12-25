@@ -1317,9 +1317,8 @@ pub trait LinalgBackend: Engine {
     /// [`LinalgBackend::full_piv_lu_solve`] with `transpose_a = false`).
     ///
     /// The default makes borrowed operands compact, solves into a fresh tensor and copies it into
-    /// `out`. A backend overrides it to write the solution straight into a compatible `out`. The
-    /// contents of `out` are unspecified when the provider fails after execution began (a later
-    /// singular item of a batch); a rejected call leaves `out` untouched.
+    /// `out`. A backend may override it to write the solution straight into a compatible `out`.
+    /// A rejected call or a singular system anywhere in the batch leaves `out` untouched.
     ///
     /// # Errors
     ///
