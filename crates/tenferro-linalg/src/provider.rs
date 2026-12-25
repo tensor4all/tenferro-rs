@@ -27,6 +27,7 @@ use crate::options::{
     validate_derivative_eps, EighDriver, EighOptions, QrOptions, SvdDriver, SvdOptions,
 };
 use crate::results::positional::GaugeInPlace;
+use crate::validation::{matrix_core_and_batch, matrix_with_batch_shape, vector_with_batch_shape};
 use crate::{
     Eig, Eigh, FullPivLu, FullPivLuTruncated, Lu, LuFactor, LuFactorSolve, Qr,
     RankRevealingQrOptions, RankRevealingQrResult, Svd,
@@ -1885,31 +1886,6 @@ fn linalg_real_dtype(
     }
 }
 
-fn matrix_with_batch(rows: usize, cols: usize, batch: &[usize]) -> Vec<usize> {
-    let mut shape = Vec::with_capacity(2 + batch.len());
-    shape.push(rows);
-    shape.push(cols);
-    shape.extend_from_slice(batch);
-    shape
-}
-
-fn vector_with_batch(len: usize, batch: &[usize]) -> Vec<usize> {
-    let mut shape = Vec::with_capacity(1 + batch.len());
-    shape.push(len);
-    shape.extend_from_slice(batch);
-    shape
-}
-
-fn matrix_dims_and_batch<'a>(
-    op: &'static str,
-    shape: &'a [usize],
-) -> tenferro_tensor::Result<(usize, usize, &'a [usize])> {
-    if shape.len() < 2 {
-        return Err(tenferro_tensor::Error::rank_mismatch(op, 2, shape.len()));
-    }
-    Ok((shape[0], shape[1], &shape[2..]))
-}
-
 /// Preflight every destination's shape, dtype, placement, input overlap and
 /// pairwise destination overlap before any computation or first write.
 fn preflight_destinations(
@@ -1970,11 +1946,11 @@ pub(crate) fn preflight_lu_read_into(
     const OP: &str = "lu_read_into";
     let dtype = input.dtype();
     let _ = linalg_real_dtype(OP, dtype)?;
-    let (m, n, batch) = matrix_dims_and_batch(OP, input.shape())?;
+    let (m, n, batch) = matrix_core_and_batch(input.shape(), OP)?;
     let k = m.min(n);
-    let p_shape = matrix_with_batch(m, m, batch);
-    let l_shape = matrix_with_batch(m, k, batch);
-    let u_shape = matrix_with_batch(k, n, batch);
+    let p_shape = matrix_with_batch_shape(m, m, batch);
+    let l_shape = matrix_with_batch_shape(m, k, batch);
+    let u_shape = matrix_with_batch_shape(k, n, batch);
     preflight_destinations(
         OP,
         input,
@@ -1994,12 +1970,12 @@ pub(crate) fn preflight_full_piv_lu_read_into(
     const OP: &str = "full_piv_lu_read_into";
     let dtype = input.dtype();
     let real_dtype = linalg_real_dtype(OP, dtype)?;
-    let (m, n, batch) = matrix_dims_and_batch(OP, input.shape())?;
+    let (m, n, batch) = matrix_core_and_batch(input.shape(), OP)?;
     let k = m.min(n);
-    let p_shape = matrix_with_batch(m, m, batch);
-    let l_shape = matrix_with_batch(m, k, batch);
-    let u_shape = matrix_with_batch(k, n, batch);
-    let q_shape = matrix_with_batch(n, n, batch);
+    let p_shape = matrix_with_batch_shape(m, m, batch);
+    let l_shape = matrix_with_batch_shape(m, k, batch);
+    let u_shape = matrix_with_batch_shape(k, n, batch);
+    let q_shape = matrix_with_batch_shape(n, n, batch);
     preflight_destinations(
         OP,
         input,
@@ -2022,12 +1998,12 @@ pub(crate) fn preflight_full_piv_lu_truncated_read_into(
     crate::full_piv_lu::validate_full_piv_lu_truncation(OP, truncation)?;
     let dtype = input.dtype();
     let real_dtype = linalg_real_dtype(OP, dtype)?;
-    let (m, n, batch) = matrix_dims_and_batch(OP, input.shape())?;
+    let (m, n, batch) = matrix_core_and_batch(input.shape(), OP)?;
     let cap = truncation.to_provider().capacity(m, n);
-    let p_shape = matrix_with_batch(m, m, batch);
-    let l_shape = matrix_with_batch(m, cap, batch);
-    let u_shape = matrix_with_batch(cap, n, batch);
-    let q_shape = matrix_with_batch(n, n, batch);
+    let p_shape = matrix_with_batch_shape(m, m, batch);
+    let l_shape = matrix_with_batch_shape(m, cap, batch);
+    let u_shape = matrix_with_batch_shape(cap, n, batch);
+    let q_shape = matrix_with_batch_shape(n, n, batch);
     preflight_destinations(
         OP,
         input,
@@ -2051,18 +2027,22 @@ pub(crate) fn preflight_rank_revealing_qr_read_into(
     crate::rank_revealing_qr::validate_rank_revealing_qr_options(OP, options)?;
     let dtype = input.dtype();
     let _ = linalg_real_dtype(OP, dtype)?;
-    let (m, n, batch) = matrix_dims_and_batch(OP, input.shape())?;
+    let (m, n, batch) = matrix_core_and_batch(input.shape(), OP)?;
     let k = m.min(n);
-    let q_shape = matrix_with_batch(m, k, batch);
-    let r_shape = matrix_with_batch(k, n, batch);
-    let perm_shape = vector_with_batch(n, batch);
+    let q_shape = matrix_with_batch_shape(m, k, batch);
+    let r_shape = matrix_with_batch_shape(k, n, batch);
+    let perm_shape = vector_with_batch_shape(n, batch);
     preflight_destinations(
         OP,
         input,
         &[
             (&q_shape, dtype, &out.q),
             (&r_shape, dtype, &out.r),
-            (&perm_shape, tenferro_tensor::DType::I64, &out.column_permutation),
+            (
+                &perm_shape,
+                tenferro_tensor::DType::I64,
+                &out.column_permutation,
+            ),
             (batch, tenferro_tensor::DType::I64, &out.rank),
         ],
     )

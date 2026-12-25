@@ -545,7 +545,9 @@ pub(super) fn full_piv_lu_truncated(
                 TensorViewMut::F32(q),
                 TensorViewMut::F32(parity),
                 TensorViewMut::I64(rank),
-            ) => faer::full_piv_lu_truncated_into(exec, buffers, a, truncation, p, l, u, q, parity, rank),
+            ) => faer::full_piv_lu_truncated_into(
+                exec, buffers, a, truncation, p, l, u, q, parity, rank,
+            ),
             #[cfg(feature = "dtype-f64")]
             (
                 TensorView::F64(a),
@@ -555,7 +557,9 @@ pub(super) fn full_piv_lu_truncated(
                 TensorViewMut::F64(q),
                 TensorViewMut::F64(parity),
                 TensorViewMut::I64(rank),
-            ) => faer::full_piv_lu_truncated_into(exec, buffers, a, truncation, p, l, u, q, parity, rank),
+            ) => faer::full_piv_lu_truncated_into(
+                exec, buffers, a, truncation, p, l, u, q, parity, rank,
+            ),
             #[cfg(feature = "dtype-c32")]
             (
                 TensorView::C32(a),
@@ -565,7 +569,9 @@ pub(super) fn full_piv_lu_truncated(
                 TensorViewMut::C32(q),
                 TensorViewMut::F32(parity),
                 TensorViewMut::I64(rank),
-            ) => faer::full_piv_lu_truncated_into(exec, buffers, a, truncation, p, l, u, q, parity, rank),
+            ) => faer::full_piv_lu_truncated_into(
+                exec, buffers, a, truncation, p, l, u, q, parity, rank,
+            ),
             #[cfg(feature = "dtype-c64")]
             (
                 TensorView::C64(a),
@@ -575,7 +581,9 @@ pub(super) fn full_piv_lu_truncated(
                 TensorViewMut::C64(q),
                 TensorViewMut::F64(parity),
                 TensorViewMut::I64(rank),
-            ) => faer::full_piv_lu_truncated_into(exec, buffers, a, truncation, p, l, u, q, parity, rank),
+            ) => faer::full_piv_lu_truncated_into(
+                exec, buffers, a, truncation, p, l, u, q, parity, rank,
+            ),
             _ => Ok(false),
         }
     })?;
@@ -607,7 +615,10 @@ pub(super) fn rank_revealing_qr(
     defaults::preflight_rank_revealing_qr_read_into(&input, options, &out)?;
     // A non-raw gauge rewrites Q and R after the provider ran: the default composes it.
     if options.gauge != QrGauge::Raw
-        || !direct_candidate(&[&input], &[&out.q, &out.r, &out.column_permutation, &out.rank])
+        || !direct_candidate(
+            &[&input],
+            &[&out.q, &out.r, &out.column_permutation, &out.rank],
+        )
     {
         return defaults::rank_revealing_qr_read_into_default(engine, input, options, out);
     }
