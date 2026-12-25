@@ -149,6 +149,16 @@ The same context hands out a `CpuEngine` bound to that domain
 same tensors: the Metal engine refuses those dtypes with an error naming that
 engine, and nothing is copied and nothing falls back silently.
 
+Metal has no contraction yet. `matmul`, `dot_general` and their `_into` forms
+return `Unsupported`, whatever the dtype, `Dest` mode, conjugation or
+destination layout, and an `_into` refusal leaves the destination untouched and
+submits nothing to the GPU. In the capability table an allocating row does not
+imply destination support: `write_output`, `strided_output` and `accumulation`
+are separate axes, and no Metal row claims them. The elementwise `add_into`,
+`sub_into`, `mul_into`, `div_into`, `neg_into` and `conj_into` accept a compact
+owned destination of the same context, through a result-sized shared temporary
+that the CPU copies into the destination; they do not write it natively.
+
 Nothing links Metal, MetalPerformanceShaders or Accelerate at build time. The
 frameworks are opened with `dlopen` on first use, and a host without them gets
 `MetalError::Unavailable` instead of a link failure, so one binary runs on macOS

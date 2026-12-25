@@ -62,6 +62,10 @@ const METAL_CAPABILITIES: &[OperationCapability] = &[
     // `abs` of a complex value is a real magnitude: the output dtype differs from the input.
     same(PrimitiveOpKind::Abs, DType::F32, N),
     row(PrimitiveOpKind::Abs, DType::C32, DType::F32, N),
+    // No contraction yet, allocating or into a destination: it arrives with
+    // MPSMatrixMultiplication (U5). `MetalEngine` refuses each form before any work.
+    same(PrimitiveOpKind::DotGeneral, DType::F32, U),
+    same(PrimitiveOpKind::DotGeneral, DType::C32, U),
 ];
 
 /// The Metal backend's capability table.
