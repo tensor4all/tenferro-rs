@@ -22,6 +22,7 @@ use crate::program::{
     CoreSemanticOp, FrozenProgram, ProgramShapeRelation, SemanticFingerprint, SemanticOpRef,
     SemanticOperationView, SemanticProgram,
 };
+use crate::shape_infer::infer_extension_output_meta_with_constraints;
 
 use crate::runtime::contract::extension::ExtensionFamilyId;
 use crate::runtime::contract::specialization::InputCoverage;
@@ -97,6 +98,15 @@ pub(super) fn prepare_extension_in_snapshot(
     op: &dyn tenferro_ops::ext_op::ExtensionOp,
     signature: &InputSignature,
 ) -> PreparedProgramResult<crate::runtime::PrepareCapability> {
+    // A sub-program belongs to a program: the immediate and destination paths
+    // have none to carry it.
+    if op.subprogram_count() > 0 {
+        return Ok(crate::runtime::PrepareCapability::Unsupported(
+            UnsupportedReason::Operation {
+                operation: op.family_id(),
+            },
+        ));
+    }
     let options = PrepareOptions::new();
     // Pin provider selection to the eager runtime's exact engine. Any other
     // engine (even one that owns the family first in slot order) is not the
@@ -2200,6 +2210,17 @@ pub(in crate::runtime) fn validate_resolved_extension_extents(
             .iter()
             .map(|input| input.shape.iter().copied().map(SymDim::from).collect())
             .collect();
+        let calls = operation.subprogram_calls();
+        if !calls.is_empty() {
+            // The payload sees its own operands and the calls' outputs.
+            let shapes: Vec<Vec<DimExpr>> = inputs
+                .iter()
+                .map(|input| input.shape.iter().copied().map(DimExpr::Const).collect())
+                .collect();
+            let shape_refs: Vec<&[DimExpr]> = shapes.iter().map(Vec::as_slice).collect();
+            infer_extension_output_meta_with_constraints(extension, &dtypes, &shape_refs, calls)?;
+            continue;
+        }
         let shape_refs: Vec<&[SymDim]> = symbolic.iter().map(Vec::as_slice).collect();
         tenferro_ops::ext_op::invoke_extension_shape_inference(extension, &dtypes, &shape_refs)
             .map_err(extension_prepare_error)?;

@@ -5,6 +5,7 @@ use tenferro_ops::ShapeExtent;
 use tenferro_tensor::{DType, DotGeneralConfig};
 use tinyvec::TinyVec;
 
+use crate::program::SubprogramCall;
 use crate::shape_constraint::{discharge, LocalShapeConstraint, SlotScopedShapeConstraint};
 use crate::shape_infer::{
     infer_extension_output_meta, infer_extension_output_meta_with_constraints, infer_output_dtype,
@@ -67,6 +68,7 @@ pub(crate) fn compile_std_to_exec(
         input_shapes,
         true,
         &[],
+        &[],
     )
 }
 
@@ -103,10 +105,14 @@ pub(crate) fn compile_std_to_exec_with_options(
         input_shapes,
         true,
         &[],
+        &[],
     )
 }
 
 /// Compile a standard operation program, marking which instructions are observable.
+///
+/// `subprogram_calls` also runs parallel to `prog.instructions`, or is empty
+/// when no instruction carries sub-programs.
 ///
 /// `effectful` runs parallel to `prog.instructions`; an instruction marked there
 /// performs an effect, so dead-code elimination keeps it even when nothing consumes
@@ -121,6 +127,7 @@ pub(crate) fn compile_std_to_exec_with_effects(
     analysis_input_shapes: &[Vec<DimExpr>],
     infer_extension_constraints: bool,
     effectful: &[bool],
+    subprogram_calls: &[&[SubprogramCall]],
 ) -> Result<ExecProgram> {
     validate_unique_output_producers(prog)?;
     if prog.input_slots.len() != input_dtypes.len() {
@@ -217,6 +224,10 @@ pub(crate) fn compile_std_to_exec_with_effects(
                         ext.as_ref(),
                         &input_dtypes,
                         &local_input_shape_refs,
+                        subprogram_calls
+                            .get(semantic_operation_index)
+                            .copied()
+                            .unwrap_or_default(),
                     )?;
                     let mut inferred_constraints = inferred.constraints;
                     for local in &mut inferred_constraints {
@@ -769,6 +780,16 @@ pub(crate) fn conj_sinking(
         )));
     }
 
+    // The pass re-infers extension output dtypes from the payload alone, which
+    // cannot be done without the sub-programs of an operation. It is only an
+    // optimization, so a program that carries any is left as it is.
+    if program
+        .instructions
+        .iter()
+        .any(|instr| matches!(&instr.op, ExecOp::Extension(ext) if ext.subprogram_count() > 0))
+    {
+        return Ok(());
+    }
     loop {
         if !conj_sinking_one_pass(program, input_dtypes, input_shapes)? {
             break;

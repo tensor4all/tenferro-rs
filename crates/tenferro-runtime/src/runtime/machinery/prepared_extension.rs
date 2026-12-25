@@ -14,6 +14,22 @@ use crate::exec::{
 use crate::extension_cache::ExtensionCacheStore;
 use crate::runtime::{ErasedExecutionContext, PreparedOperationPlan};
 
+/// Running a sub-program is not implemented yet, and a provider that ran the
+/// operation without it would return a wrong result.
+fn reject_subprograms(ext: &dyn ExtensionOp) -> Result<()> {
+    if ext.subprogram_count() == 0 {
+        return Ok(());
+    }
+    Err(Error::unsupported(
+        "extension",
+        ErrorPhase::Execution,
+        format!(
+            "extension family_id {:?} carries sub-programs, and running them is not implemented",
+            ext.family_id()
+        ),
+    ))
+}
+
 pub(crate) struct ExtensionExecutionDispatch<'a> {
     operations: &'a [PreparedOperationPlan],
     caches: &'a mut ExtensionCacheStore,
@@ -151,6 +167,7 @@ pub(in crate::runtime) fn execute_prepared_extension_instruction_in_session<'inp
     operations: &[PreparedOperationPlan],
     caches: &mut ExtensionCacheStore,
 ) -> Result<Vec<Tensor>> {
+    reject_subprograms(ext)?;
     let operation_index = inst.semantic_operation_index.ok_or_else(|| {
         Error::runtime_state(
             "extension",
@@ -262,6 +279,7 @@ pub(in crate::runtime) fn execute_prepared_extension_instruction<'input>(
     operations: &[PreparedOperationPlan],
     caches: &mut ExtensionCacheStore,
 ) -> Result<Vec<Tensor>> {
+    reject_subprograms(ext)?;
     let operation_index = inst.semantic_operation_index.ok_or_else(|| {
         Error::runtime_state(
             "extension",

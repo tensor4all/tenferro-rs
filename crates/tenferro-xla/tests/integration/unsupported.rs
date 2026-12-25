@@ -197,3 +197,103 @@ fn rejects_softplus_and_gelu_explicitly() {
         );
     }
 }
+
+/// Lowers to its operand, which is wrong as soon as there is a sub-program:
+/// the expansion never sees the callee.
+#[derive(Clone, Debug)]
+struct CallingExtension;
+
+impl ExtensionOp for CallingExtension {
+    fn family_id(&self) -> &'static str {
+        "test.calling.v1"
+    }
+
+    fn payload_hash(&self, _hasher: &mut dyn std::hash::Hasher) {}
+
+    fn payload_eq(&self, other: &dyn ExtensionOp) -> bool {
+        other.as_any().is::<Self>()
+    }
+
+    fn clone_arc(&self) -> Arc<dyn ExtensionOp> {
+        Arc::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn input_count(&self) -> usize {
+        1
+    }
+
+    fn output_count(&self) -> usize {
+        1
+    }
+
+    fn subprogram_count(&self) -> usize {
+        1
+    }
+
+    fn infer_subprogram_inputs(
+        &self,
+        _index: usize,
+        ctx: &mut tenferro_ops::ExtensionShapeContext<'_>,
+    ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
+        Ok(vec![(ctx.input_dtype(0)?, ctx.input_shape(0)?.to_vec())])
+    }
+
+    fn semantic_effects(&self) -> tenferro_ops::ext_op::ExtensionEffectDeclaration<'_> {
+        tenferro_ops::ext_op::ExtensionEffectDeclaration::Declared(&[])
+    }
+
+    fn semantic_aliases(&self) -> tenferro_ops::ext_op::ExtensionAliasDeclaration<'_> {
+        tenferro_ops::ext_op::ExtensionAliasDeclaration::AllFresh
+    }
+
+    fn infer_output_meta(
+        &self,
+        ctx: &mut tenferro_ops::ExtensionShapeContext<'_>,
+    ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
+        Ok(ctx.subprogram_outputs(0)?.to_vec())
+    }
+
+    fn lower_to_standard_ops(
+        &self,
+        _builder: &mut computegraph::graph::GraphBuilder<tenferro_ops::std_tensor_op::StdTensorOp>,
+        inputs: &[computegraph::types::ValueRef<tenferro_ops::std_tensor_op::StdTensorOp>],
+        _input_dtypes: &[DType],
+        _input_shapes: &[&[SymDim]],
+    ) -> tenferro_ops::ext_op::ExtensionLoweringResult {
+        Ok(tenferro_ops::ext_op::ExtensionStandardLowering::Lowered(
+            vec![inputs[0].clone()],
+        ))
+    }
+}
+
+#[test]
+fn rejects_an_operation_with_sub_programs_instead_of_dropping_them() {
+    let callee = tenferro_runtime::TraceContext::record(&[(DType::F64, 1)], |_, inputs| {
+        Ok(vec![(&inputs[0] + &inputs[0])?])
+    })
+    .unwrap();
+    let trace = tenferro_runtime::TraceContext::new();
+    let x = trace.input_concrete_shape(DType::F64, &[2]).unwrap();
+    let outputs = trace
+        .add_extension_with_subprograms(Arc::new(CallingExtension), &[x.trace_value()], &[&callee])
+        .unwrap();
+    let y = trace.derive_tensor(outputs[0]).unwrap();
+    let program = GraphCompiler::new().compile(&[&y], &[&x]).unwrap();
+
+    let err = lower_to_stablehlo(program.program()).unwrap_err();
+
+    assert!(
+        matches!(
+            err,
+            Error::UnsupportedOp {
+                op: "Extension",
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+}

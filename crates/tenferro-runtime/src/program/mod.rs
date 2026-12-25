@@ -119,7 +119,8 @@ pub use metadata::{
 };
 pub use op::{CoreSemanticOp, CoreSemanticOpConversionError, SemanticOpRef, SemanticOperationView};
 pub use semantic::{FrozenProgram, SemanticProgram};
-pub use subprogram::Subprogram;
+pub(crate) use subprogram::SubprogramCall;
+pub use subprogram::{Subprogram, SubprogramCallError};
 pub use value::{BindingKey, ProgramValue};
 
 #[cfg(test)]

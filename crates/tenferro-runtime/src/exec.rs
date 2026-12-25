@@ -414,6 +414,10 @@ fn exec_op_input_arity_bounds(op: &ExecOp) -> Option<(usize, usize)> {
     }
 
     match op {
+        // An operation with sub-programs also has their captures as operands.
+        ExecOp::Extension(ext) if ext.subprogram_count() > 0 => {
+            Some((ext.input_count(), usize::MAX))
+        }
         ExecOp::Extension(ext) => Some((ext.input_count(), ext.input_count())),
         ExecOp::Reshape { shape } => {
             let input_count = n_inputs_from_dim_exprs(1, &[shape]);
