@@ -165,10 +165,14 @@ fn declared_into_modes_match_core_registry() {
     assert_eq!(
         names,
         [
+            "abs",
             "add",
+            "cast",
             "clamp",
+            "compare",
             "concatenate",
             "conj",
+            "convert",
             "cos",
             "div",
             "dot_general",
@@ -209,6 +213,7 @@ fn declared_into_modes_match_core_registry() {
             "tanh",
             "tril",
             "triu",
+            "where_select",
             "xlogy",
         ]
     );

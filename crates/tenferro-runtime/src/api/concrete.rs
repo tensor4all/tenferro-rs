@@ -75,6 +75,26 @@ fn same_dtype_as_destination(
     Ok(())
 }
 
+/// The real-valued result dtype of `abs` for a runtime input dtype.
+fn abs_result_dtype(dtype: DType) -> DType {
+    match dtype {
+        DType::C32 => DType::F32,
+        DType::C64 => DType::F64,
+        other => other,
+    }
+}
+
+/// Check that two operands share a dtype before provider work.
+fn same_dtype_operands(op: &'static str, operands: &[&TensorRead<'_>]) -> Res<DType> {
+    let expected = operands[0].dtype();
+    for operand in &operands[1..] {
+        if operand.dtype() != expected {
+            return Err(Error::dtype_mismatch(op, expected, operand.dtype()));
+        }
+    }
+    Ok(expected)
+}
+
 /// Validate a mutable destination view's storage layout before any write.
 fn validate_write_view<T: 'static>(op: &'static str, view: &TypedTensorViewMut<'_, T>) -> Res<()> {
     let layout = view.layout();
@@ -524,6 +544,36 @@ where
     )?)
 }
 
+pub(crate) fn where_select_into<X: AsView + ?Sized, Y: SelectOperand<X::Repr> + ?Sized>(
+    condition: &X,
+    on_true: &Y,
+    on_false: &impl AsView<Repr = Y::Repr>,
+    e: &mut dyn Engine,
+    dest: Dest<<Y::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let op = "where_select_into";
+    let (condition, on_true, on_false) =
+        (condition.as_read(), on_true.as_read(), on_false.as_read());
+    let out = <Y::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
+    if condition.dtype() != DType::Bool {
+        return Err(Error::dtype_mismatch(op, DType::Bool, condition.dtype()));
+    }
+    let result_dtype = same_dtype_operands(op, &[&on_true, &on_false])?;
+    let shape = ternary_result_shape(&condition, &on_true, &on_false)?;
+    let out = prepare_overwrite_dest(
+        op,
+        &[condition.clone(), on_true.clone(), on_false.clone()],
+        Some(&shape),
+        Some(result_dtype),
+        out,
+    )?;
+    let result = body::where_select(condition, on_true, on_false, e)?;
+    copy_result_into(op, result, out, e)
+}
+
 pub(crate) fn concatenate<X: AsView>(inputs: &[&X], axis: isize, e: &mut dyn Engine) -> Res<Val<X>>
 where
     X::Repr: CoreRepr,
@@ -676,6 +726,28 @@ where
     X::Repr: CoreRepr,
 {
     re::<X>("abs", body::abs(a.as_read(), e)?)
+}
+
+pub(crate) fn abs_into<X: AsView + ?Sized>(
+    a: &X,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as CoreRepr>::RealWrite<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let op = "abs_into";
+    let a = a.as_read();
+    let out = <X::Repr as CoreRepr>::erase_real_write(overwrite_target(op, dest)?);
+    let out = prepare_overwrite_dest(
+        op,
+        std::slice::from_ref(&a),
+        Some(a.shape()),
+        Some(abs_result_dtype(a.dtype())),
+        out,
+    )?;
+    let result = body::abs(a, e)?;
+    copy_result_into(op, result, out, e)
 }
 
 pub(crate) fn sigmoid<X: AsView + ?Sized>(a: &X, e: &mut dyn Engine) -> Res<Val<X>>
@@ -848,6 +920,32 @@ where
     X::Repr: CoreRepr,
 {
     boolean::<X>("compare", body::compare(a.as_read(), b.as_read(), dir, e)?)
+}
+
+pub(crate) fn compare_into<X: AsView + ?Sized>(
+    a: &X,
+    b: &impl AsView<Repr = X::Repr>,
+    dir: CompareDir,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as CoreRepr>::BoolWrite<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let op = "compare_into";
+    let (a, b) = (a.as_read(), b.as_read());
+    let out = <X::Repr as CoreRepr>::erase_bool_write(overwrite_target(op, dest)?);
+    let _ = same_dtype_operands(op, &[&a, &b])?;
+    let shape = binary_result_shape(&a, &b)?;
+    let out = prepare_overwrite_dest(
+        op,
+        &[a.clone(), b.clone()],
+        Some(&shape),
+        Some(DType::Bool),
+        out,
+    )?;
+    let result = body::compare(a, b, dir, e)?;
+    copy_result_into(op, result, out, e)
 }
 
 pub(crate) fn clamp<X: AsView + ?Sized>(
@@ -1336,6 +1434,50 @@ where
     X::Repr: CoreRepr,
 {
     body::cast(a.as_read(), to, e)
+}
+
+pub(crate) fn convert_into<X: AsView + ?Sized>(
+    a: &X,
+    to: DType,
+    e: &mut dyn Engine,
+    dest: Dest<TensorWrite<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let op = "convert_into";
+    let a = a.as_read();
+    let out = prepare_overwrite_dest(
+        op,
+        std::slice::from_ref(&a),
+        Some(a.shape()),
+        Some(to),
+        overwrite_target(op, dest)?,
+    )?;
+    let result = body::convert(a, to, e)?;
+    copy_result_into(op, result, out, e)
+}
+
+pub(crate) fn cast_into<X: AsView + ?Sized>(
+    a: &X,
+    to: DType,
+    e: &mut dyn Engine,
+    dest: Dest<TensorWrite<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let op = "cast_into";
+    let a = a.as_read();
+    let out = prepare_overwrite_dest(
+        op,
+        std::slice::from_ref(&a),
+        Some(a.shape()),
+        Some(to),
+        overwrite_target(op, dest)?,
+    )?;
+    let result = body::cast(a, to, e)?;
+    copy_result_into(op, result, out, e)
 }
 
 pub(crate) fn scale_real<X: AsView + ?Sized>(a: &X, factor: f64, e: &mut dyn Engine) -> Res<Val<X>>

@@ -173,6 +173,30 @@ backend validation remains in the provider, which still owns its execution
 layout and device checks; the concrete preflight adds the public boundary checks
 above before the provider is entered.
 
+### Result-typed overwrite destinations (#3357)
+
+`abs_into`, `compare_into`, `where_select_into`, `convert_into` and `cast_into`
+declare `Dest::Overwrite` on the concrete layer with destination types that
+follow the result representation rather than the receiver dtype:
+
+| Entry | Result dtype | Destination type |
+|---|---|---|
+| `abs_into` | real component dtype for complex inputs (`Complex64 -> f64`, `Complex32 -> f32`), otherwise the input dtype | typed real write (`TypedTensorWrite<T::Real>`) or erased `TensorWrite` |
+| `compare_into` | `Bool` | typed `TypedTensorWrite<bool>` or erased `TensorWrite` |
+| `where_select_into` | selected branch dtype | branch representation's write type (`Y::Repr::Write`) |
+| `convert_into` | runtime-selected `to` after checked conversion | erased `TensorWrite` |
+| `cast_into` | runtime-selected `to` after explicit projection | erased `TensorWrite` |
+
+Each entry validates the destination shape, placement, overlap and result dtype
+through the shared preflight before provider work, then runs the allocating
+route into one same-device result temporary and copies it through
+`copy_read_into`; they are materialize-and-copy routes. An input-typed
+destination whose dtype differs from the result is rejected before writing.
+Checked conversion and explicit projection keep their distinct conversion
+lattice behavior: a refused checked conversion fails like the allocating entry
+without touching the destination, while `cast_into` performs the explicit
+projection requested by `to`.
+
 ### Binary, clamp and scalar-scaling overwrite destinations (#3356)
 
 `add_into`, `sub_into`, `mul_into` and `div_into` keep their direct

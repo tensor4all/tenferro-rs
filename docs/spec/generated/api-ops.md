@@ -434,7 +434,7 @@ Outer product of two rank-1 tensors: `out[i, j] = a[i] * b[j]` (neither operand 
 | `tanh` | CoreOps | described | described | `tanh`, `tanh_into` (overwrite) |
 | `sqrt` | CoreOps | described | described | `sqrt`, `sqrt_into` (overwrite) |
 | `rsqrt` | CoreOps | described | described | `rsqrt`, `rsqrt_into` (overwrite) |
-| `abs` | CoreOps | described | described | `abs` |
+| `abs` | CoreOps | described | described | `abs`, `abs_into` (overwrite) |
 | `sigmoid` | CoreOps | described | described | `sigmoid`, `sigmoid_into` (overwrite) |
 | `silu` | CoreOps | described | described | `silu`, `silu_into` (overwrite) |
 | `softplus` | CoreOps | described | described | `softplus`, `softplus_into` (overwrite) |
@@ -450,9 +450,9 @@ Outer product of two rank-1 tensors: `out[i, j] = a[i] * b[j]` (neither operand 
 | `minimum` | CoreOps | described | described | `minimum`, `minimum_into` (overwrite) |
 | `add` | CoreOps | described | described | `add`, `add_into` (overwrite) |
 | `matmul` | CoreOps | described | described | `matmul`, `matmul_into` (overwrite, accumulate, scaled) |
-| `compare` | CoreOps | described | described | `compare` |
+| `compare` | CoreOps | described | described | `compare`, `compare_into` (overwrite) |
 | `clamp` | CoreOps | described | described | `clamp`, `clamp_into` (overwrite) |
-| `where_select` | CoreOps | described | described | `where_select` |
+| `where_select` | CoreOps | described | described | `where_select`, `where_select_into` (overwrite) |
 | `dot_general` | CoreOps | described | described | `dot_general`, `dot_general_with`, `dot_general_into` (overwrite, accumulate, scaled) |
 | `reduce_sum` | CoreOps | described | described | `reduce_sum` |
 | `reduce_max` | CoreOps | described | described | `reduce_max` |
@@ -475,8 +475,8 @@ Outer product of two rank-1 tensors: `out[i, j] = a[i] * b[j]` (neither operand 
 | `dynamic_slice` | CoreOps | described | described | `dynamic_slice` |
 | `dynamic_update_slice` | CoreOps | — | — | `dynamic_update_slice` |
 | `concatenate` | CoreOps | described | described | `concatenate`, `concatenate_into` (overwrite) |
-| `convert` | CoreOps | described | described | `convert` |
-| `cast` | CoreOps | described | described | `cast` |
+| `convert` | CoreOps | described | described | `convert`, `convert_into` (overwrite) |
+| `cast` | CoreOps | described | described | `cast`, `cast_into` (overwrite) |
 | `scale_real` | CoreOps | described | described | `scale_real`, `scale_real_into` (overwrite) |
 | `scale_complex` | CoreOps | described | described | `scale_complex`, `scale_complex_into` (overwrite) |
 | `softmax` | CoreOps | described | described | `softmax`, `softmax_into` (overwrite) |
@@ -529,7 +529,7 @@ Classification counts: `materializing` 68, `view_transform` 8, `non_concrete` 10
 | `tanh` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `sqrt` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `rsqrt` | materializing | — | forbidden | overwrite | overwrite | — | — |
-| `abs` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `abs` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `sigmoid` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `silu` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `softplus` | materializing | — | forbidden | overwrite | overwrite | — | — |
@@ -545,9 +545,9 @@ Classification counts: `materializing` 68, `view_transform` 8, `non_concrete` 10
 | `minimum` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `add` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `matmul` | materializing | — | forbidden | overwrite, accumulate, scaled | overwrite, accumulate, scaled | — | — |
-| `compare` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `compare` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `clamp` | materializing | — | forbidden | overwrite | overwrite | — | — |
-| `where_select` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `where_select` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `dot_general` | materializing | — | forbidden | overwrite, accumulate, scaled | overwrite, accumulate, scaled | — | — |
 | `reduce_sum` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `reduce_max` | materializing | — | forbidden | — | overwrite | overwrite | — |
@@ -570,8 +570,8 @@ Classification counts: `materializing` 68, `view_transform` 8, `non_concrete` 10
 | `dynamic_slice` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `dynamic_update_slice` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `concatenate` | materializing | — | forbidden | overwrite | overwrite | — | — |
-| `convert` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `cast` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `convert` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `cast` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `scale_real` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `scale_complex` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
@@ -766,7 +766,7 @@ Elementwise absolute value; complex inputs return their modulus.
 - Options: none
 - Output: `R`
 - Dtypes: Any numeric dtype; complex inputs return the real dtype of the same precision.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `abs_into` validates the overwrite destination shape, placement, overlap and the real result dtype (complex inputs produce their real component type) before any provider work, runs the allocating `abs` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. An input-typed destination whose dtype differs from the result is rejected before writing. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -948,7 +948,7 @@ Elementwise comparison with broadcasting; returns a `bool` tensor.
 - Options: none
 - Output: `B`
 - Dtypes: Both operands share a dtype; the result is `bool`.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `compare_into` validates the overwrite destination shape, placement, overlap and the `Bool` result dtype before any provider work, runs the allocating `compare` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. An input-typed destination whose dtype differs from the `Bool` result is rejected before writing. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -970,7 +970,7 @@ Elementwise selection: `on_true` where the receiver is true, `on_false` elsewher
 - Options: none
 - Output: `<Y::Repr as tenferro_tensor::Repr>::Value`
 - Dtypes: Receiver `bool`; the branches share a dtype, which is the result dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `where_select_into` validates the overwrite destination shape, placement, overlap and the selected branch dtype before any provider work, runs the allocating `where_select` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. An input-typed destination whose dtype differs from the selected branch result is rejected before writing. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1232,7 +1232,7 @@ Checked dtype conversion along tenferro's promotion lattice. The result is a dty
 - Options: none
 - Output: `tenferro_tensor::Tensor`
 - Dtypes: Any source dtype the conversion supports; the result has dtype `to`.
-- Layout: Every receiver is read through `TensorRead` by the engine's `*_read` entry: an owned tensor, a typed tensor and a borrowed view reach the same body. CPU reads a supported strided or offset view in place and does not gather it first. A backend whose conversion kernel takes one flat span (CUDA's `Convert`) gathers a borrowed view once into compact storage of the same placement and dtype; a backend without such a conversion route reports an error rather than falling back to the host.
+- Layout: Every receiver is read through `TensorRead` by the engine's `*_read` entry: an owned tensor, a typed tensor and a borrowed view reach the same body. CPU reads a supported strided or offset view in place and does not gather it first. A backend whose conversion kernel takes one flat span (CUDA's `Convert`) gathers a borrowed view once into compact storage of the same placement and dtype; a backend without such a conversion route reports an error rather than falling back to the host. `convert_into` validates the overwrite destination against the input shape and the runtime-selected result dtype `to` through the erased write face before any provider work, runs the allocating `convert` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. An input-typed destination whose dtype differs from `to` is rejected before writing. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1243,7 +1243,7 @@ Explicit, possibly lossy dtype projection. The result is a dtype-erased `Tensor`
 - Options: none
 - Output: `tenferro_tensor::Tensor`
 - Dtypes: Any source dtype the conversion supports; the result has dtype `to`.
-- Layout: Every receiver is read through `TensorRead` by the engine's `*_read` entry: an owned tensor, a typed tensor and a borrowed view reach the same body. CPU reads a supported strided or offset view in place and does not gather it first. A backend whose conversion kernel takes one flat span (CUDA's `Convert`) gathers a borrowed view once into compact storage of the same placement and dtype; a backend without such a conversion route reports an error rather than falling back to the host.
+- Layout: Every receiver is read through `TensorRead` by the engine's `*_read` entry: an owned tensor, a typed tensor and a borrowed view reach the same body. CPU reads a supported strided or offset view in place and does not gather it first. A backend whose conversion kernel takes one flat span (CUDA's `Convert`) gathers a borrowed view once into compact storage of the same placement and dtype; a backend without such a conversion route reports an error rather than falling back to the host. `cast_into` validates the overwrite destination against the input shape and the runtime-selected result dtype `to` through the erased write face before any provider work, runs the allocating `cast` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. An input-typed destination whose dtype differs from `to` is rejected before writing. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 

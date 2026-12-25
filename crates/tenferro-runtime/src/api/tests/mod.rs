@@ -5,5 +5,6 @@ mod contraction_into;
 mod destination_into;
 mod normalization_into;
 mod registry;
+mod result_type_into;
 mod structural_into;
 mod unary_into;
