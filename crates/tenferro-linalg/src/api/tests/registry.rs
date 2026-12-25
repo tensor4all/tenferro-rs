@@ -211,6 +211,10 @@ fn declared_into_ops_are_overwrite_only() {
             "cholesky",
             "eigh",
             "eigvalsh",
+            "full_piv_lu_solve",
+            "inv",
+            "lstsq",
+            "pinv",
             "qr",
             "solve",
             "svd",
@@ -502,4 +506,32 @@ fn options_exist_exactly_for_the_operations_that_declare_them() {
         let cell = row.trim_end_matches(" |").rsplit("| ").next().unwrap_or("");
         assert_eq!(cell, want.join(", "), "{}", op.name);
     }
+}
+
+#[test]
+fn linalg_destination_classification_covers_every_entry() {
+    let mut materializing = 0usize;
+    let mut opaque = 0usize;
+    for op in API_OPS {
+        assert_ne!(op.destination_class, "unclassified", "{}", op.name);
+        assert_eq!(op.destructive_aliasing, "forbidden", "{}", op.name);
+        match op.destination_class {
+            "materializing" => {
+                materializing += 1;
+                assert!(!op.target_into.is_empty(), "{}", op.name);
+                assert!(op.view_route.is_empty(), "{}", op.name);
+            }
+            "opaque_state" => {
+                opaque += 1;
+                assert!(op.into.is_empty(), "{}", op.name);
+                assert!(op.target_into.is_empty(), "{}", op.name);
+                assert!(!op.into_rationale.is_empty(), "{}", op.name);
+                assert_eq!(op.name, "householder_qr");
+            }
+            other => panic!("{} has unexpected class {other}", op.name),
+        }
+    }
+    assert_eq!(materializing, 22);
+    assert_eq!(opaque, 1);
+    assert_eq!(API_OPS.len(), 23);
 }

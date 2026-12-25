@@ -219,6 +219,7 @@ tenferro_linalg::provider::LinalgBackend::eigh_values_read
 tenferro_linalg::provider::LinalgBackend::eigh_values_read_into
 tenferro_linalg::provider::LinalgBackend::eigh_values_with_driver
 tenferro_linalg::provider::LinalgBackend::eigh_values_with_driver_read
+tenferro_linalg::provider::LinalgBackend::full_piv_lu_solve_read_into
 tenferro_linalg::provider::LinalgBackend::full_piv_lu_truncated_read
 tenferro_linalg::provider::LinalgBackend::householder_qr
 tenferro_linalg::provider::LinalgBackend::householder_qr_append
