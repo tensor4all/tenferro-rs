@@ -1562,6 +1562,191 @@ fn storage_overlaps(lhs: StorageIdentity, rhs: StorageIdentity) -> bool {
     }
 }
 
+/// Write-layout policy enforced by [`validate_single_destination`].
+///
+/// Owner-scoped helper shared by concrete `_into` wrappers; it is not user API.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DestinationLayout {
+    /// Accept any injective writable layout whose reachable range fits within
+    /// its backing storage (compact, offset, transposed, empty, or supported
+    /// signed-stride views).
+    AnyStrided,
+    /// Require compact column-major strides (allowing a non-zero in-bounds
+    /// offset or empty shape).
+    CompactColMajor,
+}
+
+fn validate_reachable_range(
+    op: &'static str,
+    shape: &[usize],
+    strides: &[isize],
+    offset: isize,
+    buffer_len: usize,
+) -> crate::Result<()> {
+    if shape.len() != strides.len() {
+        return Err(validation(
+            op,
+            ValidationError::RankMismatch {
+                expected: shape.len(),
+                actual: strides.len(),
+            },
+        ));
+    }
+    if shape.contains(&0) {
+        let offset = usize::try_from(offset)
+            .map_err(|_| validation(op, ValidationError::ViewOutOfBounds))?;
+        return if offset <= buffer_len {
+            Ok(())
+        } else {
+            Err(validation(op, ValidationError::ViewOutOfBounds))
+        };
+    }
+
+    let mut min_offset = offset;
+    let mut max_offset = offset;
+    for (&extent, &stride) in shape.iter().zip(strides) {
+        let last = isize::try_from(extent.saturating_sub(1))
+            .map_err(|_| validation(op, ValidationError::IntegerOverflow))?;
+        let delta = last
+            .checked_mul(stride)
+            .ok_or_else(|| validation(op, ValidationError::IntegerOverflow))?;
+        if delta < 0 {
+            min_offset = min_offset
+                .checked_add(delta)
+                .ok_or_else(|| validation(op, ValidationError::IntegerOverflow))?;
+        } else {
+            max_offset = max_offset
+                .checked_add(delta)
+                .ok_or_else(|| validation(op, ValidationError::IntegerOverflow))?;
+        }
+    }
+    if min_offset < 0 {
+        return Err(validation(op, ValidationError::ViewOutOfBounds));
+    }
+    let max_offset = usize::try_from(max_offset)
+        .map_err(|_| validation(op, ValidationError::IntegerOverflow))?;
+    if max_offset < buffer_len {
+        Ok(())
+    } else {
+        Err(validation(op, ValidationError::ViewOutOfBounds))
+    }
+}
+
+fn validate_typed_view_mut_layout_and_range<T: 'static>(
+    op: &'static str,
+    view: &TypedTensorViewMut<'_, T>,
+) -> crate::Result<()> {
+    let layout = view.layout();
+    let buffer_len = match view.backend_buffer() {
+        Some(buffer) => buffer.len(),
+        None => view.as_read_only().host_storage()?.len(),
+    };
+    validate_reachable_range(
+        op,
+        layout.shape(),
+        layout.strides(),
+        layout.offset(),
+        buffer_len,
+    )?;
+    layout
+        .validate_mutable_no_overlap()
+        .map_err(|err| validation(op, err))
+}
+
+fn validate_write_layout(
+    op: &'static str,
+    out: &TensorWrite<'_>,
+    layout_policy: DestinationLayout,
+) -> crate::Result<()> {
+    out.ensure_writable(op)?;
+    validate_shape_product(op, out.shape())?;
+    if let TensorWrite::View(view) = out {
+        match view {
+            crate::TensorViewMut::F32(view) => validate_typed_view_mut_layout_and_range(op, view)?,
+            crate::TensorViewMut::F64(view) => validate_typed_view_mut_layout_and_range(op, view)?,
+            crate::TensorViewMut::I32(view) => validate_typed_view_mut_layout_and_range(op, view)?,
+            crate::TensorViewMut::I64(view) => validate_typed_view_mut_layout_and_range(op, view)?,
+            crate::TensorViewMut::Bool(view) => validate_typed_view_mut_layout_and_range(op, view)?,
+            crate::TensorViewMut::C32(view) => validate_typed_view_mut_layout_and_range(op, view)?,
+            crate::TensorViewMut::C64(view) => validate_typed_view_mut_layout_and_range(op, view)?,
+        }
+    }
+    if layout_policy == DestinationLayout::CompactColMajor && !out.is_col_major_contiguous()? {
+        return Err(Error::unsupported(
+            op,
+            format!(
+                "destination must use compact column-major layout, got {}",
+                out.layout_summary()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a single caller-owned destination before any write or engine call.
+///
+/// Checks, in order:
+/// 1. writability (`TensorWrite::ensure_writable`),
+/// 2. output dtype against `expected_dtype`,
+/// 3. output shape against `expected_shape`,
+/// 4. destination element-count overflow, reachable range against its backing
+///    buffer, write-layout injectivity, and `layout_policy`,
+/// 5. placement compatibility between every read operand in `inputs` and `out`,
+/// 6. detectable storage overlap between `inputs` and `out`.
+///
+/// # Verified scope and limitations
+///
+/// - Safe Rust borrow rules exclude host input/output aliasing at compile time;
+///   safe view constructors (`TypedTensorViewMut::from_slice`, etc.) exclude
+///   out-of-bounds and self-overlapping mutable layouts at construction. This
+///   validator re-verifies reachable range and layout injectivity on `out` and
+///   rejects detectable storage overlap across inputs and destination (such as
+///   shared backend allocation identities or overlapping host byte ranges).
+/// - Provider-owned admission (such as CPU refusing device-resident tensors,
+///   backend op/dtype support such as `conj` on integer dtypes, and numerical
+///   failures such as integer division by zero) remains owned by the executing
+///   provider and is deliberately not assumed here.
+/// - On the common owned-tensor `AnyStrided` success path this check performs
+///   no heap allocations.
+///
+/// Owner-scoped helper shared by concrete `_into` wrappers; it is not user API.
+///
+/// # Errors
+///
+/// Returns [`Error::ReadOnlyStorage`] when `out` is read-only,
+/// [`Error::Unsupported`] when `out` violates `layout_policy`,
+/// [`Error::UnsupportedDType`] when a storage identity cannot be established
+/// for an external payload, or [`Error::Validation`] for dtype, shape,
+/// placement, layout, reachable-range, or overlap violations.
+#[doc(hidden)]
+pub fn validate_single_destination(
+    op: &'static str,
+    inputs: &[TensorRead<'_>],
+    expected_dtype: DType,
+    expected_shape: &[usize],
+    layout_policy: DestinationLayout,
+    out: &TensorWrite<'_>,
+) -> crate::Result<()> {
+    out.ensure_writable(op)?;
+    if out.dtype() != expected_dtype {
+        return Err(Error::dtype_mismatch(op, expected_dtype, out.dtype()));
+    }
+    if out.shape() != expected_shape {
+        return Err(Error::shape_mismatch(
+            op,
+            expected_shape.to_vec(),
+            out.shape().to_vec(),
+        ));
+    }
+    validate_write_layout(op, out, layout_policy)?;
+    let out_read = out.as_read();
+    for input in inputs {
+        validate_compatible_placement(op, input, &out_read)?;
+    }
+    validate_read_destination_storage(op, inputs, &out_read)
+}
+
 /// Validate that a caller-owned destination does not overlap any read input.
 ///
 /// Host checks compare the full borrowed backing ranges, including elements
@@ -3867,20 +4052,14 @@ pub fn validate_axpby_read_into_accum(
     if beta.dtype() != x.dtype() {
         return Err(Error::dtype_mismatch(op, x.dtype(), beta.dtype()));
     }
-    if x.shape() != y.shape() {
-        return Err(Error::shape_mismatch(
-            op,
-            x.shape().to_vec(),
-            y.shape().to_vec(),
-        ));
-    }
-    validate_shape_product(op, x.shape())?;
-    // INVARIANT: write-injectivity is already proved when a destination view is
-    // constructed (`validate_mutable_no_overlap`), and an owned destination is
-    // compact by construction, so no element-wise re-check is needed here. Only
-    // the `x`/`y` alias rejection below remains.
-    validate_compatible_placement(op, x, &y.as_read())?;
-    validate_read_into_destination(op, std::slice::from_ref(x), y)
+    validate_single_destination(
+        op,
+        std::slice::from_ref(x),
+        x.dtype(),
+        x.shape(),
+        DestinationLayout::AnyStrided,
+        y,
+    )
 }
 
 /// Validate the shared input and destination contract for
@@ -3921,20 +4100,14 @@ pub fn validate_scale_read_into(
     if alpha.dtype() != x.dtype() {
         return Err(Error::dtype_mismatch(op, x.dtype(), alpha.dtype()));
     }
-    if x.shape() != y.shape() {
-        return Err(Error::shape_mismatch(
-            op,
-            x.shape().to_vec(),
-            y.shape().to_vec(),
-        ));
-    }
-    validate_shape_product(op, x.shape())?;
-    // INVARIANT: write-injectivity is already proved when a destination view is
-    // constructed (`validate_mutable_no_overlap`), and an owned destination is
-    // compact by construction, so no element-wise re-check is needed here. Only
-    // the `x`/`y` alias rejection below remains.
-    validate_compatible_placement(op, x, &y.as_read())?;
-    validate_read_into_destination(op, std::slice::from_ref(x), y)
+    validate_single_destination(
+        op,
+        std::slice::from_ref(x),
+        x.dtype(),
+        x.shape(),
+        DestinationLayout::AnyStrided,
+        y,
+    )
 }
 
 /// # Errors

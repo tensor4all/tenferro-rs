@@ -7,9 +7,11 @@
 #![allow(clippy::too_many_arguments)]
 
 use num_complex::Complex64;
+use tenferro_ops::broadcast::{broadcast_error_to_validation, broadcast_shape};
+use tenferro_tensor::backend::{validate_single_destination, DestinationLayout};
 use tenferro_tensor::{
     AsView, CompareDir, DType, Dest, DestMode, DotGeneralConfig, DotGeneralOptions, Engine, Error,
-    GatherConfig, PadConfig, Repr, ScatterConfig, SliceConfig, Tensor,
+    GatherConfig, PadConfig, Repr, ScatterConfig, SliceConfig, Tensor, TensorRead, TensorWrite,
 };
 
 use super::{axes, body};
@@ -41,35 +43,80 @@ where
     <X::Repr as CoreRepr>::wrap_bool(op, t)
 }
 
-/// The `Dest` modes the elementwise `_into` forms declare: overwrite only.
-/// Rejected before `dest` is touched, so an undeclared mode writes nothing.
-fn overwrite_target<W>(op: &'static str, dest: Dest<W>) -> Res<W> {
-    if dest.mode() != DestMode::Overwrite {
-        return Err(Error::unsupported(
+/// Require every read operand to share one dtype without implicit promotion.
+///
+/// Checked before dispatch, so a backend whose allocating kernel would promote
+/// (for example a real scalar against a complex one) never writes.
+fn require_same_operand_dtype(op: &'static str, inputs: &[TensorRead<'_>]) -> Res<DType> {
+    let Some((first, rest)) = inputs.split_first() else {
+        return Err(Error::invalid_argument(
             op,
-            format!(
-                "destination mode {:?} is not supported; {op} overwrites its destination",
-                dest.mode()
-            ),
+            "inputs",
+            "expected at least one input operand",
         ));
-    }
-    Ok(dest.into_target())
-}
-
-/// The elementwise `_into` forms do not promote: every operand has the
-/// destination's dtype. Checked before dispatch, so a backend whose allocating
-/// kernel would promote (a real scalar against a complex one) never writes.
-fn same_dtype_as_destination(
-    op: &'static str,
-    operands: &[&tenferro_tensor::TensorRead<'_>],
-    out: &tenferro_tensor::TensorWrite<'_>,
-) -> Res<()> {
-    for operand in operands {
-        if operand.dtype() != out.dtype() {
-            return Err(Error::dtype_mismatch(op, out.dtype(), operand.dtype()));
+    };
+    let expected = first.dtype();
+    for operand in rest {
+        if operand.dtype() != expected {
+            return Err(Error::dtype_mismatch(op, expected, operand.dtype()));
         }
     }
-    Ok(())
+    Ok(expected)
+}
+
+/// Validate and erase a single-output destination for a concrete `_into` entry.
+///
+/// Validates declared mode (and scaling coefficient dtypes when `Scaled` is
+/// allowed), erases the typed or erased write target through [`Repr::erase_write`],
+/// and delegates writability, dtype, shape, reachable range, write layout,
+/// placement compatibility, and detectable overlap to
+/// [`validate_single_destination`] before any engine call or write.
+///
+/// Provider-owned admission (such as backend residency, op-specific dtype
+/// support like `conj` on integer tensors, and numerical failures like integer
+/// division by zero) stays on the engine side of the boundary.
+fn prepare_single_dest<'a, R: Repr>(
+    op: &'static str,
+    allowed_modes: &[DestMode],
+    inputs: &[TensorRead<'_>],
+    expected_dtype: DType,
+    expected_shape: &[usize],
+    layout_policy: DestinationLayout,
+    dest: Dest<R::Write<'a>>,
+) -> Res<Dest<TensorWrite<'a>>> {
+    dest.validate_mode(op, allowed_modes)?;
+    dest.validate_scaled_scalars(op, expected_dtype)?;
+    let dest = dest.map_target(R::erase_write);
+    validate_single_destination(
+        op,
+        inputs,
+        expected_dtype,
+        expected_shape,
+        layout_policy,
+        dest.target(),
+    )?;
+    Ok(dest)
+}
+
+/// Validate and erase an overwrite-only destination accepting any injective
+/// strided layout.
+fn prepare_overwrite_dest<'a, R: Repr>(
+    op: &'static str,
+    inputs: &[TensorRead<'_>],
+    expected_dtype: DType,
+    expected_shape: &[usize],
+    dest: Dest<R::Write<'a>>,
+) -> Res<TensorWrite<'a>> {
+    prepare_single_dest::<R>(
+        op,
+        &[DestMode::Overwrite],
+        inputs,
+        expected_dtype,
+        expected_shape,
+        DestinationLayout::AnyStrided,
+        dest,
+    )?
+    .into_overwrite_target(op)
 }
 
 macro_rules! binary_into {
@@ -83,9 +130,27 @@ macro_rules! binary_into {
         where
             X::Repr: CoreRepr,
         {
-            let out = <X::Repr as Repr>::erase_write(overwrite_target(stringify!($name), dest)?);
-            let (a, b) = (a.as_read(), b.as_read());
-            same_dtype_as_destination(stringify!($name), &[&a, &b], &out)?;
+            const OP: &str = stringify!($name);
+            dest.validate_mode(OP, &[DestMode::Overwrite])?;
+            let inputs = [a.as_read(), b.as_read()];
+            let expected_dtype = require_same_operand_dtype(OP, &inputs)?;
+            let broadcast = if inputs[0].shape() == inputs[1].shape() {
+                None
+            } else {
+                Some(
+                    broadcast_shape(inputs[0].shape(), inputs[1].shape())
+                        .map_err(|err| Error::validation("broadcast", broadcast_error_to_validation(err)))?,
+                )
+            };
+            let expected_shape = broadcast.as_deref().unwrap_or_else(|| inputs[0].shape());
+            let out = prepare_overwrite_dest::<X::Repr>(
+                OP,
+                &inputs,
+                expected_dtype,
+                expected_shape,
+                dest,
+            )?;
+            let [a, b] = inputs;
             body::$body(a, b, e, out)
         }
     )*};
@@ -108,9 +173,18 @@ macro_rules! unary_into {
         where
             X::Repr: CoreRepr,
         {
-            let out = <X::Repr as Repr>::erase_write(overwrite_target(stringify!($name), dest)?);
-            let a = a.as_read();
-            same_dtype_as_destination(stringify!($name), &[&a], &out)?;
+            const OP: &str = stringify!($name);
+            let inputs = [a.as_read()];
+            let expected_dtype = inputs[0].dtype();
+            let expected_shape = inputs[0].shape();
+            let out = prepare_overwrite_dest::<X::Repr>(
+                OP,
+                &inputs,
+                expected_dtype,
+                expected_shape,
+                dest,
+            )?;
+            let [a] = inputs;
             body::$body(a, e, out)
         }
     )*};
