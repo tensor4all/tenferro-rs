@@ -269,14 +269,11 @@ fn cuda_pinv_into_keeps_its_destination_when_the_contraction_seal_fails_after_en
             Dest::overwrite(TensorWrite::from_tensor(&mut out)),
         )
         .expect_err("injected contraction seal failure after enqueue");
-    assert!(
-        matches!(
-            &error,
-            Error::RuntimeState { op, .. }
-                if *op == "dot_general_read" || *op == "dot_general_read_into"
-        ),
-        "{error}"
-    );
+    match &error {
+        Error::RuntimeState { op, .. } | Error::RuntimeStateSource { op, .. }
+            if *op == "dot_general_read" || *op == "dot_general_read_into" => {}
+        _ => panic!("unexpected failure: {error}"),
+    }
     assert!(
         error
             .to_string()
