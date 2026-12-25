@@ -19,12 +19,13 @@ use crate::exec::{
 };
 use crate::graph::CompiledGraph;
 use crate::program::{
-    CoreSemanticOp, FrozenProgram, ProgramShapeRelation, SemanticFingerprint, SemanticOpRef,
-    SemanticOperationView, SemanticProgram,
+    CoreSemanticOp, FrozenProgram, ProgramBindings, ProgramShapeRelation, SemanticFingerprint,
+    SemanticOpRef, SemanticOperationView, SemanticProgram,
 };
 use crate::shape_infer::infer_extension_output_meta_with_constraints;
 
 use crate::runtime::contract::extension::ExtensionFamilyId;
+use crate::runtime::contract::signature::layout_class;
 use crate::runtime::contract::specialization::InputCoverage;
 use crate::runtime::machinery::cache::{
     CacheLookup, CacheProduced, PreparedCacheKey, PreparedValue, RuntimeCacheSet, SharedRetention,
@@ -32,14 +33,16 @@ use crate::runtime::machinery::cache::{
 use crate::runtime::machinery::prepare_memo::PreparedPlanMemoKey;
 use crate::runtime::machinery::schedule::{ExecutionLocation, ScheduleBuildError, ScheduledGraph};
 use crate::runtime::machinery::snapshot::RuntimeCore;
+use tenferro_tensor::Placement;
+
 use crate::runtime::{
     CoreCapabilityKind, CorePrepareContext, DotGeneralPreparation, DotGeneralPrepareRequest,
     ElementwisePrepareRequest, ElementwiseRuntime, EngineId, ExecutionContextIdentity,
     ExtensionEngine, ExtensionModuleId, ExtensionPlanningConfig, ExtensionPrepareRequest,
     FrozenTransferRegistry, HardwareClassId, IndexingPrepareRequest, IndexingRuntime,
-    InputSignature, InputSpecializationRequirements, LayoutPrepareRequest, LayoutProjection,
-    LayoutRuntime, PlacementSpecialization, PrepareError, PrepareOptions, PrepareOptionsKey,
-    PreparedOperationBinding, PreparedOperationPlan, ProgramPlacementConstraint,
+    InputSignature, InputSignatureEntry, InputSpecializationRequirements, LayoutPrepareRequest,
+    LayoutProjection, LayoutRuntime, PlacementSpecialization, PrepareError, PrepareOptions,
+    PrepareOptionsKey, PreparedOperationBinding, PreparedOperationPlan, ProgramPlacementConstraint,
     ProviderContractError, ReductionPrepareRequest, ReductionRuntime, RegistrationIdentity,
     ResolvedPlanningConfig, ResolvedPlanningKey, ResolvedProgramPlacement,
     ResolvedTransferEndpoint, ResolvedTransferRoute, RuntimeConfigSnapshot, RuntimeStateError,
@@ -666,6 +669,14 @@ impl PreparedProgram {
             checked_sum_options(self.operations.iter().map(|operation| {
                 size_of_val(operation.operation().as_ref()).checked_add(operation.retained_bytes())
             }))?,
+            // A plan keeps its callees alive even if their own cache entries
+            // are evicted.
+            checked_sum_options(
+                self.operations
+                    .iter()
+                    .filter_map(PreparedOperationPlan::subprograms)
+                    .map(PreparedSubprograms::logical_retained_bytes),
+            )?,
         ])
     }
 
@@ -838,21 +849,49 @@ fn prepare_for_with_compiler_options(
         signature,
         options,
     )?);
-    let mut requirements = baked_shape_requirements(&context.staging, signature.entries().len())?;
+    let has_calls = frozen
+        .program
+        .operations()
+        .any(|operation| operation.subprogram_count() > 0);
+    let mut requirements = if has_calls {
+        exact_shape_requirements(signature)?
+    } else {
+        baked_shape_requirements(&context.staging, signature.entries().len())?
+    };
     let retry_limit = specialization_retry_bound(&requirements, signature)?;
     let mut specialization = Arc::new(project_requirements(&requirements, signature)?);
     let mut root = PreparedRootKey::Identity(Arc::clone(&context.root_identity));
+    // Outside the cache producer: a preparation started inside another one is
+    // refused.
+    let callees = prepare_callees(
+        runtime,
+        caches,
+        &snapshot,
+        &context,
+        frozen,
+        compiler_options,
+        signature,
+        options,
+    )?;
     let mut redirects = 0usize;
 
     loop {
         let key = PreparedEntryKey::new(root.clone(), Arc::clone(&specialization));
         let producer_key = key.clone();
         let producer_context = Arc::clone(&context);
+        let producer_callees = callees.clone();
         let lookup = caches.prepared().get_or_prepare(
             key,
             options.cache_in_flight(),
             signature_bytes,
-            move || produce_prepared_entry(&producer_context, &producer_key, signature),
+            move || {
+                produce_prepared_entry(
+                    &producer_context,
+                    &producer_key,
+                    signature,
+                    &producer_callees,
+                )
+            },
         )?;
         match lookup {
             CacheLookup::Ready(value) => {
@@ -892,6 +931,174 @@ fn prepare_for_with_compiler_options(
             }
         }
     }
+}
+
+/// Prepare the callees of every operation that carries sub-programs, for the
+/// extents of `signature`.
+///
+/// This must run outside a cache producer: preparing inside another
+/// preparation is refused.
+#[allow(clippy::too_many_arguments)]
+fn prepare_callees(
+    runtime: &RuntimeCore,
+    caches: &RuntimeCacheSet<PreparedEntryKey, PreparedProgram>,
+    snapshot: &crate::runtime::RuntimeConfigSnapshot,
+    context: &PreparationContext,
+    frozen: &FrozenProgram,
+    compiler_options: CompilerOptions,
+    signature: &InputSignature,
+    options: &PrepareOptions,
+) -> PreparedProgramResult<Vec<Option<PreparedSubprograms>>> {
+    let input_shapes: Vec<&[usize]> = signature
+        .entries()
+        .iter()
+        .map(|entry| entry.shape())
+        .collect();
+    // Stays empty for a program without calls, which then costs nothing here.
+    let mut callees = Vec::new();
+    for (index, (operation, dispatch)) in frozen
+        .program
+        .operations()
+        .zip(context.operation_dispatch.iter())
+        .enumerate()
+    {
+        let calls = operation.subprogram_calls();
+        if calls.is_empty() {
+            continue;
+        }
+        let engine_id = dispatch.binding.engine_id();
+        require_host_engine(snapshot, engine_id)?;
+        let placement = ProgramPlacementConstraint::new(vec![engine_id.clone()], None)
+            .map_err(engine_prepare_error)?;
+        let callee_options = options.clone().with_placement(placement);
+
+        // The extents of the operands, which `input_meta` is stated in.
+        let operand_shapes = operation
+            .inputs()
+            .iter()
+            .map(|&value| {
+                let metadata = frozen
+                    .program
+                    .value_metadata(value)
+                    .map_err(|source| engine_prepare_error(source))?;
+                metadata
+                    .shape()
+                    .iter()
+                    .map(|extent| evaluate_extent(extent, &input_shapes))
+                    .collect::<PreparedProgramResult<Vec<usize>>>()
+            })
+            .collect::<PreparedProgramResult<Vec<_>>>()?;
+        let operand_shapes: Vec<&[usize]> = operand_shapes.iter().map(Vec::as_slice).collect();
+
+        let mut plans = Vec::with_capacity(calls.len());
+        for call in calls {
+            let entries = call
+                .input_meta
+                .iter()
+                .map(|metadata| {
+                    let shape = metadata
+                        .shape()
+                        .iter()
+                        .map(|extent| evaluate_extent(extent, &operand_shapes))
+                        .collect::<PreparedProgramResult<Vec<usize>>>()?;
+                    compact_host_entry(metadata.dtype(), &shape)
+                })
+                .collect::<PreparedProgramResult<Vec<_>>>()?;
+            let program = Arc::clone(call.program.shared_program());
+            // Captures are operands, so the callee binds nothing.
+            let callee = FrozenProgram {
+                bindings: ProgramBindings::freeze(program.owner, Vec::new()),
+                program,
+            };
+            plans.push(prepare_for_with_compiler_options(
+                runtime,
+                caches,
+                &callee,
+                compiler_options,
+                &InputSignature::new(entries),
+                &callee_options,
+            )?);
+        }
+        callees.resize_with(index, || None);
+        callees.push(Some(PreparedSubprograms::new(plans)));
+    }
+    Ok(callees)
+}
+
+/// The sub-programs of one operation, prepared for one set of extents.
+#[derive(Clone)]
+pub(in crate::runtime) struct PreparedSubprograms(Arc<[Arc<PreparedProgram>]>);
+
+impl PreparedSubprograms {
+    fn new(plans: Vec<Arc<PreparedProgram>>) -> Self {
+        Self(plans.into())
+    }
+
+    fn logical_retained_bytes(&self) -> Option<usize> {
+        checked_sum_options(self.0.iter().map(|plan| plan.logical_retained_bytes()))
+    }
+}
+
+/// Sub-programs run on the outer engine from inside an extension command,
+/// which only a host engine supports.
+fn require_host_engine(
+    snapshot: &crate::runtime::RuntimeConfigSnapshot,
+    engine_id: &EngineId,
+) -> PreparedProgramResult<()> {
+    let host = snapshot.engine(engine_id).is_some_and(|engine| {
+        engine.executable_witness().is_some_and(|executable| {
+            executable
+                .accepts_input_placement(&Placement::default(), engine.default_storage_class())
+        })
+    });
+    if host {
+        return Ok(());
+    }
+    Err(Arc::new(PrepareError::Unsupported {
+        reason: UnsupportedReason::Operation {
+            operation: "sub-programs on an engine that does not take host tensors",
+        },
+    }))
+}
+
+fn evaluate_extent(
+    extent: &ShapeExtent<DimExpr>,
+    shapes: &[&[usize]],
+) -> PreparedProgramResult<usize> {
+    let ShapeExtent::Exact(expression) = extent else {
+        return Err(Arc::new(PrepareError::Unsupported {
+            reason: UnsupportedReason::Operation {
+                operation: "sub-programs over operands without exact extents",
+            },
+        }));
+    };
+    evaluate_dim_expr(expression, shapes)
+}
+
+fn compact_host_entry(dtype: DType, shape: &[usize]) -> PreparedProgramResult<InputSignatureEntry> {
+    let mut strides = Vec::with_capacity(shape.len());
+    let mut stride = 1usize;
+    for &extent in shape {
+        strides.push(isize::try_from(stride).map_err(|_| accounting_prepare_error())?);
+        stride = stride
+            .checked_mul(extent)
+            .ok_or_else(accounting_prepare_error)?;
+    }
+    InputSignatureEntry::new(
+        dtype,
+        shape.iter().copied().collect(),
+        Placement::default(),
+        layout_class(true),
+        strides.into_iter().collect(),
+        None,
+    )
+    .map_err(engine_prepare_error)
+}
+
+fn engine_prepare_error(source: impl StdError + Send + Sync + 'static) -> Arc<PrepareError> {
+    Arc::new(PrepareError::Engine {
+        source: Arc::new(source),
+    })
 }
 
 fn resolve_preparation_context(
@@ -1889,8 +2096,9 @@ fn produce_prepared_entry(
     context: &PreparationContext,
     key: &PreparedEntryKey,
     signature: &InputSignature,
+    callees: &[Option<PreparedSubprograms>],
 ) -> CacheProduced<PreparedEntryKey, PreparedProgram> {
-    match prepare_entry(context, key, signature) {
+    match prepare_entry(context, key, signature, callees) {
         Ok(ProducedEntry::Ready { value, root }) => CacheProduced::Ready {
             value,
             shared: Some(root.shared_retention()),
@@ -1922,6 +2130,7 @@ fn prepare_entry(
     context: &PreparationContext,
     key: &PreparedEntryKey,
     signature: &InputSignature,
+    callees: &[Option<PreparedSubprograms>],
 ) -> PreparedProgramResult<ProducedEntry> {
     let root = root_for_key(context, &key.root, signature)?;
     let mut operations = Vec::with_capacity(context.operation_dispatch.len());
@@ -1938,8 +2147,11 @@ fn prepare_entry(
             &key.specialization,
             coverage,
         )? {
-            crate::runtime::PrepareCapability::Prepared(operation) => {
+            crate::runtime::PrepareCapability::Prepared(mut operation) => {
                 validate_prepared_operation(operation.operation().as_ref(), &dispatch.binding)?;
+                if let Some(Some(subprograms)) = callees.get(operations.len()) {
+                    operation.set_subprograms(subprograms.clone());
+                }
                 operations.push(operation);
             }
             crate::runtime::PrepareCapability::NeedsSpecialization(next) => {
@@ -2618,6 +2830,30 @@ fn baked_shape_requirements(
             if !axes.is_empty() {
                 builder.rank(true).concrete_dimensions(axes);
             }
+            builder.build()
+        })
+        .collect::<Result<Vec<_>, _>>()
+        // Rank is required and the axes are unique, so `build` cannot fail.
+        .map_err(|_| accounting_prepare_error())?;
+    Ok(SpecializationRequirements::new(inputs))
+}
+
+/// Rank and every extent of every input: what a plan that owns prepared
+/// sub-programs depends on.
+///
+/// This is coarser than needed, because a callee may use only some extents
+/// (`docs/design/subprograms.md`).
+fn exact_shape_requirements(
+    signature: &InputSignature,
+) -> PreparedProgramResult<SpecializationRequirements> {
+    let inputs = signature
+        .entries()
+        .iter()
+        .map(|entry| {
+            let mut builder = InputSpecializationRequirements::builder();
+            builder
+                .rank(true)
+                .concrete_dimensions((0..entry.shape().len() as u32).collect::<Vec<_>>());
             builder.build()
         })
         .collect::<Result<Vec<_>, _>>()

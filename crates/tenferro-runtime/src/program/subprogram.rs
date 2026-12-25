@@ -110,6 +110,11 @@ impl Subprogram {
         &self.program
     }
 
+    /// The closed program as the runtime prepares it.
+    pub(crate) fn shared_program(&self) -> &Arc<SemanticProgram> {
+        &self.program
+    }
+
     /// Return the number of declared parameters, the leading program inputs.
     ///
     /// # Examples

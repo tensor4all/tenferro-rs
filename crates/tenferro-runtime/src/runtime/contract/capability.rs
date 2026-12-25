@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::program::SemanticOperationView;
 use crate::runtime::contract::specialization::InputCoverage;
+use crate::runtime::machinery::preparation::PreparedSubprograms;
 use crate::ExtensionCacheStore;
 use tenferro_tensor::{Dest, DestMode, Engine, Tensor, TensorRead, TensorWrite};
 
@@ -256,6 +257,9 @@ pub type PreparedOperationExecutorHandle = Arc<dyn PreparedOperationExecutor>;
 pub struct PreparedOperationPlan {
     operation: PreparedOperationHandle,
     executor: Option<PreparedOperationExecutorHandle>,
+    /// The prepared sub-programs of the operation. The runtime attaches them;
+    /// a provider never sees them here.
+    subprograms: Option<PreparedSubprograms>,
 }
 
 impl fmt::Debug for PreparedOperationPlan {
@@ -265,6 +269,16 @@ impl fmt::Debug for PreparedOperationPlan {
             .field("operation", &self.operation)
             .field("has_executor", &self.executor.is_some())
             .finish()
+    }
+}
+
+impl PreparedOperationPlan {
+    pub(in crate::runtime) fn set_subprograms(&mut self, subprograms: PreparedSubprograms) {
+        self.subprograms = Some(subprograms);
+    }
+
+    pub(in crate::runtime) fn subprograms(&self) -> Option<&PreparedSubprograms> {
+        self.subprograms.as_ref()
     }
 }
 
@@ -290,6 +304,7 @@ impl PreparedOperationPlan {
         Self {
             operation,
             executor: None,
+            subprograms: None,
         }
     }
 
@@ -323,6 +338,7 @@ impl PreparedOperationPlan {
         Self {
             operation,
             executor: Some(executor),
+            subprograms: None,
         }
     }
 

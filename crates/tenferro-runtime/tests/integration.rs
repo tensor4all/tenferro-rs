@@ -32,6 +32,8 @@ mod session_ops_parity;
 mod signed_axes;
 #[path = "integration/subprogram_calls.rs"]
 mod subprogram_calls;
+#[path = "integration/subprogram_prepare.rs"]
+mod subprogram_prepare;
 #[path = "integration/trace_context.rs"]
 mod trace_context;
 #[path = "integration/typed_tensor_contract.rs"]
