@@ -419,7 +419,7 @@ pub(crate) fn full_piv_lu_solve_into<T: FaerLinalg>(
     } else {
         raw_view(OP, b)?
     };
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::full_piv_lu::full_piv_lu_solve_workspace::<T>(n, nrhs, batch, exec)
             .map_err(provider(Op::FullPivLuSolve)),
