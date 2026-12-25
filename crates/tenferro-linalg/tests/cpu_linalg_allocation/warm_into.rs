@@ -426,15 +426,16 @@ fn direct_into_paths_hold_only_provider_scratch() {
 }
 
 /// Fill the pool's largest idle block with NaN, so scratch that is read before it is written
-/// shows up in the result.
+/// shows up in the result. Leased as `f32`, whose alignment every block satisfies, so the helper
+/// itself never adds a block.
 fn poison_scratch(engine: &mut CpuEngine) {
     let retained = engine.buffer_pool_stats();
     assert!(retained.buffers <= 1, "one leased region at a time");
     engine
         .with_linalg_pool(|_, pool| {
-            let len = retained.capacity_bytes / size_of::<f64>();
-            for slot in UninitOutput::<f64>::new(pool, [len])?.as_uninit_slice_mut() {
-                slot.write(f64::NAN);
+            let len = retained.capacity_bytes / size_of::<f32>();
+            for slot in UninitOutput::<f32>::new(pool, [len])?.as_uninit_slice_mut() {
+                slot.write(f32::NAN);
             }
             Ok(())
         })

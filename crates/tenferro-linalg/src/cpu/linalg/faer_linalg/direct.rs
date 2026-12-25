@@ -29,10 +29,10 @@
 //! - A batched `solve_into` stages its solution. The provider can write a batch in place, but it
 //!   does so item by item, and `solve_into` leaves its destination untouched when any system is
 //!   singular.
-//! - The upper Cholesky factor, a gauge or triangle option of `eigh`, the full shape, a gauge or
-//!   driver of `svd`, the adjoint of a complex triangular operand, and a destination that is not
-//!   compact have no provider write: the result is computed in pooled storage and copied in.
-//!   (`solve_into` alone also writes a column-major destination with padded columns in place.)
+//! - The upper Cholesky factor, every non-default option of `eigh` or `svd`, the adjoint of a
+//!   complex triangular operand, and a destination that is not compact have no direct write: the
+//!   result is computed in pooled storage and copied in. (`solve_into` alone also writes a
+//!   column-major destination with padded columns in place.)
 //! - A region above the pool's byte limit (`CpuEngine::set_buffer_pool_limit_bytes`, 100 MiB by
 //!   default) is never retained, so such a call allocates its scratch every time.
 
