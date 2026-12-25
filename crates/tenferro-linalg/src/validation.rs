@@ -21,6 +21,41 @@ pub(crate) fn outer_dot_general_config(
     })
 }
 
+/// `[rows, cols, batch...]` as an inline shape (no heap allocation up to `INLINE_RANK`).
+pub(crate) fn matrix_with_batch_shape(
+    rows: usize,
+    cols: usize,
+    batch_shape: &[usize],
+) -> tenferro_tensor::ShapeVec {
+    let mut shape = tenferro_tensor::ShapeVec::new();
+    shape.push(rows);
+    shape.push(cols);
+    shape.extend_from_slice(batch_shape);
+    shape
+}
+
+/// `[len, batch...]` as an inline shape (no heap allocation up to `INLINE_RANK`).
+pub(crate) fn vector_with_batch_shape(
+    len: usize,
+    batch_shape: &[usize],
+) -> tenferro_tensor::ShapeVec {
+    let mut shape = tenferro_tensor::ShapeVec::new();
+    shape.push(len);
+    shape.extend_from_slice(batch_shape);
+    shape
+}
+
+/// `(rows, cols, batch shape)` of a rank-`2 + B` operand.
+pub(crate) fn matrix_core_and_batch<'s>(
+    shape: &'s [usize],
+    op: &'static str,
+) -> tenferro_tensor::Result<(usize, usize, &'s [usize])> {
+    if shape.len() < 2 {
+        return Err(tenferro_tensor::Error::rank_mismatch(op, 2, shape.len()));
+    }
+    Ok((shape[0], shape[1], &shape[2..]))
+}
+
 /// Validate that `shape` is a batched matrix with equal row and column extents.
 ///
 /// Square-only linalg operations call this at their public boundary before any
