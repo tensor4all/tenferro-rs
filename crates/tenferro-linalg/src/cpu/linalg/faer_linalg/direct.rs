@@ -17,8 +17,8 @@ use tenferro_tensor::{TypedTensorView, TypedTensorViewMut};
 use tlinalg::Op;
 
 use super::{
-    checked_product, has_zero_dim, matrix_core_and_batch, matrix_with_batch_shape,
-    pooled_workspace, provider, raw_view, reject_negative_strides, solve_shapes,
+    checked_product, finish_lease, has_zero_dim, matrix_core_and_batch, matrix_with_batch_shape,
+    pooled_output, pooled_workspace, provider, raw_view, reject_negative_strides, solve_shapes,
     square_core_and_batch, vector_with_batch_shape, FaerLinalg,
 };
 
@@ -323,5 +323,273 @@ pub(crate) fn triangular_solve_into<T: FaerLinalg>(
         exec,
     )
     .map_err(provider(Op::TriangularSolve))?;
+    Ok(true)
+}
+
+pub(crate) fn lu_into<T: FaerLinalg>(
+    exec: &mut Exec<'_>,
+    buffers: &mut BufferPool,
+    input: &TypedTensorView<'_, T>,
+    p: &mut TypedTensorViewMut<'_, T>,
+    l: &mut TypedTensorViewMut<'_, T>,
+    u: &mut TypedTensorViewMut<'_, T>,
+    parity: &mut TypedTensorViewMut<'_, T>,
+) -> tenferro_tensor::Result<bool> {
+    const OP: &str = "lu_read_into";
+    let (m, n, batch_shape) = matrix_core_and_batch(input.shape(), OP)?;
+    if input.strides().iter().any(|&s| s < 0) || has_zero_dim(input.shape()) {
+        return Ok(false);
+    }
+    let k = m.min(n);
+    let p_shape = matrix_with_batch_shape(m, m, batch_shape);
+    let l_shape = matrix_with_batch_shape(m, k, batch_shape);
+    let u_shape = matrix_with_batch_shape(k, n, batch_shape);
+    let (Some(p), Some(l), Some(u), Some(parity)) = (
+        direct_slice(p, &p_shape)?,
+        direct_slice(l, &l_shape)?,
+        direct_slice(u, &u_shape)?,
+        direct_slice(parity, batch_shape)?,
+    ) else {
+        return Ok(false);
+    };
+    let batch = checked_product(OP, "batch shape", batch_shape)?;
+    let mut workspace = pooled_workspace::<T>(
+        buffers,
+        tlinalg::lu::lu_workspace::<T>(m, n, batch, exec).map_err(provider(Op::Lu)),
+    )?;
+    tlinalg::lu::lu_into(
+        Op::Lu,
+        raw_view(OP, input)?,
+        p,
+        l,
+        u,
+        parity,
+        workspace.bytes_mut(),
+        exec,
+    )
+    .map_err(provider(Op::Lu))?;
+    Ok(true)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn full_piv_lu_into<T: FaerLinalg>(
+    exec: &mut Exec<'_>,
+    buffers: &mut BufferPool,
+    input: &TypedTensorView<'_, T>,
+    p: &mut TypedTensorViewMut<'_, T>,
+    l: &mut TypedTensorViewMut<'_, T>,
+    u: &mut TypedTensorViewMut<'_, T>,
+    q: &mut TypedTensorViewMut<'_, T>,
+    parity: &mut TypedTensorViewMut<'_, T::RealScalar>,
+) -> tenferro_tensor::Result<bool> {
+    const OP: &str = "full_piv_lu_read_into";
+    let (m, n, batch_shape) = matrix_core_and_batch(input.shape(), OP)?;
+    if input.strides().iter().any(|&s| s < 0) || has_zero_dim(input.shape()) {
+        return Ok(false);
+    }
+    let k = m.min(n);
+    let p_shape = matrix_with_batch_shape(m, m, batch_shape);
+    let l_shape = matrix_with_batch_shape(m, k, batch_shape);
+    let u_shape = matrix_with_batch_shape(k, n, batch_shape);
+    let q_shape = matrix_with_batch_shape(n, n, batch_shape);
+    let (Some(p), Some(l), Some(u), Some(q), Some(parity_out)) = (
+        direct_slice(p, &p_shape)?,
+        direct_slice(l, &l_shape)?,
+        direct_slice(u, &u_shape)?,
+        direct_slice(q, &q_shape)?,
+        direct_slice(parity, batch_shape)?,
+    ) else {
+        return Ok(false);
+    };
+    let batch = checked_product(OP, "batch shape", batch_shape)?;
+    let mut workspace = pooled_workspace::<T>(
+        buffers,
+        tlinalg::full_piv_lu::full_piv_lu_workspace::<T>(m, n, batch, exec)
+            .map_err(provider(Op::FullPivLu)),
+    )?;
+    let mut parity_tmp = pooled_output::<T>(buffers, OP, "parity", batch_shape)?;
+    tlinalg::full_piv_lu::full_piv_lu_into(
+        Op::FullPivLu,
+        raw_view(OP, input)?,
+        p,
+        l,
+        u,
+        q,
+        parity_tmp.as_uninit_slice_mut(),
+        workspace.bytes_mut(),
+        exec,
+    )
+    .map_err(provider(Op::FullPivLu))?;
+    let parity_filled = finish_lease(parity_tmp)?;
+    for (slot, &val) in parity_out.iter_mut().zip(parity_filled.host_data()?) {
+        slot.write(val.real_part());
+    }
+    Ok(true)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn full_piv_lu_truncated_into<T: FaerLinalg>(
+    exec: &mut Exec<'_>,
+    buffers: &mut BufferPool,
+    input: &TypedTensorView<'_, T>,
+    truncation: crate::FullPivLuTruncation,
+    p: &mut TypedTensorViewMut<'_, T>,
+    l: &mut TypedTensorViewMut<'_, T>,
+    u: &mut TypedTensorViewMut<'_, T>,
+    q: &mut TypedTensorViewMut<'_, T>,
+    parity: &mut TypedTensorViewMut<'_, T::RealScalar>,
+    rank: &mut TypedTensorViewMut<'_, i64>,
+) -> tenferro_tensor::Result<bool> {
+    const OP: &str = "full_piv_lu_truncated_read_into";
+    crate::full_piv_lu::validate_full_piv_lu_truncation(OP, truncation)?;
+    let (m, n, batch_shape) = matrix_core_and_batch(input.shape(), OP)?;
+    let provider_truncation = truncation.to_provider();
+    let cap = provider_truncation.capacity(m, n);
+    if input.strides().iter().any(|&s| s < 0) || has_zero_dim(input.shape()) || cap == 0 {
+        return Ok(false);
+    }
+    let p_shape = matrix_with_batch_shape(m, m, batch_shape);
+    let l_shape = matrix_with_batch_shape(m, cap, batch_shape);
+    let u_shape = matrix_with_batch_shape(cap, n, batch_shape);
+    let q_shape = matrix_with_batch_shape(n, n, batch_shape);
+    let (Some(p), Some(l), Some(u), Some(q), Some(parity_out), Some(rank_out)) = (
+        direct_slice(p, &p_shape)?,
+        direct_slice(l, &l_shape)?,
+        direct_slice(u, &u_shape)?,
+        direct_slice(q, &q_shape)?,
+        direct_slice(parity, batch_shape)?,
+        direct_slice(rank, batch_shape)?,
+    ) else {
+        return Ok(false);
+    };
+    let batch = checked_product(OP, "batch shape", batch_shape)?;
+    let mut workspace = pooled_workspace::<T>(
+        buffers,
+        tlinalg::full_piv_lu::full_piv_lu_workspace::<T>(m, n, batch, exec)
+            .map_err(provider(Op::FullPivLu)),
+    )?;
+    let mut parity_tmp = pooled_output::<T>(buffers, OP, "parity", batch_shape)?;
+    let mut rank_stack = [MaybeUninit::new(0_usize); 1];
+    let mut rank_vec = if batch > 1 {
+        vec![MaybeUninit::new(0_usize); batch]
+    } else {
+        Vec::new()
+    };
+    let rank_buf: &mut [MaybeUninit<usize>] = if batch > 1 {
+        &mut rank_vec
+    } else {
+        &mut rank_stack[..batch]
+    };
+    tlinalg::full_piv_lu::full_piv_lu_truncated_into(
+        Op::FullPivLu,
+        raw_view(OP, input)?,
+        provider_truncation,
+        p,
+        l,
+        u,
+        q,
+        parity_tmp.as_uninit_slice_mut(),
+        rank_buf,
+        workspace.bytes_mut(),
+        exec,
+    )
+    .map_err(provider(Op::FullPivLu))?;
+    let parity_filled = finish_lease(parity_tmp)?;
+    for (slot, &val) in parity_out.iter_mut().zip(parity_filled.host_data()?) {
+        slot.write(val.real_part());
+    }
+    for (slot, raw_rank) in rank_out.iter_mut().zip(rank_buf.iter()) {
+        // SAFETY: every element was initialized by `MaybeUninit::new` above.
+        let r = unsafe { raw_rank.assume_init() };
+        let r_i64 = i64::try_from(r).map_err(|_| {
+            tenferro_tensor::Error::invalid_argument(OP, "rank", "rank exceeds i64 range")
+        })?;
+        slot.write(r_i64);
+    }
+    Ok(true)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rank_revealing_qr_into<T: FaerLinalg>(
+    exec: &mut Exec<'_>,
+    buffers: &mut BufferPool,
+    input: &TypedTensorView<'_, T>,
+    options: crate::RankRevealingQrOptions,
+    q: &mut TypedTensorViewMut<'_, T>,
+    r: &mut TypedTensorViewMut<'_, T>,
+    column_permutation: &mut TypedTensorViewMut<'_, i64>,
+    rank: &mut TypedTensorViewMut<'_, i64>,
+) -> tenferro_tensor::Result<bool> {
+    const OP: &str = "rank_revealing_qr_read_into";
+    crate::rank_revealing_qr::validate_rank_revealing_qr_options(OP, options)?;
+    let (m, n, batch_shape) = matrix_core_and_batch(input.shape(), OP)?;
+    if options.gauge != crate::QrGauge::Raw
+        || input.strides().iter().any(|&s| s < 0)
+        || has_zero_dim(input.shape())
+    {
+        return Ok(false);
+    }
+    let k = m.min(n);
+    let q_shape = matrix_with_batch_shape(m, k, batch_shape);
+    let r_shape = matrix_with_batch_shape(k, n, batch_shape);
+    let p_shape = vector_with_batch_shape(n, batch_shape);
+    let batch = checked_product(OP, "batch shape", batch_shape)?;
+    let r_len = checked_product(OP, "R", &r_shape)?;
+    let Ok(r_offset) = usize::try_from(r.offset()) else {
+        return Ok(false);
+    };
+    {
+        let (Some(q_slice), Some(r_slice), Some(perm_slice), Some(_rank_check)) = (
+            direct_slice(q, &q_shape)?,
+            direct_slice(r, &r_shape)?,
+            direct_slice(column_permutation, &p_shape)?,
+            direct_slice(rank, batch_shape)?,
+        ) else {
+            return Ok(false);
+        };
+        crate::cpu::linalg::rank_revealing_qr::screen_non_finite(
+            "rank_revealing_qr",
+            input,
+            batch,
+            |value: T| value.is_finite(),
+        )?;
+        let mut workspace = pooled_workspace::<T>(
+            buffers,
+            tlinalg::qr::rank_revealing_qr_workspace::<T>(m, n, batch, exec)
+                .map_err(provider(Op::RankRevealingQr)),
+        )?;
+        tlinalg::qr::rank_revealing_qr_into(
+            Op::RankRevealingQr,
+            raw_view(OP, input)?,
+            q_slice,
+            r_slice,
+            perm_slice,
+            workspace.bytes_mut(),
+            exec,
+        )
+        .map_err(provider(Op::RankRevealingQr))?;
+    }
+    let r_storage = r.host_storage_mut()?;
+    let r_data = r_storage
+        .get(r_offset..r_offset.saturating_add(r_len))
+        .ok_or_else(|| {
+            tenferro_tensor::Error::invalid_argument(OP, "r", "destination storage out of range")
+        })?;
+    let ranks = crate::cpu::linalg::rank_revealing_qr::batch_ranks(
+        r_data,
+        k,
+        n,
+        batch,
+        options,
+        |value: T| tlinalg::qr::magnitude(value),
+    )?;
+    let Some(rank_slice) = direct_slice(rank, batch_shape)? else {
+        return Err(tenferro_tensor::Error::Internal(
+            "rank destination layout changed between preflight and write".into(),
+        ));
+    };
+    for (slot, value) in rank_slice.iter_mut().zip(ranks) {
+        slot.write(value);
+    }
     Ok(true)
 }

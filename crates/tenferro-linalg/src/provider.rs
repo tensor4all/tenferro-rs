@@ -1446,6 +1446,237 @@ pub trait LinalgBackend: Engine {
         )
     }
 
+    /// Overwrite `out` with the partial-pivot LU factorization `(P, L, U, parity)`
+    /// of `input` (`_into` form of [`LinalgBackend::lu_read`]).
+    ///
+    /// Every destination descriptor is validated before any computation or first
+    /// write. The default runs [`LinalgBackend::lu_read`] and copies the results
+    /// into `out` on the same device; a backend overrides it to write directly
+    /// into compact destinations.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
+    /// use tenferro_linalg::provider::LinalgBackend;
+    /// use tenferro_linalg::Lu;
+    /// use tenferro_tensor::{Tensor, TensorRead, TensorWrite};
+    ///
+    /// let a = Tensor::from_vec_col_major(vec![2, 2], vec![4.0_f64, 2.0, 2.0, 3.0])?;
+    /// let mut p = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f64; 4])?;
+    /// let mut l = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f64; 4])?;
+    /// let mut u = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f64; 4])?;
+    /// let mut parity = Tensor::from_vec_col_major(vec![], vec![0.0_f64])?;
+    /// let mut host = CpuEngine::serial();
+    /// with_cpu_engine(&mut host, |backend| {
+    ///     backend.lu_read_into(
+    ///         TensorRead::from_tensor(&a),
+    ///         Lu {
+    ///             p: TensorWrite::from_tensor(&mut p),
+    ///             l: TensorWrite::from_tensor(&mut l),
+    ///             u: TensorWrite::from_tensor(&mut u),
+    ///             parity: TensorWrite::from_tensor(&mut parity),
+    ///         },
+    ///     )
+    /// })
+    /// .expect("CpuEngine must expose a CpuEngine")?;
+    /// assert_eq!(l.as_slice::<f64>()?[0], 1.0);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`tenferro_tensor::Error::Validation`] (`RankMismatch`,
+    /// `ShapeMismatch`, `DTypeMismatch`, or `InvalidArgument`) when `input` is
+    /// not a matrix or any destination disagrees in shape, dtype, placement, or
+    /// storage overlap; [`tenferro_tensor::Error::Extension`] for an unsupported
+    /// input dtype; or a backend/provider error when factorization fails.
+    fn lu_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        out: Lu<TensorWrite<'_>, TensorWrite<'_>>,
+    ) -> tenferro_tensor::Result<()> {
+        lu_read_into_default(self, input, out)
+    }
+
+    /// Overwrite `out` with the complete-pivot LU factorization
+    /// `(P, L, U, Q, parity)` of `input` (`_into` form of
+    /// [`LinalgBackend::full_piv_lu_read`]).
+    ///
+    /// `parity` has the real scalar dtype corresponding to `input` (`F32` for
+    /// `F32`/`C32`, `F64` for `F64`/`C64`). Every destination descriptor is
+    /// validated before any computation or first write. The default computes via
+    /// [`LinalgBackend::full_piv_lu_read`] and copies on the same device.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
+    /// use tenferro_linalg::provider::LinalgBackend;
+    /// use tenferro_linalg::FullPivLu;
+    /// use tenferro_tensor::{Tensor, TensorRead, TensorWrite};
+    ///
+    /// let a = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 5.0])?;
+    /// let mut p = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f64; 4])?;
+    /// let mut l = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f64; 4])?;
+    /// let mut u = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f64; 4])?;
+    /// let mut q = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f64; 4])?;
+    /// let mut parity = Tensor::from_vec_col_major(vec![], vec![0.0_f64])?;
+    /// let mut host = CpuEngine::serial();
+    /// with_cpu_engine(&mut host, |backend| {
+    ///     backend.full_piv_lu_read_into(
+    ///         TensorRead::from_tensor(&a),
+    ///         FullPivLu {
+    ///             p: TensorWrite::from_tensor(&mut p),
+    ///             l: TensorWrite::from_tensor(&mut l),
+    ///             u: TensorWrite::from_tensor(&mut u),
+    ///             q: TensorWrite::from_tensor(&mut q),
+    ///             parity: TensorWrite::from_tensor(&mut parity),
+    ///         },
+    ///     )
+    /// })
+    /// .expect("CpuEngine must expose a CpuEngine")?;
+    /// assert_eq!(u.as_slice::<f64>()?[0], 5.0);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`tenferro_tensor::Error::Validation`] (`RankMismatch`,
+    /// `ShapeMismatch`, `DTypeMismatch`, or `InvalidArgument`) for invalid input
+    /// or destination metadata or overlapping storage;
+    /// [`tenferro_tensor::Error::Unsupported`] on backends without complete-pivot
+    /// LU; [`tenferro_tensor::Error::Extension`] for an unsupported dtype; or a
+    /// backend/provider error when factorization fails.
+    fn full_piv_lu_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        out: FullPivLu<TensorWrite<'_>, TensorWrite<'_>>,
+    ) -> tenferro_tensor::Result<()> {
+        full_piv_lu_read_into_default(self, input, out)
+    }
+
+    /// Overwrite `out` with the rank-truncated complete-pivot LU factorization
+    /// `(P, L, U, Q, parity, rank)` of `input` (`_into` form of
+    /// [`LinalgBackend::full_piv_lu_truncated_read`]).
+    ///
+    /// `L` has shape `[m, c, batch...]` and `U` has shape `[c, n, batch...]`
+    /// where `c = min(m, n, max_rank)`. Unused columns of `L` and rows of `U`
+    /// past each item's accepted `rank` are zero-filled. `parity` is real and
+    /// `rank` is `I64`. Every destination descriptor is validated before any
+    /// computation or first write.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
+    /// use tenferro_linalg::provider::LinalgBackend;
+    /// use tenferro_linalg::{FullPivLuTruncated, FullPivLuTruncation};
+    /// use tenferro_tensor::{Tensor, TensorRead, TensorWrite};
+    ///
+    /// let a = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 2.0, 4.0])?;
+    /// let mut p = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f64; 4])?;
+    /// let mut l = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f64; 4])?;
+    /// let mut u = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f64; 4])?;
+    /// let mut q = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f64; 4])?;
+    /// let mut parity = Tensor::from_vec_col_major(vec![], vec![0.0_f64])?;
+    /// let mut rank = Tensor::from_vec_col_major(vec![], vec![0_i64])?;
+    /// let mut host = CpuEngine::serial();
+    /// with_cpu_engine(&mut host, |backend| {
+    ///     backend.full_piv_lu_truncated_read_into(
+    ///         TensorRead::from_tensor(&a),
+    ///         FullPivLuTruncation::default().rel_tol(1.0e-10),
+    ///         FullPivLuTruncated {
+    ///             p: TensorWrite::from_tensor(&mut p),
+    ///             l: TensorWrite::from_tensor(&mut l),
+    ///             u: TensorWrite::from_tensor(&mut u),
+    ///             q: TensorWrite::from_tensor(&mut q),
+    ///             parity: TensorWrite::from_tensor(&mut parity),
+    ///             rank: TensorWrite::from_tensor(&mut rank),
+    ///         },
+    ///     )
+    /// })
+    /// .expect("CpuEngine must expose a CpuEngine")?;
+    /// assert_eq!(rank.as_slice::<i64>()?, &[1]);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`tenferro_tensor::Error::Validation`] (`InvalidArgument`,
+    /// `RankMismatch`, `ShapeMismatch`, or `DTypeMismatch`) for negative or
+    /// non-finite tolerances, invalid input or destination metadata, or
+    /// overlapping storage; [`tenferro_tensor::Error::Unsupported`] on backends
+    /// without truncated complete-pivot LU; [`tenferro_tensor::Error::Extension`]
+    /// for an unsupported dtype; or a backend/provider error when factorization
+    /// fails.
+    fn full_piv_lu_truncated_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        truncation: crate::FullPivLuTruncation,
+        out: FullPivLuTruncated<TensorWrite<'_>, TensorWrite<'_>, TensorWrite<'_>>,
+    ) -> tenferro_tensor::Result<()> {
+        full_piv_lu_truncated_read_into_default(self, input, truncation, out)
+    }
+
+    /// Overwrite `out` with the column-pivoted rank-revealing QR factorization
+    /// `(Q, R, column_permutation, rank)` of `input` (`_into` form of
+    /// [`LinalgBackend::rank_revealing_qr_read`]).
+    ///
+    /// `column_permutation` and `rank` are `I64`. Every destination descriptor
+    /// and option threshold is validated before any computation or first write.
+    /// The default runs [`LinalgBackend::rank_revealing_qr_read`] and copies on
+    /// the same device.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
+    /// use tenferro_linalg::provider::LinalgBackend;
+    /// use tenferro_linalg::{RankRevealingQrOptions, RankRevealingQrResult};
+    /// use tenferro_tensor::{Tensor, TensorRead, TensorWrite};
+    ///
+    /// let a = Tensor::from_vec_col_major(vec![2, 2], vec![4.0_f64, 2.0, 2.0, 3.0])?;
+    /// let mut q = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f64; 4])?;
+    /// let mut r = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f64; 4])?;
+    /// let mut perm = Tensor::from_vec_col_major(vec![2], vec![0_i64; 2])?;
+    /// let mut rank = Tensor::from_vec_col_major(vec![], vec![0_i64])?;
+    /// let mut host = CpuEngine::serial();
+    /// with_cpu_engine(&mut host, |backend| {
+    ///     backend.rank_revealing_qr_read_into(
+    ///         TensorRead::from_tensor(&a),
+    ///         RankRevealingQrOptions::default().rtol(1.0e-10),
+    ///         RankRevealingQrResult {
+    ///             q: TensorWrite::from_tensor(&mut q),
+    ///             r: TensorWrite::from_tensor(&mut r),
+    ///             column_permutation: TensorWrite::from_tensor(&mut perm),
+    ///             rank: TensorWrite::from_tensor(&mut rank),
+    ///         },
+    ///     )
+    /// })
+    /// .expect("CpuEngine must expose a CpuEngine")?;
+    /// assert_eq!(rank.as_slice::<i64>()?, &[2]);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`tenferro_tensor::Error::Validation`] (`InvalidArgument`,
+    /// `RankMismatch`, `ShapeMismatch`, or `DTypeMismatch`) for negative or
+    /// non-finite tolerances, invalid input or destination metadata, or
+    /// overlapping storage; [`tenferro_tensor::Error::Extension`] for non-finite
+    /// input values or an unsupported dtype; [`tenferro_tensor::Error::Unsupported`]
+    /// on unsupported backends; or a backend/provider error when factorization
+    /// fails.
+    fn rank_revealing_qr_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        options: RankRevealingQrOptions,
+        out: RankRevealingQrResult<TensorWrite<'_>, TensorWrite<'_>>,
+    ) -> tenferro_tensor::Result<()> {
+        rank_revealing_qr_read_into_default(self, input, options, out)
+    }
+
     #[doc(hidden)]
     fn lu_solve_prepared(
         &mut self,
@@ -1639,6 +1870,287 @@ pub(crate) fn triangular_solve_read_into_default<B: LinalgBackend + ?Sized>(
         unit_diagonal,
     )?;
     copy_results_into(backend, "triangular_solve_read_into", &[a, b], [(&x, out)])
+}
+
+/// Real counterpart dtype of a supported floating or complex linalg dtype.
+fn linalg_real_dtype(
+    op: &'static str,
+    dtype: tenferro_tensor::DType,
+) -> tenferro_tensor::Result<tenferro_tensor::DType> {
+    use tenferro_tensor::DType;
+    match dtype {
+        DType::F32 | DType::C32 => Ok(DType::F32),
+        DType::F64 | DType::C64 => Ok(DType::F64),
+        other => Err(unsupported_dtype(op, other)),
+    }
+}
+
+fn matrix_with_batch(rows: usize, cols: usize, batch: &[usize]) -> Vec<usize> {
+    let mut shape = Vec::with_capacity(2 + batch.len());
+    shape.push(rows);
+    shape.push(cols);
+    shape.extend_from_slice(batch);
+    shape
+}
+
+fn vector_with_batch(len: usize, batch: &[usize]) -> Vec<usize> {
+    let mut shape = Vec::with_capacity(1 + batch.len());
+    shape.push(len);
+    shape.extend_from_slice(batch);
+    shape
+}
+
+fn matrix_dims_and_batch<'a>(
+    op: &'static str,
+    shape: &'a [usize],
+) -> tenferro_tensor::Result<(usize, usize, &'a [usize])> {
+    if shape.len() < 2 {
+        return Err(tenferro_tensor::Error::rank_mismatch(op, 2, shape.len()));
+    }
+    Ok((shape[0], shape[1], &shape[2..]))
+}
+
+/// Preflight every destination's shape, dtype, placement, input overlap and
+/// pairwise destination overlap before any computation or first write.
+fn preflight_destinations(
+    op: &'static str,
+    input: &TensorRead<'_>,
+    specs: &[(&[usize], tenferro_tensor::DType, &TensorWrite<'_>)],
+) -> tenferro_tensor::Result<()> {
+    let input_placement = input.placement();
+    for &(expected_shape, expected_dtype, out) in specs {
+        if out.shape() != expected_shape {
+            return Err(tenferro_tensor::Error::shape_mismatch(
+                op,
+                expected_shape.to_vec(),
+                out.shape().to_vec(),
+            ));
+        }
+        if out.dtype() != expected_dtype {
+            return Err(tenferro_tensor::Error::dtype_mismatch(
+                op,
+                expected_dtype,
+                out.dtype(),
+            ));
+        }
+        if out.as_read().placement() != input_placement {
+            return Err(tenferro_tensor::Error::invalid_argument(
+                op,
+                "out",
+                format!(
+                    "destination placement {:?} does not match input placement {:?}",
+                    out.as_read().placement(),
+                    input_placement
+                ),
+            ));
+        }
+        tenferro_tensor::backend::validate_read_into_destination(
+            op,
+            std::slice::from_ref(input),
+            out,
+        )?;
+    }
+    for i in 0..specs.len() {
+        let lhs = specs[i].2.as_read();
+        for spec in &specs[(i + 1)..] {
+            tenferro_tensor::backend::validate_read_into_destination(
+                op,
+                std::slice::from_ref(&lhs),
+                spec.2,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn preflight_lu_read_into(
+    input: &TensorRead<'_>,
+    out: &Lu<TensorWrite<'_>, TensorWrite<'_>>,
+) -> tenferro_tensor::Result<()> {
+    const OP: &str = "lu_read_into";
+    let dtype = input.dtype();
+    let _ = linalg_real_dtype(OP, dtype)?;
+    let (m, n, batch) = matrix_dims_and_batch(OP, input.shape())?;
+    let k = m.min(n);
+    let p_shape = matrix_with_batch(m, m, batch);
+    let l_shape = matrix_with_batch(m, k, batch);
+    let u_shape = matrix_with_batch(k, n, batch);
+    preflight_destinations(
+        OP,
+        input,
+        &[
+            (&p_shape, dtype, &out.p),
+            (&l_shape, dtype, &out.l),
+            (&u_shape, dtype, &out.u),
+            (batch, dtype, &out.parity),
+        ],
+    )
+}
+
+pub(crate) fn preflight_full_piv_lu_read_into(
+    input: &TensorRead<'_>,
+    out: &FullPivLu<TensorWrite<'_>, TensorWrite<'_>>,
+) -> tenferro_tensor::Result<()> {
+    const OP: &str = "full_piv_lu_read_into";
+    let dtype = input.dtype();
+    let real_dtype = linalg_real_dtype(OP, dtype)?;
+    let (m, n, batch) = matrix_dims_and_batch(OP, input.shape())?;
+    let k = m.min(n);
+    let p_shape = matrix_with_batch(m, m, batch);
+    let l_shape = matrix_with_batch(m, k, batch);
+    let u_shape = matrix_with_batch(k, n, batch);
+    let q_shape = matrix_with_batch(n, n, batch);
+    preflight_destinations(
+        OP,
+        input,
+        &[
+            (&p_shape, dtype, &out.p),
+            (&l_shape, dtype, &out.l),
+            (&u_shape, dtype, &out.u),
+            (&q_shape, dtype, &out.q),
+            (batch, real_dtype, &out.parity),
+        ],
+    )
+}
+
+pub(crate) fn preflight_full_piv_lu_truncated_read_into(
+    input: &TensorRead<'_>,
+    truncation: crate::FullPivLuTruncation,
+    out: &FullPivLuTruncated<TensorWrite<'_>, TensorWrite<'_>, TensorWrite<'_>>,
+) -> tenferro_tensor::Result<()> {
+    const OP: &str = "full_piv_lu_truncated_read_into";
+    crate::full_piv_lu::validate_full_piv_lu_truncation(OP, truncation)?;
+    let dtype = input.dtype();
+    let real_dtype = linalg_real_dtype(OP, dtype)?;
+    let (m, n, batch) = matrix_dims_and_batch(OP, input.shape())?;
+    let cap = truncation.to_provider().capacity(m, n);
+    let p_shape = matrix_with_batch(m, m, batch);
+    let l_shape = matrix_with_batch(m, cap, batch);
+    let u_shape = matrix_with_batch(cap, n, batch);
+    let q_shape = matrix_with_batch(n, n, batch);
+    preflight_destinations(
+        OP,
+        input,
+        &[
+            (&p_shape, dtype, &out.p),
+            (&l_shape, dtype, &out.l),
+            (&u_shape, dtype, &out.u),
+            (&q_shape, dtype, &out.q),
+            (batch, real_dtype, &out.parity),
+            (batch, tenferro_tensor::DType::I64, &out.rank),
+        ],
+    )
+}
+
+pub(crate) fn preflight_rank_revealing_qr_read_into(
+    input: &TensorRead<'_>,
+    options: RankRevealingQrOptions,
+    out: &RankRevealingQrResult<TensorWrite<'_>, TensorWrite<'_>>,
+) -> tenferro_tensor::Result<()> {
+    const OP: &str = "rank_revealing_qr_read_into";
+    crate::rank_revealing_qr::validate_rank_revealing_qr_options(OP, options)?;
+    let dtype = input.dtype();
+    let _ = linalg_real_dtype(OP, dtype)?;
+    let (m, n, batch) = matrix_dims_and_batch(OP, input.shape())?;
+    let k = m.min(n);
+    let q_shape = matrix_with_batch(m, k, batch);
+    let r_shape = matrix_with_batch(k, n, batch);
+    let perm_shape = vector_with_batch(n, batch);
+    preflight_destinations(
+        OP,
+        input,
+        &[
+            (&q_shape, dtype, &out.q),
+            (&r_shape, dtype, &out.r),
+            (&perm_shape, tenferro_tensor::DType::I64, &out.column_permutation),
+            (batch, tenferro_tensor::DType::I64, &out.rank),
+        ],
+    )
+}
+
+pub(crate) fn lu_read_into_default<B: LinalgBackend + ?Sized>(
+    backend: &mut B,
+    input: TensorRead<'_>,
+    out: Lu<TensorWrite<'_>, TensorWrite<'_>>,
+) -> tenferro_tensor::Result<()> {
+    preflight_lu_read_into(&input, &out)?;
+    let r = backend.lu_read(input.clone())?;
+    copy_results_into(
+        backend,
+        "lu_read_into",
+        &[input],
+        [
+            (&r.p, out.p),
+            (&r.l, out.l),
+            (&r.u, out.u),
+            (&r.parity, out.parity),
+        ],
+    )
+}
+
+pub(crate) fn full_piv_lu_read_into_default<B: LinalgBackend + ?Sized>(
+    backend: &mut B,
+    input: TensorRead<'_>,
+    out: FullPivLu<TensorWrite<'_>, TensorWrite<'_>>,
+) -> tenferro_tensor::Result<()> {
+    preflight_full_piv_lu_read_into(&input, &out)?;
+    let r = backend.full_piv_lu_read(input.clone())?;
+    copy_results_into(
+        backend,
+        "full_piv_lu_read_into",
+        &[input],
+        [
+            (&r.p, out.p),
+            (&r.l, out.l),
+            (&r.u, out.u),
+            (&r.q, out.q),
+            (&r.parity, out.parity),
+        ],
+    )
+}
+
+pub(crate) fn full_piv_lu_truncated_read_into_default<B: LinalgBackend + ?Sized>(
+    backend: &mut B,
+    input: TensorRead<'_>,
+    truncation: crate::FullPivLuTruncation,
+    out: FullPivLuTruncated<TensorWrite<'_>, TensorWrite<'_>, TensorWrite<'_>>,
+) -> tenferro_tensor::Result<()> {
+    preflight_full_piv_lu_truncated_read_into(&input, truncation, &out)?;
+    let r = backend.full_piv_lu_truncated_read(input.clone(), truncation)?;
+    copy_results_into(
+        backend,
+        "full_piv_lu_truncated_read_into",
+        &[input],
+        [
+            (&r.p, out.p),
+            (&r.l, out.l),
+            (&r.u, out.u),
+            (&r.q, out.q),
+            (&r.parity, out.parity),
+            (&r.rank, out.rank),
+        ],
+    )
+}
+
+pub(crate) fn rank_revealing_qr_read_into_default<B: LinalgBackend + ?Sized>(
+    backend: &mut B,
+    input: TensorRead<'_>,
+    options: RankRevealingQrOptions,
+    out: RankRevealingQrResult<TensorWrite<'_>, TensorWrite<'_>>,
+) -> tenferro_tensor::Result<()> {
+    preflight_rank_revealing_qr_read_into(&input, options, &out)?;
+    let r = backend.rank_revealing_qr_read(input.clone(), options)?;
+    copy_results_into(
+        backend,
+        "rank_revealing_qr_read_into",
+        &[input],
+        [
+            (&r.q, out.q),
+            (&r.r, out.r),
+            (&r.column_permutation, out.column_permutation),
+            (&r.rank, out.rank),
+        ],
+    )
 }
 
 pub(crate) fn solve_read_into_default<B: LinalgBackend + ?Sized>(

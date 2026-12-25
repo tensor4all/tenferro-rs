@@ -36,7 +36,8 @@ api_ops! {
             C = <Self::Repr as crate::LinalgRepr>::Complex,
             I = <Self::Repr as crate::LinalgRepr>::Index,
             WV = tenferro_tensor::Dest<<Self::Repr as tenferro_tensor::Repr>::Write<'_>>,
-            WR = tenferro_tensor::Dest<<Self::Repr as crate::LinalgRepr>::RealWrite<'_>>
+            WR = tenferro_tensor::Dest<<Self::Repr as crate::LinalgRepr>::RealWrite<'_>>,
+            WI = tenferro_tensor::Dest<<<Self::Repr as crate::LinalgRepr>::IndexRepr as tenferro_tensor::Repr>::Write<'_>>
         }
         forward: crate::api::concrete;
     }
@@ -366,7 +367,8 @@ assert!(r[0] > 0.0 && r[3] > 0.0);
         errors: [Validation, Unsupported];
         omissions: [
             "lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`",
-            "`apply_q_left` (concrete `HouseholderQr<Tensor>` only): no eager or traced form and no automatic differentiation rule; the CPU provider implements it and every other provider returns `Unsupported`"
+            "`apply_q_left` (concrete `HouseholderQr<Tensor>` only): no eager or traced form and no automatic differentiation rule; the CPU provider implements it and every other provider returns `Unsupported`",
+            "`householder_qr_into` is intentionally omitted: `HouseholderQr` is opaque factorization state whose private buffers are not exposed as writable destinations"
         ];
         signature concrete: "pub fn tenferro_linalg::HouseholderQr<tenferro_tensor::types::Tensor>::apply_q_left(&self, &tenferro_tensor::types::Tensor, tenferro_linalg::QrOptions, &mut dyn tenferro_tensor::backend::Engine) -> tenferro_tensor::error::Result<tenferro_tensor::types::Tensor>";
         example concrete: r#"use tenferro_cpu::CpuEngine;
@@ -422,20 +424,21 @@ assert_eq!(rt.shape(), &[2, 2]);
 # Ok::<(), tenferro_ad::Error>(())"#;
     }
     op rank_revealing_qr {
-        summary: "Column-pivoted QR with a numerical rank: `q`, `r`, `column_permutation` and `rank`.";
+        summary: "Column-pivoted QR with a numerical rank: `q`, `r`, `column_permutation` and `rank`. `rank_revealing_qr_into` overwrites one destination per output.";
         operands: (a);
         options: RankRevealingQrOptions;
         output: RankRevealingQrResult<V, I>;
         dtypes: "`a`: f32, f64, Complex32 or Complex64. `q` and `r` have the dtype of `a`; `column_permutation` and `rank` are i64.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
-        layout: "A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred.";
+        dest: crate::RankRevealingQrResult<WV, WI>;
+        layout: "A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. `rank_revealing_qr_into` preflights all four destinations before any write; on CPU it writes straight into compact column-major destinations when `options.gauge == QrGauge::Raw` and the operand is non-empty with non-negative strides, and otherwise (non-compact destinations, a non-raw gauge, negative-stride or empty operands, or CUDA) computes the factorization and copies all four outputs on the same device. The contents of the destinations are unspecified when execution fails after preflight.";
         errors: [Validation, Unsupported];
-        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`"];
+        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`", "`rank_revealing_qr_into` accepts only `Dest::Overwrite` (for every destination); `Accumulate` and `Scaled` return `Unsupported` before any destination is touched"];
         example concrete: r#"use tenferro_cpu::CpuEngine;
-use tenferro_linalg::{LinalgOps, RankRevealingQrOptions};
-use tenferro_tensor::{Tensor};
+use tenferro_linalg::{LinalgOps, RankRevealingQrOptions, RankRevealingQrResult};
+use tenferro_tensor::{Dest, Tensor};
 
 let mut engine = CpuEngine::serial();
 let a = Tensor::from_vec_col_major(vec![2, 2], vec![4.0_f64, 2.0, 2.0, 3.0])?;
@@ -446,6 +449,24 @@ let wt = &w.rank;
 // A full-rank matrix has numerical rank 2.
 assert_eq!(rt.as_slice::<i64>()?, &[2]);
 assert_eq!(wt.as_slice::<i64>()?, &[2]);
+
+// `rank_revealing_qr_into` overwrites all four destinations, whatever they held before.
+let mut q = Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4])?;
+let mut rr = Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4])?;
+let mut perm = Tensor::from_vec_col_major(vec![2], vec![-1_i64; 2])?;
+let mut rank = Tensor::from_vec_col_major(vec![], vec![-1_i64])?;
+a.rank_revealing_qr_into(
+    &RankRevealingQrOptions::default().rtol(1.0e-10),
+    &mut engine,
+    RankRevealingQrResult {
+        q: Dest::overwrite(&mut q),
+        r: Dest::overwrite(&mut rr),
+        column_permutation: Dest::overwrite(&mut perm),
+        rank: Dest::overwrite(&mut rank),
+    },
+)?;
+assert_eq!(rank.as_slice::<i64>()?, &[2]);
+assert_eq!(perm.as_slice::<i64>()?, w.column_permutation.as_slice::<i64>()?);
 # Ok::<(), tenferro_tensor::Error>(())"#;
         example traced: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{TracedLinalgOps, RankRevealingQrOptions};
@@ -499,20 +520,21 @@ assert_eq!(wt.as_slice::<i64>()?, &[2]);
 # Ok::<(), tenferro_ad::Error>(())"#;
     }
     op lu {
-        summary: "Partial-pivot LU `a = p l u`; `p` is a permutation matrix and `parity` is the real sign of the permutation.";
+        summary: "Partial-pivot LU `a = p l u`; `p` is a permutation matrix and `parity` is the real sign of the permutation. `lu_into` overwrites one destination per output.";
         operands: (a);
         options: none;
         output: Lu<V>;
         dtypes: "`a`: f32, f64, Complex32 or Complex64. `p`, `l`, `u` and `parity` (+1 or -1) have the dtype of `a`.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
-        layout: "A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred.";
+        dest: crate::Lu<WV>;
+        layout: "A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. `lu_into` preflights all four destinations before any write; on CPU it writes straight into compact column-major destinations for non-empty operands with non-negative strides, and otherwise (non-compact destinations, negative-stride or empty operands, or CUDA) computes the factorization and copies all four outputs on the same device. The contents of the destinations are unspecified when execution fails after preflight.";
         errors: [Validation, Unsupported];
-        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`"];
+        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`", "`lu_into` accepts only `Dest::Overwrite` (for every destination); `Accumulate` and `Scaled` return `Unsupported` before any destination is touched"];
         example concrete: r#"use tenferro_cpu::CpuEngine;
-use tenferro_linalg::{LinalgOps};
-use tenferro_tensor::{Tensor};
+use tenferro_linalg::{LinalgOps, Lu};
+use tenferro_tensor::{Dest, Tensor};
 
 let mut engine = CpuEngine::serial();
 let a = Tensor::from_vec_col_major(vec![2, 2], vec![4.0_f64, 2.0, 2.0, 3.0])?;
@@ -521,6 +543,23 @@ let rt = &r.l;
 assert_eq!(rt.shape(), &[2, 2]);
 // `l` is unit lower triangular.
 assert_eq!(rt.as_slice::<f64>()?[0], 1.0);
+
+// `lu_into` overwrites all four destinations, whatever they held before.
+let mut p = Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4])?;
+let mut l = Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4])?;
+let mut u = Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4])?;
+let mut parity = Tensor::from_vec_col_major(vec![], vec![f64::NAN])?;
+a.lu_into(
+    &mut engine,
+    Lu {
+        p: Dest::overwrite(&mut p),
+        l: Dest::overwrite(&mut l),
+        u: Dest::overwrite(&mut u),
+        parity: Dest::overwrite(&mut parity),
+    },
+)?;
+assert_eq!(l.as_slice::<f64>()?, rt.as_slice::<f64>()?);
+assert_eq!(u.as_slice::<f64>()?, r.u.as_slice::<f64>()?);
 # Ok::<(), tenferro_tensor::Error>(())"#;
         example traced: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{TracedLinalgOps};
@@ -569,20 +608,21 @@ assert_eq!(rt.as_slice::<f64>()?[0], 1.0);
 # Ok::<(), tenferro_ad::Error>(())"#;
     }
     op full_piv_lu {
-        summary: "Complete-pivot LU `p a qᵀ = l u` (`a = pᵀ l u q`) of an `m x n` matrix, square or rectangular: with `k = min(m, n)`, `p` is the `m x m` and `q` the `n x n` permutation matrix, `l` the unit-lower `m x k` and `u` the upper `k x n` factor, and `parity` the real sign of the permutations.";
+        summary: "Complete-pivot LU `p a qᵀ = l u` (`a = pᵀ l u q`) of an `m x n` matrix, square or rectangular: with `k = min(m, n)`, `p` is the `m x m` and `q` the `n x n` permutation matrix, `l` the unit-lower `m x k` and `u` the upper `k x n` factor, and `parity` the real sign of the permutations. `full_piv_lu_into` overwrites one destination per output.";
         operands: (a);
         options: none;
         output: FullPivLu<V, R>;
         dtypes: "`a`: f32, f64, Complex32 or Complex64. `p`, `l`, `u` and `q` have the dtype of `a`; `parity` (+1 or -1) is real for every input dtype and both routes.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
-        layout: "A rank-2 matrix with non-negative strides is read in place; a negative stride or a batched input (rank >= 3) is gathered once into a compact buffer of the same placement and dtype. Operands stay on their device; nothing is transferred.";
+        dest: crate::FullPivLu<WV, WR>;
+        layout: "A rank-2 matrix with non-negative strides is read in place; a negative stride or a batched input (rank >= 3) is gathered once into a compact buffer of the same placement and dtype. Operands stay on their device; nothing is transferred. `full_piv_lu_into` preflights all five destinations before any write; on CPU it writes `p`, `l`, `u` and `q` straight into compact column-major destinations for non-empty operands with non-negative strides (converting the scalar parity through a pooled batch-sized buffer), and otherwise (non-compact destinations, negative-stride or empty operands) computes the factorization and copies all five outputs on the same device. The contents of the destinations are unspecified when execution fails after preflight.";
         errors: [Validation, Unsupported];
-        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`"];
+        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`", "`full_piv_lu_into` accepts only `Dest::Overwrite` (for every destination); `Accumulate` and `Scaled` return `Unsupported` before any destination is touched"];
         example concrete: r#"use tenferro_cpu::CpuEngine;
-use tenferro_linalg::{LinalgOps};
-use tenferro_tensor::{Tensor};
+use tenferro_linalg::{FullPivLu, LinalgOps};
+use tenferro_tensor::{Dest, Tensor};
 
 let mut engine = CpuEngine::serial();
 // A rectangular 3 x 2 input: k = min(3, 2) = 2.
@@ -594,6 +634,25 @@ assert_eq!(r.u.shape(), &[2, 2]);
 assert_eq!(r.q.shape(), &[2, 2]);
 // Complete pivoting moves the largest entry, 5, to the first pivot.
 assert_eq!(r.u.as_slice::<f64>()?[0], 5.0);
+
+// `full_piv_lu_into` overwrites all five destinations, whatever they held before.
+let mut p = Tensor::from_vec_col_major(vec![3, 3], vec![f64::NAN; 9])?;
+let mut l = Tensor::from_vec_col_major(vec![3, 2], vec![f64::NAN; 6])?;
+let mut u = Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4])?;
+let mut q = Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4])?;
+let mut parity = Tensor::from_vec_col_major(vec![], vec![f64::NAN])?;
+a.full_piv_lu_into(
+    &mut engine,
+    FullPivLu {
+        p: Dest::overwrite(&mut p),
+        l: Dest::overwrite(&mut l),
+        u: Dest::overwrite(&mut u),
+        q: Dest::overwrite(&mut q),
+        parity: Dest::overwrite(&mut parity),
+    },
+)?;
+assert_eq!(u.as_slice::<f64>()?, r.u.as_slice::<f64>()?);
+assert_eq!(parity.as_slice::<f64>()?, r.parity.as_slice::<f64>()?);
 # Ok::<(), tenferro_tensor::Error>(())"#;
         example traced: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{TracedLinalgOps};
@@ -638,32 +697,57 @@ assert_eq!(rt.shape(), &[2, 2]);
 # Ok::<(), tenferro_ad::Error>(())"#;
     }
     op full_piv_lu_truncated {
-        summary: "Rank-truncated complete-pivot LU `p a qᵀ ≈ l u`: the factorization stops at `max_rank` pivots or at the first pivot that fails the absolute/relative tolerance, and reports the accepted `rank`. With default options it is `full_piv_lu` plus `rank = min(m, n)`.";
+        summary: "Rank-truncated complete-pivot LU `p a qᵀ ≈ l u`: the factorization stops at `max_rank` pivots or at the first pivot that fails the absolute/relative tolerance, and reports the accepted `rank`. With default options it is `full_piv_lu` plus `rank = min(m, n)`. `full_piv_lu_truncated_into` overwrites one destination per output.";
         operands: (a);
         options: FullPivLuTruncation;
         output: FullPivLuTruncated<V, R, I>;
         dtypes: "`a`: f32, f64, Complex32 or Complex64. `p`, `l`, `u` and `q` have the dtype of `a`; `parity` (+1 or -1) is real for every input; `rank` is i64. `l` is `m x c` and `u` is `c x n` with the capacity `c = min(m, n, max_rank)`; columns of `l` and rows of `u` past an item's rank are zero.";
         layers: [concrete];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
-        layout: "A rank-2 matrix with non-negative strides is read in place; a negative stride or a batched input (rank >= 3) is gathered once into a compact buffer of the same placement and dtype. Operands stay on their device; nothing is transferred.";
+        dest: crate::FullPivLuTruncated<WV, WR, WI>;
+        layout: "A rank-2 matrix with non-negative strides is read in place; a negative stride or a batched input (rank >= 3) is gathered once into a compact buffer of the same placement and dtype. Operands stay on their device; nothing is transferred. `full_piv_lu_truncated_into` preflights all six destinations against the declared capacity `c = min(m, n, max_rank)` before any write; on CPU it writes `p`, `l`, `u` and `q` (including the zero-filled unused factor tails past `rank`) straight into compact column-major destinations for non-empty operands with `c > 0` and non-negative strides, and otherwise (non-compact destinations, `c == 0`, negative-stride or empty operands) computes the factorization and copies all six outputs on the same device. The contents of the destinations are unspecified when execution fails after preflight.";
         errors: [Validation, Unsupported];
-        omissions: ["traced and eager layers: not available (no derivative is defined for a data-dependent rank)", "CUDA: returns `Unsupported`, as `full_piv_lu` does", "lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`"];
+        omissions: ["traced and eager layers: not available (no derivative is defined for a data-dependent rank)", "CUDA: returns `Unsupported`, as `full_piv_lu` does", "lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`", "`full_piv_lu_truncated_into` accepts only `Dest::Overwrite` (for every destination); `Accumulate` and `Scaled` return `Unsupported` before any destination is touched"];
         example concrete: r#"use tenferro_cpu::CpuEngine;
-use tenferro_linalg::{FullPivLuTruncation, LinalgOps};
-use tenferro_tensor::{Tensor};
+use tenferro_linalg::{FullPivLuTruncated, FullPivLuTruncation, LinalgOps};
+use tenferro_tensor::{Dest, Tensor};
 
 let mut engine = CpuEngine::serial();
 // A rank-one 3 x 2 matrix: complete pivoting finds the single pivot and stops.
 let a = Tensor::from_vec_col_major(vec![3, 2], vec![1.0_f64, 2.0, 4.0, 2.0, 4.0, 8.0])?;
 let full = a.full_piv_lu_truncated(&mut engine)?;
 assert_eq!(full.rank.as_slice::<i64>()?, &[2]);
-let r = a.full_piv_lu_truncated_with(&FullPivLuTruncation::default().rel_tol(1.0e-10), &mut engine)?;
+let opts = FullPivLuTruncation::default().rel_tol(1.0e-10);
+let r = a.full_piv_lu_truncated_with(&opts, &mut engine)?;
 assert_eq!(r.rank.as_slice::<i64>()?, &[1]);
 // The factors keep the capacity min(3, 2) = 2; the permutations stay full.
 assert_eq!(r.l.shape(), &[3, 2]);
 assert_eq!(r.u.shape(), &[2, 2]);
 assert_eq!(r.p.shape(), &[3, 3]);
+
+// `full_piv_lu_truncated_into` overwrites all six destinations, zeroing unused tails.
+let mut p = Tensor::from_vec_col_major(vec![3, 3], vec![f64::NAN; 9])?;
+let mut l = Tensor::from_vec_col_major(vec![3, 2], vec![f64::NAN; 6])?;
+let mut u = Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4])?;
+let mut q = Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4])?;
+let mut parity = Tensor::from_vec_col_major(vec![], vec![f64::NAN])?;
+let mut rank = Tensor::from_vec_col_major(vec![], vec![-1_i64])?;
+a.full_piv_lu_truncated_into(
+    &opts,
+    &mut engine,
+    FullPivLuTruncated {
+        p: Dest::overwrite(&mut p),
+        l: Dest::overwrite(&mut l),
+        u: Dest::overwrite(&mut u),
+        q: Dest::overwrite(&mut q),
+        parity: Dest::overwrite(&mut parity),
+        rank: Dest::overwrite(&mut rank),
+    },
+)?;
+assert_eq!(rank.as_slice::<i64>()?, &[1]);
+assert_eq!(l.as_slice::<f64>()?, r.l.as_slice::<f64>()?);
+assert_eq!(u.as_slice::<f64>()?, r.u.as_slice::<f64>()?);
 # Ok::<(), tenferro_tensor::Error>(())"#;
     }
     op full_piv_lu_solve {
