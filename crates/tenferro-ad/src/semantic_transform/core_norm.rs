@@ -7,9 +7,12 @@
 //!
 //! Notation: `c = x - mean` (`layer_norm`) or `c = x` (`rms_norm`),
 //! `xhat = c * inv`, `M` is the mean over a row, and
-//! `P(u) = inv * (u - M(u) - xhat * M(u * xhat))` (without `M(u)` for
-//! `rms_norm`) is the unweighted input VJP. `P` is symmetric, so it is also the
-//! JVP of the normalized value.
+//! `P(u) = inv * (w - M(w))` with `w = u - xhat * M(u * xhat)` (the outer `M`
+//! only for `layer_norm`) is the unweighted input VJP. Its transpose is
+//! `inv * (u_c - xhat * M(u_c * xhat))` with `u_c = u - M(u)` (`u_c = u` for
+//! `rms_norm`), which is the JVP of the normalized value. `P` is symmetric
+//! only when `mean(xhat) = 0`, which always holds for `rms_norm` and for
+//! `layer_norm` rows whose centered values sum to zero.
 
 use super::core_reductions::broadcast_reduction_output;
 use super::*;
@@ -164,6 +167,41 @@ impl<V: Copy + Eq + std::hash::Hash> Row<V> {
             }
             None => Ok(self.x),
         }
+    }
+
+    /// `value - M(value)` for `layer_norm`, `value` itself for `rms_norm`,
+    /// broadcast to the shape of `x`.
+    fn centered_like<E: AdEmitter<Value = V>>(
+        &self,
+        builder: &mut E,
+        value: V,
+        role: SemanticTransformRole,
+    ) -> Result<V> {
+        if self.mean.is_some() {
+            let mean = self.wide_mean(builder, value, role)?;
+            sub(builder, value, mean)
+        } else {
+            Ok(value)
+        }
+    }
+
+    /// The transpose of `P`: `inv * (u_c - xhat * M(u_c * xhat))`, where
+    /// `u_c = u - M(u)` for `layer_norm` and `u_c = u` for `rms_norm`.
+    fn projected_transpose<E: AdEmitter<Value = V>>(
+        &self,
+        builder: &mut E,
+        u: V,
+        role: SemanticTransformRole,
+    ) -> Result<V> {
+        let u_c = self.centered_like(builder, u, role)?;
+        let inv = self.wide(builder, self.inv)?;
+        let centered = self.centered(builder)?;
+        let xhat = mul(builder, centered, inv)?;
+        let product = mul(builder, u_c, xhat)?;
+        let dot = self.wide_mean(builder, product, role)?;
+        let along = mul(builder, xhat, dot)?;
+        let corrected = sub(builder, u_c, along)?;
+        mul(builder, inv, corrected)
     }
 
     /// `inv^3 * value / n` for a value in the shape of the statistics.
@@ -332,7 +370,7 @@ impl<V: Copy + Eq + std::hash::Hash> NormForward<V> {
         let mut mean = AdValue::Absent;
         let mut inv = AdValue::Absent;
         if let AdValue::Value(tangent) = tangents[0] {
-            let mut direct = row.vjp_input_node(builder, tangent, None)?;
+            let mut direct = row.projected_transpose(builder, tangent, role)?;
             if let Some(index) = weight {
                 let weight = row.along_axis(builder, primal_inputs[index])?;
                 direct = mul(builder, direct, weight)?;
@@ -342,8 +380,9 @@ impl<V: Copy + Eq + std::hash::Hash> NormForward<V> {
                 let sum = row.sum_row(builder, tangent)?;
                 mean = AdValue::Value(row.over_count(builder, sum, role)?);
             }
+            let centered_tangent = row.centered_like(builder, tangent, role)?;
             let centered = row.centered(builder)?;
-            let product = mul(builder, centered, tangent)?;
+            let product = mul(builder, centered, centered_tangent)?;
             let sum = row.sum_row(builder, product)?;
             let scaled = row.inv_cubed_over_count(builder, sum, role)?;
             inv = AdValue::Value(neg(builder, scaled)?);
@@ -405,6 +444,7 @@ impl<V: Copy + Eq + std::hash::Hash> NormForward<V> {
                 let scaled = row.inv_cubed_over_count(builder, bar, role)?;
                 let scaled = row.wide(builder, scaled)?;
                 let centered = row.centered(builder)?;
+                let centered = row.centered_like(builder, centered, role)?;
                 let product = mul(builder, scaled, centered)?;
                 let term = AdValue::Value(neg(builder, product)?);
                 gradients[0] = add_ad_values(builder, gradients[0], term)?;
@@ -499,7 +539,8 @@ impl<V: Copy + Eq + std::hash::Hash> NormBackward<V> {
         }
     }
 
-    /// `g - M(g) - xhat * s2` (without `M(g)` for `rms_norm`).
+    /// `g_c - M(g_c)` with `g_c = g - xhat * s2` (without `M(g_c)` for
+    /// `rms_norm`).
     fn projected<E: AdEmitter<Value = V>>(
         &self,
         builder: &mut E,
@@ -509,13 +550,8 @@ impl<V: Copy + Eq + std::hash::Hash> NormBackward<V> {
         role: SemanticTransformRole,
     ) -> Result<V> {
         let along = mul(builder, xhat, s2)?;
-        let centered = if self.row.mean.is_some() {
-            let mean = self.row.wide_mean(builder, g, role)?;
-            sub(builder, g, mean)?
-        } else {
-            g
-        };
-        sub(builder, centered, along)
+        let corrected = sub(builder, g, along)?;
+        self.row.centered_like(builder, corrected, role)
     }
 
     /// Tangent of the input VJP `P(dy * weight)`.
@@ -549,12 +585,13 @@ impl<V: Copy + Eq + std::hash::Hash> NormBackward<V> {
         let xhat = self.xhat(builder)?;
         let product = mul(builder, g, xhat)?;
         let s2 = row.wide_mean(builder, product, role)?;
-        // `-inv * (xhat_t * s2 + xhat * M(g * xhat_t))`
+        // `-inv * C(xhat_t * s2 + xhat * M(g * xhat_t))`
         let first = mul(builder, xhat_tangent, s2)?;
         let product = mul(builder, g, xhat_tangent)?;
         let mean = row.wide_mean(builder, product, role)?;
         let second = mul(builder, xhat, mean)?;
         let sum = add(builder, first, second)?;
+        let sum = row.centered_like(builder, sum, role)?;
         let inv = row.wide(builder, row.inv)?;
         let scaled = mul(builder, inv, sum)?;
         let term = AdValue::Value(neg(builder, scaled)?);
@@ -585,8 +622,9 @@ impl<V: Copy + Eq + std::hash::Hash> NormBackward<V> {
         };
         let weight_active = weight.is_some() && active[self.inv_index + 1];
         if active[1] || weight_active {
-            // `P` is symmetric, so the cotangent of `g` is `P(u)`.
-            let bar = row.vjp_input_node(builder, u, None)?;
+            // `P` is symmetric only when `mean(xhat) = 0`, so the cotangent
+            // of `g` is the transpose `J(u)`, not `P(u)`.
+            let bar = row.projected_transpose(builder, u, role)?;
             if active[1] {
                 gradients[1] = AdValue::Value(self.weighted(builder, bar, weight)?);
             }
@@ -602,7 +640,8 @@ impl<V: Copy + Eq + std::hash::Hash> NormBackward<V> {
             let product = mul(builder, g, xhat)?;
             let s2 = row.wide_mean(builder, product, role)?;
             let inv = row.wide(builder, row.inv)?;
-            let v = mul(builder, u, inv)?;
+            let u_c = row.centered_like(builder, u, role)?;
+            let v = mul(builder, u_c, inv)?;
             // `xhat_bar = -(v * s2 + g * M(v * xhat))`
             let first = mul(builder, v, s2)?;
             let product = mul(builder, v, xhat)?;
