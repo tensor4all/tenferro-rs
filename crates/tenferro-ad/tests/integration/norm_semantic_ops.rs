@@ -587,6 +587,106 @@ fn large_offset_layer_norm_vjp_matches_the_primitive_backward() {
     }
 }
 
+/// A large-offset row also exposes the non-symmetric part of the input VJP in
+/// forward mode: the JVP must use the centered transpose form, matching the
+/// primitive graph.
+#[test]
+fn large_offset_layer_norm_jvp_matches_the_primitive_forward() {
+    const EPS: f64 = 1e-5;
+    let base = (1_u64 << 52) as f64;
+    let xv = vec![base, base + 1.0];
+    let uv = vec![0.0, 1.0];
+    let trace = TraceContext::new();
+    let x = trace.from_vec_col_major(vec![2], xv.clone()).unwrap();
+    let u = trace.from_vec_col_major(vec![2], uv.clone()).unwrap();
+
+    let primitive = run(&primitive_layer_norm(&trace, &x, 0, EPS)
+        .jvp(&x, &u)
+        .unwrap());
+
+    let fused_traced = run(&x
+        .layer_norm(0, None, None, EPS)
+        .unwrap()
+        .jvp(&x, &u)
+        .unwrap());
+    let xe = ctx().variable_from(tensor(&[2], &xv)).unwrap();
+    let ye = ctx()
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            s.layer_norm(&xe, 0, None, None, EPS)
+        })
+        .unwrap();
+    let tangent = ctx().constant_from(tensor(&[2], &uv)).unwrap();
+    let fused_eager = value_of(
+        &ctx()
+            .with_eager_session(&mut CpuEngine::serial(), |s| s.jvp(&ye, &xe, &tangent))
+            .unwrap(),
+    );
+
+    for (name, got) in [("traced", &fused_traced), ("eager", &fused_eager)] {
+        for (i, (&g, &w)) in got.iter().zip(&primitive).enumerate() {
+            assert!(
+                (g - w).abs() <= 1e-10 * w.abs(),
+                "{name} large-offset jvp[{i}]: {g} vs primitive {w}"
+            );
+        }
+    }
+}
+
+/// The derivative of the VJP in its input is the second-order path: on a
+/// large-offset row it must use the centered transpose form and centered
+/// xhat-tangent term, matching the primitive graph.
+#[test]
+fn large_offset_layer_norm_jvp_of_vjp_matches_the_primitive() {
+    const EPS: f64 = 1e-5;
+    let base = (1_u64 << 52) as f64;
+    let xv = vec![base, base + 1.0];
+    let dyv = vec![0.0, 1.0];
+    let uv = vec![0.0, 1.0];
+    let trace = TraceContext::new();
+    let x = trace.from_vec_col_major(vec![2], xv.clone()).unwrap();
+    let dy = trace.from_vec_col_major(vec![2], dyv.clone()).unwrap();
+    let u = trace.from_vec_col_major(vec![2], uv.clone()).unwrap();
+
+    let primitive = run(&primitive_layer_norm(&trace, &x, 0, EPS)
+        .vjp(&x, &dy)
+        .unwrap()
+        .jvp(&x, &u)
+        .unwrap());
+
+    let fused_traced = run(&x
+        .layer_norm(0, None, None, EPS)
+        .unwrap()
+        .vjp(&x, &dy)
+        .unwrap()
+        .jvp(&x, &u)
+        .unwrap());
+    let xe = ctx().variable_from(tensor(&[2], &xv)).unwrap();
+    let ye = ctx()
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            s.layer_norm(&xe, 0, None, None, EPS)
+        })
+        .unwrap();
+    let cotangent = ctx().constant_from(tensor(&[2], &dyv)).unwrap();
+    let tangent = ctx().constant_from(tensor(&[2], &uv)).unwrap();
+    let fused_eager = value_of(
+        &ctx()
+            .with_eager_session(&mut CpuEngine::serial(), |s| {
+                let g = s.vjp(&ye, &xe, &cotangent)?;
+                s.jvp(&g, &xe, &tangent)
+            })
+            .unwrap(),
+    );
+
+    for (name, got) in [("traced", &fused_traced), ("eager", &fused_eager)] {
+        for (i, (&g, &w)) in got.iter().zip(&primitive).enumerate() {
+            assert!(
+                (g - w).abs() <= 1e-10 * w.abs(),
+                "{name} large-offset jvp-of-vjp[{i}]: {g} vs primitive {w}"
+            );
+        }
+    }
+}
+
 /// A constant row has zero variance: it normalizes to the bias, and its gradient is
 /// finite.
 #[test]
