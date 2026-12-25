@@ -7,8 +7,8 @@
 use num_complex::Complex64;
 use tenferro_cpu::CpuEngine;
 use tenferro_tensor::{
-    AllocationDomainId, AllocationId, BackendStorage, DType, Dest, Engine, Error, ErrorKind,
-    MemoryKind, Placement, StorageBuffer, Tensor, TensorWrite, TypedTensor,
+    AllocationDomainId, AllocationId, BackendStorage, Dest, Engine, Error, ErrorKind, MemoryKind,
+    Placement, StorageBuffer, Tensor, TensorWrite, TypedTensor,
 };
 
 use super::support::*;
@@ -92,47 +92,49 @@ impl Op {
         b: Option<&Tensor>,
         e: &mut dyn Engine,
         outs: &mut [Tensor],
-        mode: Mode,
+        modes: &[Mode],
     ) -> tenferro_tensor::Result<()> {
         match (self, outs) {
             (Op::Svd, [u, s, vh]) => a.svd_into(
                 &SvdOptions::default(),
                 e,
                 Svd {
-                    u: dest(u, mode),
-                    s: dest(s, mode),
-                    vh: dest(vh, mode),
+                    u: dest(u, modes[0]),
+                    s: dest(s, modes[1]),
+                    vh: dest(vh, modes[2]),
                 },
             ),
-            (Op::Svdvals, [out]) => a.svdvals_into(&SvdvalsOptions::default(), e, dest(out, mode)),
+            (Op::Svdvals, [out]) => {
+                a.svdvals_into(&SvdvalsOptions::default(), e, dest(out, modes[0]))
+            }
             (Op::Qr, [q, r]) => a.qr_into(
                 &QrOptions::default(),
                 e,
                 Qr {
-                    q: dest(q, mode),
-                    r: dest(r, mode),
+                    q: dest(q, modes[0]),
+                    r: dest(r, modes[1]),
                 },
             ),
-            (Op::Solve, [out]) => a.solve_into(b.expect("solve rhs"), e, dest(out, mode)),
+            (Op::Solve, [out]) => a.solve_into(b.expect("solve rhs"), e, dest(out, modes[0])),
             (Op::TriangularSolve, [out]) => a.triangular_solve_into(
                 b.expect("triangular solve rhs"),
                 &TriangularSolveOptions::default(),
                 e,
-                dest(out, mode),
+                dest(out, modes[0]),
             ),
             (Op::Cholesky, [out]) => {
-                a.cholesky_into(&CholeskyOptions::default(), e, dest(out, mode))
+                a.cholesky_into(&CholeskyOptions::default(), e, dest(out, modes[0]))
             }
             (Op::Eigh, [values, vectors]) => a.eigh_into(
                 &EighOptions::default(),
                 e,
                 Eigh {
-                    values: dest(values, mode),
-                    vectors: dest(vectors, mode),
+                    values: dest(values, modes[0]),
+                    vectors: dest(vectors, modes[1]),
                 },
             ),
             (Op::Eigvalsh, [out]) => {
-                a.eigvalsh_into(&EigvalshOptions::default(), e, dest(out, mode))
+                a.eigvalsh_into(&EigvalshOptions::default(), e, dest(out, modes[0]))
             }
             _ => panic!("destination arity does not match the operation"),
         }
@@ -187,27 +189,26 @@ fn every_entry_refuses_shape_dtype_and_mode_faults_before_any_write() -> TestRes
         for field in 0..shapes.len() {
             for fault in ["shape", "dtype", "accumulate", "scaled"] {
                 let mut outs = op.sentinel_outputs()?;
-                let mode = match fault {
+                let mut modes = vec![Mode::Overwrite; shapes.len()];
+                match fault {
                     "shape" => {
                         outs[field] = filled(&wrong_shape(&shapes[field]), 7.5)?;
-                        Mode::Overwrite
                     }
                     "dtype" => {
                         let len: usize = shapes[field].iter().product();
                         outs[field] =
                             Tensor::from_vec_col_major(shapes[field].clone(), vec![7.0_f32; len])?;
-                        Mode::Overwrite
                     }
-                    "accumulate" => Mode::Accumulate,
-                    "scaled" => Mode::Scaled,
+                    "accumulate" => modes[field] = Mode::Accumulate,
+                    "scaled" => modes[field] = Mode::Scaled,
                     _ => unreachable!(),
-                };
+                }
                 let before = snapshot(&outs, None)?;
                 let err = op
-                    .into(&a, b.as_ref(), &mut e, &mut outs, mode)
+                    .into(&a, b.as_ref(), &mut e, &mut outs, &modes)
                     .expect_err("invalid destination");
                 let kind = err.kind();
-                if matches!(mode, Mode::Overwrite) {
+                if matches!(modes[field], Mode::Overwrite) {
                     assert!(
                         matches!(kind, ErrorKind::Validation(_)),
                         "{op:?} field {field} fault {fault}: {err}"
@@ -332,6 +333,7 @@ fn read_only_and_foreign_destinations_are_refused_before_any_write() -> TestResu
     for op in OPS {
         let (a, b) = op.operands()?;
         let shapes = op.output_shapes();
+        let modes = vec![Mode::Overwrite; shapes.len()];
         for field in 0..shapes.len() {
             for read_only in [true, false] {
                 let mut outs = op.sentinel_outputs()?;
@@ -346,7 +348,7 @@ fn read_only_and_foreign_destinations_are_refused_before_any_write() -> TestResu
                     backend_f64(&shapes[field], TestStorage::new(len, read_only), placement)?;
                 let before = snapshot(&outs, Some(field))?;
                 let err = op
-                    .into(&a, b.as_ref(), &mut e, &mut outs, Mode::Overwrite)
+                    .into(&a, b.as_ref(), &mut e, &mut outs, &modes)
                     .expect_err("unwritable destination");
                 if read_only {
                     assert!(
@@ -377,48 +379,49 @@ fn overlapping_input_and_destination_are_refused_before_any_write() -> TestResul
     for op in OPS {
         let (a, b) = op.operands()?;
         let shapes = op.output_shapes();
+        let modes = vec![Mode::Overwrite; shapes.len()];
         let placement = device_placement();
         let a_len: usize = a.shape().iter().product();
-        let input_storage = TestStorage::new(a_len, false);
-        let shared_a = backend_f64(a.shape(), input_storage.sharing(a_len), placement.clone())?;
-        let shared_b = match &b {
-            Some(rhs) => {
+        let a_storage = TestStorage::new(a_len, false);
+        let shared_a = backend_f64(a.shape(), a_storage.sharing(a_len), placement.clone())?;
+        let b_storage = b.as_ref().map(|rhs| {
+            let len: usize = rhs.shape().iter().product();
+            TestStorage::new(len, false)
+        });
+        let shared_b = match (&b, &b_storage) {
+            (Some(rhs), Some(storage)) => {
                 let len: usize = rhs.shape().iter().product();
                 Some(backend_f64(
                     rhs.shape(),
-                    TestStorage::new(len, false),
+                    storage.sharing(len),
                     placement.clone(),
                 )?)
             }
-            None => None,
+            _ => None,
         };
+        let mut sources = vec![("a", &a_storage)];
+        if let Some(storage) = &b_storage {
+            sources.push(("b", storage));
+        }
         for field in 0..shapes.len() {
-            let mut outs = op.sentinel_outputs()?;
-            let len: usize = shapes[field].iter().product();
-            outs[field] = backend_f64(
-                &shapes[field],
-                input_storage.sharing(len),
-                placement.clone(),
-            )?;
-            let before = snapshot(&outs, Some(field))?;
-            let err = op
-                .into(
-                    &shared_a,
-                    shared_b.as_ref(),
-                    &mut e,
-                    &mut outs,
-                    Mode::Overwrite,
-                )
-                .expect_err("overlapping destination");
-            assert!(
-                matches!(err.kind(), ErrorKind::Validation(_)),
-                "{op:?} field {field}: {err}"
-            );
-            assert!(
-                err.to_string().contains("overlap"),
-                "{op:?} field {field}: {err}"
-            );
-            assert_unchanged(&outs, &before)?;
+            for (input, storage) in &sources {
+                let mut outs = op.sentinel_outputs()?;
+                let len: usize = shapes[field].iter().product();
+                outs[field] = backend_f64(&shapes[field], storage.sharing(len), placement.clone())?;
+                let before = snapshot(&outs, Some(field))?;
+                let err = op
+                    .into(&shared_a, shared_b.as_ref(), &mut e, &mut outs, &modes)
+                    .expect_err("overlapping destination");
+                assert!(
+                    matches!(err.kind(), ErrorKind::Validation(_)),
+                    "{op:?} field {field} input {input}: {err}"
+                );
+                assert!(
+                    err.to_string().contains("overlap"),
+                    "{op:?} field {field} input {input}: {err}"
+                );
+                assert_unchanged(&outs, &before)?;
+            }
         }
     }
     Ok(())
@@ -529,6 +532,9 @@ fn complex_decompositions_validate_real_destination_fields() -> TestResult<()> {
         let mut s = s;
         let mut vh = c_sentinel(&[2, 2])?;
         let before_u = tensor_bits(&u)?;
+        let before_s = matches!(label, "shape" | "dtype")
+            .then(|| tensor_bits(&s))
+            .transpose()?;
         let before_vh = tensor_bits(&vh)?;
         let err = a
             .svd_into(
@@ -549,6 +555,9 @@ fn complex_decompositions_validate_real_destination_fields() -> TestResult<()> {
             "svd s {label}: {err}"
         );
         assert_eq!(tensor_bits(&u)?, before_u, "svd s {label}: u changed");
+        if let Some(before_s) = before_s {
+            assert_eq!(tensor_bits(&s)?, before_s, "svd s {label}: s changed");
+        }
         assert_eq!(tensor_bits(&vh)?, before_vh, "svd s {label}: vh changed");
     }
 
@@ -572,6 +581,9 @@ fn complex_decompositions_validate_real_destination_fields() -> TestResult<()> {
     for (label, values) in faults {
         let mut values = values;
         let mut vectors = c_sentinel(&[2, 2])?;
+        let before_values = matches!(label, "shape" | "dtype")
+            .then(|| tensor_bits(&values))
+            .transpose()?;
         let before_vectors = tensor_bits(&vectors)?;
         let err = h
             .eigh_into(
@@ -590,6 +602,13 @@ fn complex_decompositions_validate_real_destination_fields() -> TestResult<()> {
             ),
             "eigh values {label}: {err}"
         );
+        if let Some(before_values) = before_values {
+            assert_eq!(
+                tensor_bits(&values)?,
+                before_values,
+                "eigh values {label}: values changed"
+            );
+        }
         assert_eq!(
             tensor_bits(&vectors)?,
             before_vectors,
@@ -625,26 +644,5 @@ fn singular_and_indefinite_inputs_report_numerical_failures() -> TestResult<()> 
         .solve_into(&rhs, &mut e, Dest::overwrite(&mut out))
         .expect_err("singular solve");
     assert_eq!(err.kind(), ErrorKind::NumericalFailure, "{err}");
-
-    // The real-valued destination field of a complex SVD keeps its dtype check.
-    let complex = tensor::<Complex64>(tall::<Complex64>())?;
-    let mut u =
-        Tensor::from_vec_col_major(vec![3, 2], vec![Complex64::new(f64::NAN, f64::NAN); 6])?;
-    let mut s = Tensor::from_vec_col_major(vec![2], vec![Complex64::new(0.0, 0.0); 2])?;
-    let mut vh =
-        Tensor::from_vec_col_major(vec![2, 2], vec![Complex64::new(f64::NAN, f64::NAN); 4])?;
-    let err = complex
-        .svd_into(
-            &SvdOptions::default(),
-            &mut e,
-            Svd {
-                u: Dest::overwrite(&mut u),
-                s: Dest::overwrite(&mut s),
-                vh: Dest::overwrite(&mut vh),
-            },
-        )
-        .expect_err("complex s destination");
-    assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
-    assert_eq!(s.dtype(), DType::C64);
     Ok(())
 }
