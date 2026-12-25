@@ -11,6 +11,9 @@ use tenferro_tensor::{
 use crate::api::registry::{api_docs_sync, API_EXCEPTIONS, API_OPS};
 use crate::CoreOps;
 
+#[path = "destination.rs"]
+mod destination;
+
 type TR<T> = Result<T, Box<dyn std::error::Error>>;
 
 fn bits(t: &Tensor) -> TR<Vec<u64>> {
