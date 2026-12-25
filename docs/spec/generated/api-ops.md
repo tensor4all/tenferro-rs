@@ -49,15 +49,15 @@ suffix: it is a receiver type, an options field or a `Dest` value.
 | `lstsq` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `lstsq` |
 | `triangular_solve` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `triangular_solve`, `triangular_solve_with`, `triangular_solve_into` (overwrite) |
 | `cholesky` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `cholesky`, `cholesky_with`, `cholesky_into` (overwrite) |
-| `eig` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `eig` |
-| `eigvals` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `eigvals` |
+| `eig` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `eig`, `eig_into` (overwrite) |
+| `eigvals` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `eigvals`, `eigvals_into` (overwrite) |
 | `eigh` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `eigh`, `eigh_with`, `eigh_into` (overwrite) |
 | `eigvalsh` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `eigvalsh`, `eigvalsh_with`, `eigvalsh_into` (overwrite) |
-| `slogdet` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `slogdet` |
-| `det` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `det` |
+| `slogdet` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `slogdet`, `slogdet_into` (overwrite) |
+| `det` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `det`, `det_into` (overwrite) |
 | `inv` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `inv` |
 | `pinv` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `pinv`, `pinv_with` |
-| `norm` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `norm`, `norm_with` |
+| `norm` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `norm`, `norm_with`, `norm_into` (overwrite) |
 | `outer` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `outer` |
 
 ### Destination policy
@@ -79,15 +79,15 @@ Current modes come from `into:`. Planned modes are targets not yet declared. Mod
 | `lstsq` | — | overwrite | overwrite | — |
 | `triangular_solve` | overwrite | overwrite | — | — |
 | `cholesky` | overwrite | overwrite | — | — |
-| `eig` | — | overwrite | overwrite | — |
-| `eigvals` | — | overwrite | overwrite | — |
+| `eig` | overwrite | overwrite | — | — |
+| `eigvals` | overwrite | overwrite | — | — |
 | `eigh` | overwrite | overwrite | — | — |
 | `eigvalsh` | overwrite | overwrite | — | — |
-| `slogdet` | — | overwrite | overwrite | — |
-| `det` | — | overwrite | overwrite | — |
+| `slogdet` | overwrite | overwrite | — | — |
+| `det` | overwrite | overwrite | — | — |
 | `inv` | — | overwrite | overwrite | — |
 | `pinv` | — | overwrite | overwrite | — |
-| `norm` | — | overwrite | overwrite | — |
+| `norm` | overwrite | overwrite | — | — |
 | `outer` | — | overwrite, accumulate, scaled | overwrite, accumulate, scaled | — |
 
 ### svd
@@ -261,26 +261,29 @@ Cholesky factor of a Hermitian positive-definite matrix: `l` (lower) or `u = l^H
 
 ### eig
 
-General eigendecomposition `a v = v diag(values)`; eigenvectors have unit 2-norm.
+General eigendecomposition `a v = v diag(values)`; eigenvectors have unit 2-norm. `eig_into` overwrites one destination per output.
 
 - Options: none
 - Output: `Eig<C>`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. `values` and `vectors` are complex (Complex32 for f32 and Complex32 input, Complex64 otherwise).
-- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred.
+- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. `eig_into` validates both destinations (shape, dtype, placement and non-overlap) before any write; on CPU it writes straight into compact column-major host destinations for non-empty inputs with non-negative strides (and normalizes eigenvector columns in place), and otherwise computes the decomposition on the same device and copies each output in. The contents of the destinations are unspecified when execution fails after validation.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(NonConvergence)`, `NumericalFailure(NonFinite)`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
+  - `eig_into` accepts only `Dest::Overwrite` (for every destination); `Accumulate` and `Scaled` return `Unsupported` before any destination is touched
 
 ### eigvals
 
-Eigenvalues of a general matrix, as complex numbers.
+Eigenvalues of a general matrix, as complex numbers. `eigvals_into` overwrites a destination.
 
 - Options: none
 - Output: `C`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. The result is complex.
-- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane.
+- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane. `eigvals_into` validates `dest` (shape, dtype, placement and non-overlap) before any write; on CPU it writes straight into a compact column-major host destination for non-empty inputs with non-negative strides, and otherwise computes the eigenvalues on the same device and copies them in. The contents of `dest` are unspecified when execution fails after validation.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(NonConvergence)`, `NumericalFailure(NonFinite)`
-- Omissions: none
+- Omissions:
+  - lanes (`CpuEngine::with_lanes`): `eigvals_into` is not available; returns `Unsupported`
+  - `eigvals_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### eigh
 
@@ -311,27 +314,29 @@ Eigenvalues of a Hermitian matrix (the lower triangle is read), real and ascendi
 
 ### slogdet
 
-Sign and natural log of the absolute determinant of a square matrix.
+Sign and natural log of the absolute determinant of a square matrix. `slogdet_into` overwrites one destination per output.
 
 - Options: none
 - Output: `Slogdet<V, R>`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. `sign` has the dtype of `a`; `log_abs_det` is real.
-- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred.
+- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. `slogdet_into` validates both destinations (scalar or batched shape, dtype, placement and non-overlap) before any write, computes the result on the same device through the `slogdet` route, and copies `sign` and `log_abs_det` into their destinations.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
+  - `slogdet_into` accepts only `Dest::Overwrite` (for every destination); `Accumulate` and `Scaled` return `Unsupported` before any destination is touched
 
 ### det
 
-Determinant of a square matrix, computed as `sign * exp(log_abs_det)`.
+Determinant of a square matrix, computed as `sign * exp(log_abs_det)`. `det_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. The result has the dtype of `a`.
-- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred.
+- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. `det_into` validates `dest` (scalar or batched shape, dtype, placement and non-overlap) before any write, computes the determinant on the same device through the `det` route, and copies it into `dest`.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
+  - `det_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### inv
 
@@ -359,15 +364,16 @@ Moore-Penrose pseudoinverse through the SVD; singular values below `rtol * max(s
 
 ### norm
 
-Vector or matrix norm over the chosen axes, selected by `NormOrd`; `NormOrd::Zero` counts entries `!= 0` (NaN counts as nonzero).
+Vector or matrix norm over the chosen axes, selected by `NormOrd`; `NormOrd::Zero` counts entries `!= 0` (NaN counts as nonzero). `norm_into` overwrites a destination.
 
 - Options: `NormOptions`
 - Output: `R`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. The result is real.
-- Layout: `NormOrd::Frobenius` over all axes of a strided operand is one fused pass that reads it in place; the other orders read the operand through strided reductions, and a matrix norm over axes that are not the leading two first moves them to the front (a layout change of the same placement and dtype). Operands stay on their device; nothing is transferred.
+- Layout: `NormOrd::Frobenius` over all axes of a strided operand is one fused pass that reads it in place; the other orders read the operand through strided reductions, and a matrix norm over axes that are not the leading two first moves them to the front (a layout change of the same placement and dtype). Operands stay on their device; nothing is transferred. `norm_into` validates options and `dest` (scalar or reduced shape, real magnitude dtype, placement and non-overlap) before any write, computes the norm on the same device through the `norm` route, and copies it into `dest`.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
+  - `norm_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### outer
 

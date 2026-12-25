@@ -13,7 +13,7 @@ use tenferro_tensor::{DType, TensorRead, TensorView, TensorViewMut, TensorWrite}
 use crate::cpu::linalg::faer_linalg as faer;
 use crate::options::{EighOptions, QrOptions, SvdOptions};
 use crate::provider as defaults;
-use crate::{Eigh, Qr, Svd};
+use crate::{Eig, Eigh, Qr, Svd};
 
 fn linalg_dtype(dtype: DType) -> bool {
     matches!(dtype, DType::F32 | DType::F64 | DType::C32 | DType::C64)
@@ -157,6 +157,84 @@ pub(super) fn eigh_values(
         return Ok(());
     }
     defaults::eigh_values_read_into_default(engine, input, driver, TensorWrite::from_view(values))
+}
+
+/// Try the direct CPU write path for `eig_into`.
+///
+/// Returns `Ok(None)` when both destinations were written directly and eigenvector columns were
+/// normalized in place, or `Ok(Some(out))` without touching either destination when the call
+/// should take the compute-and-copy route (for example non-compact destinations, negative-stride
+/// or empty inputs, non-host storage, or a compiled-out dtype).
+pub(crate) fn try_eig_direct<'a>(
+    engine: &mut CpuEngine,
+    input: TensorRead<'_>,
+    out: Eig<TensorWrite<'a>>,
+) -> tenferro_tensor::Result<Option<Eig<TensorWrite<'a>>>> {
+    const OP: &str = "eig_into";
+    if !direct_candidate(&[&input], &[&out.values, &out.vectors]) {
+        return Ok(Some(out));
+    }
+    let a = input.try_host(OP)?.into_dynamic();
+    let mut values = out.values.try_mut_host(OP)?.into_dynamic();
+    let mut vectors = out.vectors.try_mut_host(OP)?.into_dynamic();
+    let done = engine.with_linalg_pool(|exec, buffers| match (&a, &mut values, &mut vectors) {
+        #[cfg(feature = "dtype-f32")]
+        (TensorView::F32(a), TensorViewMut::C32(v), TensorViewMut::C32(w)) => {
+            faer::eig_into(exec, buffers, a, v, w)
+        }
+        #[cfg(feature = "dtype-f64")]
+        (TensorView::F64(a), TensorViewMut::C64(v), TensorViewMut::C64(w)) => {
+            faer::eig_into(exec, buffers, a, v, w)
+        }
+        #[cfg(feature = "dtype-c32")]
+        (TensorView::C32(a), TensorViewMut::C32(v), TensorViewMut::C32(w)) => {
+            faer::eig_into(exec, buffers, a, v, w)
+        }
+        #[cfg(feature = "dtype-c64")]
+        (TensorView::C64(a), TensorViewMut::C64(v), TensorViewMut::C64(w)) => {
+            faer::eig_into(exec, buffers, a, v, w)
+        }
+        _ => Ok(false),
+    })?;
+    if done {
+        return Ok(None);
+    }
+    Ok(Some(Eig {
+        values: TensorWrite::from_view(values),
+        vectors: TensorWrite::from_view(vectors),
+    }))
+}
+
+/// Try the direct CPU write path for `eigvals_into`.
+///
+/// Returns `Ok(None)` when `out` was written directly, or `Ok(Some(out))` without touching `out`
+/// when the call should take the compute-and-copy route.
+pub(crate) fn try_eig_values_direct<'a>(
+    engine: &mut CpuEngine,
+    input: TensorRead<'_>,
+    out: TensorWrite<'a>,
+) -> tenferro_tensor::Result<Option<TensorWrite<'a>>> {
+    const OP: &str = "eigvals_into";
+    if !direct_candidate(&[&input], &[&out]) {
+        return Ok(Some(out));
+    }
+    let a = input.try_host(OP)?.into_dynamic();
+    let mut values = out.try_mut_host(OP)?.into_dynamic();
+    let done = engine.with_linalg_pool(|exec, buffers| match (&a, &mut values) {
+        #[cfg(feature = "dtype-f32")]
+        (TensorView::F32(a), TensorViewMut::C32(v)) => faer::eig_values_into(exec, buffers, a, v),
+        #[cfg(feature = "dtype-f64")]
+        (TensorView::F64(a), TensorViewMut::C64(v)) => faer::eig_values_into(exec, buffers, a, v),
+        #[cfg(feature = "dtype-c32")]
+        (TensorView::C32(a), TensorViewMut::C32(v)) => faer::eig_values_into(exec, buffers, a, v),
+        #[cfg(feature = "dtype-c64")]
+        (TensorView::C64(a), TensorViewMut::C64(v)) => faer::eig_values_into(exec, buffers, a, v),
+        _ => Ok(false),
+    })?;
+    if done {
+        return Ok(None);
+    }
+    Ok(Some(TensorWrite::from_view(values)))
 }
 
 pub(super) fn svd(

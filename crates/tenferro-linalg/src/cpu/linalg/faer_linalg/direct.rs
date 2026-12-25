@@ -160,6 +160,82 @@ pub(crate) fn eigh_values_into<T: FaerLinalg>(
     Ok(true)
 }
 
+pub(crate) fn eig_into<T: FaerLinalg>(
+    exec: &mut Exec<'_>,
+    buffers: &mut BufferPool,
+    input: &TypedTensorView<'_, T>,
+    values: &mut TypedTensorViewMut<'_, T::ComplexScalar>,
+    vectors: &mut TypedTensorViewMut<'_, T::ComplexScalar>,
+) -> tenferro_tensor::Result<bool> {
+    const OP: &str = "eig_into";
+    let (n, batch_shape) = square_core_and_batch(input.shape(), OP)?;
+    if input.strides().iter().any(|&s| s < 0) || has_zero_dim(input.shape()) {
+        return Ok(false);
+    }
+    let values_shape = vector_with_batch_shape(n, batch_shape);
+    let vectors_shape = matrix_with_batch_shape(n, n, batch_shape);
+    let (Some(values_slice), Some(vectors_slice)) = (
+        direct_slice(values, &values_shape)?,
+        direct_slice(vectors, &vectors_shape)?,
+    ) else {
+        return Ok(false);
+    };
+    let batch = checked_product(OP, "batch shape", batch_shape)?;
+    let mut workspace = pooled_workspace::<T>(
+        buffers,
+        tlinalg::eig::eig_workspace::<T>(n, true, batch, exec).map_err(provider(Op::Eig)),
+    )?;
+    T::eig_batch(
+        raw_view(OP, input)?,
+        values_slice,
+        Some(vectors_slice),
+        workspace.bytes_mut(),
+        exec,
+    )
+    .map_err(provider(Op::Eig))?;
+    let len = checked_product(OP, "destination", &vectors_shape)?;
+    let offset = usize::try_from(vectors.offset()).map_err(|_| {
+        tenferro_tensor::Error::invalid_argument(OP, "vectors", "negative destination offset")
+    })?;
+    let storage = vectors.host_storage_mut()?;
+    let window = storage.get_mut(offset..offset.saturating_add(len)).ok_or_else(|| {
+        tenferro_tensor::Error::invalid_argument(OP, "vectors", "destination storage out of bounds")
+    })?;
+    T::normalize_eig_vectors(window, n, batch)?;
+    Ok(true)
+}
+
+pub(crate) fn eig_values_into<T: FaerLinalg>(
+    exec: &mut Exec<'_>,
+    buffers: &mut BufferPool,
+    input: &TypedTensorView<'_, T>,
+    values: &mut TypedTensorViewMut<'_, T::ComplexScalar>,
+) -> tenferro_tensor::Result<bool> {
+    const OP: &str = "eigvals_into";
+    let (n, batch_shape) = square_core_and_batch(input.shape(), OP)?;
+    if input.strides().iter().any(|&s| s < 0) || has_zero_dim(input.shape()) {
+        return Ok(false);
+    }
+    let values_shape = vector_with_batch_shape(n, batch_shape);
+    let Some(values_slice) = direct_slice(values, &values_shape)? else {
+        return Ok(false);
+    };
+    let batch = checked_product(OP, "batch shape", batch_shape)?;
+    let mut workspace = pooled_workspace::<T>(
+        buffers,
+        tlinalg::eig::eig_values_workspace::<T>(n, batch, exec).map_err(provider(Op::EigValues)),
+    )?;
+    T::eig_batch(
+        raw_view(OP, input)?,
+        values_slice,
+        None,
+        workspace.bytes_mut(),
+        exec,
+    )
+    .map_err(provider(Op::EigValues))?;
+    Ok(true)
+}
+
 pub(crate) fn svd_into<T: FaerLinalg>(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,

@@ -36,7 +36,8 @@ api_ops! {
             C = <Self::Repr as crate::LinalgRepr>::Complex,
             I = <Self::Repr as crate::LinalgRepr>::Index,
             WV = tenferro_tensor::Dest<<Self::Repr as tenferro_tensor::Repr>::Write<'_>>,
-            WR = tenferro_tensor::Dest<<Self::Repr as crate::LinalgRepr>::RealWrite<'_>>
+            WR = tenferro_tensor::Dest<<Self::Repr as crate::LinalgRepr>::RealWrite<'_>>,
+            WC = tenferro_tensor::Dest<<<Self::Repr as crate::LinalgRepr>::ComplexRepr as tenferro_tensor::Repr>::Write<'_>>
         }
         forward: crate::api::concrete;
     }
@@ -1102,26 +1103,41 @@ assert_eq!(wt.as_slice::<f64>()?, l);
 # Ok::<(), tenferro_ad::Error>(())"#;
     }
     op eig {
-        summary: "General eigendecomposition `a v = v diag(values)`; eigenvectors have unit 2-norm.";
+        summary: "General eigendecomposition `a v = v diag(values)`; eigenvectors have unit 2-norm. `eig_into` overwrites one destination per output.";
         operands: (a);
         options: none;
         output: Eig<C>;
         dtypes: "`a`: f32, f64, Complex32 or Complex64. `values` and `vectors` are complex (Complex32 for f32 and Complex32 input, Complex64 otherwise).";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
-        layout: "A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred.";
+        dest: crate::Eig<WC>;
+        layout: "A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. `eig_into` validates both destinations (shape, dtype, placement and non-overlap) before any write; on CPU it writes straight into compact column-major host destinations for non-empty inputs with non-negative strides (and normalizes eigenvector columns in place), and otherwise computes the decomposition on the same device and copies each output in. The contents of the destinations are unspecified when execution fails after validation.";
         errors: [Validation, Unsupported, NumericalFailure(NonConvergence), NumericalFailure(NonFinite)];
-        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`"];
+        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`", "`eig_into` accepts only `Dest::Overwrite` (for every destination); `Accumulate` and `Scaled` return `Unsupported` before any destination is touched"];
         example concrete: r#"use tenferro_cpu::CpuEngine;
-use tenferro_linalg::{LinalgOps};
-use tenferro_tensor::{Tensor, Complex64};
+use tenferro_linalg::{Eig, LinalgOps};
+use tenferro_tensor::{Complex64, Dest, Tensor};
 
 let mut engine = CpuEngine::serial();
 let a = Tensor::from_vec_col_major(vec![2, 2], vec![4.0_f64, 2.0, 2.0, 3.0])?;
 let r = a.eig(&mut engine)?;
 let rt = &r.values;
 assert_eq!(rt.shape(), &[2]);
+
+// `eig_into` overwrites both complex destinations, whatever they held before.
+let nan = Complex64::new(f64::NAN, f64::NAN);
+let mut values = Tensor::from_vec_col_major(vec![2], vec![nan; 2])?;
+let mut vectors = Tensor::from_vec_col_major(vec![2, 2], vec![nan; 4])?;
+a.eig_into(
+    &mut engine,
+    Eig {
+        values: Dest::overwrite(&mut values),
+        vectors: Dest::overwrite(&mut vectors),
+    },
+)?;
+assert_eq!(values.as_slice::<Complex64>()?, rt.as_slice::<Complex64>()?);
+assert_eq!(vectors.as_slice::<Complex64>()?, r.vectors.as_slice::<Complex64>()?);
 # Ok::<(), tenferro_tensor::Error>(())"#;
         example traced: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{TracedLinalgOps};
@@ -1167,26 +1183,33 @@ assert_eq!(rt.shape(), &[2]);
 # Ok::<(), tenferro_ad::Error>(())"#;
     }
     op eigvals {
-        summary: "Eigenvalues of a general matrix, as complex numbers.";
+        summary: "Eigenvalues of a general matrix, as complex numbers. `eigvals_into` overwrites a destination.";
         operands: (a);
         options: none;
         output: C;
         dtypes: "`a`: f32, f64, Complex32 or Complex64. The result is complex.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
-        layout: "A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane.";
+        dest: WC;
+        layout: "A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane. `eigvals_into` validates `dest` (shape, dtype, placement and non-overlap) before any write; on CPU it writes straight into a compact column-major host destination for non-empty inputs with non-negative strides, and otherwise computes the eigenvalues on the same device and copies them in. The contents of `dest` are unspecified when execution fails after validation.";
         errors: [Validation, Unsupported, NumericalFailure(NonConvergence), NumericalFailure(NonFinite)];
-        omissions: [];
+        omissions: ["lanes (`CpuEngine::with_lanes`): `eigvals_into` is not available; returns `Unsupported`", "`eigvals_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched"];
         example concrete: r#"use tenferro_cpu::CpuEngine;
-use tenferro_linalg::{LinalgOps};
-use tenferro_tensor::{Tensor, Complex64};
+use tenferro_linalg::LinalgOps;
+use tenferro_tensor::{Complex64, Dest, Tensor};
 
 let mut engine = CpuEngine::serial();
 let a = Tensor::from_vec_col_major(vec![2, 2], vec![4.0_f64, 2.0, 2.0, 3.0])?;
 let r = a.eigvals(&mut engine)?;
 let rt = &r;
 assert_eq!(rt.shape(), &[2]);
+
+// `eigvals_into` overwrites the complex destination, whatever it held before.
+let nan = Complex64::new(f64::NAN, f64::NAN);
+let mut values = Tensor::from_vec_col_major(vec![2], vec![nan; 2])?;
+a.eigvals_into(&mut engine, Dest::overwrite(&mut values))?;
+assert_eq!(values.as_slice::<Complex64>()?, rt.as_slice::<Complex64>()?);
 # Ok::<(), tenferro_tensor::Error>(())"#;
         example traced: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{TracedLinalgOps};
@@ -1422,20 +1445,21 @@ assert_eq!(wt.as_slice::<f64>()?, v);
 # Ok::<(), tenferro_ad::Error>(())"#;
     }
     op slogdet {
-        summary: "Sign and natural log of the absolute determinant of a square matrix.";
+        summary: "Sign and natural log of the absolute determinant of a square matrix. `slogdet_into` overwrites one destination per output.";
         operands: (a);
         options: none;
         output: Slogdet<V, R>;
         dtypes: "`a`: f32, f64, Complex32 or Complex64. `sign` has the dtype of `a`; `log_abs_det` is real.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
-        layout: "A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred.";
+        dest: crate::Slogdet<WV, WR>;
+        layout: "A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. `slogdet_into` validates both destinations (scalar or batched shape, dtype, placement and non-overlap) before any write, computes the result on the same device through the `slogdet` route, and copies `sign` and `log_abs_det` into their destinations.";
         errors: [Validation, Unsupported];
-        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`"];
+        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`", "`slogdet_into` accepts only `Dest::Overwrite` (for every destination); `Accumulate` and `Scaled` return `Unsupported` before any destination is touched"];
         example concrete: r#"use tenferro_cpu::CpuEngine;
-use tenferro_linalg::{LinalgOps};
-use tenferro_tensor::{Tensor};
+use tenferro_linalg::{LinalgOps, Slogdet};
+use tenferro_tensor::{Dest, Tensor};
 
 let mut engine = CpuEngine::serial();
 let a = Tensor::from_vec_col_major(vec![2, 2], vec![4.0_f64, 2.0, 2.0, 3.0])?;
@@ -1444,6 +1468,19 @@ let rt = &r.log_abs_det;
 assert!(rt.shape().is_empty());
 // det = 4 * 3 - 2 * 2 = 8.
 assert!((rt.as_slice::<f64>()?[0] - 8.0_f64.ln()).abs() < 1e-12);
+
+// `slogdet_into` overwrites both destinations, whatever they held before.
+let mut sign = Tensor::from_vec_col_major(vec![], vec![f64::NAN])?;
+let mut log_abs_det = Tensor::from_vec_col_major(vec![], vec![f64::NAN])?;
+a.slogdet_into(
+    &mut engine,
+    Slogdet {
+        sign: Dest::overwrite(&mut sign),
+        log_abs_det: Dest::overwrite(&mut log_abs_det),
+    },
+)?;
+assert_eq!(sign.as_slice::<f64>()?, r.sign.as_slice::<f64>()?);
+assert_eq!(log_abs_det.as_slice::<f64>()?, rt.as_slice::<f64>()?);
 # Ok::<(), tenferro_tensor::Error>(())"#;
         example traced: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{TracedLinalgOps};
@@ -1492,20 +1529,20 @@ assert!((rt.as_slice::<f64>()?[0] - 8.0_f64.ln()).abs() < 1e-12);
 # Ok::<(), tenferro_ad::Error>(())"#;
     }
     op det {
-        summary: "Determinant of a square matrix, computed as `sign * exp(log_abs_det)`.";
+        summary: "Determinant of a square matrix, computed as `sign * exp(log_abs_det)`. `det_into` overwrites a destination.";
         operands: (a);
         options: none;
         output: V;
         dtypes: "`a`: f32, f64, Complex32 or Complex64. The result has the dtype of `a`.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
-        layout: "A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred.";
+        layout: "A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. `det_into` validates `dest` (scalar or batched shape, dtype, placement and non-overlap) before any write, computes the determinant on the same device through the `det` route, and copies it into `dest`.";
         errors: [Validation, Unsupported];
-        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`"];
+        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`", "`det_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched"];
         example concrete: r#"use tenferro_cpu::CpuEngine;
-use tenferro_linalg::{LinalgOps};
-use tenferro_tensor::{Tensor};
+use tenferro_linalg::LinalgOps;
+use tenferro_tensor::{Dest, Tensor};
 
 let mut engine = CpuEngine::serial();
 let a = Tensor::from_vec_col_major(vec![2, 2], vec![4.0_f64, 2.0, 2.0, 3.0])?;
@@ -1513,6 +1550,11 @@ let r = a.det(&mut engine)?;
 let rt = &r;
 assert!(rt.shape().is_empty());
 assert!((rt.as_slice::<f64>()?[0] - 8.0).abs() < 1e-10);
+
+// `det_into` overwrites the scalar destination, whatever it held before.
+let mut out = Tensor::from_vec_col_major(vec![], vec![f64::NAN])?;
+a.det_into(&mut engine, Dest::overwrite(&mut out))?;
+assert_eq!(out.as_slice::<f64>()?, rt.as_slice::<f64>()?);
 # Ok::<(), tenferro_tensor::Error>(())"#;
         example traced: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{TracedLinalgOps};
@@ -1721,20 +1763,21 @@ assert!(close(wt.as_slice::<f64>()?[0], 0.375));
 # Ok::<(), tenferro_ad::Error>(())"#;
     }
     op norm {
-        summary: "Vector or matrix norm over the chosen axes, selected by `NormOrd`; `NormOrd::Zero` counts entries `!= 0` (NaN counts as nonzero).";
+        summary: "Vector or matrix norm over the chosen axes, selected by `NormOrd`; `NormOrd::Zero` counts entries `!= 0` (NaN counts as nonzero). `norm_into` overwrites a destination.";
         operands: (a);
         options: NormOptions;
         output: R;
         dtypes: "`a`: f32, f64, Complex32 or Complex64. The result is real.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
-        layout: "`NormOrd::Frobenius` over all axes of a strided operand is one fused pass that reads it in place; the other orders read the operand through strided reductions, and a matrix norm over axes that are not the leading two first moves them to the front (a layout change of the same placement and dtype). Operands stay on their device; nothing is transferred.";
+        dest: WR;
+        layout: "`NormOrd::Frobenius` over all axes of a strided operand is one fused pass that reads it in place; the other orders read the operand through strided reductions, and a matrix norm over axes that are not the leading two first moves them to the front (a layout change of the same placement and dtype). Operands stay on their device; nothing is transferred. `norm_into` validates options and `dest` (scalar or reduced shape, real magnitude dtype, placement and non-overlap) before any write, computes the norm on the same device through the `norm` route, and copies it into `dest`.";
         errors: [Validation, Unsupported];
-        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`"];
+        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`", "`norm_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched"];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{LinalgOps, NormOptions, NormOrd};
-use tenferro_tensor::{Tensor};
+use tenferro_tensor::{Dest, Tensor};
 
 let mut engine = CpuEngine::serial();
 let a = Tensor::from_vec_col_major(vec![2, 2], vec![4.0_f64, 2.0, 2.0, 3.0])?;
@@ -1747,6 +1790,11 @@ assert!(rt.shape().is_empty());
 assert!((rt.as_slice::<f64>()?[0] - 33.0_f64.sqrt()).abs() < 1e-12);
 // The infinity norm is the largest absolute row sum.
 assert!((wt.as_slice::<f64>()?[0] - 6.0).abs() < 1e-12);
+
+// `norm_into` overwrites the real destination, whatever it held before.
+let mut out = Tensor::from_vec_col_major(vec![], vec![f64::NAN])?;
+a.norm_into(&NormOptions::default(), &mut engine, Dest::overwrite(&mut out))?;
+assert_eq!(out.as_slice::<f64>()?, rt.as_slice::<f64>()?);
 # Ok::<(), tenferro_tensor::Error>(())"#;
         example traced: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{TracedLinalgOps, NormOptions, NormOrd};

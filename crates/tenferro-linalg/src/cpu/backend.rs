@@ -2845,7 +2845,7 @@ fn unsupported_pair(
 }
 
 mod packed_lu;
-mod read_into;
+pub(crate) mod read_into;
 
 #[cfg(test)]
 mod tests;

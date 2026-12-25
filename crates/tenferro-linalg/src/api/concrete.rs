@@ -14,11 +14,13 @@
 //! The result is re-wrapped through [`LinalgRepr`](crate::LinalgRepr)'s checked
 //! downcasts for typed inputs.
 
+use tenferro_cpu::with_cpu_engine;
 use tenferro_tensor::{
-    AsView, Dest, DestMode, Engine, Error, Repr, Tensor, TensorRead, TensorWrite,
+    AsView, DType, Dest, DestMode, Engine, Error, Repr, Tensor, TensorRead, TensorWrite,
 };
 
 use super::repr::LinalgRepr;
+use crate::dtype::{complex_values_dtype, real_values_dtype};
 use crate::flags::{Diag, KeepDims, MatOp, Side, Uplo};
 use crate::options::{
     CholeskyOptions, EighOptions, EigvalshOptions, NormOptions, PinvOptions, QrOptions, SvdDriver,
@@ -664,10 +666,265 @@ where
     ))
 }
 
+/// The erased write target of a destination for a complex-valued output.
+fn complex_target<'a, X: AsView + ?Sized>(
+    op: &'static str,
+    dest: Dest<<<X::Repr as LinalgRepr>::ComplexRepr as Repr>::Write<'a>>,
+) -> Res<TensorWrite<'a>>
+where
+    X::Repr: LinalgRepr,
+{
+    check_overwrite(op, &dest)?;
+    Ok(<<X::Repr as LinalgRepr>::ComplexRepr as Repr>::erase_write(
+        dest.into_target(),
+    ))
+}
+
+fn ensure_float_or_complex(op: &'static str, dtype: DType) -> Res<()> {
+    match dtype {
+        DType::F32 | DType::F64 | DType::C32 | DType::C64 => Ok(()),
+        _ => Err(crate::error::unsupported_dtype(op, dtype)),
+    }
+}
+
+/// Validate one destination's shape, dtype, placement and storage non-overlap before any write.
+fn validate_dest_field(
+    op: &'static str,
+    inputs: &[TensorRead<'_>],
+    out: &TensorWrite<'_>,
+    expected_shape: &[usize],
+    expected_dtype: DType,
+    expected_placement: &tenferro_tensor::Placement,
+) -> Res<()> {
+    if out.shape() != expected_shape {
+        return Err(Error::shape_mismatch(
+            op,
+            expected_shape.to_vec(),
+            out.shape().to_vec(),
+        ));
+    }
+    if out.dtype() != expected_dtype {
+        return Err(Error::dtype_mismatch(op, expected_dtype, out.dtype()));
+    }
+    if out.as_read().placement() != expected_placement {
+        return Err(Error::invalid_argument(
+            op,
+            "out",
+            format!(
+                "destination placement {:?} does not match input placement {:?}",
+                out.as_read().placement(),
+                expected_placement
+            ),
+        ));
+    }
+    tenferro_tensor::backend::validate_read_into_destination(op, inputs, out)
+}
+
 /// Copies an allocated result into an erased destination (the route of every option set that has
 /// no direct provider write).
 fn copy_into(result: &Tensor, out: TensorWrite<'_>, e: &mut dyn Engine) -> Res<()> {
     e.copy_read_into(TensorRead::from_tensor(result), out)
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn eig_into<X: AsView + ?Sized>(
+    a: &X,
+    e: &mut dyn Engine,
+    dest: Eig<Dest<<<X::Repr as LinalgRepr>::ComplexRepr as Repr>::Write<'_>>>,
+) -> Res<()>
+where
+    X::Repr: LinalgRepr,
+{
+    check_overwrite("eig_into", &dest.values)?;
+    check_overwrite("eig_into", &dest.vectors)?;
+    let values = complex_target::<X>("eig_into", dest.values)?;
+    let vectors = complex_target::<X>("eig_into", dest.vectors)?;
+    let input = a.as_read();
+    ensure_float_or_complex("eig", input.dtype())?;
+    crate::validation::validate_square_matrix("eig", input.shape())?;
+    let mut values_shape = Vec::with_capacity(input.shape().len() - 1);
+    values_shape.push(input.shape()[0]);
+    values_shape.extend_from_slice(&input.shape()[2..]);
+    let complex_dtype = complex_values_dtype(input.dtype());
+    validate_dest_field(
+        "eig_into",
+        std::slice::from_ref(&input),
+        &values,
+        &values_shape,
+        complex_dtype,
+        input.placement(),
+    )?;
+    let vector_conflicts = [input.clone(), values.as_read()];
+    validate_dest_field(
+        "eig_into",
+        &vector_conflicts,
+        &vectors,
+        input.shape(),
+        complex_dtype,
+        input.placement(),
+    )?;
+    let mut out = Eig { values, vectors };
+    if with_cpu_engine(e, |_| ()).is_some() {
+        match with_cpu_engine(e, |cpu| {
+            crate::cpu::backend::read_into::try_eig_direct(cpu, input.clone(), out)
+        })
+        .expect("marker probe matched a CPU execution session")?
+        {
+            None => return Ok(()),
+            Some(remaining) => out = remaining,
+        }
+    }
+    let r = eig_body(input, e)?;
+    copy_into(&r.values, out.values, e)?;
+    copy_into(&r.vectors, out.vectors, e)
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn eigvals_into<X: AsView + ?Sized>(
+    a: &X,
+    e: &mut dyn Engine,
+    dest: Dest<<<X::Repr as LinalgRepr>::ComplexRepr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: LinalgRepr,
+{
+    let mut out = complex_target::<X>("eigvals_into", dest)?;
+    let input = a.as_read();
+    ensure_float_or_complex("eigvals", input.dtype())?;
+    crate::validation::validate_square_matrix("eigvals", input.shape())?;
+    let mut values_shape = Vec::with_capacity(input.shape().len() - 1);
+    values_shape.push(input.shape()[0]);
+    values_shape.extend_from_slice(&input.shape()[2..]);
+    let complex_dtype = complex_values_dtype(input.dtype());
+    validate_dest_field(
+        "eigvals_into",
+        std::slice::from_ref(&input),
+        &out,
+        &values_shape,
+        complex_dtype,
+        input.placement(),
+    )?;
+    if with_cpu_engine(e, |_| ()).is_some() {
+        match with_cpu_engine(e, |cpu| {
+            crate::cpu::backend::read_into::try_eig_values_direct(cpu, input.clone(), out)
+        })
+        .expect("marker probe matched a CPU execution session")?
+        {
+            None => return Ok(()),
+            Some(remaining) => out = remaining,
+        }
+    }
+    let values = with_linalg_backend(e, "eigvals_into", |backend| match input.as_tensor() {
+        Some(t) => backend.eig_values(t),
+        None => backend.eig_values_read(input),
+    })?;
+    copy_into(&values, out, e)
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn slogdet_into<X: AsView + ?Sized>(
+    a: &X,
+    e: &mut dyn Engine,
+    dest: Slogdet<Dest<<X::Repr as Repr>::Write<'_>>, Dest<<X::Repr as LinalgRepr>::RealWrite<'_>>>,
+) -> Res<()>
+where
+    X::Repr: LinalgRepr,
+{
+    check_overwrite("slogdet_into", &dest.sign)?;
+    check_overwrite("slogdet_into", &dest.log_abs_det)?;
+    let sign = value_target::<X>("slogdet_into", dest.sign)?;
+    let log_abs_det = real_target::<X>("slogdet_into", dest.log_abs_det)?;
+    let input = a.as_read();
+    crate::validation::validate_square_matrix("slogdet", input.shape())?;
+    ensure_float_or_complex("slogdet", input.dtype())?;
+    let batch_shape = &input.shape()[2..];
+    validate_dest_field(
+        "slogdet_into",
+        std::slice::from_ref(&input),
+        &sign,
+        batch_shape,
+        input.dtype(),
+        input.placement(),
+    )?;
+    let log_conflicts = [input.clone(), sign.as_read()];
+    validate_dest_field(
+        "slogdet_into",
+        &log_conflicts,
+        &log_abs_det,
+        batch_shape,
+        real_values_dtype(input.dtype()),
+        input.placement(),
+    )?;
+    let r = slogdet_body(input, e)?;
+    copy_into(&r.sign, sign, e)?;
+    copy_into(&r.log_abs_det, log_abs_det, e)
+}
+
+pub(crate) fn det_into<X: AsView + ?Sized>(
+    a: &X,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: LinalgRepr,
+{
+    let out = value_target::<X>("det_into", dest)?;
+    let input = a.as_read();
+    crate::validation::validate_square_matrix("det", input.shape())?;
+    ensure_float_or_complex("det", input.dtype())?;
+    let batch_shape = &input.shape()[2..];
+    validate_dest_field(
+        "det_into",
+        std::slice::from_ref(&input),
+        &out,
+        batch_shape,
+        input.dtype(),
+        input.placement(),
+    )?;
+    let r = det_body(input, e)?;
+    copy_into(&r, out, e)
+}
+
+pub(crate) fn norm_into<X: AsView + ?Sized>(
+    a: &X,
+    o: &NormOptions,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as LinalgRepr>::RealWrite<'_>>,
+) -> Res<()>
+where
+    X::Repr: LinalgRepr,
+{
+    let out = real_target::<X>("norm_into", dest)?;
+    let input = a.as_read();
+    let _ = o.ord.to_ord()?;
+    let dim = o.unsigned_axes(input.shape().len())?;
+    ensure_float_or_complex("norm", input.dtype())?;
+    let axes = dim.unwrap_or_else(|| (0..input.shape().len()).collect());
+    tenferro_tensor::validate::validate_unique_axes("norm", "dim", input.shape().len(), &axes)?;
+    let expected_shape = if o.keep_dims == KeepDims::Yes {
+        let mut shape = input.shape().to_vec();
+        for &axis in &axes {
+            shape[axis] = 1;
+        }
+        shape
+    } else {
+        input
+            .shape()
+            .iter()
+            .enumerate()
+            .filter_map(|(axis, &extent)| (!axes.contains(&axis)).then_some(extent))
+            .collect()
+    };
+    validate_dest_field(
+        "norm_into",
+        std::slice::from_ref(&input),
+        &out,
+        &expected_shape,
+        real_values_dtype(input.dtype()),
+        input.placement(),
+    )?;
+    let r = norm_body(input, o, e)?;
+    copy_into(&r, out, e)
 }
 
 pub(crate) fn cholesky_into<X: AsView + ?Sized>(
