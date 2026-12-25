@@ -8,6 +8,33 @@
 //! again on the next call.
 //!
 //! The contents of a destination are unspecified when the provider fails midway.
+//!
+//! # What a call holds besides the caller's buffers
+//!
+//! Measured by `tests/cpu_linalg_allocation/warm_into.rs` (#3367) for f32, f64, c32 and c64 with
+//! default options and compact column-major operands and destinations. *Scratch* is the provider
+//! workspace: owned by the engine's `BufferPool`, leased for one provider call, returned when the
+//! call ends (also on failure), and matched by byte size only, so neither an address nor a shape
+//! nor a dtype identifies it.
+//!
+//! | Path | Input copies | Output-sized temporaries | Scratch |
+//! |---|---|---|---|
+//! | `cholesky_into`, `eigh_into`, `svd_into`, batched or not | none | none | pooled |
+//! | `triangular_solve_into`, batched or not | none | none | none |
+//! | `solve_into`, rank-1 or rank-2 `b` (`super::solve_into`) | none | none | pooled |
+//! | `solve_into`, batched | none | one (the solution) | pooled |
+//!
+//! Limitations:
+//!
+//! - A batched `solve_into` stages its solution. The provider can write a batch in place, but it
+//!   does so item by item, and `solve_into` leaves its destination untouched when any system is
+//!   singular.
+//! - The upper Cholesky factor, a gauge or triangle option of `eigh`, the full shape, a gauge or
+//!   driver of `svd`, the adjoint of a complex triangular operand, and a destination that is not
+//!   compact have no provider write: the result is computed in pooled storage and copied in.
+//!   (`solve_into` alone also writes a column-major destination with padded columns in place.)
+//! - A region above the pool's byte limit (`CpuEngine::set_buffer_pool_limit_bytes`, 100 MiB by
+//!   default) is never retained, so such a call allocates its scratch every time.
 
 use core::mem::MaybeUninit;
 
@@ -82,7 +109,7 @@ pub(crate) fn cholesky_into<T: FaerLinalg>(
         return Ok(false);
     };
     let batch = checked_product(OP, "batch shape", batch_shape)?;
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::cholesky::cholesky_workspace::<T>(n, batch, exec).map_err(provider(Op::Cholesky)),
     )?;
@@ -118,7 +145,7 @@ pub(crate) fn eigh_into<T: FaerLinalg>(
         return Ok(false);
     };
     let batch = checked_product(OP, "batch shape", batch_shape)?;
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::eigh::eigh_workspace::<T>(n, true, batch, exec).map_err(provider(Op::Eigh)),
     )?;
@@ -151,7 +178,7 @@ pub(crate) fn eigh_values_into<T: FaerLinalg>(
         return Ok(false);
     };
     let batch = checked_product(OP, "batch shape", batch_shape)?;
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::eigh::eigh_values_workspace::<T>(n, batch, exec).map_err(provider(Op::EighValues)),
     )?;
@@ -186,7 +213,7 @@ pub(crate) fn svd_into<T: FaerLinalg>(
         return Ok(false);
     };
     let batch = checked_product(OP, "batch shape", batch_shape)?;
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::svd::svd_workspace::<T>(m, n, false, batch, exec).map_err(provider(Op::Svd)),
     )?;
@@ -221,7 +248,7 @@ pub(crate) fn svd_values_into<T: FaerLinalg>(
         return Ok(false);
     };
     let batch = checked_product(OP, "batch shape", batch_shape)?;
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::svd::svd_values_workspace::<T>(m, n, batch, exec).map_err(provider(Op::SvdValues)),
     )?;
@@ -250,7 +277,7 @@ pub(crate) fn qr_into<T: FaerLinalg>(
         return Ok(false);
     };
     let batch = checked_product(OP, "batch shape", batch_shape)?;
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::qr::qr_workspace::<T>(m, n, batch, exec).map_err(provider(Op::Qr)),
     )?;
@@ -301,7 +328,7 @@ pub(crate) fn triangular_solve_into<T: FaerLinalg>(
         unit_diagonal: flags.unit_diagonal,
     };
     let batch = checked_product(OP, "batch shape", batch_shape)?;
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::triangular_solve::triangular_solve_workspace::<T>(
             a.shape()[0],
