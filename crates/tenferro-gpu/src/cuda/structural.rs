@@ -7055,7 +7055,7 @@ impl CudaEngine {
         op: &'static str,
         output: &TensorWrite<'_>,
     ) -> crate::Result<()> {
-        let _ = self.dot_write_region(output, op)?;
+        drop(self.dot_write_region(output, op)?);
         Ok(())
     }
 
