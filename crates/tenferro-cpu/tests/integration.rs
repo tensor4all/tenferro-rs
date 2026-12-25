@@ -2,6 +2,8 @@
 mod backend_capability_contracts;
 #[path = "integration/capability_conformance.rs"]
 mod capability_conformance;
+#[path = "integration/dot_conj_destinations.rs"]
+mod dot_conj_destinations;
 #[path = "integration/host_admission.rs"]
 mod host_admission;
 #[path = "integration/lanes.rs"]

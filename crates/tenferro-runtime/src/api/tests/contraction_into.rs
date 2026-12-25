@@ -42,8 +42,6 @@ trait ContractionTestScalar:
     fn poisons() -> [Self; 3];
     fn sample_alpha() -> Self;
     fn sample_beta() -> Self;
-    fn abs_diff(self, other: Self) -> f64;
-    fn tol() -> f64;
     fn make_view_mut<'a>(view: tenferro_tensor::TypedTensorViewMut<'a, Self>) -> TensorViewMut<'a>;
 }
 
@@ -65,12 +63,6 @@ impl ContractionTestScalar for f32 {
     }
     fn sample_beta() -> Self {
         -0.5
-    }
-    fn abs_diff(self, other: Self) -> f64 {
-        f64::from((self - other).abs())
-    }
-    fn tol() -> f64 {
-        1e-4
     }
     fn make_view_mut<'a>(view: tenferro_tensor::TypedTensorViewMut<'a, Self>) -> TensorViewMut<'a> {
         TensorViewMut::F32(view)
@@ -95,12 +87,6 @@ impl ContractionTestScalar for f64 {
     }
     fn sample_beta() -> Self {
         -0.5
-    }
-    fn abs_diff(self, other: Self) -> f64 {
-        (self - other).abs()
-    }
-    fn tol() -> f64 {
-        1e-11
     }
     fn make_view_mut<'a>(view: tenferro_tensor::TypedTensorViewMut<'a, Self>) -> TensorViewMut<'a> {
         TensorViewMut::F64(view)
@@ -130,12 +116,6 @@ impl ContractionTestScalar for Complex32 {
     fn sample_beta() -> Self {
         Complex32::new(-0.5, 0.25)
     }
-    fn abs_diff(self, other: Self) -> f64 {
-        f64::from((self - other).norm())
-    }
-    fn tol() -> f64 {
-        1e-4
-    }
     fn make_view_mut<'a>(view: tenferro_tensor::TypedTensorViewMut<'a, Self>) -> TensorViewMut<'a> {
         TensorViewMut::C32(view)
     }
@@ -164,12 +144,6 @@ impl ContractionTestScalar for Complex64 {
     fn sample_beta() -> Self {
         Complex64::new(-0.5, 0.25)
     }
-    fn abs_diff(self, other: Self) -> f64 {
-        (self - other).norm()
-    }
-    fn tol() -> f64 {
-        1e-11
-    }
     fn make_view_mut<'a>(view: tenferro_tensor::TypedTensorViewMut<'a, Self>) -> TensorViewMut<'a> {
         TensorViewMut::C64(view)
     }
@@ -185,15 +159,8 @@ fn fill_data<T: ContractionTestScalar>(len: usize, seed: usize) -> Vec<T> {
         .collect()
 }
 
-fn assert_slice_close<T: ContractionTestScalar>(actual: &[T], expected: &[T], label: &str) {
-    assert_eq!(actual.len(), expected.len(), "{label}: length mismatch");
-    for (idx, (&got, &want)) in actual.iter().zip(expected.iter()).enumerate() {
-        let diff = got.abs_diff(want);
-        assert!(
-            diff <= T::tol(),
-            "{label}[{idx}]: got {got:?}, want {want:?}, diff {diff}"
-        );
-    }
+fn assert_slice_exact<T: ContractionTestScalar>(actual: &[T], expected: &[T], label: &str) {
+    assert_eq!(actual, expected, "{label}");
 }
 
 fn combine_ref<T: ContractionTestScalar>(
@@ -235,11 +202,11 @@ fn check_all_modes_for_dtype<T: ContractionTestScalar>() -> TR<()> {
     for poison in T::poisons() {
         let mut out_t = TypedTensor::<T>::from_vec_col_major(vec![3, 2], vec![poison; 6])?;
         a_typed.matmul_into(&b_typed, &mut e, Dest::overwrite(&mut out_t))?;
-        assert_slice_close(out_t.host_data()?, ref_slice, "matmul_into typed overwrite");
+        assert_slice_exact(out_t.host_data()?, ref_slice, "matmul_into typed overwrite");
 
         let mut out_e = Tensor::from_vec_col_major(vec![3, 2], vec![poison; 6])?;
         a_erased.matmul_into(&b_erased, &mut e, Dest::overwrite(&mut out_e))?;
-        assert_slice_close(
+        assert_slice_exact(
             out_e.as_slice::<T>()?,
             ref_slice,
             "matmul_into erased overwrite",
@@ -253,7 +220,7 @@ fn check_all_modes_for_dtype<T: ContractionTestScalar>() -> TR<()> {
             &mut e,
             Dest::overwrite(&mut out_dt),
         )?;
-        assert_slice_close(
+        assert_slice_exact(
             out_dt.host_data()?,
             ref_slice,
             "dot_general_into typed overwrite",
@@ -267,7 +234,7 @@ fn check_all_modes_for_dtype<T: ContractionTestScalar>() -> TR<()> {
             &mut e,
             Dest::overwrite(&mut out_de),
         )?;
-        assert_slice_close(
+        assert_slice_exact(
             out_de.as_slice::<T>()?,
             ref_slice,
             "dot_general_into erased overwrite",
@@ -278,7 +245,7 @@ fn check_all_modes_for_dtype<T: ContractionTestScalar>() -> TR<()> {
     let want_accum = combine_ref(ref_slice, &init_data, one, one, false);
     let mut out_t = TypedTensor::<T>::from_vec_col_major(vec![3, 2], init_data.clone())?;
     a_typed.matmul_into(&b_typed, &mut e, Dest::accumulate(&mut out_t))?;
-    assert_slice_close(
+    assert_slice_exact(
         out_t.host_data()?,
         &want_accum,
         "matmul_into typed accumulate",
@@ -286,7 +253,7 @@ fn check_all_modes_for_dtype<T: ContractionTestScalar>() -> TR<()> {
 
     let mut out_e = Tensor::from_vec_col_major(vec![3, 2], init_data.clone())?;
     a_erased.matmul_into(&b_erased, &mut e, Dest::accumulate(&mut out_e))?;
-    assert_slice_close(
+    assert_slice_exact(
         out_e.as_slice::<T>()?,
         &want_accum,
         "matmul_into erased accumulate",
@@ -300,7 +267,7 @@ fn check_all_modes_for_dtype<T: ContractionTestScalar>() -> TR<()> {
         &mut e,
         Dest::accumulate(&mut out_dt),
     )?;
-    assert_slice_close(
+    assert_slice_exact(
         out_dt.host_data()?,
         &want_accum,
         "dot_general_into typed accumulate",
@@ -314,7 +281,7 @@ fn check_all_modes_for_dtype<T: ContractionTestScalar>() -> TR<()> {
         &mut e,
         Dest::accumulate(&mut out_de),
     )?;
-    assert_slice_close(
+    assert_slice_exact(
         out_de.as_slice::<T>()?,
         &want_accum,
         "dot_general_into erased accumulate",
@@ -325,7 +292,7 @@ fn check_all_modes_for_dtype<T: ContractionTestScalar>() -> TR<()> {
     for poison in T::poisons() {
         let mut out_t = TypedTensor::<T>::from_vec_col_major(vec![3, 2], vec![poison; 6])?;
         a_typed.matmul_into(&b_typed, &mut e, Dest::scaled(&mut out_t, alpha, zero))?;
-        assert_slice_close(
+        assert_slice_exact(
             out_t.host_data()?,
             &want_beta0,
             "matmul_into typed scaled beta=0",
@@ -339,7 +306,7 @@ fn check_all_modes_for_dtype<T: ContractionTestScalar>() -> TR<()> {
             &mut e,
             Dest::scaled(&mut out_de, alpha, zero),
         )?;
-        assert_slice_close(
+        assert_slice_exact(
             out_de.as_slice::<T>()?,
             &want_beta0,
             "dot_general_into erased scaled beta=0",
@@ -350,7 +317,7 @@ fn check_all_modes_for_dtype<T: ContractionTestScalar>() -> TR<()> {
     let want_beta1 = combine_ref(ref_slice, &init_data, alpha, one, false);
     let mut out_t = TypedTensor::<T>::from_vec_col_major(vec![3, 2], init_data.clone())?;
     a_typed.matmul_into(&b_typed, &mut e, Dest::scaled(&mut out_t, alpha, one))?;
-    assert_slice_close(
+    assert_slice_exact(
         out_t.host_data()?,
         &want_beta1,
         "matmul_into typed scaled beta=1",
@@ -364,7 +331,7 @@ fn check_all_modes_for_dtype<T: ContractionTestScalar>() -> TR<()> {
         &mut e,
         Dest::scaled(&mut out_de, alpha, one),
     )?;
-    assert_slice_close(
+    assert_slice_exact(
         out_de.as_slice::<T>()?,
         &want_beta1,
         "dot_general_into erased scaled beta=1",
@@ -374,7 +341,7 @@ fn check_all_modes_for_dtype<T: ContractionTestScalar>() -> TR<()> {
     let want_general = combine_ref(ref_slice, &init_data, alpha, beta, false);
     let mut out_t = TypedTensor::<T>::from_vec_col_major(vec![3, 2], init_data.clone())?;
     a_typed.matmul_into(&b_typed, &mut e, Dest::scaled(&mut out_t, alpha, beta))?;
-    assert_slice_close(
+    assert_slice_exact(
         out_t.host_data()?,
         &want_general,
         "matmul_into typed scaled general",
@@ -382,7 +349,7 @@ fn check_all_modes_for_dtype<T: ContractionTestScalar>() -> TR<()> {
 
     let mut out_e = Tensor::from_vec_col_major(vec![3, 2], init_data.clone())?;
     a_erased.matmul_into(&b_erased, &mut e, Dest::scaled(&mut out_e, alpha, beta))?;
-    assert_slice_close(
+    assert_slice_exact(
         out_e.as_slice::<T>()?,
         &want_general,
         "matmul_into erased scaled general",
@@ -398,7 +365,7 @@ fn check_all_modes_for_dtype<T: ContractionTestScalar>() -> TR<()> {
 
     let mut out_tv = TypedTensor::<T>::from_vec_col_major(vec![3, 2], init_data.clone())?;
     a_view.matmul_into(&b_view, &mut e, Dest::scaled(&mut out_tv, alpha, beta))?;
-    assert_slice_close(
+    assert_slice_exact(
         out_tv.host_data()?,
         &want_view,
         "matmul_into typed view inputs",
@@ -414,7 +381,7 @@ fn check_all_modes_for_dtype<T: ContractionTestScalar>() -> TR<()> {
         &mut e,
         Dest::scaled(&mut out_ev, alpha, beta),
     )?;
-    assert_slice_close(
+    assert_slice_exact(
         out_ev.as_slice::<T>()?,
         &want_view,
         "dot_general_into erased view inputs",
@@ -439,7 +406,7 @@ fn check_all_modes_for_dtype<T: ContractionTestScalar>() -> TR<()> {
             &mut e,
             Dest::scaled(&mut out_conj, alpha, beta),
         )?;
-        assert_slice_close(
+        assert_slice_exact(
             out_conj.as_slice::<T>()?,
             &want_conj,
             &format!("dot_general_into conj ({lhs_c:?}, {rhs_c:?}) scaled"),
@@ -454,7 +421,7 @@ fn check_all_modes_for_dtype<T: ContractionTestScalar>() -> TR<()> {
             &mut e,
             Dest::overwrite(&mut out_conj_ow),
         )?;
-        assert_slice_close(
+        assert_slice_exact(
             out_conj_ow.host_data()?,
             ref_conj.as_slice::<T>()?,
             &format!("dot_general_into conj ({lhs_c:?}, {rhs_c:?}) overwrite"),
@@ -509,9 +476,9 @@ fn check_strided_output_for_dtype<T: ContractionTestScalar>() -> TR<()> {
                 let r = row - 1;
                 let c = (col - 1) / 2;
                 let want = ref_slice[r + c * 2];
-                assert!(
-                    val.abs_diff(want) <= T::tol(),
-                    "strided typed overwrite mismatch at ({row}, {col}): got {val:?}, want {want:?}"
+                assert_eq!(
+                    val, want,
+                    "strided typed overwrite mismatch at ({row}, {col})"
                 );
             } else {
                 assert_eq!(val, guard, "guard element ({row}, {col}) modified");
@@ -547,9 +514,9 @@ fn check_strided_output_for_dtype<T: ContractionTestScalar>() -> TR<()> {
                 let r = row - 1;
                 let c = (col - 1) / 2;
                 let want = want_scaled[r + c * 2];
-                assert!(
-                    val.abs_diff(want) <= T::tol(),
-                    "strided erased scaled mismatch at ({row}, {col}): got {val:?}, want {want:?}"
+                assert_eq!(
+                    val, want,
+                    "strided erased scaled mismatch at ({row}, {col})"
                 );
             } else {
                 assert_eq!(
@@ -582,10 +549,7 @@ fn check_strided_output_for_dtype<T: ContractionTestScalar>() -> TR<()> {
         for row in 0..2 {
             let got = *view_t.get(&[row, col]).ok_or("t check")?;
             let want = want_t[row + col * 2];
-            assert!(
-                got.abs_diff(want) <= T::tol(),
-                "transposed dest mismatch at ({row}, {col}): got {got:?}, want {want:?}"
-            );
+            assert_eq!(got, want, "transposed dest mismatch at ({row}, {col})");
         }
     }
     Ok(())
@@ -612,7 +576,7 @@ fn check_zero_k_for_dtype<T: ContractionTestScalar>() -> TR<()> {
     // Overwrite on NaN-poisoned destination -> all zeros.
     let mut out_ow = TypedTensor::<T>::from_vec_col_major(vec![2, 3], vec![T::poisons()[0]; 6])?;
     a.matmul_into(&b, &mut e, Dest::overwrite(&mut out_ow))?;
-    assert_slice_close(out_ow.host_data()?, &zeros, "zero K overwrite");
+    assert_slice_exact(out_ow.host_data()?, &zeros, "zero K overwrite");
 
     // Accumulate on finite destination -> unchanged.
     let mut out_acc = TypedTensor::<T>::from_vec_col_major(vec![2, 3], init.clone())?;
@@ -623,7 +587,7 @@ fn check_zero_k_for_dtype<T: ContractionTestScalar>() -> TR<()> {
         &mut e,
         Dest::accumulate(&mut out_acc),
     )?;
-    assert_slice_close(out_acc.host_data()?, &init, "zero K accumulate");
+    assert_slice_exact(out_acc.host_data()?, &init, "zero K accumulate");
 
     // Scaled with beta = 0 on NaN-poisoned destination -> all zeros.
     let mut out_b0 = TypedTensor::<T>::from_vec_col_major(vec![2, 3], vec![T::poisons()[0]; 6])?;
@@ -634,13 +598,13 @@ fn check_zero_k_for_dtype<T: ContractionTestScalar>() -> TR<()> {
         &mut e,
         Dest::scaled(&mut out_b0, alpha, T::zero_val()),
     )?;
-    assert_slice_close(out_b0.host_data()?, &zeros, "zero K scaled beta=0");
+    assert_slice_exact(out_b0.host_data()?, &zeros, "zero K scaled beta=0");
 
     // Scaled with general beta -> beta * init.
     let want_scaled: Vec<T> = init.iter().map(|&c| beta * c).collect();
     let mut out_sc = TypedTensor::<T>::from_vec_col_major(vec![2, 3], init)?;
     a.matmul_into(&b, &mut e, Dest::scaled(&mut out_sc, alpha, beta))?;
-    assert_slice_close(out_sc.host_data()?, &want_scaled, "zero K scaled general");
+    assert_slice_exact(out_sc.host_data()?, &want_scaled, "zero K scaled general");
 
     // Zero free dimension (empty output) succeeds cleanly.
     let a_empty = TypedTensor::<T>::from_vec_col_major(vec![0, 3], Vec::new())?;
@@ -693,7 +657,7 @@ fn real_blocked_matmul_and_complex_blocked_hermitian_update_with_short_final_til
             Dest::scaled(&mut c_real, alpha_r, tile_beta),
         )?;
     }
-    assert_slice_close(
+    assert_slice_exact(
         c_real.host_data()?,
         &want_real,
         "real blocked matmul_into with final short tile",
@@ -742,7 +706,7 @@ fn real_blocked_matmul_and_complex_blocked_hermitian_update_with_short_final_til
             Dest::scaled(&mut c_c64, alpha_c, tile_beta),
         )?;
     }
-    assert_slice_close(
+    assert_slice_exact(
         c_c64.host_data()?,
         &want_c64,
         "complex blocked C = alpha A^H B + beta C with final short tile",
@@ -783,7 +747,7 @@ fn real_blocked_matmul_and_complex_blocked_hermitian_update_with_short_final_til
             Dest::scaled(&mut c_c32, alpha_c32, tile_beta),
         )?;
     }
-    assert_slice_close(
+    assert_slice_exact(
         c_c32.as_slice::<Complex32>()?,
         &want_c32,
         "erased Complex32 blocked A^H B with final short tile of length 1",
@@ -835,7 +799,7 @@ fn dot_general_into_covers_batched_multi_free_and_multi_contracting_axes() -> TR
         &mut e,
         Dest::overwrite(&mut out_ow),
     )?;
-    assert_slice_close(
+    assert_slice_exact(
         out_ow.as_slice::<Complex64>()?,
         ref_out.as_slice::<Complex64>()?,
         "multi-axis batched overwrite",
@@ -850,7 +814,7 @@ fn dot_general_into_covers_batched_multi_free_and_multi_contracting_axes() -> TR
         &mut e,
         Dest::scaled(&mut out_sc, alpha, beta),
     )?;
-    assert_slice_close(
+    assert_slice_exact(
         out_sc.as_slice::<Complex64>()?,
         &want_sc,
         "multi-axis batched scaled",
@@ -874,7 +838,7 @@ fn dot_general_into_covers_batched_multi_free_and_multi_contracting_axes() -> TR
         &mut e,
         Dest::accumulate(&mut out_inner),
     )?;
-    assert_slice_close(
+    assert_slice_exact(
         out_inner.host_data()?,
         &[ref_inner.host_data()?[0] + 5.0],
         "rank-0 scalar accumulate",
@@ -895,7 +859,7 @@ fn dot_general_into_covers_batched_multi_free_and_multi_contracting_axes() -> TR
         &mut e,
         Dest::overwrite(&mut out_outer),
     )?;
-    assert_slice_close(
+    assert_slice_exact(
         out_outer.host_data()?,
         ref_outer.host_data()?,
         "outer product overwrite",

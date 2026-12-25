@@ -1386,6 +1386,11 @@ fn lower_norm_row(
             bias,
             ..
         } => {
+            if !eps.is_finite() || *eps < 0.0 {
+                return Err(Error::InvalidProgram {
+                    message: format!("NormRow eps must be finite and non-negative, got {eps}"),
+                });
+            }
             let weight_value = weight.then(|| &inputs[1]);
             let bias_value = bias.then(|| &inputs[1 + usize::from(*weight)]);
             lowering.forward(x, weight_value, bias_value, *eps, *center)

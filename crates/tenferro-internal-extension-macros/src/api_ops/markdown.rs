@@ -7,6 +7,18 @@ fn esc(s: &str) -> String {
     s.replace('|', "\\|").replace('\n', " ")
 }
 
+fn mode_list<'a>(modes: impl Iterator<Item = &'a syn::Ident>) -> String {
+    let text = modes
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if text.is_empty() {
+        "—".to_owned()
+    } else {
+        text
+    }
+}
+
 /// Generated method names of an op, e.g. `svd`, `svd_with`, `svd_into (overwrite)`.
 fn suffixes(op: &Op) -> String {
     let n = op.name.to_string();
@@ -15,12 +27,7 @@ fn suffixes(op: &Op) -> String {
         parts.push(format!("`{n}_with`"));
     }
     if !op.into.is_empty() {
-        let modes = op
-            .into
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
+        let modes = mode_list(op.into.iter());
         parts.push(format!("`{n}_into` ({modes})"));
     }
     parts.join(", ")
@@ -54,6 +61,36 @@ pub(crate) fn render(reg: &Registry) -> String {
         out.push_str(&format!(" {} |\n", esc(&suffixes(op))));
     }
     out.push('\n');
+    if reg.ops.iter().any(|op| op.target_into.is_some()) {
+        out.push_str("### Destination policy\n\n");
+        out.push_str(
+            "Current modes come from `into:`. Planned modes are targets not yet declared. ",
+        );
+        out.push_str("Modes outside the target are intentionally out of scope. ");
+        out.push_str("This matrix does not certify backend, device, layout, dtype, aliasing, or allocation behavior.\n\n");
+        out.push_str("| Op | Current | Target | Planned | Rationale |\n|---|---|---|---|---|\n");
+        for op in &reg.ops {
+            let current = mode_list(op.into.iter());
+            let (target, planned) = op.target_into.as_ref().map_or_else(
+                || ("Undecided".to_owned(), "—".to_owned()),
+                |target| {
+                    (
+                        mode_list(target.iter()),
+                        mode_list(target.iter().filter(|mode| !op.into.contains(mode))),
+                    )
+                },
+            );
+            let rationale = op
+                .into_rationale
+                .as_ref()
+                .map_or_else(|| "—".to_owned(), |s| esc(&s.value()));
+            out.push_str(&format!(
+                "| `{}` | {current} | {target} | {planned} | {rationale} |\n",
+                op.name
+            ));
+        }
+        out.push('\n');
+    }
     for op in &reg.ops {
         let output = &op.output;
         out.push_str(&format!("### {}\n\n", op.name));

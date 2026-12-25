@@ -503,6 +503,63 @@ fn semantic_core_reduce_sum_squares_jvp_and_vjp_apply_twice_the_input() {
 }
 
 #[test]
+fn empty_norm_axis_statistics_have_zero_derivatives() {
+    let ad = ad_context();
+    let empty = Tensor::from_vec_col_major(vec![0, 2], Vec::<f64>::new()).unwrap();
+    let bar = Tensor::from_vec_col_major(vec![2], vec![2.0_f64, -3.0]).unwrap();
+    for stat_index in [1, 2] {
+        for extent in [
+            DimExpr::Const(0),
+            DimExpr::InputDim {
+                input_idx: 0,
+                axis: 0,
+            },
+        ] {
+            let mut builder = SemanticProgramBuilder::new();
+            let input = builder
+                .input(ProgramInputSpec::new(
+                    DType::F64,
+                    [extent, DimExpr::Const(2)],
+                ))
+                .unwrap();
+            let outputs = builder
+                .add_op(
+                    CoreSemanticOp::NormRow {
+                        axis: 0,
+                        eps: 1e-5,
+                        center: true,
+                        weight: false,
+                        bias: false,
+                    },
+                    &[input],
+                )
+                .unwrap();
+            let stat = outputs[stat_index];
+            let source = builder.finish(&[stat]).unwrap();
+            let jvp = ad.jvp_program(&source, &[true]).unwrap();
+            let vjp = ad.vjp_program(&source, &[true], &[true]).unwrap();
+            let run = |program, inputs: &[&Tensor]| {
+                let compiled = GraphCompiler::new()
+                    .compile_frozen_program(program)
+                    .unwrap();
+                cpu_runtime()
+                    .run_compiled_one_output(&compiled, inputs)
+                    .unwrap()
+            };
+            for result in [
+                run(&source, &[&empty]),
+                run(jvp.frozen(), &[&empty, &empty]),
+            ] {
+                assert_eq!(result.as_slice::<f64>().unwrap(), &[0.0, 0.0]);
+            }
+            let gradient = run(vjp.frozen(), &[&empty, &bar]);
+            assert_eq!(gradient.shape(), &[0, 2]);
+            assert!(gradient.as_slice::<f64>().unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
 fn broadcast_vjp_rejects_out_of_bounds_dims() {
     let source = unary_core_program(
         [DimExpr::Const(1)],

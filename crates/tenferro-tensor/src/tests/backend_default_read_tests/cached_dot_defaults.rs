@@ -626,3 +626,84 @@ fn axpby_validation_rejects_coefficient_dtype_mismatches() {
     }
     assert_eq!(y.as_slice::<f64>().unwrap(), &[3.0, 4.0]);
 }
+
+/// Runs the cached and the uncached default into a scalar device destination and
+/// checks the refusal, and that no provider method ran.
+fn assert_default_accum_refuses(storage: StorageBuffer<f64>, expected: fn(&Error) -> bool) {
+    let lhs = f64_tensor(vec![1], vec![1.0]);
+    let rhs = f64_tensor(vec![1], vec![2.0]);
+    let placement = Placement {
+        memory_kind: crate::MemoryKind::Device,
+        device: None,
+        cpu_affinity: None,
+    };
+    let mut out = Tensor::from_typed(
+        TypedTensor::<f64>::from_buffer_col_major(vec![], storage, placement).unwrap(),
+    );
+    let accumulation = DotGeneralAccumulation {
+        lhs_conj: true,
+        ..DotGeneralAccumulation::overwrite(DType::F64).unwrap()
+    };
+
+    for slot in [None, Some(2)] {
+        let mut backend = backend_with_dot(6.5);
+        let (a, b) = (TensorRead::from_tensor(&lhs), TensorRead::from_tensor(&rhs));
+        let config = vector_contract_config();
+        let write = TensorWrite::from_tensor(&mut out);
+        let result = if slot.is_some() {
+            backend.dot_general_read_into_accum_cached(slot, a, b, &config, accumulation, write)
+        } else {
+            backend.dot_general_read_into_accum(a, b, &config, accumulation, write)
+        };
+        let error = result.unwrap_err();
+        assert!(expected(&error), "{error:?}");
+        assert!(backend.calls.is_empty());
+    }
+}
+
+#[test]
+fn dot_accum_default_refuses_a_non_host_destination_before_running() {
+    assert_default_accum_refuses(
+        StorageBuffer::Backend(Box::new(crate::BackendStorageHandle::<f64>::new_with_len(
+            1, 1,
+        ))),
+        |error| error.kind() == crate::ErrorKind::Unsupported,
+    );
+}
+
+#[derive(Debug)]
+struct ReadOnlyStorage(AllocationDomainId);
+
+impl BackendStorage<f64> for ReadOnlyStorage {
+    fn backend_family(&self) -> &'static str {
+        "test-read-only"
+    }
+
+    fn len(&self) -> usize {
+        1
+    }
+
+    fn allocation_domain(&self) -> Option<AllocationDomainId> {
+        Some(self.0)
+    }
+
+    fn allocation_id(&self) -> Option<AllocationId> {
+        Some(AllocationId::from_backend_id(1))
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+#[test]
+fn dot_accum_default_refuses_a_read_only_destination_before_running() {
+    assert_default_accum_refuses(
+        StorageBuffer::Backend(Box::new(ReadOnlyStorage(AllocationDomainId::fresh()))),
+        |error| matches!(error, Error::ReadOnlyStorage { op: "dot_general" }),
+    );
+}
