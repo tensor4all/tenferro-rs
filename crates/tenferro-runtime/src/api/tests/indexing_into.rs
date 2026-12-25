@@ -749,7 +749,7 @@ fn invalid_destinations_and_operands_are_refused_before_any_write() -> TR<()> {
     })?;
 
     // Wrong destination shape is rejected before writing.
-    let sentinel = vec![9.25_f64; 8];
+    let sentinel = [9.25_f64; 8];
     for (name, wrong_shape, call) in [
         ("gather_into", vec![2], 0usize),
         ("scatter_into", vec![2], 1),
