@@ -380,11 +380,11 @@ Vector or matrix norm over the chosen axes, selected by `NormOrd`; `NormOrd::Zer
 | `maximum` | CoreOps | described | described | `maximum` |
 | `minimum` | CoreOps | described | described | `minimum` |
 | `add` | CoreOps | described | described | `add`, `add_into` (overwrite) |
-| `matmul` | CoreOps | described | described | `matmul` |
+| `matmul` | CoreOps | described | described | `matmul`, `matmul_into` (overwrite, accumulate, scaled) |
 | `compare` | CoreOps | described | described | `compare` |
 | `clamp` | CoreOps | described | described | `clamp` |
 | `where_select` | CoreOps | described | described | `where_select` |
-| `dot_general` | CoreOps | described | described | `dot_general`, `dot_general_with` |
+| `dot_general` | CoreOps | described | described | `dot_general`, `dot_general_with`, `dot_general_into` (overwrite, accumulate, scaled) |
 | `reduce_sum` | CoreOps | described | described | `reduce_sum` |
 | `reduce_max` | CoreOps | described | described | `reduce_max` |
 | `reduce_min` | CoreOps | described | described | `reduce_min` |
@@ -770,9 +770,10 @@ Matrix product of the two leading axes, batched over trailing axes.
 - Options: none
 - Output: `V`
 - Dtypes: Both operands share a numeric dtype; the result has that dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `matmul_into` validates the rank-2 shape helper (`matmul_config_for_shapes`), shared operand/destination dtype, `Dest` scalar dtypes, and non-overlapping destination storage, then dispatches through `Engine::dot_general_read_into_accum` with `Dest::Overwrite`, `Dest::Accumulate`, or `Dest::Scaled` semantics (`Overwrite` and `beta == 0` never read previous destination values; validation and unsupported errors occur before writes).
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `matmul`; `matmul_into` exists on the concrete layer only
 
 ### compare
 
@@ -814,10 +815,11 @@ General contraction with batch dimensions (`DotGeneralConfig`); `DotGeneralOptio
 - Options: `tenferro_tensor::DotGeneralOptions`
 - Output: `V`
 - Dtypes: Both operands share a numeric dtype; the result has that dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `dot_general_into` validates shared operand/destination dtype, `Dest` scalar dtypes, and non-overlapping destination storage, maps `DotGeneralOptions` conjugation and `Dest` through `Dest::into_accumulation`, and dispatches through `Engine::dot_general_read_into_accum` (`Overwrite` and `beta == 0` never read previous destination values; validation and unsupported errors occur before writes).
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - traced: no `dot_general_with`; conjugate an operand with `conj()` first
+  - traced and eager: only allocating `dot_general`; `dot_general_into` exists on the concrete layer only
 
 ### reduce_sum
 

@@ -8,8 +8,9 @@
 
 use num_complex::Complex64;
 use tenferro_tensor::{
-    AsView, CompareDir, DType, Dest, DestMode, DotGeneralConfig, DotGeneralOptions, Engine, Error,
-    GatherConfig, PadConfig, Repr, ScatterConfig, SliceConfig, Tensor,
+    AsView, CompareDir, Conj, DType, Dest, DestMode, DotGeneralAccumulation, DotGeneralConfig,
+    DotGeneralOptions, Engine, Error, GatherConfig, PadConfig, Repr, ScatterConfig, SliceConfig,
+    Tensor,
 };
 
 use super::{axes, body};
@@ -70,6 +71,26 @@ fn same_dtype_as_destination(
         }
     }
     Ok(())
+}
+
+/// Map a concrete contraction destination (`Overwrite`, `Accumulate` or
+/// `Scaled`) and operand conjugation flags into the provider accumulation
+/// contract, checking shared operand/destination dtypes before any write.
+fn contraction_dest<'a, X: AsView + ?Sized>(
+    op: &'static str,
+    a: &tenferro_tensor::TensorRead<'_>,
+    b: &tenferro_tensor::TensorRead<'_>,
+    lhs: Conj,
+    rhs: Conj,
+    dest: Dest<<X::Repr as Repr>::Write<'a>>,
+) -> Res<(tenferro_tensor::TensorWrite<'a>, DotGeneralAccumulation)>
+where
+    X::Repr: CoreRepr,
+{
+    let (out, accumulation) = dest.into_accumulation(a.dtype(), lhs, rhs)?;
+    let out = <X::Repr as Repr>::erase_write(out);
+    same_dtype_as_destination(op, &[a, b], &out)?;
+    Ok((out, accumulation))
 }
 
 macro_rules! binary_into {
@@ -417,6 +438,21 @@ where
     val::<X>("matmul", body::matmul(a.as_read(), b.as_read(), e)?)
 }
 
+pub(crate) fn matmul_into<X: AsView + ?Sized>(
+    a: &X,
+    b: &impl AsView<Repr = X::Repr>,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let (a, b) = (a.as_read(), b.as_read());
+    let (out, accumulation) =
+        contraction_dest::<X>("matmul_into", &a, &b, Conj::No, Conj::No, dest)?;
+    body::matmul_into(a, b, e, accumulation, out)
+}
+
 pub(crate) fn compare<X: AsView + ?Sized>(
     a: &X,
     b: &impl AsView<Repr = X::Repr>,
@@ -465,6 +501,29 @@ where
             e,
         )?,
     )
+}
+
+pub(crate) fn dot_general_into<X: AsView + ?Sized>(
+    a: &X,
+    b: &impl AsView<Repr = X::Repr>,
+    config: DotGeneralConfig,
+    options: &DotGeneralOptions,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let (a, b) = (a.as_read(), b.as_read());
+    let (out, accumulation) = contraction_dest::<X>(
+        "dot_general_into",
+        &a,
+        &b,
+        options.lhs,
+        options.rhs,
+        dest,
+    )?;
+    body::dot_general_into(a, b, &config, accumulation, e, out)
 }
 
 pub(crate) fn reduce_sum<X: AsView + ?Sized>(
