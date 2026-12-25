@@ -1749,9 +1749,9 @@ pub trait LinalgBackend: Engine {
 
 /// Copy freshly computed results into caller destinations, the default of every `*_read_into`.
 ///
-/// Every destination is checked against its result (shape, dtype, placement) and against the
-/// inputs (storage overlap) before the first copy, so a rejected call leaves all of them
-/// untouched.
+/// Every destination is checked against its result (shape, dtype, placement), for writability and
+/// against the inputs (storage overlap) before the first copy, so a rejected call leaves all of
+/// them untouched.
 pub(crate) fn copy_results_into<B: LinalgBackend + ?Sized, const N: usize>(
     backend: &mut B,
     op: &'static str,
@@ -1759,37 +1759,49 @@ pub(crate) fn copy_results_into<B: LinalgBackend + ?Sized, const N: usize>(
     results: [(&Tensor, TensorWrite<'_>); N],
 ) -> tenferro_tensor::Result<()> {
     for (result, out) in &results {
-        if result.shape() != out.shape() {
-            return Err(tenferro_tensor::Error::shape_mismatch(
-                op,
-                result.shape().to_vec(),
-                out.shape().to_vec(),
-            ));
-        }
-        if result.dtype() != out.dtype() {
-            return Err(tenferro_tensor::Error::dtype_mismatch(
-                op,
-                result.dtype(),
-                out.dtype(),
-            ));
-        }
-        if result.placement() != out.as_read().placement() {
-            return Err(tenferro_tensor::Error::invalid_argument(
-                op,
-                "out",
-                format!(
-                    "destination placement {:?} does not match result placement {:?}",
-                    out.as_read().placement(),
-                    result.placement()
-                ),
-            ));
-        }
-        tenferro_tensor::backend::validate_read_into_destination(op, inputs, out)?;
+        validate_result_destination(op, result, out, inputs)?;
     }
     for (result, out) in results {
         backend.copy_read_into(TensorRead::from_tensor(result), out)?;
     }
     Ok(())
+}
+
+/// Checks one result-shaped destination (shape, dtype, placement, writability and storage overlap
+/// with the read inputs) before any result is copied into any destination.
+pub(crate) fn validate_result_destination(
+    op: &'static str,
+    result: &Tensor,
+    out: &TensorWrite<'_>,
+    inputs: &[TensorRead<'_>],
+) -> tenferro_tensor::Result<()> {
+    if result.shape() != out.shape() {
+        return Err(tenferro_tensor::Error::shape_mismatch(
+            op,
+            result.shape().to_vec(),
+            out.shape().to_vec(),
+        ));
+    }
+    if result.dtype() != out.dtype() {
+        return Err(tenferro_tensor::Error::dtype_mismatch(
+            op,
+            result.dtype(),
+            out.dtype(),
+        ));
+    }
+    if result.placement() != out.as_read().placement() {
+        return Err(tenferro_tensor::Error::invalid_argument(
+            op,
+            "out",
+            format!(
+                "destination placement {:?} does not match result placement {:?}",
+                out.as_read().placement(),
+                result.placement()
+            ),
+        ));
+    }
+    out.ensure_writable(op)?;
+    tenferro_tensor::backend::validate_read_into_destination(op, inputs, out)
 }
 
 pub(crate) fn cholesky_read_into_default<B: LinalgBackend + ?Sized>(
@@ -2206,8 +2218,9 @@ pub(crate) fn full_piv_lu_solve_read_into_default<B: LinalgBackend + ?Sized>(
     backend.copy_read_into(TensorRead::from_tensor(&result), out)
 }
 
-/// Checks a solve destination against the right-hand side (shape, dtype, placement) and against
-/// both operands (storage overlap), before anything is computed or written.
+/// Checks a solve destination against the right-hand side (shape, dtype, placement), for
+/// writability and against both operands (storage overlap), before anything is computed or
+/// written.
 pub(crate) fn validate_solve_read_into(
     op: &'static str,
     a: &TensorRead<'_>,
@@ -2239,6 +2252,7 @@ pub(crate) fn validate_solve_read_into(
             ),
         ));
     }
+    out.ensure_writable(op)?;
     let inputs = [a.clone(), b.clone()];
     tenferro_tensor::backend::validate_read_into_destination(op, &inputs, out)
 }
