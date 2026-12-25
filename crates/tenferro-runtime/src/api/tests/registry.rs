@@ -169,9 +169,15 @@ fn declared_into_modes_match_core_registry() {
             "conj",
             "div",
             "dot_general",
+            "layer_norm",
+            "log_softmax",
+            "masked_log_softmax",
+            "masked_softmax",
             "matmul",
             "mul",
             "neg",
+            "rms_norm",
+            "softmax",
             "sub",
         ]
     );
