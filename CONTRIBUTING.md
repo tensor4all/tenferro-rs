@@ -290,8 +290,10 @@ The `CI GPU gate` normally needs a RunPod pod. A repository admin or maintainer
 with a local NVIDIA GPU can satisfy it instead, with no pod at all:
 
 1. Label the PR `gpu-validated-locally`. For a labelled same-repository PR the
-   RunPod workflow runs no job and publishes no `CI GPU gate`, and the
-   PR-attached gate waits for the local publication instead.
+   RunPod workflow runs no job and publishes no `CI GPU gate`. The PR-attached
+   gate checks briefly for the local publication and reports failure until it
+   arrives; `local-gpu-gate.yml` then publishes `CI GPU gate` and re-runs the
+   failed gate job so it turns green.
 2. At the exact commit you push, on the GPU host, with a clean worktree:
 
    ```bash
@@ -328,8 +330,9 @@ The gate is bound to the tested SHA: after any push, run and publish again. Fork
 PRs cannot use it; they take the approved RunPod run described above. Removing
 the label after a push leaves no publisher;
 recover through the paid gate with `scripts/ci/recover_runpod_pr.py`. The
-publication must come from an Actions run because branch protection pins
-`CI GPU gate` to the GitHub Actions app.
+publication must come from an Actions run so it carries the GitHub Actions app
+identity; whether `CI GPU gate` is a required branch-protection context is a
+repository-settings decision.
 
 ## Prototype code and provenance
 

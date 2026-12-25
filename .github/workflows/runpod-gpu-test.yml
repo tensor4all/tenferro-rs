@@ -117,7 +117,7 @@ run-name: "${{ inputs.approved_head_sha && format('Fork PR GPU approval #{0} @ {
 #     max_provision_attempts. The smoke script is fetched at the trusted
 #     default-branch SHA and receives no credentials. See
 #     docs/design/runpod-gpu-provisioning.md.
-#   * This workflow owns the branch-protection-required `CI GPU gate` check for
+#   * This workflow publishes the `CI GPU gate` check for
 #     eligible same-repo maintainer PRs by publishing that check to the PR head
 #     SHA from a GitHub-hosted final gate job. For a fork PR it publishes no
 #     check: the `CI GPU gate` job that `CI_gpu.yml` attaches to the fork PR
