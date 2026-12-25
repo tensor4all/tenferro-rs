@@ -200,3 +200,49 @@ fn cuda_full_piv_lu_solve_into_is_unsupported_and_keeps_the_destination() {
     let kept = download(&gpu, &out);
     assert_eq!(kept.as_slice::<f64>().unwrap(), &[7.5; 2]);
 }
+
+/// A destination view above the dot copy ABI's rank limit is refused by `pinv_into` before the
+/// SVD, and the destination keeps its guards.
+#[test]
+#[ignore = "requires CUDA"]
+fn cuda_pinv_into_refuses_a_wide_destination_view_and_keeps_it_unchanged() {
+    assert!(gpu_available(), "CUDA test requires an available device");
+    let mut gpu = gpu_backend();
+    // One trailing batch axis past `t4a_cuda_kernels::MAX_RANK` (25): shape rank 26.
+    let mut shape = vec![2usize, 2usize];
+    shape.resize(26, 1);
+    let data: Vec<f64> = vec![4.0, 1.0, 2.0, 3.0];
+    let a = upload(&gpu, &tensor_f64(shape.clone(), data));
+    let sentinels = vec![7.5_f64; 4];
+    let mut root = upload(&gpu, &tensor_f64(vec![4], sentinels.clone()));
+    let mut strides = vec![1isize, 2];
+    strides.resize(26, 2);
+    let error = {
+        let view = root
+            .as_typed_mut::<f64>()
+            .unwrap()
+            .backend_region_view_mut(shape, strides, 0)
+            .unwrap();
+        TensorRead::from_tensor(&a)
+            .pinv_into(
+                &PinvOptions::default(),
+                &mut gpu,
+                Dest::overwrite(TensorWrite::from_view(tenferro_tensor::TensorViewMut::F64(
+                    view,
+                ))),
+            )
+            .expect_err("a destination view wider than the dot copy ABI")
+    };
+    assert!(
+        matches!(&error, Error::Unsupported { op, .. } if *op == "pinv_into"),
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("destination view rank 26"),
+        "{error}"
+    );
+    assert_eq!(
+        download(&gpu, &root).as_slice::<f64>().unwrap(),
+        sentinels.as_slice()
+    );
+}

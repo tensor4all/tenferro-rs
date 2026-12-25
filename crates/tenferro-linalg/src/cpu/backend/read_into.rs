@@ -766,6 +766,9 @@ pub(super) fn full_piv_lu_solve(
     const OP: &str = "full_piv_lu_solve_read_into";
     defaults::validate_solve_read_into(OP, &a, &b, &out)?;
     if !direct_candidate(&[&a, &b], &[&out]) || a.dtype() != b.dtype() {
+        // The fallback runs on the CPU engine: refuse a destination the CPU cannot write
+        // before the solve factorizes `a`.
+        out.as_read().try_host(OP)?;
         return defaults::full_piv_lu_solve_read_into_default(engine, a, b, out);
     }
     let vector_rhs = super::is_vector_rhs(a.shape(), b.shape());

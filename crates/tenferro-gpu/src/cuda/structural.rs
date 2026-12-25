@@ -7039,6 +7039,26 @@ impl CudaEngine {
         self.write_region(output, op)
     }
 
+    /// Preflight a dot-general destination without writing to it.
+    ///
+    /// Runs the same destination admission as [`Self::dot_write_region`]: writability, engine
+    /// health, allocation ownership and the destination-view rank limit. A composite whose
+    /// closing step is a contraction can call this before its factorizations, so a destination
+    /// the contraction would refuse is rejected before any numerical work.
+    ///
+    /// # Errors
+    ///
+    /// Returns the destination admission error of [`Self::dot_write_region`].
+    #[doc(hidden)]
+    pub fn preflight_dot_destination(
+        &self,
+        op: &'static str,
+        output: &TensorWrite<'_>,
+    ) -> crate::Result<()> {
+        let _ = self.dot_write_region(output, op)?;
+        Ok(())
+    }
+
     /// Submit one dot-general into an already allocated destination and wait for it.
     ///
     /// # Errors

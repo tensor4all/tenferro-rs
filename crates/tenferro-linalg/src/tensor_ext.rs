@@ -865,13 +865,17 @@ pub(crate) fn validate_destination_residency(
     out: &TensorWrite<'_>,
     closing: ClosingStep,
 ) -> tenferro_tensor::Result<()> {
-    let out = out.as_read();
     #[cfg(feature = "cuda")]
-    if let Some(checked) = with_cuda_engine(session, |backend| {
-        crate::gpu::ensure_device_resident_read(backend, op, &out)
+    if let Some(checked) = with_cuda_engine(session, |backend| -> tenferro_tensor::Result<()> {
+        crate::gpu::ensure_device_resident_read(backend, op, &out.as_read())?;
+        if closing == ClosingStep::Contraction {
+            backend.preflight_dot_destination(op, out)?;
+        }
+        Ok(())
     }) {
         return checked;
     }
+    let out = out.as_read();
     if with_cpu_engine(session, |_| ()).is_some() {
         let placement = out.placement().clone();
         out.try_host(op)?;
@@ -887,6 +891,23 @@ pub(crate) fn validate_destination_residency(
         }
     }
     Ok(())
+}
+
+/// Whether a closing contraction must stage its result into an owned temporary.
+///
+/// The CUDA contraction writes through a raw submission whose seal can fail after cuTENSOR has
+/// already enqueued the write. Computing into a temporary and copying only after the contraction
+/// succeeds keeps `out` untouched on every error path.
+fn contraction_stages_on_session(session: &mut dyn Engine) -> bool {
+    #[cfg(feature = "cuda")]
+    {
+        with_cuda_engine(session, |_| ()).is_some()
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        let _ = session;
+        false
+    }
 }
 
 /// [`inv_read`] into a caller-owned destination: the solve against the identity writes `out`.
@@ -940,17 +961,27 @@ pub(crate) fn pinv_read_into(
         &out,
         ClosingStep::Contraction,
     )?;
+    let stage_contraction = contraction_stages_on_session(session);
     with_linalg_backend(session, OP, |backend| {
         let rtol = rtol.unwrap_or_else(|| default_pinv_rtol(a.dtype(), a.shape()));
         let outputs = three(backend.svd_read(a)?, OP)?;
         let (vs, uh) = pinv_factors_from_svd(outputs, rtol, backend)?;
         let config = matmul_trailing_batch_config(vs.shape().len());
-        backend.dot_general_read_into(
-            TensorRead::from_tensor(&vs),
-            TensorRead::from_tensor(&uh),
-            &config,
-            out,
-        )
+        if stage_contraction {
+            let result = backend.dot_general_read(
+                TensorRead::from_tensor(&vs),
+                TensorRead::from_tensor(&uh),
+                &config,
+            )?;
+            backend.copy_read_into(TensorRead::from_tensor(&result), out)
+        } else {
+            backend.dot_general_read_into(
+                TensorRead::from_tensor(&vs),
+                TensorRead::from_tensor(&uh),
+                &config,
+                out,
+            )
+        }
     })
 }
 fn norm_from_read<B: LinalgBackend + ?Sized>(

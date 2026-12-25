@@ -6,9 +6,9 @@
 use num_complex::{Complex32, Complex64};
 use tenferro_cpu::CpuEngine;
 use tenferro_tensor::{
-    AsView, BackendStorageHandle, DType, Dest, Engine, Error, ErrorKind, MemoryKind, Placement,
-    StorageBuffer, StridedSliceSpec, Tensor, TensorRead, TensorWrite, TypedTensor, TypedTensorView,
-    TypedTensorViewMut,
+    AsView, BackendStorage, BackendStorageHandle, DType, Dest, Engine, Error, ErrorKind,
+    MemoryKind, Placement, StorageBuffer, StridedSliceSpec, Tensor, TensorRead, TensorWrite,
+    TypedTensor, TypedTensorView, TypedTensorViewMut,
 };
 
 use super::support::*;
@@ -572,5 +572,92 @@ fn a_destination_on_another_placement_is_refused_before_any_numerical_work() -> 
         assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
         assert_eq!(pinned.as_slice::<f64>()?, vec![7.5; len], "{op:?}");
     }
+    Ok(())
+}
+
+/// A backend buffer whose storage refuses every write.
+#[derive(Debug)]
+struct ReadOnlyBackend(BackendStorageHandle<f64>);
+
+impl BackendStorage<f64> for ReadOnlyBackend {
+    fn backend_family(&self) -> &'static str {
+        self.0.backend_family()
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn allocation_domain(&self) -> Option<tenferro_tensor::AllocationDomainId> {
+        self.0.allocation_domain()
+    }
+
+    fn allocation_id(&self) -> Option<tenferro_tensor::AllocationId> {
+        self.0.allocation_id()
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// The complete-pivot fallback refuses an unwritable destination before factorizing `a`: a
+/// singular matrix that would be a numerical failure reports the destination error instead, and a
+/// rejected host destination keeps its sentinel bytes.
+#[test]
+fn full_pivot_fallback_rejects_an_unwritable_destination_before_factorizing() -> TestResult<()> {
+    let mut e = CpuEngine::serial();
+    let singular = tensor::<f64>((vec![2, 2], vec![1.0, 2.0, 2.0, 4.0]))?;
+    let b = tensor::<f64>(rhs())?;
+    let shape = vec![2, 1];
+    let len = 2;
+
+    let read_only = TypedTensor::<f64>::from_buffer_col_major(
+        shape.clone(),
+        StorageBuffer::Backend(Box::new(ReadOnlyBackend(
+            BackendStorageHandle::new_with_len(31, len),
+        ))),
+        Placement::default(),
+    )?;
+    let mut out = Tensor::from_typed(read_only);
+    let err = singular
+        .full_piv_lu_solve_into(&b, &mut e, Dest::overwrite(&mut out))
+        .expect_err("read-only destination");
+    assert!(
+        matches!(&err, Error::ReadOnlyStorage { op } if *op == "full_piv_lu_solve_read_into"),
+        "{err}"
+    );
+
+    let opaque = TypedTensor::<f64>::from_buffer_col_major(
+        shape.clone(),
+        StorageBuffer::Backend(Box::new(BackendStorageHandle::<f64>::new_with_len(32, len))),
+        Placement::default(),
+    )?;
+    let mut out = Tensor::from_typed(opaque);
+    let err = singular
+        .full_piv_lu_solve_into(&b, &mut e, Dest::overwrite(&mut out))
+        .expect_err("destination the CPU engine cannot write");
+    assert!(
+        matches!(&err, Error::RuntimeState { op, .. } if *op == "full_piv_lu_solve_read_into"),
+        "{err}"
+    );
+
+    // A pinned host destination is refused before the solve and keeps its sentinel.
+    let mut pinned = TypedTensor::<f64>::from_vec_col_major(shape, vec![7.5; len])?;
+    pinned.set_placement(Placement {
+        memory_kind: MemoryKind::PinnedHost,
+        device: None,
+        cpu_affinity: None,
+    })?;
+    let mut pinned = Tensor::from_typed(pinned);
+    let err = singular
+        .full_piv_lu_solve_into(&b, &mut e, Dest::overwrite(&mut pinned))
+        .expect_err("pinned destination");
+    assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
+    assert_eq!(pinned.as_slice::<f64>()?, vec![7.5; len]);
     Ok(())
 }

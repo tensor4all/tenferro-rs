@@ -71,3 +71,6 @@ tenferro_runtime::runtime_prepare_count
 # Owner: tenferro-linalg. Compact Householder `Q * B` hook of the CPU provider (tensor4all/tensor4all-rs#1830,
 # slice 1): `HouseholderQr::apply_q_left` forwards to it. See docs/design/api-and-convention-freeze.md.
 tenferro_linalg::provider::LinalgBackend::householder_qr_apply_q_left
+# Owner: tenferro-gpu, tenferro-linalg. #3401 preflight of the CUDA dot destination admission
+# (including the destination-view rank limit) before the pinv SVD. See docs/design/output-modes.md.
+tenferro_gpu::cuda::structural::CudaEngine::preflight_dot_destination

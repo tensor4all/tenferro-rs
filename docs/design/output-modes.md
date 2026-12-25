@@ -93,15 +93,17 @@ the triangular solve, and the contraction `(v diag(s⁺)) uᴴ`. The identity, t
 and SVD factors and the scaled products remain same-device intermediates, so a
 destination does not make these calls allocation-free. The destination's shape,
 dtype, overlap with the operands and residency on the executing engine are
-checked before the first factorization. `full_piv_lu_solve_into`
-is one provider call (`LinalgBackend::full_piv_lu_solve_read_into`). The registry
-`layout` entry of each operation states when its last step copies instead of
-writing directly.
+checked before the first factorization, as is the CUDA destination-view rank
+limit of the contraction's copy ABI for `pinv_into`. `full_piv_lu_solve_into`
+is one provider call (`LinalgBackend::full_piv_lu_solve_read_into`); its fallback
+preflights destination writability and whether the executing engine can write the
+destination before factorizing. The registry `layout` entry of each operation
+states when its last step copies instead of writing directly.
 
 | Entry | CUDA execution |
 | --- | --- |
 | `inv_into`, `lstsq_into` | The existing owned solve, then one device-local copy into the destination. |
-| `pinv_into` | The contraction hook: an owned destination is written directly, a supported destination view goes through a compact device scratch. |
+| `pinv_into` | The contraction computes into an owned temporary; one device-local copy fills the destination only after the contraction submission succeeds, so an error leaves it untouched. |
 | `full_piv_lu_solve_into` | Intentionally `Unsupported`, like the allocating entry. |
 
 A singular input of `inv_into` is a numerical failure on the CPU and leaves the
