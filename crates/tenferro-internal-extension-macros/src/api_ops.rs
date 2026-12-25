@@ -389,9 +389,9 @@ impl Registry {
             if let Some(aliasing) = &aliasing {
                 match aliasing.as_str() {
                     "forbidden" => {
-                        if op.destructive_aliasing_rationale.is_some() {
+                        if let Some(reason) = &op.destructive_aliasing_rationale {
                             return Err(syn::Error::new_spanned(
-                                op.destructive_aliasing_rationale.as_ref().unwrap(),
+                                reason,
                                 format!(
                                     "op `{}`: `destructive_aliasing_rationale` requires `destructive_aliasing: allowed`",
                                     op.name
@@ -426,9 +426,9 @@ impl Registry {
                         ));
                     }
                 }
-            } else if op.destructive_aliasing_rationale.is_some() {
+            } else if let Some(reason) = &op.destructive_aliasing_rationale {
                 return Err(syn::Error::new_spanned(
-                    op.destructive_aliasing_rationale.as_ref().unwrap(),
+                    reason,
                     "`destructive_aliasing_rationale` requires `destructive_aliasing: allowed`",
                 ));
             }
