@@ -5,3 +5,4 @@ mod destination_into;
 mod normalization_into;
 mod registry;
 mod structural_into;
+mod unary_into;

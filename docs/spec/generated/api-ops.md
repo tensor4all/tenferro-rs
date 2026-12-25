@@ -420,26 +420,26 @@ Outer product of two rank-1 tensors: `out[i, j] = a[i] * b[j]` (neither operand 
 
 | Op | concrete | traced | eager | Suffixes |
 |---|---|---|---|---|
-| `exp` | CoreOps | described | described | `exp` |
+| `exp` | CoreOps | described | described | `exp`, `exp_into` (overwrite) |
 | `neg` | CoreOps | described | described | `neg`, `neg_into` (overwrite) |
-| `sign` | CoreOps | described | described | `sign` |
+| `sign` | CoreOps | described | described | `sign`, `sign_into` (overwrite) |
 | `conj` | CoreOps | described | described | `conj`, `conj_into` (overwrite) |
-| `log` | CoreOps | described | described | `log` |
-| `expm1` | CoreOps | described | described | `expm1` |
-| `log1p` | CoreOps | described | described | `log1p` |
-| `erf` | CoreOps | described | described | `erf` |
-| `erfc` | CoreOps | described | described | `erfc` |
-| `sin` | CoreOps | described | described | `sin` |
-| `cos` | CoreOps | described | described | `cos` |
-| `tanh` | CoreOps | described | described | `tanh` |
-| `sqrt` | CoreOps | described | described | `sqrt` |
-| `rsqrt` | CoreOps | described | described | `rsqrt` |
+| `log` | CoreOps | described | described | `log`, `log_into` (overwrite) |
+| `expm1` | CoreOps | described | described | `expm1`, `expm1_into` (overwrite) |
+| `log1p` | CoreOps | described | described | `log1p`, `log1p_into` (overwrite) |
+| `erf` | CoreOps | described | described | `erf`, `erf_into` (overwrite) |
+| `erfc` | CoreOps | described | described | `erfc`, `erfc_into` (overwrite) |
+| `sin` | CoreOps | described | described | `sin`, `sin_into` (overwrite) |
+| `cos` | CoreOps | described | described | `cos`, `cos_into` (overwrite) |
+| `tanh` | CoreOps | described | described | `tanh`, `tanh_into` (overwrite) |
+| `sqrt` | CoreOps | described | described | `sqrt`, `sqrt_into` (overwrite) |
+| `rsqrt` | CoreOps | described | described | `rsqrt`, `rsqrt_into` (overwrite) |
 | `abs` | CoreOps | described | described | `abs` |
-| `sigmoid` | CoreOps | described | described | `sigmoid` |
-| `silu` | CoreOps | described | described | `silu` |
-| `softplus` | CoreOps | described | described | `softplus` |
-| `gelu` | CoreOps | described | described | `gelu` |
-| `gelu_tanh` | CoreOps | described | described | `gelu_tanh` |
+| `sigmoid` | CoreOps | described | described | `sigmoid`, `sigmoid_into` (overwrite) |
+| `silu` | CoreOps | described | described | `silu`, `silu_into` (overwrite) |
+| `softplus` | CoreOps | described | described | `softplus`, `softplus_into` (overwrite) |
+| `gelu` | CoreOps | described | described | `gelu`, `gelu_into` (overwrite) |
+| `gelu_tanh` | CoreOps | described | described | `gelu_tanh`, `gelu_tanh_into` (overwrite) |
 | `mul` | CoreOps | described | described | `mul`, `mul_into` (overwrite) |
 | `sub` | CoreOps | described | described | `sub`, `sub_into` (overwrite) |
 | `div` | CoreOps | described | described | `div`, `div_into` (overwrite) |
@@ -515,26 +515,26 @@ Classification counts: `materializing` 68, `view_transform` 8, `non_concrete` 10
 
 | Op | Class | View route | Aliasing | Current | Target | Planned | Rationale |
 |---|---|---|---|---|---|---|---|
-| `exp` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `exp` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `neg` | materializing | — | forbidden | overwrite | overwrite | — | — |
-| `sign` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `sign` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `conj` | materializing | — | forbidden | overwrite | overwrite | — | — |
-| `log` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `expm1` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `log1p` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `erf` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `erfc` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `sin` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `cos` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `tanh` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `sqrt` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `rsqrt` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `log` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `expm1` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `log1p` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `erf` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `erfc` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `sin` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `cos` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `tanh` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `sqrt` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `rsqrt` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `abs` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `sigmoid` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `silu` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `softplus` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `gelu` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `gelu_tanh` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `sigmoid` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `silu` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `softplus` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `gelu` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `gelu_tanh` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `mul` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `sub` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `div` | materializing | — | forbidden | overwrite | overwrite | — | — |
@@ -609,7 +609,7 @@ Elementwise exponential.
 - Options: none
 - Output: `V`
 - Dtypes: f32, f64, Complex32 or Complex64; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `exp_into` validates the overwrite destination before any provider work, runs the allocating `exp` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -632,7 +632,7 @@ Elementwise sign.
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `sign_into` validates the overwrite destination before any provider work, runs the allocating `sign` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -655,7 +655,7 @@ Elementwise natural logarithm.
 - Options: none
 - Output: `V`
 - Dtypes: f32, f64, Complex32 or Complex64; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `log_into` validates the overwrite destination before any provider work, runs the allocating `log` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -666,7 +666,7 @@ Elementwise `exp(x) - 1`.
 - Options: none
 - Output: `V`
 - Dtypes: f32, f64, Complex32 or Complex64; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `expm1_into` validates the overwrite destination before any provider work, runs the allocating `expm1` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -677,7 +677,7 @@ Elementwise `log(1 + x)`.
 - Options: none
 - Output: `V`
 - Dtypes: f32, f64, Complex32 or Complex64; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `log1p_into` validates the overwrite destination before any provider work, runs the allocating `log1p` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -688,7 +688,7 @@ Elementwise error function.
 - Options: none
 - Output: `V`
 - Dtypes: f32, f64, Complex32 or Complex64; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `erf_into` validates the overwrite destination before any provider work, runs the allocating `erf` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -700,7 +700,7 @@ Elementwise complementary error function.
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::erfc(&self) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
 - Dtypes: f32 or f64; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `erfc_into` validates the overwrite destination before any provider work, runs the allocating `erfc` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -711,7 +711,7 @@ Elementwise sine.
 - Options: none
 - Output: `V`
 - Dtypes: f32, f64, Complex32 or Complex64; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `sin_into` validates the overwrite destination before any provider work, runs the allocating `sin` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -722,7 +722,7 @@ Elementwise cosine.
 - Options: none
 - Output: `V`
 - Dtypes: f32, f64, Complex32 or Complex64; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `cos_into` validates the overwrite destination before any provider work, runs the allocating `cos` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -733,7 +733,7 @@ Elementwise hyperbolic tangent.
 - Options: none
 - Output: `V`
 - Dtypes: f32, f64, Complex32 or Complex64; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `tanh_into` validates the overwrite destination before any provider work, runs the allocating `tanh` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -744,7 +744,7 @@ Elementwise square root.
 - Options: none
 - Output: `V`
 - Dtypes: f32, f64, Complex32 or Complex64; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `sqrt_into` validates the overwrite destination before any provider work, runs the allocating `sqrt` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -755,7 +755,7 @@ Elementwise reciprocal square root.
 - Options: none
 - Output: `V`
 - Dtypes: f32, f64, Complex32 or Complex64; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `rsqrt_into` validates the overwrite destination before any provider work, runs the allocating `rsqrt` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -777,7 +777,7 @@ Logistic sigmoid.
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64.
-- Layout: One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.
+- Layout: One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output. `sigmoid_into` validates the overwrite destination before any provider work, runs the allocating `sigmoid` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -788,7 +788,7 @@ SiLU (`x * sigmoid(x)`).
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64.
-- Layout: One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.
+- Layout: One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output. `silu_into` validates the overwrite destination before any provider work, runs the allocating `silu` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -799,7 +799,7 @@ Softplus `log(1 + exp(x))`.
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64.
-- Layout: One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.
+- Layout: One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output. `softplus_into` validates the overwrite destination before any provider work, runs the allocating `softplus` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -810,7 +810,7 @@ GELU with the exact error function.
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64.
-- Layout: One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.
+- Layout: One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output. `gelu_into` validates the overwrite destination before any provider work, runs the allocating `gelu` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -821,7 +821,7 @@ GELU with the tanh approximation.
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64.
-- Layout: One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.
+- Layout: One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output. `gelu_tanh_into` validates the overwrite destination before any provider work, runs the allocating `gelu_tanh` route into one same-device result temporary, and copies it into the destination through the engine's validated `copy_read_into` path; it is a materialize-and-copy route, not a direct destination write. See `docs/design/output-modes.md`.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 

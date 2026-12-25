@@ -318,6 +318,57 @@ unary_into! {
     conj_into => conj_into;
 }
 
+/// Same-dtype unary operations without a provider read-into hook: validate the
+/// destination first, evaluate the allocating `*_read` entry into one
+/// same-device result temporary, and copy it with the engine's validated copy
+/// path. The temporary is not a direct destination write.
+macro_rules! unary_copy_into {
+    ($($name:ident => $body:ident;)*) => {$(
+        pub(crate) fn $name<X: AsView + ?Sized>(
+            a: &X,
+            e: &mut dyn Engine,
+            dest: Dest<<X::Repr as Repr>::Write<'_>>,
+        ) -> Res<()>
+        where
+            X::Repr: CoreRepr,
+        {
+            let op = stringify!($name);
+            let a = a.as_read();
+            let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
+            same_dtype_as_destination(op, &[&a], &out)?;
+            let out = prepare_overwrite_dest(
+                op,
+                std::slice::from_ref(&a),
+                Some(a.shape()),
+                Some(a.dtype()),
+                out,
+            )?;
+            let result = body::$body(a, e)?;
+            copy_result_into(op, result, out, e)
+        }
+    )*};
+}
+
+unary_copy_into! {
+    exp_into => exp;
+    sign_into => sign;
+    log_into => log;
+    expm1_into => expm1;
+    log1p_into => log1p;
+    erf_into => erf;
+    erfc_into => erfc;
+    sin_into => sin;
+    cos_into => cos;
+    tanh_into => tanh;
+    sqrt_into => sqrt;
+    rsqrt_into => rsqrt;
+    sigmoid_into => sigmoid;
+    silu_into => silu;
+    softplus_into => softplus;
+    gelu_into => gelu;
+    gelu_tanh_into => gelu_tanh;
+}
+
 pub(crate) fn where_select<X: AsView + ?Sized, Y: SelectOperand<X::Repr> + ?Sized>(
     condition: &X,
     on_true: &Y,

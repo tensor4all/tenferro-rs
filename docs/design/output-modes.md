@@ -173,6 +173,22 @@ backend validation remains in the provider, which still owns its execution
 layout and device checks; the concrete preflight adds the public boundary checks
 above before the provider is entered.
 
+### Same-dtype unary overwrite destinations (#3355)
+
+`exp_into`, `sign_into`, `log_into`, `expm1_into`, `log1p_into`, `erf_into`,
+`erfc_into`, `sin_into`, `cos_into`, `tanh_into`, `sqrt_into`, `rsqrt_into`,
+`sigmoid_into`, `silu_into`, `softplus_into`, `gelu_into` and `gelu_tanh_into`
+declare `Dest::Overwrite` on the concrete layer only, alongside the existing
+`neg_into` and `conj_into`. Each validates the destination with the shared
+preflight before provider work, then runs the same allocating `*_read` entry
+(including the exact activation approximation and dtype/domain admission) into
+one same-device result temporary and copies it into the destination through the
+engine's validated `copy_read_into` path. They are materialize-and-copy routes,
+not direct destination writes, because the provider exposes no read-into hook
+for these operations; unsupported complex or integer inputs fail exactly like
+the allocating entry and leave the destination untouched. `neg_into` and
+`conj_into` keep their existing direct provider write signatures.
+
 ## View transforms and non-concrete entries (#3359)
 
 The eight layout transformations intentionally have no `_into` spelling. Each
