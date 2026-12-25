@@ -817,7 +817,14 @@ def test_destination_compiled_method_with_wrong_signature_fails() -> None:
     assert any("does not take `Dest<...>` and return `Result<()>`" in e for e in errors), errors
 
     dest = "tenferro_tensor::dest::Dest<<Self::Repr as tenferro_tensor::view::Repr>::Write<'_>>"
-    for replacement in (f"core::option::Option<{dest}>", f"{dest}, u8"):
+    for replacement in (
+        f"core::option::Option<{dest}>",
+        f"{dest}, u8",
+        f"&{dest}",
+        f"{dest}::Assoc",
+        f"{dest} + Send",
+        "other_crate::Dest<u8>",
+    ):
         bad_dest = add_sig.replace(dest, replacement)
         assert bad_dest != add_sig
         errors = errors_after(add=[bad_dest], remove=[add_sig], file="tenferro-runtime.txt")
@@ -830,6 +837,60 @@ def test_destination_compiled_method_with_wrong_signature_fails() -> None:
     )
     errors = errors_after(add=[bad_return], remove=[add_sig], file="tenferro-runtime.txt")
     assert any("does not take `Dest<...>` and return `Result<()>`" in e for e in errors), errors
+
+    # Composite destination containers must carry `Dest<...>` at every
+    # destination payload position.
+    svd_sig = _concrete_into_sig("tenferro_linalg", "LinalgOps", "svd")
+    real_dest = (
+        "tenferro_tensor::dest::Dest<<Self::Repr as tenferro_linalg::LinalgRepr>::RealWrite>"
+    )
+    svd_dest = f"tenferro_linalg::Svd<{dest}, {real_dest}>"
+    assert svd_dest in svd_sig
+    for replacement in (
+        "tenferro_linalg::Svd<u8, u8>",
+        f"tenferro_linalg::Svd<{dest}, u8>",
+        f"tenferro_linalg::Svd<{dest}>",
+    ):
+        bad_dest = svd_sig.replace(svd_dest, replacement)
+        assert bad_dest != svd_sig
+        errors = errors_after(add=[bad_dest], remove=[svd_sig], file="tenferro-linalg.txt")
+        assert any("does not take `Svd<...>` and return `Result<()>`" in e for e in errors), errors
+
+
+def test_destination_trait_identity_includes_full_path() -> None:
+    registry = """\
+api_ops! {
+    family: fixture;
+    destination_policy;
+
+    layer concrete {
+        trait_def: pub trait FixtureOps;
+        dest: tenferro_tensor::Dest<W>;
+    }
+
+    op add {
+        options: none;
+        layers: [concrete];
+        into: [overwrite];
+        target_into: [overwrite];
+    }
+}
+"""
+    good = _concrete_into_sig("tenferro_fixture", "FixtureOps", "add")
+    decoy = good.replace(
+        "tenferro_fixture::FixtureOps::", "tenferro_fixture::decoy::FixtureOps::"
+    )
+    errors = _dest_fixture_run(registry, {"tenferro-fixture.txt": [decoy]})
+    assert any(
+        "has no compiled method `tenferro_fixture::FixtureOps::add_into`" in e for e in errors
+    ), errors
+    # A same-named trait in another module is not the registered concrete trait.
+    other = good.replace(
+        "tenferro_fixture::FixtureOps::add_into",
+        "tenferro_fixture::other::FixtureOps::helper_into",
+    )
+    errors = _dest_fixture_run(registry, {"tenferro-fixture.txt": [good, other]})
+    assert errors == [], errors
 
 
 def test_destination_unadvertised_compiled_into_method_fails() -> None:
@@ -1048,6 +1109,8 @@ api_ops! {
         layers: [concrete];
         into: [];
         target_into: [overwrite];
+        destination_class: materializing;
+        destructive_aliasing: forbidden;
     }
 }
 """
@@ -1064,20 +1127,60 @@ api_ops! {
 
 | Op | Class | View route | Aliasing | Current | Target | Planned | Rationale |
 |---|---|---|---|---|---|---|---|
-| `foo` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `foo` | materializing | — | forbidden | overwrite | overwrite | overwrite | — |
 <!-- api-ops:fixture:end -->
 """
     errors = _dest_fixture_run(registry, {"tenferro-fixture.txt": []}, api_ops_md=stale_doc)
     assert any("summary suffixes for `foo` drift" in e for e in errors), errors
     assert any("destination policy row for `foo` drifts" in e for e in errors), errors
 
+    # A dedicated 8-column row drift fails even when the summary suffixes agree.
+    row_drift_doc = """\
+<!-- api-ops:fixture:begin -->
+## fixture
+
+| Op | concrete | Suffixes |
+|---|---|---|
+| `foo` | FixtureOps | `foo` |
+
+### Destination policy
+
+| Op | Class | View route | Aliasing | Current | Target | Planned | Rationale |
+|---|---|---|---|---|---|---|---|
+| `foo` | materializing | — | allowed | — | overwrite | overwrite | — |
+<!-- api-ops:fixture:end -->
+"""
+    errors = _dest_fixture_run(registry, {"tenferro-fixture.txt": []}, api_ops_md=row_drift_doc)
+    assert not any("summary suffixes" in e for e in errors), errors
+    assert any("destination policy row for `foo` drifts" in e for e in errors), errors
+
 
 def test_destination_report_flags_unresolved_targets_and_matches_repo() -> None:
     report_text, unresolved = CHECKER.destination_report(ROOT)
-    assert "| `core` | 86 | 8 | 60 | 18 |" in report_text, report_text
-    assert "| `linalg` | 23 | 12 | 10 | 1 |" in report_text, report_text
-    assert unresolved == 70, unresolved
-    assert "UNRESOLVED TARGETS" in report_text and "#3349" in report_text, report_text
+    reg = CHECKER.parse_registries(ROOT)
+    expected_unresolved = 0
+    policy_families = [fam for fam in reg.families if fam.destination_policy]
+    assert policy_families, "no destination_policy registries parsed"
+    for fam in policy_families:
+        implemented = family_unresolved = omissions = 0
+        for op in fam.ops:
+            if op.target_into is None or op.planned_into:
+                family_unresolved += 1
+            elif not op.target_into:
+                omissions += 1
+            else:
+                implemented += 1
+        expected_unresolved += family_unresolved
+        row = (
+            f"| `{fam.family}` | {len(fam.ops)} | {implemented} | "
+            f"{family_unresolved} | {omissions} |"
+        )
+        assert row in report_text, report_text
+    assert unresolved == expected_unresolved, unresolved
+    if expected_unresolved:
+        assert "UNRESOLVED TARGETS" in report_text and "#3349" in report_text, report_text
+    else:
+        assert "ALL TARGETS IMPLEMENTED" in report_text, report_text
     assert "do not certify per-backend" in report_text, report_text
 
     # An all-implemented fixture reports 0 unresolved targets.

@@ -191,6 +191,7 @@ class LayerSpec:
     has_dest: bool = False
     dest_expr: str | None = None
     cfg: str | None = None
+    types: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -272,6 +273,7 @@ def parse_registries(root: pathlib.Path) -> Registry:
         in_bracket_field: str | None = None  # "layers" | "into" | "target_into"
         bracket_buf: list[str] = []
         awaiting_rationale = False
+        awaiting_aliasing_rationale = False
 
         def flush_exception() -> None:
             nonlocal exception, status, symbols, in_symbols
@@ -311,6 +313,7 @@ def parse_registries(root: pathlib.Path) -> Registry:
                 in_omissions = False
                 in_bracket_field = None
                 awaiting_rationale = False
+                awaiting_aliasing_rationale = False
                 layer = LayerSpec(name=m.group(1))
                 fam.layers[layer.name] = layer
                 if line.rstrip().endswith("}"):
@@ -322,6 +325,7 @@ def parse_registries(root: pathlib.Path) -> Registry:
                 in_omissions = False
                 in_bracket_field = None
                 awaiting_rationale = False
+                awaiting_aliasing_rationale = False
                 op = OpSpec(name=m.group(1))
                 fam.ops.append(op)
                 continue
@@ -332,6 +336,7 @@ def parse_registries(root: pathlib.Path) -> Registry:
                 in_omissions = False
                 in_bracket_field = None
                 awaiting_rationale = False
+                awaiting_aliasing_rationale = False
                 exception = m.group(1)
                 continue
 
@@ -346,6 +351,8 @@ def parse_registries(root: pathlib.Path) -> Registry:
                     layer.dest_expr = m.group(1).strip()
                 elif m := CFG_FIELD_RE.match(line):
                     layer.cfg = m.group(1).strip()
+                elif m := re.match(r"^\s+([A-Za-z_]\w*)\s*=\s*(.+?)\s*,?\s*$", line):
+                    layer.types[m.group(1)] = m.group(2).strip()
                 continue
 
             if op is not None:
@@ -354,6 +361,7 @@ def parse_registries(root: pathlib.Path) -> Registry:
                     in_omissions = False
                     in_bracket_field = None
                     awaiting_rationale = False
+                    awaiting_aliasing_rationale = False
                     continue
                 if in_omissions:
                     for q in QUOTED_STR_RE.findall(line):
@@ -375,6 +383,11 @@ def parse_registries(root: pathlib.Path) -> Registry:
                     if m := re.match(r'^\s*"((?:[^"\\]|\\.)*)";$', line):
                         op.into_rationale = _unescape_rust_str(m.group(1))
                     awaiting_rationale = False
+                    continue
+                if awaiting_aliasing_rationale:
+                    if m := re.match(r'^\s*"((?:[^"\\]|\\.)*)";$', line):
+                        op.destructive_aliasing_rationale = _unescape_rust_str(m.group(1))
+                    awaiting_aliasing_rationale = False
                     continue
                 if m := SIGNATURE_RE.match(line):
                     reg.signatures[_unescape_rust_str(m.group(2))] = (op.name, where)
@@ -399,6 +412,8 @@ def parse_registries(root: pathlib.Path) -> Registry:
                     op.destructive_aliasing_rationale = _unescape_rust_str(m.group(1))
                 elif line.strip() == "into_rationale:":
                     awaiting_rationale = True
+                elif line.strip() == "destructive_aliasing_rationale:":
+                    awaiting_aliasing_rationale = True
                 elif m := DEST_FIELD_RE.match(line):
                     op.dest = m.group(1).strip()
                 elif line.strip().startswith("omissions: ["):
@@ -532,6 +547,122 @@ def last_param(params: str) -> str:
         elif c == "," and depth == 0:
             start = i + 1
     return params[start:].strip()
+
+
+def _split_top_level_type_args(inner: str) -> list[str]:
+    args: list[str] = []
+    depth, start = 0, 0
+    for i, c in enumerate(inner):
+        if c in "<([{":
+            depth += 1
+        elif c in ">)]}":
+            if not (c == ">" and i > 0 and inner[i - 1] == "-"):
+                depth -= 1
+        elif c == "," and depth == 0:
+            args.append(inner[start:i].strip())
+            start = i + 1
+    tail = inner[start:].strip()
+    if tail or args:
+        args.append(tail)
+    return args
+
+
+def _parse_type_expr(text: str) -> tuple[str, list[str] | None, str] | None:
+    """Parse a leading balanced type path and its generic arguments.
+
+    Returns `(path, args, rest)` where `rest` is whatever follows the balanced
+    type. `args` is None when the path has no angle-bracketed arguments.
+    """
+    s = text.strip()
+    m = re.match(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*", s)
+    if m is None:
+        return None
+    path = m.group(0)
+    i = m.end()
+    while i < len(s) and s[i].isspace():
+        i += 1
+    if i < len(s) and s[i] == "<":
+        depth = 0
+        j = i
+        while j < len(s):
+            c = s[j]
+            if c == "<":
+                depth += 1
+            elif c == ">":
+                if not (j > 0 and s[j - 1] == "-"):
+                    depth -= 1
+                    if depth == 0:
+                        inner = s[i + 1 : j]
+                        return path, _split_top_level_type_args(inner), s[j + 1 :]
+            j += 1
+        return None
+    return path, None, s[i:]
+
+
+def _resolve_type_alias(expr: str, types: dict[str, str], seen: frozenset[str] = frozenset()) -> str:
+    s = expr.strip().rstrip(";").strip()
+    if s in types and s not in seen:
+        return _resolve_type_alias(types[s], types, seen | {s})
+    return s
+
+
+def _canonical_dest_path(path: str, crate: str) -> str:
+    if path.startswith("crate::"):
+        path = f"{crate}::{path[len('crate::'):]}"
+    if path == "tenferro_tensor::Dest":
+        return "tenferro_tensor::dest::Dest"
+    return path
+
+
+def _is_dest_type(text: str) -> bool:
+    parsed = _parse_type_expr(text)
+    if parsed is None:
+        return False
+    path, args, rest = parsed
+    if rest.strip() or path != "tenferro_tensor::dest::Dest":
+        return False
+    return args is not None and len(args) == 1 and bool(args[0].strip())
+
+
+def _dest_label(expected_expr: str, layer: LayerSpec) -> str:
+    parsed = _parse_type_expr(_resolve_type_alias(expected_expr, layer.types))
+    if parsed is None:
+        return "destination"
+    return strip_generics(parsed[0].split("::")[-1])
+
+
+def _dest_type_matches(actual: str, expected_expr: str, layer: LayerSpec, crate: str) -> bool:
+    """Validate the full balanced destination parameter against the registry."""
+    expected = _resolve_type_alias(expected_expr, layer.types)
+    parsed_expected = _parse_type_expr(expected)
+    if parsed_expected is None:
+        return False
+    exp_path, exp_args, exp_rest = parsed_expected
+    if exp_rest.strip():
+        return False
+    canonical = _canonical_dest_path(exp_path, crate)
+    if canonical == "tenferro_tensor::dest::Dest":
+        return _is_dest_type(actual)
+    parsed_actual = _parse_type_expr(actual)
+    if parsed_actual is None:
+        return False
+    act_path, act_args, act_rest = parsed_actual
+    if act_rest.strip() or act_path != canonical:
+        return False
+    if exp_args is None or act_args is None or len(act_args) != len(exp_args):
+        return False
+    for exp_arg, act_arg in zip(exp_args, act_args):
+        resolved_arg = _resolve_type_alias(exp_arg, layer.types)
+        parsed_arg = _parse_type_expr(resolved_arg)
+        if parsed_arg is None:
+            return False
+        arg_path, _, arg_rest = parsed_arg
+        if arg_rest.strip():
+            return False
+        if _canonical_dest_path(arg_path, crate) == "tenferro_tensor::dest::Dest":
+            if not _is_dest_type(act_arg):
+                return False
+    return True
 
 
 def trait_impls_for(lines: list[str], target_receivers: tuple[str, ...] | set[str]) -> dict[str, set[str]]:
@@ -675,29 +806,30 @@ def check_compiled_destination_methods(
             continue
         for path in crate_profiles:
             lines = path.read_text(encoding="utf-8").splitlines()
-            trait_methods: dict[tuple[str, str], list[Item]] = {}
+            trait_methods: dict[tuple[tuple[str, ...], str], list[Item]] = {}
             for raw in lines:
                 item = parse_fn(raw)
                 if item is None or len(item.path) < 3:
                     continue
                 if strip_generics(item.path[0]) != fam.crate:
                     continue
-                trait_methods.setdefault((item.owner, item.name), []).append(item)
+                trait_path = tuple(strip_generics(p) for p in item.path[:-1])
+                trait_methods.setdefault((trait_path, item.name), []).append(item)
 
             for layer in dest_layers:
                 assert layer.trait_name is not None
+                expected_trait_path = (fam.crate, layer.trait_name)
                 declared_into_ops: set[str] = set()
                 for op in fam.ops:
                     if layer.name not in op.layers or not op.into:
                         continue
                     # Bare override parameters (e.g. WR) are substituted by codegen
                     # and retain the layer's outer type. Named containers override it.
-                    expected = re.match(r"(?:\w+::)*(\w+)\s*<", op.dest or "") or re.match(
-                        r"(?:\w+::)*(\w+)\s*<", layer.dest_expr or ""
-                    )
+                    expected_expr = op.dest or layer.dest_expr or ""
+                    expected_label = _dest_label(expected_expr, layer)
                     method = f"{op.name}_into"
                     declared_into_ops.add(method)
-                    matches = trait_methods.get((layer.trait_name, method), [])
+                    matches = trait_methods.get((expected_trait_path, method), [])
                     if not matches:
                         errors.append(
                             f"{path.name}: advertised destination mode(s) [{', '.join(op.into)}] "
@@ -707,8 +839,9 @@ def check_compiled_destination_methods(
                         continue
                     valid = False
                     for item in matches:
-                        actual = re.match(r"(?:\w+::)*(\w+)\s*<", last_param(item.params))
-                        has_dest = expected is None or (actual is not None and actual[1] == expected[1])
+                        has_dest = _dest_type_matches(
+                            last_param(item.params), expected_expr, layer, fam.crate
+                        )
                         has_unit_res = bool(UNIT_RESULT_RE.search(item.ret))
                         if has_dest and has_unit_res:
                             valid = True
@@ -716,12 +849,12 @@ def check_compiled_destination_methods(
                     if not valid:
                         errors.append(
                             f"{path.name}: compiled destination method "
-                            f"`{fam.crate}::{layer.trait_name}::{method}` does not take `{expected[1] if expected else 'destination'}<...>` "
+                            f"`{fam.crate}::{layer.trait_name}::{method}` does not take `{expected_label}<...>` "
                             f"and return `Result<()>` ({fam.where}):\n    {matches[0].line}"
                         )
                 # Reject unadvertised `*_into` methods compiled onto the concrete layer trait.
-                for (owner, method), items in sorted(trait_methods.items()):
-                    if owner != layer.trait_name or not method.endswith("_into"):
+                for (trait_path, method), items in sorted(trait_methods.items()):
+                    if trait_path != expected_trait_path or not method.endswith("_into"):
                         continue
                     if method in declared_into_ops:
                         continue
