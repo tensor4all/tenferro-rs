@@ -897,3 +897,199 @@ fn structural_into_typed_rejects_placement_mismatch_before_writing() -> TR<()> {
     }
     Ok(())
 }
+
+#[test]
+fn structural_into_typed_rejects_invalid_requests_before_writing() -> TR<()> {
+    use tenferro_tensor::{MemoryKind, Placement, StorageBuffer};
+
+    let mut e = CpuEngine::serial();
+    let input = TypedTensor::<f64>::from_vec_col_major(vec![2, 2], data(4))?;
+    let config = PadConfig {
+        edge_padding_low: vec![1, 0],
+        edge_padding_high: vec![0, 0],
+        interior_padding: vec![0, 0],
+    };
+    let pad_shape = vec![3, 2];
+
+    // Undeclared accumulate / scaled modes are Unsupported and non-writing.
+    for label in ["accumulate", "scaled"] {
+        for (name, shape, call) in [
+            ("tril_into", vec![2, 2], 0usize),
+            ("triu_into", vec![2, 2], 1),
+            ("extract_diag_into", vec![2], 2),
+            ("embed_diag_into", vec![2, 2, 2], 3),
+            ("pad_into", pad_shape.clone(), 4),
+            ("concatenate_into", vec![2, 4], 5),
+        ] {
+            let len: usize = shape.iter().product();
+            let mut out = TypedTensor::<f64>::from_vec_col_major(shape, vec![7.5_f64; len])?;
+            let before = out.as_slice()?.to_vec();
+            let dest = if label == "accumulate" {
+                Dest::accumulate(&mut out)
+            } else {
+                Dest::scaled(&mut out, 2.0_f64, 0.0_f64)
+            };
+            let result = match call {
+                0 => input.tril_into(0, &mut e, dest),
+                1 => input.triu_into(0, &mut e, dest),
+                2 => input.extract_diag_into(0, 1, &mut e, dest),
+                3 => input.embed_diag_into(0, 1, &mut e, dest),
+                4 => input.pad_into(config.clone(), &mut e, dest),
+                _ => TypedTensor::<f64>::concatenate_into(&[&input, &input], -1, &mut e, dest),
+            };
+            let err = result.expect_err(name);
+            assert_eq!(err.kind(), ErrorKind::Unsupported, "{name} {label}: {err}");
+            assert_eq!(out.as_slice()?, before.as_slice());
+        }
+    }
+
+    // Wrong destination shape is rejected before the copy writes anything.
+    for (name, shape, call) in [
+        ("tril_into", vec![2, 3], 0usize),
+        ("triu_into", vec![2, 3], 1),
+        ("extract_diag_into", vec![3], 2),
+        ("embed_diag_into", vec![2, 2], 3),
+        ("pad_into", vec![2, 2], 4),
+        ("concatenate_into", vec![2, 3], 5),
+    ] {
+        let len: usize = shape.iter().product();
+        let mut out = TypedTensor::<f64>::from_vec_col_major(shape, vec![9.25_f64; len])?;
+        let before = out.as_slice()?.to_vec();
+        let result = match call {
+            0 => input.tril_into(0, &mut e, Dest::overwrite(&mut out)),
+            1 => input.triu_into(0, &mut e, Dest::overwrite(&mut out)),
+            2 => input.extract_diag_into(0, 1, &mut e, Dest::overwrite(&mut out)),
+            3 => input.embed_diag_into(0, 1, &mut e, Dest::overwrite(&mut out)),
+            4 => input.pad_into(config.clone(), &mut e, Dest::overwrite(&mut out)),
+            _ => TypedTensor::<f64>::concatenate_into(
+                &[&input, &input],
+                -1,
+                &mut e,
+                Dest::overwrite(&mut out),
+            ),
+        };
+        let err = result.expect_err(name);
+        assert!(
+            matches!(err.kind(), ErrorKind::Validation(_)),
+            "{name}: {err}"
+        );
+        assert_eq!(
+            out.as_slice()?,
+            before.as_slice(),
+            "{name} modified destination"
+        );
+    }
+
+    // Invalid input dimensions/configuration are rejected before writing.
+    {
+        let rank1 = TypedTensor::<f64>::from_vec_col_major(vec![3], data(3))?;
+        let mut out = TypedTensor::<f64>::from_vec_col_major(vec![3], vec![99.5_f64; 3])?;
+        let before = out.as_slice()?.to_vec();
+        let err = rank1
+            .tril_into(0, &mut e, Dest::overwrite(&mut out))
+            .expect_err("rank-1 tril_into");
+        assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
+        assert_eq!(out.as_slice()?, before.as_slice());
+
+        let mut out = TypedTensor::<f64>::from_vec_col_major(vec![2], vec![99.5_f64; 2])?;
+        let before = out.as_slice()?.to_vec();
+        let err = input
+            .extract_diag_into(0, 0, &mut e, Dest::overwrite(&mut out))
+            .expect_err("duplicate diagonal axes");
+        assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
+        assert_eq!(out.as_slice()?, before.as_slice());
+
+        let mut out = TypedTensor::<f64>::from_vec_col_major(vec![2, 2], vec![99.5_f64; 4])?;
+        let before = out.as_slice()?.to_vec();
+        let bad_pad = PadConfig {
+            edge_padding_low: vec![1],
+            edge_padding_high: vec![0, 0],
+            interior_padding: vec![0, 0],
+        };
+        let err = input
+            .pad_into(bad_pad, &mut e, Dest::overwrite(&mut out))
+            .expect_err("rank-mismatched pad config");
+        assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
+        assert_eq!(out.as_slice()?, before.as_slice());
+
+        let tall = TypedTensor::<f64>::from_vec_col_major(vec![3, 2], data(6))?;
+        let mut out = TypedTensor::<f64>::from_vec_col_major(vec![2, 5], vec![99.5_f64; 10])?;
+        let before = out.as_slice()?.to_vec();
+        let err = TypedTensor::<f64>::concatenate_into(
+            &[&input, &tall],
+            -1,
+            &mut e,
+            Dest::overwrite(&mut out),
+        )
+        .expect_err("mismatched non-axis dimension");
+        assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
+        assert_eq!(out.as_slice()?, before.as_slice());
+
+        let mut out = TypedTensor::<f64>::from_vec_col_major(vec![2, 2], vec![99.5_f64; 4])?;
+        let before = out.as_slice()?.to_vec();
+        let err = TypedTensor::<f64>::concatenate_into(&[], 0, &mut e, Dest::overwrite(&mut out))
+            .expect_err("empty concatenate input list");
+        assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
+        assert_eq!(out.as_slice()?, before.as_slice());
+    }
+
+    // Destructive aliasing between typed device input and destination is rejected.
+    {
+        let domain = AllocationDomainId::fresh();
+        let shared = AllocationId::from_backend_id(77);
+        let other = AllocationId::from_backend_id(78);
+        let placement = Placement {
+            memory_kind: MemoryKind::Device,
+            device: None,
+            cpu_affinity: None,
+        };
+        let device_tensor = |shape: &[usize], allocation: AllocationId| -> TR<TypedTensor<f64>> {
+            let len = shape.iter().product::<usize>();
+            Ok(TypedTensor::<f64>::from_buffer_col_major(
+                shape.to_vec(),
+                StorageBuffer::Backend(Box::new(SharedStorage {
+                    domain,
+                    allocation,
+                    len,
+                    read_only: false,
+                })),
+                placement.clone(),
+            )?)
+        };
+        let device_input = device_tensor(&[2, 2], shared)?;
+        let device_input2 = device_tensor(&[2, 2], other)?;
+        for (name, dest_shape, call) in [
+            ("tril_into", vec![2, 2], 0usize),
+            ("triu_into", vec![2, 2], 1),
+            ("extract_diag_into", vec![2], 2),
+            ("embed_diag_into", vec![2, 2], 3),
+            ("pad_into", vec![3, 2], 4),
+            ("concatenate_into", vec![2, 4], 5),
+        ] {
+            let mut out = device_tensor(&dest_shape, shared)?;
+            let result = match call {
+                0 => device_input.tril_into(0, &mut e, Dest::overwrite(&mut out)),
+                1 => device_input.triu_into(0, &mut e, Dest::overwrite(&mut out)),
+                2 => device_input.extract_diag_into(0, 1, &mut e, Dest::overwrite(&mut out)),
+                3 => device_input.embed_diag_into(0, 1, &mut e, Dest::overwrite(&mut out)),
+                4 => device_input.pad_into(config.clone(), &mut e, Dest::overwrite(&mut out)),
+                _ => TypedTensor::<f64>::concatenate_into(
+                    &[&device_input, &device_input2],
+                    -1,
+                    &mut e,
+                    Dest::overwrite(&mut out),
+                ),
+            };
+            let err = result.expect_err(name);
+            assert!(
+                matches!(err.kind(), ErrorKind::Validation(_)),
+                "{name}: {err}"
+            );
+            assert!(
+                err.to_string().contains("overlaps"),
+                "{name} should report overlapping storage: {err}"
+            );
+        }
+    }
+    Ok(())
+}
