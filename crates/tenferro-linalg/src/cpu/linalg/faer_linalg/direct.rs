@@ -11,6 +11,7 @@
 
 use core::mem::MaybeUninit;
 
+use strided_view::RawStridedRef;
 use tcontract_exec::Exec;
 use tenferro_cpu::BufferPool;
 use tenferro_tensor::{TypedTensorView, TypedTensorViewMut};
@@ -323,5 +324,61 @@ pub(crate) fn triangular_solve_into<T: FaerLinalg>(
         exec,
     )
     .map_err(provider(Op::TriangularSolve))?;
+    Ok(true)
+}
+
+/// `rhs_shape` is the matrix shape `[n, 1, batch...]` of a vector right-hand side, `None` for a
+/// right-hand side that already is a matrix.
+pub(crate) fn full_piv_lu_solve_into<T: FaerLinalg>(
+    exec: &mut Exec<'_>,
+    buffers: &mut BufferPool,
+    a: &TypedTensorView<'_, T>,
+    b: &TypedTensorView<'_, T>,
+    rhs_shape: Option<&[usize]>,
+    out: &mut TypedTensorViewMut<'_, T>,
+) -> tenferro_tensor::Result<bool> {
+    const OP: &str = "full_piv_lu_solve_read_into";
+    let (n, nrhs, batch_shape) =
+        solve_shapes(OP, a.shape(), rhs_shape.unwrap_or_else(|| b.shape()), true)?;
+    let reversed = |strides: &[isize]| strides.iter().any(|&stride| stride < 0);
+    if has_zero_dim(a.shape())
+        || has_zero_dim(b.shape())
+        || reversed(a.strides())
+        || reversed(b.strides())
+    {
+        return Ok(false);
+    }
+    let Some(x) = direct_slice(out, b.shape())? else {
+        return Ok(false);
+    };
+    let batch = checked_product(OP, "batch shape", batch_shape)?;
+    let column_strides;
+    let rhs = match rhs_shape {
+        None => raw_view(OP, b)?,
+        Some(shape) => {
+            // The inserted column axis has extent one, so its stride is never stepped.
+            let mut strides = b.strides().to_vec();
+            strides.insert(1, 1);
+            column_strides = strides;
+            RawStridedRef::new(b.host_storage()?, shape, &column_strides, b.offset()).map_err(
+                |error| tenferro_tensor::Error::invalid_argument(OP, "b", error.to_string()),
+            )?
+        }
+    };
+    let mut workspace = pooled_workspace::<T>(
+        buffers,
+        tlinalg::full_piv_lu::full_piv_lu_solve_workspace::<T>(n, nrhs, batch, exec)
+            .map_err(provider(Op::FullPivLuSolve)),
+    )?;
+    tlinalg::full_piv_lu::full_piv_lu_solve_into(
+        Op::FullPivLuSolve,
+        raw_view(OP, a)?,
+        rhs,
+        false,
+        x,
+        workspace.bytes_mut(),
+        exec,
+    )
+    .map_err(provider(Op::FullPivLuSolve))?;
     Ok(true)
 }

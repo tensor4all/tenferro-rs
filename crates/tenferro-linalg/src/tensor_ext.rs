@@ -528,28 +528,7 @@ impl ReadLinalg for TensorRead<'_> {
         session: &mut dyn Engine,
     ) -> tenferro_tensor::Result<Tensor> {
         with_linalg_backend(session, "full_piv_lu_solve_read", |backend| {
-            // Every surface goes through the backend solve, which rejects a rank-deficient
-            // system (a pivot at or below `eps * max|pivot|`). A borrowed view is made compact
-            // first.
-            let a_owned;
-            let a = match self.as_tensor() {
-                Some(a) => a,
-                None => {
-                    let shape = self.shape().to_vec();
-                    a_owned = backend.reshape_read(self, &shape)?;
-                    &a_owned
-                }
-            };
-            let b_owned;
-            let b = match b.as_tensor() {
-                Some(b) => b,
-                None => {
-                    let shape = b.shape().to_vec();
-                    b_owned = backend.reshape_read(b, &shape)?;
-                    &b_owned
-                }
-            };
-            backend.full_piv_lu_solve(a, b, false)
+            crate::provider::full_piv_lu_solve_gathered(backend, self, b)
         })
     }
     fn solve_read(
@@ -806,6 +785,82 @@ fn pinv_read<B: LinalgBackend + ?Sized>(
     let outputs = three(backend.svd_read(a)?, "pinv_read")?;
     pinv_from_svd(outputs, rtol.unwrap_or(default_rtol), backend)
 }
+
+/// Checks a composite's destination against the result's shape and dtype and against the
+/// operands' storage, before anything is computed. The step that writes `out` checks its
+/// placement against the intermediates it combines, also before the first write.
+fn validate_composite_destination(
+    op: &'static str,
+    shape: &[usize],
+    dtype: DType,
+    inputs: &[TensorRead<'_>],
+    out: &TensorWrite<'_>,
+) -> tenferro_tensor::Result<()> {
+    if out.shape() != shape {
+        return Err(tenferro_tensor::Error::shape_mismatch(
+            op,
+            shape.to_vec(),
+            out.shape().to_vec(),
+        ));
+    }
+    if out.dtype() != dtype {
+        return Err(tenferro_tensor::Error::dtype_mismatch(
+            op,
+            dtype,
+            out.dtype(),
+        ));
+    }
+    tenferro_tensor::backend::validate_read_into_destination(op, inputs, out)
+}
+
+/// [`inv_read`] into a caller-owned destination: the solve against the identity writes `out`.
+pub(crate) fn inv_read_into(
+    a: TensorRead<'_>,
+    out: TensorWrite<'_>,
+    session: &mut dyn Engine,
+) -> tenferro_tensor::Result<()> {
+    const OP: &str = "inv_into";
+    with_linalg_backend(session, OP, |backend| {
+        ensure_float_or_complex(OP, a.dtype())?;
+        crate::validation::validate_square_matrix(OP, a.shape())?;
+        validate_composite_destination(OP, a.shape(), a.dtype(), std::slice::from_ref(&a), &out)?;
+        let eye = eye_like(a.dtype(), a.shape(), backend)?;
+        backend.solve_read_into(a, TensorRead::from_tensor(&eye), out)
+    })
+}
+
+/// [`pinv_read`] into a caller-owned destination: the closing contraction writes `out`.
+pub(crate) fn pinv_read_into(
+    a: TensorRead<'_>,
+    rtol: Option<f64>,
+    out: TensorWrite<'_>,
+    session: &mut dyn Engine,
+) -> tenferro_tensor::Result<()> {
+    const OP: &str = "pinv_into";
+    with_linalg_backend(session, OP, |backend| {
+        ensure_float_or_complex(OP, a.dtype())?;
+        if a.shape().len() < 2 {
+            return Err(tenferro_tensor::Error::rank_mismatch(
+                OP,
+                2,
+                a.shape().len(),
+            ));
+        }
+        let mut shape = a.shape().to_vec();
+        shape.swap(0, 1);
+        validate_composite_destination(OP, &shape, a.dtype(), std::slice::from_ref(&a), &out)?;
+        let rtol = rtol.unwrap_or_else(|| default_pinv_rtol(a.dtype(), a.shape()));
+        let outputs = three(backend.svd_read(a)?, OP)?;
+        let (vs, uh) = pinv_factors_from_svd(outputs, rtol, backend)?;
+        let config = matmul_trailing_batch_config(vs.shape().len());
+        backend.dot_general_read_into(
+            TensorRead::from_tensor(&vs),
+            TensorRead::from_tensor(&uh),
+            &config,
+            out,
+        )
+    })
+}
 fn norm_from_read<B: LinalgBackend + ?Sized>(
     input: TensorRead<'_>,
     ord: Option<f64>,
@@ -948,10 +1003,20 @@ fn default_pinv_rtol(dtype: DType, shape: &[usize]) -> f64 {
 }
 
 fn pinv_from_svd<B: LinalgBackend + ?Sized>(
-    (u, s, vt): (Tensor, Tensor, Tensor),
+    outputs: (Tensor, Tensor, Tensor),
     rtol: f64,
     backend: &mut B,
 ) -> tenferro_tensor::Result<Tensor> {
+    let (vs, uh) = pinv_factors_from_svd(outputs, rtol, backend)?;
+    matmul_preserve_trailing_batch(&vs, &uh, backend)
+}
+
+/// The factors `(v diag(s⁺), uᴴ)` whose product is the pseudoinverse.
+fn pinv_factors_from_svd<B: LinalgBackend + ?Sized>(
+    (u, s, vt): (Tensor, Tensor, Tensor),
+    rtol: f64,
+    backend: &mut B,
+) -> tenferro_tensor::Result<(Tensor, Tensor)> {
     let abs_s = backend.abs_read(TensorRead::from_tensor(&s))?;
     let s_max = reduce_max(&abs_s, &[0], backend)?;
     // `s_max * rtol` with `rtol` a host scalar, so a device engine that keeps its scalars
@@ -991,7 +1056,7 @@ fn pinv_from_svd<B: LinalgBackend + ?Sized>(
         backend.convert_read(TensorRead::from_tensor(&s_inv), v.dtype())?
     };
     let vs = scale_matrix_columns(&v, &s_inv, backend)?;
-    matmul_preserve_trailing_batch(&vs, &uh, backend)
+    Ok((vs, uh))
 }
 
 fn binary_add<B: LinalgBackend + ?Sized>(
@@ -1095,14 +1160,19 @@ fn matmul_preserve_trailing_batch_read<B: Engine + ?Sized>(
     rhs: TensorRead<'_>,
     session: &mut B,
 ) -> tenferro_tensor::Result<Tensor> {
-    let batch: Vec<usize> = (2..lhs.shape().len()).collect();
-    let config = DotGeneralConfig {
+    let config = matmul_trailing_batch_config(lhs.shape().len());
+    session.dot_general_read(TensorRead::from_tensor(lhs), rhs, &config)
+}
+
+/// Matrix product over the two leading axes with every trailing axis of a rank-`rank` left
+/// operand as a batch axis.
+fn matmul_trailing_batch_config(rank: usize) -> DotGeneralConfig {
+    DotGeneralConfig {
         lhs_contracting_dims: [1].as_slice().into(),
         rhs_contracting_dims: [0].as_slice().into(),
-        lhs_batch_dims: batch.clone().iter().copied().collect(),
-        rhs_batch_dims: batch.iter().copied().collect(),
-    };
-    session.dot_general_read(TensorRead::from_tensor(lhs), rhs, &config)
+        lhs_batch_dims: (2..rank).collect(),
+        rhs_batch_dims: (2..rank).collect(),
+    }
 }
 
 /// Compact Householder QR of a borrowed operand.
@@ -1131,16 +1201,68 @@ pub(crate) fn lstsq_read(
     session: &mut dyn Engine,
 ) -> tenferro_tensor::Result<Tensor> {
     const OP: &str = "lstsq";
-    ensure_float_or_complex(OP, a.dtype())?;
+    validate_lstsq_operands(OP, &a, &b)?;
+    with_linalg_backend(session, OP, |backend| {
+        let (r, qh_b) = lstsq_triangular_system(OP, a, b, backend)?;
+        backend.triangular_solve(&r, &qh_b, true, false, false, false)
+    })
+}
+
+/// [`lstsq_read`] into a caller-owned destination: the closing triangular solve writes `out`.
+pub(crate) fn lstsq_read_into(
+    a: TensorRead<'_>,
+    b: TensorRead<'_>,
+    out: TensorWrite<'_>,
+    session: &mut dyn Engine,
+) -> tenferro_tensor::Result<()> {
+    const OP: &str = "lstsq_into";
+    validate_lstsq_operands(OP, &a, &b)?;
+    with_linalg_backend(session, OP, |backend| {
+        let mut shape = b.shape().to_vec();
+        shape[0] = a.shape()[1];
+        validate_composite_destination(OP, &shape, a.dtype(), &[a.clone(), b.clone()], &out)?;
+        let (r, qh_b) = lstsq_triangular_system(OP, a, b, backend)?;
+        backend.triangular_solve_read_into(
+            TensorRead::from_tensor(&r),
+            TensorRead::from_tensor(&qh_b),
+            true,
+            false,
+            false,
+            false,
+            out,
+        )
+    })
+}
+
+/// The triangular system `r x = qᴴ b` of the thin QR `a = q r`, as `(r, qᴴ b)`.
+fn lstsq_triangular_system<B: LinalgBackend + ?Sized>(
+    op: &'static str,
+    a: TensorRead<'_>,
+    b: TensorRead<'_>,
+    backend: &mut B,
+) -> tenferro_tensor::Result<(Tensor, Tensor)> {
+    let (q, r) = two(backend.qr_read(a)?, op)?;
+    let qh = conjugate_transpose(&q, backend)?;
+    let qh_b = matmul_preserve_trailing_batch_read(&qh, b, backend)?;
+    Ok((r, qh_b))
+}
+
+/// The dtype, rank and tall-or-square checks of `lstsq`, before any factorization.
+fn validate_lstsq_operands(
+    op: &'static str,
+    a: &TensorRead<'_>,
+    b: &TensorRead<'_>,
+) -> tenferro_tensor::Result<()> {
+    ensure_float_or_complex(op, a.dtype())?;
     for rank in [a.shape().len(), b.shape().len()] {
         if rank < 2 {
-            return Err(tenferro_tensor::Error::rank_mismatch(OP, 2, rank));
+            return Err(tenferro_tensor::Error::rank_mismatch(op, 2, rank));
         }
     }
     let (m, n) = (a.shape()[0], a.shape()[1]);
     if m < n {
         return Err(tenferro_tensor::Error::invalid_argument(
-            OP,
+            op,
             "shape",
             format!(
                 "lstsq requires a tall or square matrix (rows {m} >= cols {n}); \
@@ -1148,12 +1270,7 @@ pub(crate) fn lstsq_read(
             ),
         ));
     }
-    with_linalg_backend(session, OP, |backend| {
-        let (q, r) = two(backend.qr_read(a)?, OP)?;
-        let qh = conjugate_transpose(&q, backend)?;
-        let qh_b = matmul_preserve_trailing_batch_read(&qh, b, backend)?;
-        backend.triangular_solve(&r, &qh_b, true, false, false, false)
-    })
+    Ok(())
 }
 
 fn frobenius_norm<B: LinalgBackend + ?Sized>(

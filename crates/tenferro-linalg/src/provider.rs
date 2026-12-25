@@ -1313,6 +1313,28 @@ pub trait LinalgBackend: Engine {
         solve_read_into_default(self, a, b, out)
     }
 
+    /// Overwrite `out` with the complete-pivot solution of `a x = b` (`_into` form of
+    /// [`LinalgBackend::full_piv_lu_solve`] with `transpose_a = false`).
+    ///
+    /// The default makes borrowed operands compact, solves into a fresh tensor and copies it into
+    /// `out`. A backend overrides it to write the solution straight into a compatible `out`. The
+    /// contents of `out` are unspecified when the provider fails after execution began (a later
+    /// singular item of a batch); a rejected call leaves `out` untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `full_piv_lu_solve`, plus a validation error when `out` overlaps an
+    /// operand or differs from `b` in shape, dtype or placement.
+    #[doc(hidden)]
+    fn full_piv_lu_solve_read_into(
+        &mut self,
+        a: TensorRead<'_>,
+        b: TensorRead<'_>,
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        full_piv_lu_solve_read_into_default(self, a, b, out)
+    }
+
     /// Overwrite `out` with the lower Cholesky factor of `input` (`_into` form of
     /// [`LinalgBackend::cholesky_read`]).
     ///
@@ -1647,33 +1669,77 @@ pub(crate) fn solve_read_into_default<B: LinalgBackend + ?Sized>(
     b: TensorRead<'_>,
     out: TensorWrite<'_>,
 ) -> tenferro_tensor::Result<()> {
-    validate_solve_read_into(&a, &b, &out)?;
+    validate_solve_read_into("solve_read_into", &a, &b, &out)?;
     let result = backend.solve_read(a, b)?;
     backend.copy_read_into(TensorRead::from_tensor(&result), out)
 }
 
+/// Complete-pivot solve of borrowed operands: a borrowed view is made compact first, an owned
+/// tensor is read in place.
+pub(crate) fn full_piv_lu_solve_gathered<B: LinalgBackend + ?Sized>(
+    backend: &mut B,
+    a: TensorRead<'_>,
+    b: TensorRead<'_>,
+) -> tenferro_tensor::Result<Tensor> {
+    // Every surface goes through the backend solve, which rejects a rank-deficient
+    // system (a pivot at or below `eps * max|pivot|`).
+    let a_owned;
+    let a = match a.as_tensor() {
+        Some(a) => a,
+        None => {
+            let shape = a.shape().to_vec();
+            a_owned = backend.reshape_read(a, &shape)?;
+            &a_owned
+        }
+    };
+    let b_owned;
+    let b = match b.as_tensor() {
+        Some(b) => b,
+        None => {
+            let shape = b.shape().to_vec();
+            b_owned = backend.reshape_read(b, &shape)?;
+            &b_owned
+        }
+    };
+    backend.full_piv_lu_solve(a, b, false)
+}
+
+pub(crate) fn full_piv_lu_solve_read_into_default<B: LinalgBackend + ?Sized>(
+    backend: &mut B,
+    a: TensorRead<'_>,
+    b: TensorRead<'_>,
+    out: TensorWrite<'_>,
+) -> tenferro_tensor::Result<()> {
+    validate_solve_read_into("full_piv_lu_solve_read_into", &a, &b, &out)?;
+    let result = full_piv_lu_solve_gathered(backend, a, b)?;
+    backend.copy_read_into(TensorRead::from_tensor(&result), out)
+}
+
+/// Checks a solve destination against the right-hand side (shape, dtype, placement) and against
+/// both operands (storage overlap), before anything is computed or written.
 pub(crate) fn validate_solve_read_into(
-    _a: &TensorRead<'_>,
+    op: &'static str,
+    a: &TensorRead<'_>,
     b: &TensorRead<'_>,
     out: &TensorWrite<'_>,
 ) -> tenferro_tensor::Result<()> {
     if b.shape() != out.shape() {
         return Err(tenferro_tensor::Error::shape_mismatch(
-            "solve_read_into",
+            op,
             b.shape().to_vec(),
             out.shape().to_vec(),
         ));
     }
     if b.dtype() != out.dtype() {
         return Err(tenferro_tensor::Error::dtype_mismatch(
-            "solve_read_into",
+            op,
             b.dtype(),
             out.dtype(),
         ));
     }
     if b.placement() != out.as_read().placement() {
         return Err(tenferro_tensor::Error::invalid_argument(
-            "solve_read_into",
+            op,
             "out",
             format!(
                 "destination placement {:?} does not match rhs placement {:?}",
@@ -1682,8 +1748,8 @@ pub(crate) fn validate_solve_read_into(
             ),
         ));
     }
-    let inputs = [_a.clone(), b.clone()];
-    tenferro_tensor::backend::validate_read_into_destination("solve_read_into", &inputs, out)
+    let inputs = [a.clone(), b.clone()];
+    tenferro_tensor::backend::validate_read_into_destination(op, &inputs, out)
 }
 
 /// Run a concrete linalg body against the built-in linalg execution sessions

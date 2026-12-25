@@ -898,13 +898,22 @@ impl LinalgBackend for CpuEngine {
         )
     }
 
+    fn full_piv_lu_solve_read_into(
+        &mut self,
+        a: TensorRead<'_>,
+        b: TensorRead<'_>,
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        read_into::full_piv_lu_solve(self, a, b, out)
+    }
+
     fn solve_read_into(
         &mut self,
         a: TensorRead<'_>,
         b: TensorRead<'_>,
         out: TensorWrite<'_>,
     ) -> tenferro_tensor::Result<()> {
-        crate::provider::validate_solve_read_into(&a, &b, &out)?;
+        crate::provider::validate_solve_read_into("solve_read_into", &a, &b, &out)?;
         let a = a.try_host("solve_read_into")?;
         let b = b.try_host("solve_read_into")?;
         let out = out.try_mut_host("solve_read_into")?;
