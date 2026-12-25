@@ -12,7 +12,7 @@ use tenferro_tensor::backend::validate_read_into_destination;
 use tenferro_tensor::validate::checked_shape_product;
 use tenferro_tensor::{
     AsView, CompareDir, Conj, DType, Dest, DestMode, DotGeneralAccumulation, DotGeneralConfig,
-    DotGeneralOptions, DynRank, Engine, Error, GatherConfig, PadConfig, Repr, ScatterConfig,
+    DotGeneralOptions, Engine, Error, GatherConfig, PadConfig, Repr, ScatterConfig,
     SliceConfig, Tensor, TensorLayout, TensorRead, TensorViewMut, TensorWrite, TypedTensorViewMut,
 };
 
