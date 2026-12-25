@@ -6,12 +6,14 @@ use super::*;
 
 use crate::provider::{
     cholesky_read_into_default, eigh_read_into_default, eigh_values_read_into_default,
-    qr_read_into_default, solve_read_into_default, svd_read_into_default,
-    svd_values_read_into_default, triangular_solve_read_into_default,
+    full_piv_lu_read_into_default, full_piv_lu_truncated_read_into_default, lu_read_into_default,
+    qr_read_into_default, rank_revealing_qr_read_into_default, solve_read_into_default,
+    svd_read_into_default, svd_values_read_into_default, triangular_solve_read_into_default,
 };
 use crate::{
-    Eigh, EighDriver, EighGauge, EighOptions, Qr, QrGauge, QrOptions, Svd, SvdDriver, SvdOptions,
-    SvdShape,
+    Eigh, EighDriver, EighGauge, EighOptions, FullPivLu, FullPivLuTruncated, FullPivLuTruncation,
+    Lu, Qr, QrGauge, QrOptions, RankRevealingQrOptions, RankRevealingQrResult, Svd, SvdDriver,
+    SvdOptions, SvdShape,
 };
 use tenferro_tensor::{
     BackendStorageHandle, MemoryKind, Placement, StorageBuffer, TensorWrite, TypedTensorViewMut,
@@ -253,6 +255,125 @@ fn defaults_write_what_the_allocating_entries_return() {
     )
     .unwrap();
     close(&data(&x), &data(&want));
+
+    // LU, full-pivot LU, truncated full-pivot LU, and rank-revealing QR defaults.
+    let want = b.lu_read(TensorRead::from_tensor(&tall)).unwrap();
+    let (mut p, mut l, mut u, mut parity) = (
+        mat([3, 3], vec![f64::NAN; 9]),
+        mat([3, 2], vec![f64::NAN; 6]),
+        mat([2, 2], vec![f64::NAN; 4]),
+        Tensor::from_vec_col_major([], vec![f64::NAN]).unwrap(),
+    );
+    lu_read_into_default(
+        b,
+        TensorRead::from_tensor(&tall),
+        Lu {
+            p: (&mut p).into(),
+            l: (&mut l).into(),
+            u: (&mut u).into(),
+            parity: (&mut parity).into(),
+        },
+    )
+    .unwrap();
+    close(&data(&p), &data(&want.p));
+    close(&data(&l), &data(&want.l));
+    close(&data(&u), &data(&want.u));
+    close(&data(&parity), &data(&want.parity));
+
+    let want = b.full_piv_lu_read(TensorRead::from_tensor(&tall)).unwrap();
+    let (mut p, mut l, mut u, mut q, mut parity) = (
+        mat([3, 3], vec![f64::NAN; 9]),
+        mat([3, 2], vec![f64::NAN; 6]),
+        mat([2, 2], vec![f64::NAN; 4]),
+        mat([2, 2], vec![f64::NAN; 4]),
+        Tensor::from_vec_col_major([], vec![f64::NAN]).unwrap(),
+    );
+    full_piv_lu_read_into_default(
+        b,
+        TensorRead::from_tensor(&tall),
+        FullPivLu {
+            p: (&mut p).into(),
+            l: (&mut l).into(),
+            u: (&mut u).into(),
+            q: (&mut q).into(),
+            parity: (&mut parity).into(),
+        },
+    )
+    .unwrap();
+    close(&data(&p), &data(&want.p));
+    close(&data(&l), &data(&want.l));
+    close(&data(&u), &data(&want.u));
+    close(&data(&q), &data(&want.q));
+    close(&data(&parity), &data(&want.parity));
+
+    let trunc = FullPivLuTruncation::default().max_rank(1);
+    let want = b
+        .full_piv_lu_truncated_read(TensorRead::from_tensor(&tall), trunc)
+        .unwrap();
+    let (mut p, mut l, mut u, mut q, mut parity, mut rank) = (
+        mat([3, 3], vec![f64::NAN; 9]),
+        mat([3, 1], vec![f64::NAN; 3]),
+        mat([1, 2], vec![f64::NAN; 2]),
+        mat([2, 2], vec![f64::NAN; 4]),
+        Tensor::from_vec_col_major([], vec![f64::NAN]).unwrap(),
+        Tensor::from_vec_col_major([], vec![-1_i64]).unwrap(),
+    );
+    full_piv_lu_truncated_read_into_default(
+        b,
+        TensorRead::from_tensor(&tall),
+        trunc,
+        FullPivLuTruncated {
+            p: (&mut p).into(),
+            l: (&mut l).into(),
+            u: (&mut u).into(),
+            q: (&mut q).into(),
+            parity: (&mut parity).into(),
+            rank: (&mut rank).into(),
+        },
+    )
+    .unwrap();
+    close(&data(&p), &data(&want.p));
+    close(&data(&l), &data(&want.l));
+    close(&data(&u), &data(&want.u));
+    close(&data(&q), &data(&want.q));
+    close(&data(&parity), &data(&want.parity));
+    assert_eq!(
+        rank.as_slice::<i64>().unwrap(),
+        want.rank.as_slice::<i64>().unwrap()
+    );
+
+    let rrqr_opts = RankRevealingQrOptions::default().rtol(1.0e-10);
+    let want = b
+        .rank_revealing_qr_read(TensorRead::from_tensor(&tall), rrqr_opts)
+        .unwrap();
+    let (mut q, mut r, mut perm, mut rank) = (
+        mat([3, 2], vec![f64::NAN; 6]),
+        mat([2, 2], vec![f64::NAN; 4]),
+        Tensor::from_vec_col_major([2], vec![-1_i64; 2]).unwrap(),
+        Tensor::from_vec_col_major([], vec![-1_i64]).unwrap(),
+    );
+    rank_revealing_qr_read_into_default(
+        b,
+        TensorRead::from_tensor(&tall),
+        rrqr_opts,
+        RankRevealingQrResult {
+            q: (&mut q).into(),
+            r: (&mut r).into(),
+            column_permutation: (&mut perm).into(),
+            rank: (&mut rank).into(),
+        },
+    )
+    .unwrap();
+    close(&data(&q), &data(&want.q));
+    close(&data(&r), &data(&want.r));
+    assert_eq!(
+        perm.as_slice::<i64>().unwrap(),
+        want.column_permutation.as_slice::<i64>().unwrap()
+    );
+    assert_eq!(
+        rank.as_slice::<i64>().unwrap(),
+        want.rank.as_slice::<i64>().unwrap()
+    );
 }
 
 #[test]
@@ -429,6 +550,111 @@ fn padded_destinations_and_non_default_options_take_the_fallback() {
     )
     .unwrap();
     close(&x.values(), &data(&want));
+
+    // Padded destinations on lu, full_piv_lu, full_piv_lu_truncated, and rank_revealing_qr.
+    let want = b.lu_read(TensorRead::from_tensor(&tall)).unwrap();
+    let (mut p, mut l, mut u) = (
+        Padded::new(&[3, 3]),
+        Padded::new(&[3, 2]),
+        Padded::new(&[2, 2]),
+    );
+    let mut parity = Tensor::from_vec_col_major([], vec![f64::NAN]).unwrap();
+    b.lu_read_into(
+        TensorRead::from_tensor(&tall),
+        Lu {
+            p: p.write(),
+            l: l.write(),
+            u: u.write(),
+            parity: (&mut parity).into(),
+        },
+    )
+    .unwrap();
+    close(&p.values(), &data(&want.p));
+    close(&l.values(), &data(&want.l));
+    close(&u.values(), &data(&want.u));
+    close(&data(&parity), &data(&want.parity));
+
+    let want = b.full_piv_lu_read(TensorRead::from_tensor(&tall)).unwrap();
+    let (mut p, mut l, mut u, mut q) = (
+        Padded::new(&[3, 3]),
+        Padded::new(&[3, 2]),
+        Padded::new(&[2, 2]),
+        Padded::new(&[2, 2]),
+    );
+    let mut parity = Tensor::from_vec_col_major([], vec![f64::NAN]).unwrap();
+    b.full_piv_lu_read_into(
+        TensorRead::from_tensor(&tall),
+        FullPivLu {
+            p: p.write(),
+            l: l.write(),
+            u: u.write(),
+            q: q.write(),
+            parity: (&mut parity).into(),
+        },
+    )
+    .unwrap();
+    close(&p.values(), &data(&want.p));
+    close(&q.values(), &data(&want.q));
+
+    let want = b
+        .full_piv_lu_truncated_read(
+            TensorRead::from_tensor(&tall),
+            FullPivLuTruncation::default(),
+        )
+        .unwrap();
+    let (mut p, mut l, mut u, mut q) = (
+        Padded::new(&[3, 3]),
+        Padded::new(&[3, 2]),
+        Padded::new(&[2, 2]),
+        Padded::new(&[2, 2]),
+    );
+    let mut parity = Tensor::from_vec_col_major([], vec![f64::NAN]).unwrap();
+    let mut rank = Tensor::from_vec_col_major([], vec![-1_i64]).unwrap();
+    b.full_piv_lu_truncated_read_into(
+        TensorRead::from_tensor(&tall),
+        FullPivLuTruncation::default(),
+        FullPivLuTruncated {
+            p: p.write(),
+            l: l.write(),
+            u: u.write(),
+            q: q.write(),
+            parity: (&mut parity).into(),
+            rank: (&mut rank).into(),
+        },
+    )
+    .unwrap();
+    close(&l.values(), &data(&want.l));
+    assert_eq!(
+        rank.as_slice::<i64>().unwrap(),
+        want.rank.as_slice::<i64>().unwrap()
+    );
+
+    let want = b
+        .rank_revealing_qr_read(
+            TensorRead::from_tensor(&tall),
+            RankRevealingQrOptions::default(),
+        )
+        .unwrap();
+    let (mut q, mut r) = (Padded::new(&[3, 2]), Padded::new(&[2, 2]));
+    let mut perm = Tensor::from_vec_col_major([2], vec![-1_i64; 2]).unwrap();
+    let mut rank = Tensor::from_vec_col_major([], vec![-1_i64]).unwrap();
+    b.rank_revealing_qr_read_into(
+        TensorRead::from_tensor(&tall),
+        RankRevealingQrOptions::default(),
+        RankRevealingQrResult {
+            q: q.write(),
+            r: r.write(),
+            column_permutation: (&mut perm).into(),
+            rank: (&mut rank).into(),
+        },
+    )
+    .unwrap();
+    close(&q.values(), &data(&want.q));
+    close(&r.values(), &data(&want.r));
+    assert_eq!(
+        rank.as_slice::<i64>().unwrap(),
+        want.rank.as_slice::<i64>().unwrap()
+    );
 }
 
 #[test]
@@ -536,10 +762,11 @@ fn an_empty_operand_leaves_the_direct_route_and_still_answers() {
 /// The direct route has one arm per dtype: run every entry on f32, c32 and c64 operands with
 /// compact destinations and compare with the allocating entries.
 macro_rules! direct_route_matches_allocating_entries {
-    ($name:ident, $t:ty, $real:ty, $make:expr) => {
+    ($name:ident, $t:ty, $real:ty, $make:expr, $mag:expr) => {
         #[test]
         fn $name() {
             let make: fn(f64, f64) -> $t = $make;
+            let mag: fn($t) -> f64 = $mag;
             let mut host = CpuEngine::serial();
             let b: &mut CpuEngine = &mut host;
             let n = 3;
@@ -576,7 +803,7 @@ macro_rules! direct_route_matches_allocating_entries {
                 match (g, w) {
                     (Ok(g), Ok(w)) => {
                         for (g, w) in g.iter().zip(w) {
-                            assert!((*g - *w).norm() < 1.0e-4, "{g:?} vs {w:?}");
+                            assert!(mag(*g - *w) < 1.0e-4, "{g:?} vs {w:?}");
                         }
                     }
                     _ => {
@@ -688,13 +915,143 @@ macro_rules! direct_route_matches_allocating_entries {
             )
             .unwrap();
             same(&x, &want);
+
+            let zeros_i64 = |shape: &[usize]| -> Tensor {
+                let len: usize = shape.iter().product();
+                Tensor::from_vec_col_major(shape.to_vec(), vec![-1_i64; len]).unwrap()
+            };
+
+            let want = b.lu_read(TensorRead::from_tensor(&tall)).unwrap();
+            let (mut p, mut l, mut u, mut parity) =
+                (zeros(&[3, 3]), zeros(&[3, 2]), zeros(&[2, 2]), zeros(&[]));
+            b.lu_read_into(
+                TensorRead::from_tensor(&tall),
+                Lu {
+                    p: (&mut p).into(),
+                    l: (&mut l).into(),
+                    u: (&mut u).into(),
+                    parity: (&mut parity).into(),
+                },
+            )
+            .unwrap();
+            same(&p, &want.p);
+            same(&l, &want.l);
+            same(&u, &want.u);
+            same(&parity, &want.parity);
+
+            let want = b.full_piv_lu_read(TensorRead::from_tensor(&tall)).unwrap();
+            let (mut p, mut l, mut u, mut q, mut parity) = (
+                zeros(&[3, 3]),
+                zeros(&[3, 2]),
+                zeros(&[2, 2]),
+                zeros(&[2, 2]),
+                zeros_real(&[]),
+            );
+            b.full_piv_lu_read_into(
+                TensorRead::from_tensor(&tall),
+                FullPivLu {
+                    p: (&mut p).into(),
+                    l: (&mut l).into(),
+                    u: (&mut u).into(),
+                    q: (&mut q).into(),
+                    parity: (&mut parity).into(),
+                },
+            )
+            .unwrap();
+            same(&p, &want.p);
+            same(&l, &want.l);
+            same(&u, &want.u);
+            same(&q, &want.q);
+            same(&parity, &want.parity);
+
+            let trunc = FullPivLuTruncation::default().rel_tol(1.0e-5);
+            let want = b
+                .full_piv_lu_truncated_read(TensorRead::from_tensor(&tall), trunc)
+                .unwrap();
+            let (mut p, mut l, mut u, mut q, mut parity, mut rank) = (
+                zeros(&[3, 3]),
+                zeros(&[3, 2]),
+                zeros(&[2, 2]),
+                zeros(&[2, 2]),
+                zeros_real(&[]),
+                zeros_i64(&[]),
+            );
+            b.full_piv_lu_truncated_read_into(
+                TensorRead::from_tensor(&tall),
+                trunc,
+                FullPivLuTruncated {
+                    p: (&mut p).into(),
+                    l: (&mut l).into(),
+                    u: (&mut u).into(),
+                    q: (&mut q).into(),
+                    parity: (&mut parity).into(),
+                    rank: (&mut rank).into(),
+                },
+            )
+            .unwrap();
+            same(&p, &want.p);
+            same(&l, &want.l);
+            same(&u, &want.u);
+            same(&q, &want.q);
+            same(&parity, &want.parity);
+            assert_eq!(
+                rank.as_slice::<i64>().unwrap(),
+                want.rank.as_slice::<i64>().unwrap()
+            );
+
+            let rrqr_opts = RankRevealingQrOptions::default().rtol(1.0e-5);
+            let want = b
+                .rank_revealing_qr_read(TensorRead::from_tensor(&tall), rrqr_opts)
+                .unwrap();
+            let (mut q, mut r, mut perm, mut rank) = (
+                zeros(&[3, 2]),
+                zeros(&[2, 2]),
+                zeros_i64(&[2]),
+                zeros_i64(&[]),
+            );
+            b.rank_revealing_qr_read_into(
+                TensorRead::from_tensor(&tall),
+                rrqr_opts,
+                RankRevealingQrResult {
+                    q: (&mut q).into(),
+                    r: (&mut r).into(),
+                    column_permutation: (&mut perm).into(),
+                    rank: (&mut rank).into(),
+                },
+            )
+            .unwrap();
+            same(&q, &want.q);
+            same(&r, &want.r);
+            assert_eq!(
+                perm.as_slice::<i64>().unwrap(),
+                want.column_permutation.as_slice::<i64>().unwrap()
+            );
+            assert_eq!(
+                rank.as_slice::<i64>().unwrap(),
+                want.rank.as_slice::<i64>().unwrap()
+            );
         }
     };
 }
 
-direct_route_matches_allocating_entries!(direct_route_c32_arm, Complex32, f32, |re, im| {
-    Complex32::new(re as f32, im as f32)
-});
-direct_route_matches_allocating_entries!(direct_route_c64_arm, Complex64, f64, |re, im| {
-    Complex64::new(re, im)
-});
+direct_route_matches_allocating_entries!(
+    direct_route_f32_arm,
+    f32,
+    f32,
+    |re, _im| re as f32,
+    |x| f64::from(x.abs())
+);
+direct_route_matches_allocating_entries!(
+    direct_route_c32_arm,
+    Complex32,
+    f32,
+    |re, im| Complex32::new(re as f32, im as f32),
+    |z| f64::from(z.norm())
+);
+direct_route_matches_allocating_entries!(
+    direct_route_c64_arm,
+    Complex64,
+    f64,
+    |re, im| Complex64::new(re, im),
+    |z| z.norm()
+);
