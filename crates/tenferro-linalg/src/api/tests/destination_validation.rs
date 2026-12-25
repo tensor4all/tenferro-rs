@@ -7,7 +7,7 @@
 use num_complex::Complex64;
 use tenferro_cpu::CpuEngine;
 use tenferro_tensor::{
-    AllocationDomainId, AllocationId, BackendStorage, Dest, DType, Engine, Error, ErrorKind,
+    AllocationDomainId, AllocationId, BackendStorage, DType, Dest, Engine, Error, ErrorKind,
     MemoryKind, Placement, StorageBuffer, Tensor, TensorWrite, TypedTensor,
 };
 
@@ -59,9 +59,10 @@ impl Op {
     fn operands(self) -> TestResult<(Tensor, Option<Tensor>)> {
         Ok(match self {
             Op::Svd | Op::Svdvals | Op::Qr => (tensor::<f64>(tall::<f64>())?, None),
-            Op::Solve | Op::TriangularSolve => {
-                (tensor::<f64>(sq::<f64>())?, Some(tensor::<f64>(rhs::<f64>())?))
-            }
+            Op::Solve | Op::TriangularSolve => (
+                tensor::<f64>(sq::<f64>())?,
+                Some(tensor::<f64>(rhs::<f64>())?),
+            ),
             Op::Cholesky | Op::Eigh | Op::Eigvalsh => (tensor::<f64>(sq::<f64>())?, None),
         })
     }
@@ -103,9 +104,7 @@ impl Op {
                     vh: dest(vh, mode),
                 },
             ),
-            (Op::Svdvals, [out]) => {
-                a.svdvals_into(&SvdvalsOptions::default(), e, dest(out, mode))
-            }
+            (Op::Svdvals, [out]) => a.svdvals_into(&SvdvalsOptions::default(), e, dest(out, mode)),
             (Op::Qr, [q, r]) => a.qr_into(
                 &QrOptions::default(),
                 e,
@@ -142,7 +141,10 @@ impl Op {
 
 fn filled(shape: &[usize], value: f64) -> TestResult<Tensor> {
     let len: usize = shape.iter().product();
-    Ok(Tensor::from_vec_col_major(shape.to_vec(), vec![value; len])?)
+    Ok(Tensor::from_vec_col_major(
+        shape.to_vec(),
+        vec![value; len],
+    )?)
 }
 
 fn wrong_shape(shape: &[usize]) -> Vec<usize> {
@@ -165,7 +167,11 @@ fn snapshot(outs: &[Tensor], skip: Option<usize>) -> TestResult<Vec<(usize, Vec<
 
 fn assert_unchanged(outs: &[Tensor], before: &[(usize, Vec<u64>)]) -> TestResult<()> {
     for (index, bits) in before {
-        assert_eq!(tensor_bits(&outs[*index])?, *bits, "destination {index} changed");
+        assert_eq!(
+            tensor_bits(&outs[*index])?,
+            *bits,
+            "destination {index} changed"
+        );
     }
     Ok(())
 }
@@ -309,11 +315,7 @@ fn backend_f64(shape: &[usize], storage: TestStorage, placement: Placement) -> T
     Ok(Tensor::from_typed(tensor))
 }
 
-fn backend_c64(
-    shape: &[usize],
-    storage: TestStorage,
-    placement: Placement,
-) -> TestResult<Tensor> {
+fn backend_c64(shape: &[usize], storage: TestStorage, placement: Placement) -> TestResult<Tensor> {
     let tensor = TypedTensor::<Complex64>::from_buffer_col_major(
         shape.to_vec(),
         StorageBuffer::Backend(Box::new(storage)),
@@ -353,7 +355,10 @@ fn read_only_and_foreign_destinations_are_refused_before_any_write() -> TestResu
                     );
                 } else {
                     assert!(
-                        matches!(err.kind(), ErrorKind::Validation(_) | ErrorKind::RuntimeState),
+                        matches!(
+                            err.kind(),
+                            ErrorKind::Validation(_) | ErrorKind::RuntimeState
+                        ),
                         "{op:?} field {field}: {err}"
                     );
                 }
@@ -379,7 +384,11 @@ fn overlapping_input_and_destination_are_refused_before_any_write() -> TestResul
         let shared_b = match &b {
             Some(rhs) => {
                 let len: usize = rhs.shape().iter().product();
-                Some(backend_f64(rhs.shape(), TestStorage::new(len, false), placement.clone())?)
+                Some(backend_f64(
+                    rhs.shape(),
+                    TestStorage::new(len, false),
+                    placement.clone(),
+                )?)
             }
             None => None,
         };
@@ -393,13 +402,22 @@ fn overlapping_input_and_destination_are_refused_before_any_write() -> TestResul
             )?;
             let before = snapshot(&outs, Some(field))?;
             let err = op
-                .into(&shared_a, shared_b.as_ref(), &mut e, &mut outs, Mode::Overwrite)
+                .into(
+                    &shared_a,
+                    shared_b.as_ref(),
+                    &mut e,
+                    &mut outs,
+                    Mode::Overwrite,
+                )
                 .expect_err("overlapping destination");
             assert!(
                 matches!(err.kind(), ErrorKind::Validation(_)),
                 "{op:?} field {field}: {err}"
             );
-            assert!(err.to_string().contains("overlap"), "{op:?} field {field}: {err}");
+            assert!(
+                err.to_string().contains("overlap"),
+                "{op:?} field {field}: {err}"
+            );
             assert_unchanged(&outs, &before)?;
         }
     }
@@ -493,7 +511,10 @@ fn complex_decompositions_validate_real_destination_fields() -> TestResult<()> {
     // SVD: `s` is real even when `a` is complex. Each fault on `s` leaves `u` and `vh` alone.
     let faults: Vec<(&str, Tensor)> = vec![
         ("shape", filled(&[3], f64::NAN)?),
-        ("dtype", Tensor::from_vec_col_major(vec![2], vec![nan_c; 2])?),
+        (
+            "dtype",
+            Tensor::from_vec_col_major(vec![2], vec![nan_c; 2])?,
+        ),
         (
             "placement",
             backend_f64(&[2], TestStorage::new(2, false), device_placement())?,
@@ -535,7 +556,10 @@ fn complex_decompositions_validate_real_destination_fields() -> TestResult<()> {
     let h = tensor::<Complex64>(sq::<Complex64>())?;
     let faults: Vec<(&str, Tensor)> = vec![
         ("shape", filled(&[3], f64::NAN)?),
-        ("dtype", Tensor::from_vec_col_major(vec![2], vec![nan_c; 2])?),
+        (
+            "dtype",
+            Tensor::from_vec_col_major(vec![2], vec![nan_c; 2])?,
+        ),
         (
             "placement",
             backend_f64(&[2], TestStorage::new(2, false), device_placement())?,
@@ -604,15 +628,11 @@ fn singular_and_indefinite_inputs_report_numerical_failures() -> TestResult<()> 
 
     // The real-valued destination field of a complex SVD keeps its dtype check.
     let complex = tensor::<Complex64>(tall::<Complex64>())?;
-    let mut u = Tensor::from_vec_col_major(
-        vec![3, 2],
-        vec![Complex64::new(f64::NAN, f64::NAN); 6],
-    )?;
+    let mut u =
+        Tensor::from_vec_col_major(vec![3, 2], vec![Complex64::new(f64::NAN, f64::NAN); 6])?;
     let mut s = Tensor::from_vec_col_major(vec![2], vec![Complex64::new(0.0, 0.0); 2])?;
-    let mut vh = Tensor::from_vec_col_major(
-        vec![2, 2],
-        vec![Complex64::new(f64::NAN, f64::NAN); 4],
-    )?;
+    let mut vh =
+        Tensor::from_vec_col_major(vec![2, 2], vec![Complex64::new(f64::NAN, f64::NAN); 4])?;
     let err = complex
         .svd_into(
             &SvdOptions::default(),

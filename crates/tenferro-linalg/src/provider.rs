@@ -1517,9 +1517,9 @@ pub trait LinalgBackend: Engine {
 
 /// Copy freshly computed results into caller destinations, the default of every `*_read_into`.
 ///
-/// Every destination is checked against its result (shape, dtype, placement) and against the
-/// inputs (storage overlap) before the first copy, so a rejected call leaves all of them
-/// untouched.
+/// Every destination is checked against its result (shape, dtype, placement), for writability and
+/// against the inputs (storage overlap) before the first copy, so a rejected call leaves all of
+/// them untouched.
 pub(crate) fn copy_results_into<B: LinalgBackend + ?Sized, const N: usize>(
     backend: &mut B,
     op: &'static str,
@@ -1726,8 +1726,9 @@ pub(crate) fn full_piv_lu_solve_read_into_default<B: LinalgBackend + ?Sized>(
     backend.copy_read_into(TensorRead::from_tensor(&result), out)
 }
 
-/// Checks a solve destination against the right-hand side (shape, dtype, placement) and against
-/// both operands (storage overlap), before anything is computed or written.
+/// Checks a solve destination against the right-hand side (shape, dtype, placement), for
+/// writability and against both operands (storage overlap), before anything is computed or
+/// written.
 pub(crate) fn validate_solve_read_into(
     op: &'static str,
     a: &TensorRead<'_>,
