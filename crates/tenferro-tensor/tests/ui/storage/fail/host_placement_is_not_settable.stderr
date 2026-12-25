@@ -7,7 +7,5 @@ error[E0599]: no method named `set_placement` found for struct `TypedTensor<f64,
 help: there is a method `placement` with a similar name, but with different arguments
  --> src/types/typed/common.rs
   |
-  | impl<T, R: TensorRank, D: Representation> TypedTensor<T, R, D> {
-...
   |     pub fn placement(&self) -> &Placement {
   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
