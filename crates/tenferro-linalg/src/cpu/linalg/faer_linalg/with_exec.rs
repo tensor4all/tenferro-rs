@@ -63,7 +63,7 @@ pub(crate) fn svd_typed<T: FaerLinalg>(
     // no gather of real parts after the call.
     let mut s = pooled_output::<T::RealScalar>(buffers, "svd", "singular values", &s_shape)?;
     let mut vt = pooled_output::<T>(buffers, "svd", "right singular vectors", &vt_shape)?;
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::svd::svd_workspace::<T>(m, n, full, batch, exec).map_err(provider(Op::Svd)),
     )?;
@@ -125,7 +125,7 @@ pub(crate) fn svd_values_typed<T: FaerLinalg>(
     }
     let mut s = pooled_output::<T::RealScalar>(buffers, OP, "singular values", &shape)?;
     let batch = checked_product(OP, "batch shape", batch_shape)?;
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::svd::svd_values_workspace::<T>(m, n, batch, exec).map_err(provider(Op::SvdValues)),
     )?;
@@ -161,7 +161,7 @@ pub(crate) fn qr_typed<T: FaerLinalg>(
     let mut q = pooled_output::<T>(buffers, OP, "Q", &q_shape)?;
     let mut r = pooled_output::<T>(buffers, OP, "R", &r_shape)?;
     let batch = checked_product(OP, "batch shape", batch_shape)?;
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::qr::qr_workspace::<T>(m, n, batch, exec).map_err(provider(Op::Qr)),
     )?;
@@ -201,7 +201,7 @@ pub(crate) fn eigh_typed<T: FaerLinalg>(
     let mut values = pooled_output::<T::RealScalar>(buffers, OP, "eigenvalues", &values_shape)?;
     let mut vectors = pooled_output::<T>(buffers, OP, "eigenvectors", &vectors_shape)?;
     let batch = checked_product(OP, "batch shape", batch_shape)?;
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::eigh::eigh_workspace::<T>(n, true, batch, exec).map_err(provider(Op::Eigh)),
     )?;
@@ -235,7 +235,7 @@ pub(crate) fn eigh_values_typed<T: FaerLinalg>(
     }
     let mut values = pooled_output::<T::RealScalar>(buffers, OP, "eigenvalues", &shape)?;
     let batch = checked_product(OP, "batch shape", batch_shape)?;
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::eigh::eigh_values_workspace::<T>(n, batch, exec).map_err(provider(Op::EighValues)),
     )?;

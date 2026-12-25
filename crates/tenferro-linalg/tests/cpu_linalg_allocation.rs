@@ -26,6 +26,9 @@ use tenferro_linalg::provider::LinalgBackend;
 use tenferro_linalg::{LinalgOps, RankRevealingQrOptions, TriangularSolveOptions};
 use tenferro_tensor::{Engine, Tensor, TypedTensor};
 
+#[path = "cpu_linalg_allocation/warm_into.rs"]
+mod warm_into;
+
 /// Counts allocations and live bytes while armed.
 struct CountingAllocator;
 

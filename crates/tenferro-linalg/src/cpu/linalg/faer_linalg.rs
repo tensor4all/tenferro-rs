@@ -512,11 +512,11 @@ fn rhs_matrix_dims_view<T: 'static>(
 ///
 /// The bytes come from the session pool and return to it when the call ends. The query and the
 /// call must take the same `Exec`, which is what makes the size the route actually needs.
-fn pooled_workspace<T: PoolScalar>(
+fn pooled_workspace(
     buffers: &BufferPool,
     bytes: tenferro_tensor::Result<usize>,
-) -> tenferro_tensor::Result<PooledWorkspace<T>> {
-    PooledWorkspace::<T>::new(buffers, bytes?)
+) -> tenferro_tensor::Result<PooledWorkspace> {
+    PooledWorkspace::new(buffers, bytes?)
 }
 
 /// Finish a destination a completed provider call wrote in full, carrying `placement`.
@@ -550,7 +550,7 @@ fn cholesky_impl<T: FaerLinalg>(
     }
     let mut l = pooled_output::<T>(buffers, OP, "matrix", &shape)?;
     let batch = checked_product(OP, "batch shape", batch_shape)?;
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::cholesky::cholesky_workspace::<T>(n, batch, exec).map_err(provider(Op::Cholesky)),
     )?;
@@ -600,7 +600,7 @@ pub(crate) fn cholesky_compact_data<T: FaerLinalg>(
         tenferro_tensor::Error::invalid_argument("cholesky", "layout", error.to_string())
     })?;
     let mut l = pooled_output::<T>(buffers, "cholesky", "matrix", &dims)?;
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::cholesky::cholesky_workspace::<T>(n, 1, exec).map_err(provider(Op::Cholesky)),
     )?;
@@ -648,7 +648,7 @@ fn lu_impl<T: FaerLinalg>(
     let mut l = pooled_output::<T>(buffers, OP, "L", &l_shape)?;
     let mut u = pooled_output::<T>(buffers, OP, "U", &u_shape)?;
     let mut parity = pooled_output::<T>(buffers, OP, "parity", batch_shape)?;
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::lu::lu_workspace::<T>(m, n, batch, exec).map_err(provider(Op::Lu)),
     )?;
@@ -771,7 +771,7 @@ fn full_piv_lu_impl<T: FaerLinalg>(
     let mut u = pooled_output::<T>(buffers, OP, "U", &u_shape)?;
     let mut q = pooled_output::<T>(buffers, OP, "permutation matrix", &q_shape)?;
     let mut parity = pooled_output::<T>(buffers, OP, "parity", batch_shape)?;
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::full_piv_lu::full_piv_lu_workspace::<T>(m, n, batch, exec)
             .map_err(provider(Op::FullPivLu)),
@@ -844,7 +844,7 @@ fn full_piv_lu_truncated_impl<T: FaerLinalg>(
     let mut q = pooled_output::<T>(buffers, OP, "permutation matrix", &q_shape)?;
     let mut parity = pooled_output::<T>(buffers, OP, "parity", batch_shape)?;
     let mut rank = vec![core::mem::MaybeUninit::new(0_usize); batch];
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::full_piv_lu::full_piv_lu_workspace::<T>(m, n, batch, exec)
             .map_err(provider(Op::FullPivLu)),
@@ -939,7 +939,7 @@ pub(crate) fn full_piv_lu_solve<T: FaerLinalg>(
     let batch = checked_product(OP, "batch shape", batch_shape)?;
     let mut x = pooled_output::<T>(buffers, OP, "solution", b.shape())?;
     let (a_view, b_view) = (a.clone().into_dynamic(), b.clone().into_dynamic());
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::full_piv_lu::full_piv_lu_solve_workspace::<T>(n, nrhs, batch, exec)
             .map_err(provider(Op::FullPivLuSolve)),
@@ -985,7 +985,7 @@ pub(crate) fn solve<T: FaerLinalg>(
     )?;
     let a_view = a.clone().into_dynamic();
     let b_view = b.clone().into_dynamic();
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::lu::lu_solve_workspace::<T>(n, nrhs, transpose_a, batch, exec)
             .map_err(provider(Op::Solve)),
@@ -1093,7 +1093,7 @@ fn solve_in_place_view<T: FaerLinalg>(
         .map_err(|error| tenferro_tensor::Error::invalid_argument(op, "out", error.to_string()))?;
     // The view routes are rank-1 or rank-2 only, so one item per call; the query and the call take
     // the same `Exec`, and the provider resolves the same route for both.
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::lu::lu_solve_workspace::<T>(n, out_dims[1], transpose_a, 1, exec)
             .map_err(provider(Op::Solve)),
@@ -1171,7 +1171,7 @@ fn triangular_solve_impl<T: FaerLinalg>(
     }
     let mut x = pooled_output::<T>(buffers, OP, "solution", b.shape())?;
     let batch = checked_product(OP, "batch shape", batch_shape)?;
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::triangular_solve::triangular_solve_workspace::<T>(
             a.shape()[0],
@@ -1290,7 +1290,7 @@ fn rank_revealing_qr_impl<T: FaerLinalg>(
     let mut r = pooled_output::<T>(buffers, OP, "R", &r_shape)?;
     let mut permutation = pooled_output::<i64>(buffers, OP, "permutation", &p_shape)?;
     if batch > 0 {
-        let mut workspace = pooled_workspace::<T>(
+        let mut workspace = pooled_workspace(
             buffers,
             tlinalg::qr::rank_revealing_qr_workspace::<T>(m, n, batch, exec)
                 .map_err(provider(Op::RankRevealingQr)),
@@ -1401,7 +1401,7 @@ fn eig_parts<T: FaerLinalg>(
         None
     };
     let batch_count = checked_product(op, "batch shape", batch_shape)?;
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         if vectors {
             tlinalg::eig::eig_workspace::<T>(n, true, batch_count, exec)
@@ -1518,7 +1518,7 @@ fn compact_factor_data<T: FaerLinalg>(
 ) -> tenferro_tensor::Result<TypedTensor<T>> {
     let k = rows.min(cols);
     let mut coeff = pooled_output::<T>(buffers, "compact_factor", "coefficients", &[k])?;
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::householder::compact_factor_workspace::<T>(rows, cols, 1, exec)
             .map_err(provider(Op::HouseholderQr)),
@@ -1558,7 +1558,7 @@ fn apply_reflectors_data<T: FaerLinalg>(
         cols,
         k,
     };
-    let mut workspace = pooled_workspace::<T>(
+    let mut workspace = pooled_workspace(
         buffers,
         tlinalg::householder::apply_reflectors_workspace::<T>(shape, 1, transpose, exec)
             .map_err(provider(Op::HouseholderQr)),
