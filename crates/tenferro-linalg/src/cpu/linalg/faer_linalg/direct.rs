@@ -7,7 +7,9 @@
 //! the pooled workspace the allocating entries already use, so a warm session pool serves it
 //! again on the next call.
 //!
-//! The contents of a destination are unspecified when the provider fails midway.
+//! The contents of a destination are unspecified when the provider fails midway, except for
+//! `eig_into` and batched `eigvals_into`, which stage in pooled scratch and publish only on
+//! success.
 //!
 //! # What a call holds besides the caller's buffers
 //!
@@ -66,8 +68,8 @@ use tenferro_tensor::{ShapeVec, StrideVec, TypedTensorView, TypedTensorViewMut};
 use tlinalg::Op;
 
 use super::{
-    checked_product, has_zero_dim, matrix_core_and_batch, matrix_with_batch_shape,
-    pooled_workspace, provider, raw_view, reject_negative_strides, solve_shapes,
+    checked_product, finish_lease, has_zero_dim, matrix_core_and_batch, matrix_with_batch_shape,
+    pooled_output, pooled_workspace, provider, raw_view, reject_negative_strides, solve_shapes,
     square_core_and_batch, vector_with_batch_shape, FaerLinalg,
 };
 
@@ -234,29 +236,29 @@ pub(crate) fn eig_into<T: FaerLinalg>(
         buffers,
         tlinalg::eig::eig_workspace::<T>(n, true, batch, exec).map_err(provider(Op::Eig)),
     )?;
+    // A later failing batch item, or a failing eigenvector normalization, must not publish
+    // earlier outputs into the caller's destinations.
+    let mut values_stage =
+        pooled_output::<T::ComplexScalar>(buffers, OP, "eigenvalues", &values_shape)?;
+    let mut vectors_stage =
+        pooled_output::<T::ComplexScalar>(buffers, OP, "eigenvectors", &vectors_shape)?;
     T::eig_batch(
         raw_view(OP, input)?,
-        values_slice,
-        Some(vectors_slice),
+        values_stage.as_uninit_slice_mut(),
+        Some(vectors_stage.as_uninit_slice_mut()),
         workspace.bytes_mut(),
         exec,
     )
     .map_err(provider(Op::Eig))?;
-    let len = checked_product(OP, "destination", &vectors_shape)?;
-    let offset = usize::try_from(vectors.offset()).map_err(|_| {
-        tenferro_tensor::Error::invalid_argument(OP, "vectors", "negative destination offset")
-    })?;
-    let storage = vectors.host_storage_mut()?;
-    let window = storage
-        .get_mut(offset..offset.saturating_add(len))
-        .ok_or_else(|| {
-            tenferro_tensor::Error::invalid_argument(
-                OP,
-                "vectors",
-                "destination storage out of bounds",
-            )
-        })?;
-    T::normalize_eig_vectors(window, n, batch)?;
+    let values_out = finish_lease(values_stage)?;
+    let mut vectors_out = finish_lease(vectors_stage)?;
+    T::normalize_eig_vectors(vectors_out.host_data_mut()?, n, batch)?;
+    for (dst, &src) in values_slice.iter_mut().zip(values_out.host_data()?) {
+        dst.write(src);
+    }
+    for (dst, &src) in vectors_slice.iter_mut().zip(vectors_out.host_data()?) {
+        dst.write(src);
+    }
     Ok(true)
 }
 
@@ -280,14 +282,36 @@ pub(crate) fn eig_values_into<T: FaerLinalg>(
         buffers,
         tlinalg::eig::eig_values_workspace::<T>(n, batch, exec).map_err(provider(Op::EigValues)),
     )?;
+    // A later failing batch item must not publish earlier eigenvalues. A single matrix fails
+    // before writing anything, so it keeps the direct destination.
+    let mut stage = if batch > 1 {
+        Some(pooled_output::<T::ComplexScalar>(
+            buffers,
+            OP,
+            "eigenvalues",
+            &values_shape,
+        )?)
+    } else {
+        None
+    };
+    let target = match stage.as_mut() {
+        Some(lease) => lease.as_uninit_slice_mut(),
+        None => values_slice,
+    };
     T::eig_batch(
         raw_view(OP, input)?,
-        values_slice,
+        target,
         None,
         workspace.bytes_mut(),
         exec,
     )
     .map_err(provider(Op::EigValues))?;
+    if let Some(lease) = stage {
+        let values_out = finish_lease(lease)?;
+        for (dst, &src) in values_slice.iter_mut().zip(values_out.host_data()?) {
+            dst.write(src);
+        }
+    }
     Ok(true)
 }
 

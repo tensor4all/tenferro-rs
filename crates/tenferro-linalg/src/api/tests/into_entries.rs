@@ -5,7 +5,8 @@
 use num_complex::{Complex32, Complex64};
 use tenferro_cpu::CpuEngine;
 use tenferro_tensor::{
-    AxisVec, DType, Dest, ErrorKind, StridedSliceSpec, Tensor, TypedTensor, TypedTensorViewMut,
+    AllocationDomainId, AllocationId, AxisVec, BackendStorage, DType, Dest, ErrorKind, Placement,
+    StorageBuffer, StridedSliceSpec, Tensor, TypedTensor, TypedTensorViewMut,
 };
 
 use super::support::*;
@@ -943,5 +944,194 @@ fn eig_eigvals_det_slogdet_norm_into_preserve_sentinels_on_invalid_final_field_a
         })?;
         assert_eq!(lane_res.len(), 1);
     }
+    Ok(())
+}
+
+/// Backend storage whose identity is supplied by the test, so two separate tensors can model
+/// overlapping allocations without forming overlapping Rust references.
+#[derive(Debug)]
+struct SharedStorage {
+    domain: AllocationDomainId,
+    allocation: AllocationId,
+    len: usize,
+}
+
+impl<T: Send + Sync + 'static> BackendStorage<T> for SharedStorage {
+    fn backend_family(&self) -> &'static str {
+        "test-shared"
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn allocation_domain(&self) -> Option<AllocationDomainId> {
+        Some(self.domain)
+    }
+
+    fn allocation_id(&self) -> Option<AllocationId> {
+        Some(self.allocation)
+    }
+
+    fn as_any(&self) -> &(dyn std::any::Any + 'static) {
+        self
+    }
+}
+
+fn shared_tensor<T: tenferro_tensor::TensorScalar + Send + Sync + 'static>(
+    shape: &[usize],
+    domain: AllocationDomainId,
+    allocation: AllocationId,
+) -> Tensor {
+    let len = shape.iter().product();
+    let storage = SharedStorage {
+        domain,
+        allocation,
+        len,
+    };
+    let typed = TypedTensor::<T>::from_buffer_col_major(
+        shape.to_vec(),
+        StorageBuffer::Backend(Box::new(storage)),
+        Placement::default(),
+    )
+    .expect("shared tensor");
+    Tensor::from_typed(typed)
+}
+
+#[test]
+fn eig_and_eigvals_into_keep_destinations_on_a_late_failing_batch_item() -> TestResult<()> {
+    let mut e = CpuEngine::serial();
+    // A [2, 2, 2] batch: the first matrix is diagonalizable, the second is all NaN.
+    let mut data = vec![1.0_f64, 0.0, 0.0, 2.0];
+    data.extend(std::iter::repeat_n(f64::NAN, 4));
+    let a = Tensor::from_vec_col_major(vec![2, 2, 2], data)?;
+    let sentinel = Complex64::new(7.5, -2.25);
+    let want_vals = vec![sentinel; 4];
+    let want_vecs = vec![sentinel; 8];
+
+    let mut vals = Tensor::from_vec_col_major(vec![2, 2], want_vals.clone())?;
+    let mut vecs = Tensor::from_vec_col_major(vec![2, 2, 2], want_vecs.clone())?;
+    let err = a
+        .eig_into(
+            &mut e,
+            Eig {
+                values: Dest::overwrite(&mut vals),
+                vectors: Dest::overwrite(&mut vecs),
+            },
+        )
+        .expect_err("late NaN batch item");
+    assert!(matches!(err.kind(), ErrorKind::NumericalFailure), "{err}");
+    assert_eq!(vals.as_slice::<Complex64>()?, &want_vals[..]);
+    assert_eq!(vecs.as_slice::<Complex64>()?, &want_vecs[..]);
+
+    let mut only_vals = Tensor::from_vec_col_major(vec![2, 2], want_vals.clone())?;
+    let err = a
+        .eigvals_into(&mut e, Dest::overwrite(&mut only_vals))
+        .expect_err("late NaN batch item");
+    assert!(matches!(err.kind(), ErrorKind::NumericalFailure), "{err}");
+    assert_eq!(only_vals.as_slice::<Complex64>()?, &want_vals[..]);
+
+    // A single failing matrix keeps its destinations too.
+    let nan_only = Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4])?;
+    let mut single_vals = Tensor::from_vec_col_major(vec![2], vec![sentinel; 2])?;
+    let mut single_vecs = Tensor::from_vec_col_major(vec![2, 2], vec![sentinel; 4])?;
+    let err = nan_only
+        .eig_into(
+            &mut e,
+            Eig {
+                values: Dest::overwrite(&mut single_vals),
+                vectors: Dest::overwrite(&mut single_vecs),
+            },
+        )
+        .expect_err("NaN single matrix");
+    assert!(matches!(err.kind(), ErrorKind::NumericalFailure), "{err}");
+    assert_eq!(single_vals.as_slice::<Complex64>()?, &[sentinel; 2]);
+    assert_eq!(single_vecs.as_slice::<Complex64>()?, &[sentinel; 4]);
+    Ok(())
+}
+
+#[test]
+fn eig_eigvals_det_slogdet_norm_into_refuse_overlapping_storage() -> TestResult<()> {
+    let mut e = CpuEngine::serial();
+    let input_id = AllocationId::from_backend_id(1);
+    let output_id = AllocationId::from_backend_id(2);
+    let input_domain = AllocationDomainId::fresh();
+    let output_domain = AllocationDomainId::fresh();
+
+    // eig_into: destination `values` overlaps the input.
+    let input = shared_tensor::<f64>(&[2, 2], input_domain, input_id);
+    let mut values = shared_tensor::<Complex64>(&[2], input_domain, input_id);
+    let mut vectors = shared_tensor::<Complex64>(&[2, 2], output_domain, output_id);
+    let err = input
+        .eig_into(
+            &mut e,
+            Eig {
+                values: Dest::overwrite(&mut values),
+                vectors: Dest::overwrite(&mut vectors),
+            },
+        )
+        .expect_err("eig input/output overlap");
+    assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
+    assert!(err.to_string().contains("overlaps"), "{err}");
+
+    // eig_into: `values` and `vectors` overlap each other.
+    let input = shared_tensor::<f64>(&[2, 2], input_domain, input_id);
+    let mut values = shared_tensor::<Complex64>(&[2], output_domain, output_id);
+    let mut vectors = shared_tensor::<Complex64>(&[2, 2], output_domain, output_id);
+    let err = input
+        .eig_into(
+            &mut e,
+            Eig {
+                values: Dest::overwrite(&mut values),
+                vectors: Dest::overwrite(&mut vectors),
+            },
+        )
+        .expect_err("eig values/vectors overlap");
+    assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
+    assert!(err.to_string().contains("overlaps"), "{err}");
+
+    // eigvals_into: destination overlaps the input.
+    let input = shared_tensor::<f64>(&[2, 2], input_domain, input_id);
+    let mut values = shared_tensor::<Complex64>(&[2], input_domain, input_id);
+    let err = input
+        .eigvals_into(&mut e, Dest::overwrite(&mut values))
+        .expect_err("eigvals input/output overlap");
+    assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
+    assert!(err.to_string().contains("overlaps"), "{err}");
+
+    // det_into: destination overlaps the input.
+    let input = shared_tensor::<f64>(&[2, 2], input_domain, input_id);
+    let mut out = shared_tensor::<f64>(&[], input_domain, input_id);
+    let err = input
+        .det_into(&mut e, Dest::overwrite(&mut out))
+        .expect_err("det input/output overlap");
+    assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
+    assert!(err.to_string().contains("overlaps"), "{err}");
+
+    // slogdet_into: `sign` and `log_abs_det` overlap each other.
+    let input = shared_tensor::<f64>(&[2, 2], input_domain, input_id);
+    let mut sign = shared_tensor::<f64>(&[], output_domain, output_id);
+    let mut log_abs_det = shared_tensor::<f64>(&[], output_domain, output_id);
+    let err = input
+        .slogdet_into(
+            &mut e,
+            Slogdet {
+                sign: Dest::overwrite(&mut sign),
+                log_abs_det: Dest::overwrite(&mut log_abs_det),
+            },
+        )
+        .expect_err("slogdet sign/log_abs_det overlap");
+    assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
+    assert!(err.to_string().contains("overlaps"), "{err}");
+
+    // norm_into: destination overlaps the input.
+    let input = shared_tensor::<f64>(&[2, 2], input_domain, input_id);
+    let mut out = shared_tensor::<f64>(&[], input_domain, input_id);
+    let err = input
+        .norm_into(&NormOptions::default(), &mut e, Dest::overwrite(&mut out))
+        .expect_err("norm input/output overlap");
+    assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
+    assert!(err.to_string().contains("overlaps"), "{err}");
+
     Ok(())
 }

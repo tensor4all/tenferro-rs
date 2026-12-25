@@ -796,7 +796,7 @@ fn pinv_read<B: LinalgBackend + ?Sized>(
 
 /// Which rule the closing step of a composite puts on a host destination.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ClosingStep {
+pub(crate) enum ClosingStep {
     /// A solve: the destination carries the placement the CPU engine gives its results.
     Solve,
     /// A contraction: any host memory.
@@ -805,14 +805,13 @@ enum ClosingStep {
 
 /// Checks a composite's destination before anything is computed: shape, dtype and writability,
 /// storage overlap with the operands, and residency on the engine that will write it.
-fn validate_composite_destination(
-    session: &mut dyn Engine,
+pub(crate) fn validate_composite_destination_metadata(
     op: &'static str,
     shape: &[usize],
     dtype: DType,
     inputs: &[TensorRead<'_>],
     out: &TensorWrite<'_>,
-    closing: ClosingStep,
+    expected_placement: Option<&Placement>,
 ) -> tenferro_tensor::Result<()> {
     if out.shape() != shape {
         return Err(tenferro_tensor::Error::shape_mismatch(
@@ -828,14 +827,39 @@ fn validate_composite_destination(
             out.dtype(),
         ));
     }
+    if let Some(expected_placement) = expected_placement
+        && out.as_read().placement() != expected_placement
+    {
+        return Err(tenferro_tensor::Error::invalid_argument(
+            op,
+            "out",
+            format!(
+                "destination placement {:?} does not match input placement {:?}",
+                out.as_read().placement(),
+                expected_placement
+            ),
+        ));
+    }
     out.ensure_writable(op)?;
-    tenferro_tensor::backend::validate_read_into_destination(op, inputs, out)?;
+    tenferro_tensor::backend::validate_read_into_destination(op, inputs, out)
+}
+
+pub(crate) fn validate_composite_destination(
+    session: &mut dyn Engine,
+    op: &'static str,
+    shape: &[usize],
+    dtype: DType,
+    inputs: &[TensorRead<'_>],
+    out: &TensorWrite<'_>,
+    closing: ClosingStep,
+) -> tenferro_tensor::Result<()> {
+    validate_composite_destination_metadata(op, shape, dtype, inputs, out, None)?;
     validate_destination_residency(session, op, out, closing)
 }
 
 /// Refuses a destination the closing step could not write on `session`, so that no factorization
 /// runs first. A session without a linalg capability is left to [`with_linalg_backend`].
-fn validate_destination_residency(
+pub(crate) fn validate_destination_residency(
     session: &mut dyn Engine,
     op: &'static str,
     out: &TensorWrite<'_>,

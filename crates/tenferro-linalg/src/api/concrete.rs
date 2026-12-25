@@ -28,7 +28,10 @@ use crate::options::{
 };
 use crate::provider::with_linalg_backend;
 use crate::results::{Eig, Eigh, FullPivLu, Lu, Qr, Slogdet, Svd};
-use crate::tensor_ext::ensure_float_or_complex;
+use crate::tensor_ext::{
+    ensure_float_or_complex, validate_composite_destination_metadata,
+    validate_destination_residency, ClosingStep,
+};
 use crate::{
     lane, EighDriver, FullPivLuTruncated, FullPivLuTruncation, HouseholderQr, OwnedLinalg,
     RankRevealingQrOptions, RankRevealingQrResult, ReadLinalg, SvdShape,
@@ -681,8 +684,9 @@ where
     ))
 }
 
-/// Validate one destination's shape, dtype, placement and storage non-overlap before any write.
-fn validate_dest_field(
+/// Validate one destination's shape, dtype, placement, writability and storage non-overlap
+/// before any write.
+fn validate_dest_metadata(
     op: &'static str,
     inputs: &[TensorRead<'_>],
     out: &TensorWrite<'_>,
@@ -690,28 +694,23 @@ fn validate_dest_field(
     expected_dtype: DType,
     expected_placement: &tenferro_tensor::Placement,
 ) -> Res<()> {
-    if out.shape() != expected_shape {
-        return Err(Error::shape_mismatch(
-            op,
-            expected_shape.to_vec(),
-            out.shape().to_vec(),
-        ));
-    }
-    if out.dtype() != expected_dtype {
-        return Err(Error::dtype_mismatch(op, expected_dtype, out.dtype()));
-    }
-    if out.as_read().placement() != expected_placement {
-        return Err(Error::invalid_argument(
-            op,
-            "out",
-            format!(
-                "destination placement {:?} does not match input placement {:?}",
-                out.as_read().placement(),
-                expected_placement
-            ),
-        ));
-    }
-    tenferro_tensor::backend::validate_read_into_destination(op, inputs, out)
+    validate_composite_destination_metadata(
+        op,
+        expected_shape,
+        expected_dtype,
+        inputs,
+        out,
+        Some(expected_placement),
+    )
+}
+
+/// Validate that one destination is writable by the engine that will compute it.
+fn validate_dest_residency(
+    session: &mut dyn Engine,
+    op: &'static str,
+    out: &TensorWrite<'_>,
+) -> Res<()> {
+    validate_destination_residency(session, op, out, ClosingStep::Contraction)
 }
 
 /// Copies an allocated result into an erased destination (the route of every option set that has
@@ -729,8 +728,6 @@ pub(crate) fn eig_into<X: AsView + ?Sized>(
 where
     X::Repr: LinalgRepr,
 {
-    check_overwrite("eig_into", &dest.values)?;
-    check_overwrite("eig_into", &dest.vectors)?;
     let values = complex_target::<X>("eig_into", dest.values)?;
     let vectors = complex_target::<X>("eig_into", dest.vectors)?;
     let input = a.as_read();
@@ -740,7 +737,7 @@ where
     values_shape.push(input.shape()[0]);
     values_shape.extend_from_slice(&input.shape()[2..]);
     let complex_dtype = complex_values_dtype(input.dtype());
-    validate_dest_field(
+    validate_dest_metadata(
         "eig_into",
         std::slice::from_ref(&input),
         &values,
@@ -749,7 +746,7 @@ where
         input.placement(),
     )?;
     let vector_conflicts = [input.clone(), values.as_read()];
-    validate_dest_field(
+    validate_dest_metadata(
         "eig_into",
         &vector_conflicts,
         &vectors,
@@ -757,13 +754,20 @@ where
         complex_dtype,
         input.placement(),
     )?;
+    validate_dest_residency(e, "eig_into", &values)?;
+    validate_dest_residency(e, "eig_into", &vectors)?;
     let mut out = Eig { values, vectors };
     if with_cpu_engine(e, |_| ()).is_some() {
-        match with_cpu_engine(e, |cpu| {
+        let direct = with_cpu_engine(e, |cpu| {
             crate::cpu::backend::read_into::try_eig_direct(cpu, input.clone(), out)
         })
-        .expect("marker probe matched a CPU execution session")?
-        {
+        .ok_or_else(|| {
+            Error::runtime_state(
+                "eig_into",
+                "CPU execution session disappeared during dispatch",
+            )
+        })?;
+        match direct? {
             None => return Ok(()),
             Some(remaining) => out = remaining,
         }
@@ -790,7 +794,7 @@ where
     values_shape.push(input.shape()[0]);
     values_shape.extend_from_slice(&input.shape()[2..]);
     let complex_dtype = complex_values_dtype(input.dtype());
-    validate_dest_field(
+    validate_dest_metadata(
         "eigvals_into",
         std::slice::from_ref(&input),
         &out,
@@ -798,12 +802,18 @@ where
         complex_dtype,
         input.placement(),
     )?;
+    validate_dest_residency(e, "eigvals_into", &out)?;
     if with_cpu_engine(e, |_| ()).is_some() {
-        match with_cpu_engine(e, |cpu| {
+        let direct = with_cpu_engine(e, |cpu| {
             crate::cpu::backend::read_into::try_eig_values_direct(cpu, input.clone(), out)
         })
-        .expect("marker probe matched a CPU execution session")?
-        {
+        .ok_or_else(|| {
+            Error::runtime_state(
+                "eigvals_into",
+                "CPU execution session disappeared during dispatch",
+            )
+        })?;
+        match direct? {
             None => return Ok(()),
             Some(remaining) => out = remaining,
         }
@@ -824,15 +834,13 @@ pub(crate) fn slogdet_into<X: AsView + ?Sized>(
 where
     X::Repr: LinalgRepr,
 {
-    check_overwrite("slogdet_into", &dest.sign)?;
-    check_overwrite("slogdet_into", &dest.log_abs_det)?;
     let sign = value_target::<X>("slogdet_into", dest.sign)?;
     let log_abs_det = real_target::<X>("slogdet_into", dest.log_abs_det)?;
     let input = a.as_read();
     crate::validation::validate_square_matrix("slogdet", input.shape())?;
     ensure_float_or_complex("slogdet", input.dtype())?;
     let batch_shape = &input.shape()[2..];
-    validate_dest_field(
+    validate_dest_metadata(
         "slogdet_into",
         std::slice::from_ref(&input),
         &sign,
@@ -841,7 +849,7 @@ where
         input.placement(),
     )?;
     let log_conflicts = [input.clone(), sign.as_read()];
-    validate_dest_field(
+    validate_dest_metadata(
         "slogdet_into",
         &log_conflicts,
         &log_abs_det,
@@ -849,6 +857,8 @@ where
         real_values_dtype(input.dtype()),
         input.placement(),
     )?;
+    validate_dest_residency(e, "slogdet_into", &sign)?;
+    validate_dest_residency(e, "slogdet_into", &log_abs_det)?;
     let r = slogdet_body(input, e)?;
     copy_into(&r.sign, sign, e)?;
     copy_into(&r.log_abs_det, log_abs_det, e)
@@ -867,7 +877,7 @@ where
     crate::validation::validate_square_matrix("det", input.shape())?;
     ensure_float_or_complex("det", input.dtype())?;
     let batch_shape = &input.shape()[2..];
-    validate_dest_field(
+    validate_dest_metadata(
         "det_into",
         std::slice::from_ref(&input),
         &out,
@@ -875,6 +885,7 @@ where
         input.dtype(),
         input.placement(),
     )?;
+    validate_dest_residency(e, "det_into", &out)?;
     let r = det_body(input, e)?;
     copy_into(&r, out, e)
 }
@@ -909,7 +920,7 @@ where
             .filter_map(|(axis, &extent)| (!axes.contains(&axis)).then_some(extent))
             .collect()
     };
-    validate_dest_field(
+    validate_dest_metadata(
         "norm_into",
         std::slice::from_ref(&input),
         &out,
@@ -917,6 +928,7 @@ where
         real_values_dtype(input.dtype()),
         input.placement(),
     )?;
+    validate_dest_residency(e, "norm_into", &out)?;
     let r = norm_body(input, o, e)?;
     copy_into(&r, out, e)
 }
