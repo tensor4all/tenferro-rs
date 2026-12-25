@@ -634,9 +634,9 @@ fn dot_accum_default_refuses_a_non_host_destination_before_running() {
     let mut out = Tensor::from_typed(
         TypedTensor::<f64>::from_buffer_col_major(
             vec![],
-            StorageBuffer::Backend(Box::new(
-                crate::BackendStorageHandle::<f64>::new_with_len(1, 1),
-            )),
+            StorageBuffer::Backend(Box::new(crate::BackendStorageHandle::<f64>::new_with_len(
+                1, 1,
+            ))),
             Placement {
                 memory_kind: crate::MemoryKind::Device,
                 device: None,

@@ -6,10 +6,9 @@
 use num_complex::Complex64;
 use tenferro_cpu::CpuEngine;
 use tenferro_tensor::{
-    CompareDir, Conj, DType, Dest, DotGeneralConfig, ElementwiseReadOp, Error,
-    Result, SessionCachedDot, Tensor,
-    TensorDot, TensorElementwise, TensorRead, TensorStructural, TensorViewMut,
-    TensorWrite, TypedTensorViewMut,
+    CompareDir, Conj, DType, Dest, DotGeneralConfig, ElementwiseReadOp, Error, Result,
+    SessionCachedDot, Tensor, TensorDot, TensorElementwise, TensorRead, TensorStructural,
+    TensorViewMut, TensorWrite, TypedTensorViewMut,
 };
 
 const FLAGS: [(Conj, Conj); 4] = [
@@ -86,18 +85,27 @@ fn dot<E: SessionCachedDot>(
     let (out, accumulation) = dest.into_accumulation(a.dtype(), lhs, rhs)?;
     let (a, b) = (TensorRead::from_tensor(a), TensorRead::from_tensor(b));
     match slot {
-        Some(_) => {
-            engine.dot_general_read_into_accum_cached(slot, a, b, config, accumulation, out)
-        }
+        Some(_) => engine.dot_general_read_into_accum_cached(slot, a, b, config, accumulation, out),
         None => engine.dot_general_read_into_accum(a, b, config, accumulation, out),
+    }
+}
+
+const ALPHA: Complex64 = Complex64::new(0.5, -1.0);
+const BETA: Complex64 = Complex64::new(-0.25, 2.0);
+
+fn dest_for<'a>(mode: &str, out: TensorWrite<'a>) -> Dest<TensorWrite<'a>> {
+    match mode {
+        "overwrite" => Dest::Overwrite(out),
+        "accumulate" => Dest::Accumulate(out),
+        "scaled" => Dest::scaled(out, ALPHA, BETA),
+        "beta zero" => Dest::scaled(out, ALPHA, c(0.0, 0.0)),
+        other => panic!("unknown mode {other}"),
     }
 }
 
 /// Every flag pair, mode, layout and cache route, twice so that the second round
 /// replays warm plans on new output buffers.
 fn check_all<E: SessionCachedDot>(engine: &mut E) {
-    let (alpha, beta) = (c(0.5, -1.0), c(-0.25, 2.0));
-    let zero = c(0.0, 0.0);
     let nan = c(f64::NAN, f64::NAN);
     for batched in [false, true] {
         let batch = if batched { BATCH } else { 1 };
@@ -107,10 +115,7 @@ fn check_all<E: SessionCachedDot>(engine: &mut E) {
             shape
         };
         let (a_data, b_data) = (values(M * K * batch, 1), values(K * N * batch, 4));
-        let (a, b) = (
-            tensor(&shape(M, K), &a_data),
-            tensor(&shape(K, N), &b_data),
-        );
+        let (a, b) = (tensor(&shape(M, K), &a_data), tensor(&shape(K, N), &b_data));
         let old = values(M * N * batch, 9);
         let poisoned = vec![nan; old.len()];
         let config = config(batched);
@@ -131,28 +136,21 @@ fn check_all<E: SessionCachedDot>(engine: &mut E) {
                         dot_values
                             .iter()
                             .zip(&old)
-                            .map(|(d, o)| alpha * d + beta * o)
+                            .map(|(d, o)| ALPHA * d + BETA * o)
                             .collect(),
                     ),
                     (
                         "beta zero",
                         &poisoned,
-                        dot_values.iter().map(|d| alpha * d).collect(),
+                        dot_values.iter().map(|d| ALPHA * d).collect(),
                     ),
                 ];
                 for (mode, seed, expected) in cases {
                     for slot in [None, Some(3)] {
                         let label =
                             format!("{mode} {flags:?} slot {slot:?} batch {batch} round {round}");
-                        let dest = |out| match mode {
-                            "overwrite" => Dest::Overwrite(out),
-                            "accumulate" => Dest::Accumulate(out),
-                            "scaled" => Dest::scaled(out, alpha, beta),
-                            _ => Dest::scaled(out, alpha, zero),
-                        };
-
                         let mut compact = tensor(&shape(M, N), seed);
-                        let out = dest(TensorWrite::from_tensor(&mut compact));
+                        let out = dest_for(mode, TensorWrite::from_tensor(&mut compact));
                         dot(engine, slot, &a, &b, &config, flags, out).unwrap();
                         assert_eq!(
                             compact.as_slice::<Complex64>().unwrap(),
@@ -169,14 +167,10 @@ fn check_all<E: SessionCachedDot>(engine: &mut E) {
                         }
                         let mut strides = vec![1, M as isize + 1];
                         strides.extend(batched.then_some(((M + 1) * N) as isize));
-                        let view = TypedTensorViewMut::from_slice(
-                            shape(M, N),
-                            strides,
-                            1,
-                            &mut storage,
-                        )
-                        .unwrap();
-                        let out = dest(TensorWrite::from_view(TensorViewMut::C64(view)));
+                        let view =
+                            TypedTensorViewMut::from_slice(shape(M, N), strides, 1, &mut storage)
+                                .unwrap();
+                        let out = dest_for(mode, TensorWrite::from_view(TensorViewMut::C64(view)));
                         dot(engine, slot, &a, &b, &config, flags, out).unwrap();
                         let mut want = vec![guard; storage.len()];
                         for (i, &value) in expected.iter().enumerate() {
@@ -287,7 +281,11 @@ fn a_cached_plan_keeps_neither_flags_nor_coefficients_nor_buffers() {
     };
     for flags in FLAGS {
         assert_eq!(run(1, flags, c(1.0, 0.0), c(0.0, 0.0)), (0, 1), "{flags:?}");
-        assert_eq!(run(2, flags, c(0.5, 2.0), c(-1.0, 1.0)), (1, 0), "{flags:?}");
+        assert_eq!(
+            run(2, flags, c(0.5, 2.0), c(-1.0, 1.0)),
+            (1, 0),
+            "{flags:?}"
+        );
     }
     // Back to the first pair: the slot holds the last one, not a stale match.
     assert_eq!(run(3, FLAGS[0], c(1.0, 0.0), c(1.0, 0.0)), (0, 1));
