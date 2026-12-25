@@ -3079,6 +3079,10 @@ pub trait TensorDot: TensorElementwise {
     /// [`crate::Error::Unsupported`] for any other destination, before writing.
     /// Providers that can write the destination directly override this method.
     ///
+    /// The default implementation materializes the full product in a temporary
+    /// before updating `out`. A backend that can write into the destination
+    /// overrides it, as the CPU engine does.
+    ///
     /// # Examples
     ///
     /// ```rust
