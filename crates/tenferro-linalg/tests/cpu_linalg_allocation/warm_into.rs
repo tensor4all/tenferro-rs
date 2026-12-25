@@ -398,8 +398,8 @@ fn check_direct<T: Scalar>(path: Path, n: usize) {
          allocating footprint {allocating} B, output {output} B; residual {residual:.1e}",
         cold.allocations, cold.allocated_bytes, control.allocations, control.allocated_bytes,
     );
-    // The control stages its results in the pool; the direct path must not. An equality, so a
-    // hidden input copy or result temporary of any size fails it.
+    // The control retains space for its staged results. This comparison checks for extra
+    // retained storage, not copies within provider scratch or storage shared by both routes.
     assert_eq!(
         allocating,
         scratch + output,
@@ -552,10 +552,13 @@ fn batched_into_paths_hold_only_scratch_except_solve() {
         let case = Case::batched::<T>(path, n, &[3]);
         let mut engine = CpuEngine::serial();
         let expected = case.output_bits::<T>(&case.control_results(&mut engine));
-        let mut out = case.destinations::<T>();
-        case.run_into(&mut engine, &mut out).unwrap();
-        let warm = measure(|| case.run_into(&mut engine, &mut out).unwrap());
-        assert_eq!(case.output_bits::<T>(&out), expected);
+        let mut sets = [case.destinations::<T>(), case.destinations::<T>()];
+        let warm = alternating_warm(&mut engine, &mut |e, i| {
+            case.run_into(e, &mut sets[i]).unwrap();
+        });
+        for out in &sets {
+            assert_eq!(case.output_bits::<T>(out), expected);
+        }
 
         let output = case.retained_output_bytes::<T>();
         let (into, allocating) = case.footprints::<T>();
@@ -563,15 +566,15 @@ fn batched_into_paths_hold_only_scratch_except_solve() {
             "{path:?}/{}/{n}x3 batch: into warm {}/{} B, footprint {into} B; allocating footprint \
              {allocating} B, output {output} B",
             T::NAME,
-            warm.allocations,
-            warm.allocated_bytes
+            warm.iter().map(|r| r.allocations).max().unwrap(),
+            warm.iter().map(|r| r.allocated_bytes).max().unwrap()
         );
         if path == Path::Solve {
             // Output-sized, and served by the pool: what remains is shape metadata.
             assert_eq!(into, allocating);
-            assert!(warm.allocated_bytes < output);
+            assert!(warm.iter().all(|r| r.allocated_bytes < output));
         } else {
-            assert_eq!(warm.allocations, 0);
+            assert!(warm.iter().all(|r| r.allocations == 0));
             assert_eq!(allocating, into + output);
         }
     }
@@ -624,14 +627,24 @@ impl Padded {
     }
 }
 
-/// Footprint of `call`, and its warm report on an engine of its own.
-fn staged_and_warm(call: &mut dyn FnMut(&mut CpuEngine)) -> (usize, AllocationReport) {
-    let staged = footprint(&mut *call);
-    let mut engine = CpuEngine::serial();
-    for _ in 0..3 {
-        call(&mut engine);
-    }
-    (staged, measure(|| call(&mut engine)))
+/// Warm set 0 once, then measure writes alternating between independent live destinations.
+fn alternating_warm(
+    engine: &mut CpuEngine,
+    call: &mut dyn FnMut(&mut CpuEngine, usize),
+) -> [AllocationReport; 6] {
+    call(engine, 0);
+    let retained = engine.buffer_pool_stats();
+    std::array::from_fn(|round| {
+        let report = measure(|| call(engine, 1 - round % 2));
+        assert_eq!(engine.buffer_pool_stats(), retained);
+        report
+    })
+}
+
+/// Footprint of `call`, and its warm reports on an engine of its own.
+fn staged_and_warm(call: &mut dyn FnMut(&mut CpuEngine, usize)) -> (usize, [AllocationReport; 6]) {
+    let staged = footprint(|e| call(e, 0));
+    (staged, alternating_warm(&mut CpuEngine::serial(), call))
 }
 
 /// The options and layouts without a provider write stage their results in the pool. They are the
@@ -641,42 +654,49 @@ fn fallback_into_paths_stage_their_results_in_the_pool() {
     let _serial = serial_test();
     let n = 16;
 
-    let check = |name: &str, path: Path, call: &mut dyn FnMut(&Case, &mut CpuEngine)| {
+    let check = |name: &str, path: Path, call: &mut dyn FnMut(&Case, &mut CpuEngine, usize)| {
         let case = Case::new::<Complex64>(path, n);
         let output = case.retained_output_bytes::<Complex64>();
         let (scratch, _) = case.footprints::<Complex64>();
-        let (staged, warm) = staged_and_warm(&mut |e| call(&case, e));
+        let (staged, warm) = staged_and_warm(&mut |e, i| call(&case, e, i));
         println!(
             "{name}: warm {}/{} B, footprint {staged} B, direct scratch {scratch} B, output \
              {output} B",
-            warm.allocations, warm.allocated_bytes
+            warm.iter().map(|r| r.allocations).max().unwrap(),
+            warm.iter().map(|r| r.allocated_bytes).max().unwrap()
         );
         assert!(
             staged >= scratch + output,
             "{name} no longer stages its result: update the table in `direct.rs`"
         );
         assert!(
-            warm.allocated_bytes < output,
+            warm.iter().all(|r| r.allocated_bytes < output),
             "{name}: the warm pool must serve the staged result"
         );
     };
-    let outputs = |path| Case::new::<Complex64>(path, n).destinations::<Complex64>();
+    let outputs = |path| {
+        let case = Case::new::<Complex64>(path, n);
+        [
+            case.destinations::<Complex64>(),
+            case.destinations::<Complex64>(),
+        ]
+    };
 
     let mut l = outputs(Path::Cholesky);
-    check("cholesky upper", Path::Cholesky, &mut |case, e| {
+    check("cholesky upper", Path::Cholesky, &mut |case, e, i| {
         let options = CholeskyOptions::default().uplo(Uplo::Upper);
         case.a
-            .cholesky_into(&options, e, Dest::overwrite(&mut l[0]))
+            .cholesky_into(&options, e, Dest::overwrite(&mut l[i][0]))
             .unwrap();
     });
     let mut x = outputs(Path::TriangularSolve);
     check(
         "triangular_solve adjoint",
         Path::TriangularSolve,
-        &mut |case, e| {
+        &mut |case, e, i| {
             let options = TriangularSolveOptions::default().op(MatOp::Adjoint);
             case.a
-                .triangular_solve_into(case.b(), &options, e, Dest::overwrite(&mut x[0]))
+                .triangular_solve_into(case.b(), &options, e, Dest::overwrite(&mut x[i][0]))
                 .unwrap();
         },
     );
@@ -691,8 +711,8 @@ fn fallback_into_paths_stage_their_results_in_the_pool() {
         ),
     ] {
         let mut out = outputs(Path::Eigh);
-        check(name, Path::Eigh, &mut |case, e| {
-            let [values, vectors] = &mut out[..] else {
+        check(name, Path::Eigh, &mut |case, e, i| {
+            let [values, vectors] = &mut out[i][..] else {
                 unreachable!()
             };
             let dest = Eigh {
@@ -703,8 +723,8 @@ fn fallback_into_paths_stage_their_results_in_the_pool() {
         });
     }
     let mut out = outputs(Path::Svd);
-    check("svd canonical gauge", Path::Svd, &mut |case, e| {
-        let [u, s, vh] = &mut out[..] else {
+    check("svd canonical gauge", Path::Svd, &mut |case, e, i| {
+        let [u, s, vh] = &mut out[i][..] else {
             unreachable!()
         };
         let dest = Svd {
@@ -718,20 +738,18 @@ fn fallback_into_paths_stage_their_results_in_the_pool() {
 
     for path in PATHS {
         let case = Case::new::<Complex64>(path, n);
-        let mut out = Padded::all(&case);
+        let mut out = [Padded::all(&case), Padded::all(&case)];
+        let mut write = |case: &Case, e: &mut CpuEngine, i: usize| {
+            case.write_into(e, out[i].iter_mut().map(Padded::write))
+                .unwrap();
+        };
         if path == Path::Solve {
             // The one path whose provider call takes a leading dimension.
-            let (staged, warm) = staged_and_warm(&mut |e| {
-                case.write_into(e, out.iter_mut().map(Padded::write))
-                    .unwrap();
-            });
+            let (staged, warm) = staged_and_warm(&mut |e, i| write(&case, e, i));
             assert_eq!(staged, case.footprints::<Complex64>().0);
-            assert_eq!(warm.allocations, 0);
+            assert!(warm.iter().all(|r| r.allocations == 0));
         } else {
-            check(&format!("{path:?} padded"), path, &mut |case, e| {
-                case.write_into(e, out.iter_mut().map(Padded::write))
-                    .unwrap();
-            });
+            check(&format!("{path:?} padded"), path, &mut write);
         }
     }
 }

@@ -17,22 +17,37 @@
 //! call ends (also on failure), and matched by byte size only, so neither an address nor a shape
 //! nor a dtype identifies it.
 //!
-//! | Path | Input copies | Output-sized temporaries | Scratch |
+//! For the default routes below, Tenferro borrows the operands without copying them. That does
+//! not mean tlinalg 0.17 / faer performs no copies: it can copy into scratch or its output even
+//! when no new buffer is allocated. The footprint test checks retained pool bytes, not those
+//! copies or copies common to both the allocating and direct routes.
+//!
+//! | Path | Provider input copies (per matrix) | Scratch | Final destination |
 //! |---|---|---|---|
-//! | `cholesky_into`, `eigh_into`, `svd_into`, batched or not | none | none | pooled |
-//! | `triangular_solve_into`, batched or not | none | none | none |
-//! | `solve_into`, rank-1 or rank-2 `b` (`super::solve_into`) | none | none | pooled |
-//! | `solve_into`, batched | none | one (the solution) | pooled |
+//! | `cholesky_into`, batched or not | `A` into the output itself, then factor in place | pooled | provider output |
+//! | `eigh_into`, batched or not | selected triangle of `A` into faer's tridiagonalization work matrix | pooled | provider output |
+//! | `svd_into`, batched or not | `A` into faer's reduction work matrix | pooled | provider output |
+//! | `triangular_solve_into`, batched or not | `B` into the output itself, then solve in place | none | provider output |
+//! | `solve_into`, rank-1 or rank-2 `b` (`super::solve_into`) | `A` into LU scratch, `B` into the output itself | pooled | provider output |
+//! | `solve_into`, batched | `A` into LU scratch, `B` into the pooled solution buffer | pooled | one staged solution copy |
 //!
-//! Limitations:
+//! The batched solve stages its solution because the provider writes item by item, but Tenferro
+//! leaves the destination untouched if any system is singular. This table covers the families
+//! in `warm_into.rs`, not QR or the values-only variants.
 //!
-//! - A batched `solve_into` stages its solution. The provider can write a batch in place, but it
-//!   does so item by item, and `solve_into` leaves its destination untouched when any system is
-//!   singular.
-//! - The upper Cholesky factor, every non-default option of `eigh` or `svd`, the adjoint of a
-//!   complex triangular operand, and a destination that is not compact have no direct write: the
-//!   result is computed in pooled storage and copied in. (`solve_into` alone also writes a
-//!   column-major destination with padded columns in place.)
+//! The selected fallback routes also copy their staged results into the final destination:
+//!
+//! - A complex adjoint triangular solve materializes `conj(A)` in the adapter, then uses the
+//!   provider's transpose flag. The provider still copies `B` into the staged solution.
+//! - Upper-triangle `eigh` converts its input to the provider's lower-triangle convention in
+//!   the adapter (conjugation, then a materialized transpose). The provider still stages the selected
+//!   triangle in its own scratch. Canonical gauges for `eigh` and `svd` adjust the staged outputs,
+//!   not the input.
+//! - Upper Cholesky factors the original input into a staged lower factor, then materializes its
+//!   conjugate and its transpose before copying the upper factor to the destination.
+//! - Padded destinations alone do not require an adapter input copy: the default provider copies
+//!   listed above still apply, with the provider output staged. Unbatched `solve_into` can instead
+//!   write a column-major destination with padded columns directly.
 //! - A region above the pool's byte limit (`CpuEngine::set_buffer_pool_limit_bytes`, 100 MiB by
 //!   default) is never retained, so such a call allocates its scratch every time.
 
