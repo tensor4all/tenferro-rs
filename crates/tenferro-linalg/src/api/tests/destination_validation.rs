@@ -248,8 +248,8 @@ impl TestStorage {
 
     fn sharing(&self, len: usize) -> Self {
         Self {
-            domain: self.domain.clone(),
-            allocation: self.allocation.clone(),
+            domain: self.domain,
+            allocation: self.allocation,
             len,
             read_only: false,
         }
@@ -264,10 +264,10 @@ impl BackendStorage<f64> for TestStorage {
         self.len
     }
     fn allocation_domain(&self) -> Option<AllocationDomainId> {
-        Some(self.domain.clone())
+        Some(self.domain)
     }
     fn allocation_id(&self) -> Option<AllocationId> {
-        Some(self.allocation.clone())
+        Some(self.allocation)
     }
     fn is_read_only(&self) -> bool {
         self.read_only
@@ -285,10 +285,10 @@ impl BackendStorage<Complex64> for TestStorage {
         self.len
     }
     fn allocation_domain(&self) -> Option<AllocationDomainId> {
-        Some(self.domain.clone())
+        Some(self.domain)
     }
     fn allocation_id(&self) -> Option<AllocationId> {
-        Some(self.allocation.clone())
+        Some(self.allocation)
     }
     fn is_read_only(&self) -> bool {
         self.read_only
