@@ -156,6 +156,25 @@ pub trait PreparedOperationExecutor: fmt::Debug + Send + Sync + 'static {
         false
     }
 
+    /// Whether [`Self::execute`] runs the sub-programs of its operation.
+    ///
+    /// The runtime refuses, at preparation, an operation that carries
+    /// sub-programs when its executor answers `false`, so that no executor
+    /// ignores them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::PreparedOperationExecutor;
+    ///
+    /// fn runs_subprograms(executor: &dyn PreparedOperationExecutor) -> bool {
+    ///     executor.supports_subprograms()
+    /// }
+    /// ```
+    fn supports_subprograms(&self) -> bool {
+        false
+    }
+
     /// Execute this prepared operation inside the scheduler-owned session.
     ///
     /// Implementations must use `session` directly and must not reacquire a
@@ -449,6 +468,7 @@ pub enum PrepareCapability {
 pub struct ErasedExecutionContext<'a> {
     identity: ExecutionContextIdentity,
     value: &'a mut dyn Any,
+    subprograms: PreparedSubprograms,
 }
 
 impl<'a> ErasedExecutionContext<'a> {
@@ -467,6 +487,7 @@ impl<'a> ErasedExecutionContext<'a> {
         Self {
             identity: ExecutionContextIdentity::of::<T>(),
             value,
+            subprograms: PreparedSubprograms::default(),
         }
     }
 
@@ -494,11 +515,40 @@ impl<'a> ErasedExecutionContext<'a> {
     /// assert_eq!(context.identity(), ExecutionContextIdentity::of::<u32>());
     /// ```
     pub fn from_dyn(identity: ExecutionContextIdentity, value: &'a mut dyn Any) -> Self {
-        Self { identity, value }
+        Self {
+            identity,
+            value,
+            subprograms: PreparedSubprograms::default(),
+        }
     }
 
     pub fn identity(&self) -> ExecutionContextIdentity {
         self.identity
+    }
+
+    /// The prepared sub-programs of the operation being executed, empty for an
+    /// operation without any.
+    ///
+    /// An executor passes them to
+    /// [`crate::ExtensionExecutionContext::with_subprograms`];
+    /// `define_extension_runtime!` does so for `execute_with_subprograms`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::ErasedExecutionContext;
+    ///
+    /// let mut engine = 0_u8;
+    /// let context = ErasedExecutionContext::new(&mut engine);
+    /// assert!(context.subprograms().is_empty());
+    /// ```
+    #[must_use]
+    pub fn subprograms(&self) -> PreparedSubprograms {
+        self.subprograms.clone()
+    }
+
+    pub(in crate::runtime) fn set_subprograms(&mut self, subprograms: PreparedSubprograms) {
+        self.subprograms = subprograms;
     }
 
     /// Downcast to the requested execution-context type after checking identity.

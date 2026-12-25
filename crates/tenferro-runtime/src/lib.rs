@@ -231,7 +231,7 @@ pub use runtime::{
     PrepareOptionsKey, Prepared, PreparedExtensionDestination, PreparedOperation,
     PreparedOperationBinding, PreparedOperationExecutor, PreparedOperationExecutorHandle,
     PreparedOperationHandle, PreparedOperationPlan, PreparedPlanCacheLimits,
-    PreparedPlanCacheStats, ProgramPlacementConstraint, ProviderContractError,
+    PreparedPlanCacheStats, PreparedSubprograms, ProgramPlacementConstraint, ProviderContractError,
     ProviderDeviceIdentity, ProviderId, RankRequirement, ReductionPrepareRequest, ReductionRuntime,
     RegistrationIdentity, RegistrationKey, ResidentOutputContract, ResolvedPlanningConfig,
     ResolvedPlanningKey, ResolvedProgramPlacement, Runtime, RuntimeCacheError, RuntimeCacheOwner,

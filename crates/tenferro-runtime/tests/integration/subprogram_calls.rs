@@ -13,16 +13,15 @@ use tenferro_runtime::program::{
     Subprogram, SubprogramCallError,
 };
 use tenferro_runtime::{
-    DType, DimExpr, Error, ExecutionEngine, ExtensionExecutionContext, GraphCompiler,
-    InputSignature, PrepareCapability, RecordedProgram, Runtime, SymDim, Tensor, TensorRead,
-    TraceContext,
+    DType, DimExpr, ExecutionEngine, ExtensionExecutionContext, GraphCompiler, InputSignature,
+    PrepareCapability, RecordedProgram, Runtime, SymDim, Tensor, TensorRead, TraceContext,
 };
 use tenferro_tensor::backend::{ElementwiseFusionInst, ElementwiseFusionOp, ElementwiseFusionPlan};
 use tenferro_tensor::Engine;
 
 const FAMILY: &str = "tenferro-tests.apply.v1";
 
-/// `Apply` calls its sub-program on its only operand and returns the result;
+/// `Apply` calls its sub-program on its operands and returns the result;
 /// the other variants are the callers and callees the errors need.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(super) enum Apply {
@@ -144,20 +143,61 @@ define_extension_runtime!(
     runtime = ApplyRuntime,
     family_id = FAMILY,
     op_type = Apply,
-    execute_reads = execute_reads,
+    execute_with_subprograms = execute_with_subprograms,
 );
 
-/// A provider that ignores the sub-program: its result must never be seen.
-fn execute_reads<B: Engine + ?Sized>(
+/// Call the sub-program on the operands, or return the first operand.
+fn execute_with_subprograms(
     _: &Apply,
     inputs: &[TensorRead<'_>],
-    _: &mut ExtensionExecutionContext<'_, B>,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
+    context: &mut ExtensionExecutionContext<'_, dyn ExecutionEngine + '_>,
+) -> tenferro_runtime::Result<Vec<Tensor>> {
+    if context.subprogram_count() == 1 {
+        return context.run_subprogram(0, inputs);
+    }
     let input = inputs[0].as_slice::<f64>()?;
     Ok(vec![Tensor::from_vec_col_major(
         inputs[0].shape(),
         input.to_vec(),
     )?])
+}
+
+/// The same operation with a provider that knows nothing about sub-programs.
+mod without_support {
+    use super::*;
+
+    define_extension_runtime!(
+        runtime = IgnoringRuntime,
+        family_id = FAMILY,
+        op_type = Apply,
+        execute_reads = execute_reads,
+    );
+
+    fn execute_reads<B: Engine + ?Sized>(
+        _: &Apply,
+        inputs: &[TensorRead<'_>],
+        _: &mut ExtensionExecutionContext<'_, B>,
+    ) -> tenferro_tensor::Result<Vec<Tensor>> {
+        let input = inputs[0].as_slice::<f64>()?;
+        Ok(vec![Tensor::from_vec_col_major(
+            inputs[0].shape(),
+            input.to_vec(),
+        )?])
+    }
+}
+
+fn runtime_without_support(engine: &CpuEngine) -> Runtime {
+    let mut builder = Runtime::builder();
+    builder
+        .register_engine(tenferro_cpu::runtime_engine_registration(engine).unwrap())
+        .unwrap();
+    builder
+        .install_extension_module(
+            without_support::extension_module::<CpuEngine>(engine.target().engine_id().clone())
+                .unwrap(),
+        )
+        .unwrap();
+    builder.build().unwrap()
 }
 
 pub(super) fn runtime(engine: &CpuEngine) -> Runtime {
@@ -440,8 +480,11 @@ fn entry_points_without_sub_programs_reject_a_payload_that_needs_them() {
     );
 }
 
+/// The provider of `Apply` is a plain `execute_reads` one, which would return
+/// its operand without running the call.
 #[test]
-fn running_a_call_is_a_typed_error_until_it_is_implemented() -> Result<(), Box<dyn StdError>> {
+fn a_provider_that_cannot_run_sub_programs_is_rejected_at_preparation(
+) -> Result<(), Box<dyn StdError>> {
     // The second case is long enough for the fused executor, which must not
     // splice the elementwise body in and so skip the call.
     for (op, len) in [(Apply::Same, 2), (Apply::Fusible, 32 * 1024)] {
@@ -452,26 +495,49 @@ fn running_a_call_is_a_typed_error_until_it_is_implemented() -> Result<(), Box<d
         let y = trace.derive_tensor(outputs[0])?.tanh()?;
         let graph = GraphCompiler::new().compile(&[&y], &[&x])?;
 
+        let engine = CpuEngine::serial();
+        let runtime = runtime_without_support(&engine);
+        let tensor = Tensor::from_vec_col_major(vec![len], vec![3.0_f64; len])?;
+        let reads = [TensorRead::from_tensor(&tensor)];
+        let error = runtime
+            .prepare(&graph, &reads, &[engine.target()])
+            .map(drop)
+            .unwrap_err();
+        let message = format!("{error:?}");
+        assert!(
+            message.contains("Unsupported") && message.contains(FAMILY),
+            "{op:?}: {message}"
+        );
+    }
+    Ok(())
+}
+
+/// The fusible case is long enough for the fused executor, which would negate
+/// the operand instead of squaring it if it spliced the body in.
+#[test]
+fn a_call_runs_its_callee_and_is_not_fused_away() -> Result<(), Box<dyn StdError>> {
+    for (op, len) in [(Apply::Same, 2), (Apply::Fusible, 32 * 1024)] {
+        let trace = TraceContext::new();
+        let x = trace.input_symbolic_shape(DType::F64, 1)?;
+        let outputs =
+            trace.add_extension_with_subprograms(Arc::new(op), &[x.trace_value()], &[&square()])?;
+        let y = trace.derive_tensor(outputs[0])?.neg()?;
+        let graph = GraphCompiler::new().compile(&[&y], &[&x])?;
+
         let mut engine = CpuEngine::serial();
         let runtime = runtime(&engine);
         let tensor = Tensor::from_vec_col_major(vec![len], vec![3.0_f64; len])?;
         let reads = [TensorRead::from_tensor(&tensor)];
         let prepared = runtime.prepare(&graph, &reads, &[engine.target()])?;
-        let error = runtime
-            .run(
-                &mut [&mut engine as &mut dyn ExecutionEngine],
-                &prepared,
-                &reads,
-            )
-            .map(drop)
-            .unwrap_err();
-        assert!(
-            matches!(error, Error::Unsupported { .. }),
-            "{op:?}: {error:?}"
-        );
-        assert!(
-            error.to_string().contains("sub-programs"),
-            "{op:?}: {error}"
+        let results = runtime.run(
+            &mut [&mut engine as &mut dyn ExecutionEngine],
+            &prepared,
+            &reads,
+        )?;
+        assert_eq!(
+            results[0].read().as_slice::<f64>()?,
+            vec![-9.0; len],
+            "{op:?}"
         );
     }
     Ok(())

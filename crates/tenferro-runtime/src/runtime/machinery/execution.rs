@@ -586,6 +586,7 @@ pub(in crate::runtime) fn run_cached<'a>(
         engines: &mut engines,
         targets: &prepared.targets,
         caches: Vec::new(),
+        lease: None,
         trust_outputs: !cfg!(debug_assertions),
     };
     let root = prepared.prepared.root();
@@ -650,6 +651,7 @@ fn run_direct_with_light_policy<'a>(
                 engines: &mut engines,
                 targets: &prepared.targets,
                 caches: Vec::new(),
+                lease: None,
                 trust_outputs: !cfg!(debug_assertions),
             };
             // Light programs contain no extension commands (`LightProgram::build` rejects them).
@@ -667,6 +669,7 @@ fn run_direct_with_light_policy<'a>(
         engines: &mut engines,
         targets: &prepared.targets,
         caches: Vec::new(),
+        lease: None,
         trust_outputs: !cfg!(debug_assertions),
     };
     engines.take_caches(root.needs_extension_caches());
@@ -722,6 +725,9 @@ struct EngineSet<'e, 'r> {
     engines: &'e mut [&'r mut dyn ExecutionEngine],
     targets: &'e [EngineTarget],
     caches: Vec<ExtensionCacheStore>,
+    /// The store of the enclosing run, for a sub-program run from inside an
+    /// extension command: the engine's own store is already lent out.
+    lease: Option<&'e mut ExtensionCacheStore>,
     /// Skip the per-instruction output residency check ([`run_cached`] in release).
     trust_outputs: bool,
 }
@@ -761,6 +767,7 @@ impl<'e, 'r> EngineSet<'e, 'r> {
             engines,
             targets,
             caches: Vec::new(),
+            lease: None,
             trust_outputs: false,
         })
     }
@@ -770,7 +777,12 @@ impl<'e, 'r> EngineSet<'e, 'r> {
     /// Only a program with an extension command reads them; a run of any other
     /// program leaves the caches in place and skips the exchange.
     fn take_caches(&mut self, needed: bool) {
-        if needed {
+        if !needed {
+            return;
+        }
+        if let Some(lease) = self.lease.as_deref_mut() {
+            self.caches = vec![std::mem::replace(lease, ExtensionCacheStore::new())];
+        } else {
             self.caches = self
                 .engines
                 .iter_mut()
@@ -780,6 +792,12 @@ impl<'e, 'r> EngineSet<'e, 'r> {
     }
 
     fn restore_caches(&mut self) {
+        if let Some(lease) = self.lease.as_deref_mut() {
+            if let Some(caches) = self.caches.pop() {
+                *lease = caches;
+            }
+            return;
+        }
         for (engine, caches) in self.engines.iter_mut().zip(self.caches.drain(..)) {
             engine.restore_extension_caches(caches);
         }
@@ -945,6 +963,42 @@ fn execute_scheduled<'input>(
             }
         }
     }
+}
+
+/// Run a sub-program on the engine and extension store of the extension command
+/// that calls it.
+///
+/// No engine set is built from the caller's engines and no session is opened.
+/// The store is moved back when this returns or unwinds.
+pub(in crate::runtime) fn execute_nested<'input>(
+    engine: &mut dyn ExecutionEngine,
+    caches: &mut ExtensionCacheStore,
+    root: &crate::runtime::machinery::preparation::PreparedProgramRoot,
+    operations: &[PreparedOperationPlan],
+    inputs: &[TensorRead<'input>],
+) -> Result<Vec<Output<'input>>> {
+    const CALLER: &str = "ExtensionExecutionContext::run_subprogram";
+    ensure_engine_usable(engine, CALLER)?;
+    if !engine.completes_launches_inline() || !root.runs_flat_single_domain() {
+        return Err(Error::unsupported(
+            CALLER,
+            ErrorPhase::Execution,
+            "sub-programs need an engine that completes each launch inline",
+        ));
+    }
+    let targets = [engine.target()];
+    let mut engines = [engine];
+    let mut engines = EngineSet {
+        engines: &mut engines,
+        targets: &targets,
+        caches: Vec::new(),
+        lease: Some(caches),
+        trust_outputs: false,
+    };
+    engines.take_caches(root.needs_extension_caches());
+    let result = execute_scheduled_direct(root, operations, inputs, &mut engines);
+    engines.restore_caches();
+    result
 }
 
 /// Execute a flat, single-domain schedule with every launch inline.

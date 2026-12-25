@@ -34,6 +34,8 @@ mod signed_axes;
 mod subprogram_calls;
 #[path = "integration/subprogram_prepare.rs"]
 mod subprogram_prepare;
+#[path = "integration/subprogram_run.rs"]
+mod subprogram_run;
 #[path = "integration/trace_context.rs"]
 mod trace_context;
 #[path = "integration/typed_tensor_contract.rs"]

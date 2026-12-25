@@ -14,8 +14,8 @@ use crate::exec::{
 use crate::extension_cache::ExtensionCacheStore;
 use crate::runtime::{ErasedExecutionContext, PreparedOperationPlan};
 
-/// Running a sub-program is not implemented yet, and a provider that ran the
-/// operation without it would return a wrong result.
+/// Only the owner entry carries sub-programs: a provider that ran the operation
+/// without them would return a wrong result.
 fn reject_subprograms(ext: &dyn ExtensionOp) -> Result<()> {
     if ext.subprogram_count() == 0 {
         return Ok(());
@@ -24,7 +24,7 @@ fn reject_subprograms(ext: &dyn ExtensionOp) -> Result<()> {
         "extension",
         ErrorPhase::Execution,
         format!(
-            "extension family_id {:?} carries sub-programs, and running them is not implemented",
+            "extension family_id {:?} carries sub-programs, which this entry cannot run",
             ext.family_id()
         ),
     ))
@@ -279,7 +279,6 @@ pub(in crate::runtime) fn execute_prepared_extension_instruction<'input>(
     operations: &[PreparedOperationPlan],
     caches: &mut ExtensionCacheStore,
 ) -> Result<Vec<Tensor>> {
-    reject_subprograms(ext)?;
     let operation_index = inst.semantic_operation_index.ok_or_else(|| {
         Error::runtime_state(
             "extension",
@@ -324,5 +323,15 @@ pub(in crate::runtime) fn execute_prepared_extension_instruction<'input>(
         )
     })?;
     let inputs = collect_tensor_reads(slots, inst)?;
+    if ext.subprogram_count() > 0 {
+        // Preparation admits only an executor that runs them.
+        let Some(subprograms) = operation
+            .subprograms()
+            .filter(|_| executor.supports_subprograms())
+        else {
+            return reject_subprograms(ext).map(|()| Vec::new());
+        };
+        context.set_subprograms(subprograms.clone());
+    }
     executor.execute(&mut context, caches, &inputs)
 }

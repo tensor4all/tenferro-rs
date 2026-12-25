@@ -71,3 +71,8 @@ tenferro_runtime::runtime_prepare_count
 # Owner: tenferro-linalg. Compact Householder `Q * B` hook of the CPU provider (tensor4all/tensor4all-rs#1830,
 # slice 1): `HouseholderQr::apply_q_left` forwards to it. See docs/design/api-and-convention-freeze.md.
 tenferro_linalg::provider::LinalgBackend::householder_qr_apply_q_left
+# Owner: tenferro-internal-ops, consumed by tenferro-runtime only. #3345 shape inference for an
+# extension operation that calls sub-programs; #[doc(hidden)] pub like the existing
+# invoke_extension_shape_inference. See docs/design/subprograms.md.
+tenferro_internal_ops::ext_op::invoke_extension_shape_inference_with_subprograms
+tenferro_internal_ops::ext_op::invoke_extension_subprogram_inputs

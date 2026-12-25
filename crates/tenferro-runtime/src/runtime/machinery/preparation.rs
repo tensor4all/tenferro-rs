@@ -1010,14 +1010,19 @@ fn prepare_callees(
                 bindings: ProgramBindings::freeze(program.owner, Vec::new()),
                 program,
             };
-            plans.push(prepare_for_with_compiler_options(
+            let callee_signature = InputSignature::new(entries);
+            let plan = prepare_for_with_compiler_options(
                 runtime,
                 caches,
                 &callee,
                 compiler_options,
-                &InputSignature::new(entries),
+                &callee_signature,
                 &callee_options,
-            )?);
+            )?;
+            plans.push(PreparedCallee {
+                plan,
+                signature: callee_signature,
+            });
         }
         callees.resize_with(index, || None);
         callees.push(Some(PreparedSubprograms::new(plans)));
@@ -1025,18 +1030,98 @@ fn prepare_callees(
     Ok(callees)
 }
 
-/// The sub-programs of one operation, prepared for one set of extents.
-#[derive(Clone)]
-pub(in crate::runtime) struct PreparedSubprograms(Arc<[Arc<PreparedProgram>]>);
+/// The sub-programs of one operation, prepared for the extents its plan was
+/// prepared at.
+///
+/// An opaque handle that an executor passes to
+/// [`crate::ExtensionExecutionContext::with_subprograms`].
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_runtime::PreparedSubprograms;
+///
+/// assert!(PreparedSubprograms::default().is_empty());
+/// ```
+#[derive(Clone, Default)]
+pub struct PreparedSubprograms(Option<Arc<[PreparedCallee]>>);
+
+/// One prepared callee and the signature its inputs must have.
+pub(crate) struct PreparedCallee {
+    pub(in crate::runtime) plan: Arc<PreparedProgram>,
+    pub(in crate::runtime) signature: InputSignature,
+}
 
 impl PreparedSubprograms {
-    fn new(plans: Vec<Arc<PreparedProgram>>) -> Self {
-        Self(plans.into())
+    fn new(callees: Vec<PreparedCallee>) -> Self {
+        Self(Some(callees.into()))
+    }
+
+    /// Number of sub-programs.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::PreparedSubprograms;
+    ///
+    /// assert_eq!(PreparedSubprograms::default().len(), 0);
+    /// ```
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.callees().len()
+    }
+
+    /// Whether there is no sub-program.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::PreparedSubprograms;
+    ///
+    /// assert!(PreparedSubprograms::default().is_empty());
+    /// ```
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.callees().is_empty()
+    }
+
+    pub(in crate::runtime) fn callees(&self) -> &[PreparedCallee] {
+        self.0.as_deref().unwrap_or_default()
     }
 
     fn logical_retained_bytes(&self) -> Option<usize> {
-        checked_sum_options(self.0.iter().map(|plan| plan.logical_retained_bytes()))
+        checked_sum_options(self.callees().iter().map(|callee| {
+            let signature = callee.signature.logical_retained_bytes()?;
+            let plan = callee.plan.logical_retained_bytes()?;
+            checked_sum([size_of::<PreparedCallee>(), signature, plan])
+        }))
     }
+}
+
+impl fmt::Debug for PreparedSubprograms {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PreparedSubprograms")
+            .field("len", &self.len())
+            .finish()
+    }
+}
+
+/// An operation with sub-programs needs an executor that runs them.
+fn require_subprogram_executor(
+    executor: Option<&crate::runtime::PreparedOperationExecutorHandle>,
+    dispatch: &OperationDispatch,
+) -> PreparedProgramResult<()> {
+    if executor.is_some_and(|executor| executor.supports_subprograms()) {
+        return Ok(());
+    }
+    let operation = match &dispatch.provider {
+        OperationProvider::Extension { engine, .. } => engine.family_id(),
+        other => provider_family_name(other),
+    };
+    Err(Arc::new(PrepareError::Unsupported {
+        reason: UnsupportedReason::Operation { operation },
+    }))
 }
 
 /// Sub-programs run on the outer engine from inside an extension command,
@@ -2150,6 +2235,7 @@ fn prepare_entry(
             crate::runtime::PrepareCapability::Prepared(mut operation) => {
                 validate_prepared_operation(operation.operation().as_ref(), &dispatch.binding)?;
                 if let Some(Some(subprograms)) = callees.get(operations.len()) {
+                    require_subprogram_executor(operation.executor(), dispatch)?;
                     operation.set_subprograms(subprograms.clone());
                 }
                 operations.push(operation);
