@@ -400,16 +400,7 @@ where
     X::Repr: LinalgRepr,
 {
     // Rejected before `dest` is touched.
-    match dest.mode() {
-        DestMode::Overwrite => {}
-        mode => {
-            return Err(Error::unsupported(
-                "solve_into",
-                format!("destination mode {mode:?} is not supported; solve_into overwrites its destination"),
-            ));
-        }
-    }
-    let out = <X::Repr as Repr>::erase_write(dest.into_target());
+    let out = value_target::<X>("solve_into", dest)?;
     ReadLinalg::solve_read_into(a.as_read(), b.as_read(), out, e)
 }
 
@@ -647,7 +638,9 @@ where
     X::Repr: LinalgRepr,
 {
     check_overwrite(op, &dest)?;
-    Ok(<X::Repr as Repr>::erase_write(dest.into_target()))
+    let out = <X::Repr as Repr>::erase_write(dest.into_target());
+    out.ensure_writable(op)?;
+    Ok(out)
 }
 
 /// The erased write target of a destination for a real-valued output.
@@ -659,14 +652,21 @@ where
     X::Repr: LinalgRepr,
 {
     check_overwrite(op, &dest)?;
-    Ok(<X::Repr as LinalgRepr>::erase_real_write(
-        dest.into_target(),
-    ))
+    let out = <X::Repr as LinalgRepr>::erase_real_write(dest.into_target());
+    out.ensure_writable(op)?;
+    Ok(out)
 }
 
-/// Copies an allocated result into an erased destination (the route of every option set that has
-/// no direct provider write).
-fn copy_into(result: &Tensor, out: TensorWrite<'_>, e: &mut dyn Engine) -> Res<()> {
+/// Validates a result-shaped destination against its result and the read inputs, then copies an
+/// allocated result into it (the route of every option set that has no direct provider write).
+fn copy_into(
+    op: &'static str,
+    result: &Tensor,
+    out: TensorWrite<'_>,
+    inputs: &[TensorRead<'_>],
+    e: &mut dyn Engine,
+) -> Res<()> {
+    crate::provider::validate_result_destination(op, result, &out, inputs)?;
     e.copy_read_into(TensorRead::from_tensor(result), out)
 }
 
@@ -686,8 +686,14 @@ where
         }),
         // The upper factor is the conjugate transpose of the lower one; no provider writes it.
         Uplo::Upper => {
-            let upper = cholesky_body(a.as_read(), o, e)?;
-            copy_into(&upper, out, e)
+            let a_read = a.as_read();
+            tenferro_tensor::backend::validate_read_into_destination(
+                "cholesky_into",
+                std::slice::from_ref(&a_read),
+                &out,
+            )?;
+            let upper = cholesky_body(a_read.clone(), o, e)?;
+            copy_into("cholesky_into", &upper, out, &[a_read], e)
         }
     }
 }
@@ -812,8 +818,13 @@ where
     let complex = is_complex(&a);
     if complex && o.op == MatOp::Adjoint {
         // The adjoint of a complex operand conjugates it first; no provider writes that case.
-        let x = triangular_solve_body(a, b, o, e)?;
-        return copy_into(&x, out, e);
+        tenferro_tensor::backend::validate_read_into_destination(
+            "triangular_solve_into",
+            &[a.clone(), b.clone()],
+            &out,
+        )?;
+        let x = triangular_solve_body(a.clone(), b.clone(), o, e)?;
+        return copy_into("triangular_solve_into", &x, out, &[a, b], e);
     }
     let (left, lower, transpose, unit) = triangular_flags(o, complex)?;
     with_linalg_backend(e, "triangular_solve_into", |backend| {
