@@ -17,19 +17,25 @@
 //! call ends (also on failure), and matched by byte size only, so neither an address nor a shape
 //! nor a dtype identifies it.
 //!
-//! For the default routes below, Tenferro borrows the operands without copying them. That does
-//! not mean tlinalg 0.17 / faer performs no copies: it can copy into scratch or its output even
-//! when no new buffer is allocated. The footprint test checks retained pool bytes, not those
-//! copies or copies common to both the allocating and direct routes.
+//! For the default routes below, Tenferro borrows the operands without copying them, except that
+//! a batched `solve_into` copies `B` itself. Borrowing does not mean tlinalg 0.17 / faer performs
+//! no copies: it can copy into scratch or its output even when no new buffer is allocated. The
+//! footprint test checks retained pool bytes, not those copies or copies common to both the
+//! allocating and direct routes.
 //!
-//! | Path | Provider input copies (per matrix) | Scratch | Final destination |
-//! |---|---|---|---|
-//! | `cholesky_into`, batched or not | `A` into the output itself, then factor in place | pooled | provider output |
-//! | `eigh_into`, batched or not | selected triangle of `A` into faer's tridiagonalization work matrix | pooled | provider output |
-//! | `svd_into`, batched or not | `A` into faer's reduction work matrix | pooled | provider output |
-//! | `triangular_solve_into`, batched or not | `B` into the output itself, then solve in place | none | provider output |
-//! | `solve_into`, rank-1 or rank-2 `b` (`super::solve_into`) | `A` into LU scratch, `B` into the output itself | pooled | provider output |
-//! | `solve_into`, batched | `A` into LU scratch, `B` into the pooled solution buffer | pooled | one staged solution copy |
+//! | Path | Adapter input copies | Provider input copies (per matrix) | Scratch | Final destination |
+//! |---|---|---|---|---|
+//! | `cholesky_into`, batched or not | none | `A` into the output itself, then factor in place | pooled | provider output |
+//! | `eigh_into`, batched or not | none | selected triangle of `A` into faer's tridiagonalization work matrix | pooled | provider output |
+//! | `svd_into`, batched or not | none | `A` into faer's reduction work matrix; more for `min(m, n) >= 40`, see below | pooled | provider output |
+//! | `triangular_solve_into`, batched or not | none | `B` into the output itself, then solve in place | none | provider output |
+//! | `solve_into`, rank-1 or rank-2 `b` (`super::solve_into`) | none | `A` into LU scratch, `B` into the output itself | pooled | provider output |
+//! | `solve_into`, batched | `B` into the pooled solution buffer (`super::solve`) | `A` into LU scratch | pooled | one staged solution copy |
+//!
+//! From `min(m, n) = 40` (the divide-and-conquer threshold of colmat 0.37), tlinalg
+//! checks the thin SVD against its input, which copies `A` once more into a residual matrix in the
+//! same scratch. If that check fails it repeats the decomposition, copying `A` into the reduction
+//! work matrix again.
 //!
 //! The batched solve stages its solution because the provider writes item by item, but Tenferro
 //! leaves the destination untouched if any system is singular. This table covers the families
@@ -45,8 +51,8 @@
 //!   not the input.
 //! - Upper Cholesky factors the original input into a staged lower factor, then materializes its
 //!   conjugate and its transpose before copying the upper factor to the destination.
-//! - Padded destinations alone do not require an adapter input copy: the default provider copies
-//!   listed above still apply, with the provider output staged. Unbatched `solve_into` can instead
+//! - Padded destinations alone do not add an adapter input copy: the default copies listed above
+//!   still apply, with the provider output staged. Unbatched `solve_into` can instead
 //!   write a column-major destination with padded columns directly.
 //! - A region above the pool's byte limit (`CpuEngine::set_buffer_pool_limit_bytes`, 100 MiB by
 //!   default) is never retained, so such a call allocates its scratch every time.
