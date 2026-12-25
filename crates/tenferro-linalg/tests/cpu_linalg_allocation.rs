@@ -739,6 +739,83 @@ fn into_entries_allocate_nothing_per_call_in_steady_state() {
     assert_eq!(bits(&x), bits(&expected));
 }
 
+/// The solution-matrix destinations (#3364). `full_piv_lu_solve_into` is one provider call and
+/// allocates nothing after warm-up. The composites keep their intermediates, so they are held to
+/// their allocating entry: writing the last step into the caller's buffer must save the
+/// result-sized buffer that entry takes.
+#[test]
+fn solution_destinations_do_not_allocate_a_result_sized_buffer() {
+    use tenferro_linalg::PinvOptions;
+    use tenferro_tensor::Dest;
+
+    /// The smallest report over a few rounds, the first of which warm the pool.
+    fn warm(host: &mut CpuEngine, call: &mut dyn FnMut(&mut dyn Engine)) -> AllocationReport {
+        (0..6)
+            .map(|_| measure(|| call(&mut *host)))
+            .min_by_key(|report| report.allocated_bytes)
+            .unwrap()
+    }
+
+    let _serial = serial_test();
+    let mut host = faer_backend();
+    let n = 16;
+    let (a, b) = (f64_matrix(n), f64_spd(n));
+    let result_bytes = n * n * std::mem::size_of::<f64>();
+    let mut out = Tensor::from_vec_col_major(vec![n, n], vec![f64::NAN; n * n]).unwrap();
+
+    let report = warm(&mut host, &mut |e| {
+        a.full_piv_lu_solve_into(&b, e, Dest::overwrite(&mut out))
+            .unwrap()
+    });
+    assert_eq!(report.allocations, 0, "full_piv_lu_solve_into: {report:?}");
+
+    let options = PinvOptions::default();
+    type Call<'c> = Box<dyn FnMut(&mut dyn Engine) + 'c>;
+    let cases: Vec<(
+        &str,
+        Call<'_>,
+        Box<dyn FnMut(&mut dyn Engine, &mut Tensor) + '_>,
+    )> = vec![
+        (
+            "lstsq",
+            Box::new(|e| drop(a.lstsq(&b, e).unwrap())),
+            Box::new(|e, out| a.lstsq_into(&b, e, Dest::overwrite(out)).unwrap()),
+        ),
+        (
+            "inv",
+            Box::new(|e| drop(a.inv(e).unwrap())),
+            Box::new(|e, out| a.inv_into(e, Dest::overwrite(out)).unwrap()),
+        ),
+        (
+            "pinv",
+            Box::new(|e| drop(a.pinv(e).unwrap())),
+            Box::new(|e, out| a.pinv_into(&options, e, Dest::overwrite(out)).unwrap()),
+        ),
+    ];
+    // A pool that retains nothing takes every tensor-sized buffer from the allocator, so the
+    // saved result buffer shows in the byte count instead of being served by an intermediate's.
+    // The destination check may allocate the expected matrix shape: two `usize`.
+    const SHAPE_BYTES: usize = 2 * std::mem::size_of::<usize>();
+    let mut unpooled = faer_backend();
+    unpooled.set_buffer_pool_limit_bytes(0);
+    for (name, mut allocating, mut into) in cases {
+        let baseline = warm(&mut unpooled, &mut allocating);
+        let direct = warm(&mut unpooled, &mut |e| into(e, &mut out));
+        let warmed = warm(&mut host, &mut |e| into(e, &mut out));
+        eprintln!(
+            "{name}: unpooled allocating {baseline:?}, unpooled into {direct:?}, warm {warmed:?}"
+        );
+        assert!(
+            direct.allocated_bytes + result_bytes <= baseline.allocated_bytes + SHAPE_BYTES,
+            "{name}_into allocates a result-sized buffer: {direct:?} against {baseline:?}"
+        );
+        assert!(
+            warmed.allocated_bytes < result_bytes,
+            "{name}_into allocates a tensor-sized buffer per warm call: {warmed:?}"
+        );
+    }
+}
+
 /// The acceptance cases of #2770 that the test above does not cover: `solve_into` on 16x16 f64
 /// and the complex `eigh_into` arm (8x8 c64 vectors, f64 values). Every round after one warm-up
 /// call must allocate nothing, and the destinations match the allocating entries bit for bit.

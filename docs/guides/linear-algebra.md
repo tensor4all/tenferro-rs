@@ -82,7 +82,7 @@ named structs: `Svd { u, s, vh }`, `Qr { q, r }`, `Lu { p, l, u, parity }`,
 | Operation family | Operations | Options |
 | --- | --- | --- |
 | Dense solve | `solve`; concrete `solve_into` (overwrite) | none |
-| Least squares | `lstsq` | none |
+| Least squares | `lstsq`; concrete `lstsq_into` (overwrite) | none |
 | Triangular solve | `triangular_solve`, `triangular_solve_with` | `TriangularSolveOptions` (`side`, `uplo`, `op`, `diag`) |
 | Cholesky | `cholesky`, `cholesky_with` | `CholeskyOptions` |
 | SVD | `svd`, `svd_with`, `svdvals`, `svdvals_with` | `SvdOptions` (`shape(SvdShape::Full)` for full factors, `gauge`, `derivative_eps`, `driver`), `SvdvalsOptions` |
@@ -92,11 +92,11 @@ named structs: `Svd { u, s, vh }`, `Qr { q, r }`, `Lu { p, l, u, parity }`,
 | Hermitian eigen | `eigh`, `eigh_with`, `eigvalsh`, `eigvalsh_with` | `EighOptions`, `EigvalshOptions` |
 | General eigen | `eig`, `eigvals` | none |
 | LU | `lu` | none |
-| Complete-pivot LU | `full_piv_lu`, `full_piv_lu_solve` | none |
+| Complete-pivot LU | `full_piv_lu`, `full_piv_lu_solve`; concrete `full_piv_lu_solve_into` (overwrite) | none |
 | Rank-truncated complete-pivot LU | `full_piv_lu_truncated`, `full_piv_lu_truncated_with` (concrete layer only) | `FullPivLuTruncation` (`max_rank`, `abs_tol`, `rel_tol`) |
-| Pseudoinverse | `pinv`, `pinv_with` | `PinvOptions` (`rtol`) |
+| Pseudoinverse | `pinv`, `pinv_with`; concrete `pinv_into` (overwrite) | `PinvOptions` (`rtol`) |
 | Determinants | `det`, `slogdet` | none |
-| Matrix inverse | `inv` | none |
+| Matrix inverse | `inv`; concrete `inv_into` (overwrite) | none |
 | Norms | `norm`, `norm_with` | `NormOptions` (`ord: NormOrd`, `axes`, `keep_dims`) |
 
 Options types are `#[non_exhaustive]`; build them with

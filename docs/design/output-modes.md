@@ -85,6 +85,19 @@ zero `beta` never reads the destination.
 | Provider using the trait defaults | Result-sized temporary, plus `conj_read` copies unless the provider overrides `dot_general_with_conj_read`; then a host update. A destination outside host memory is `Unsupported` before the provider runs. |
 | Metal | `Unsupported`: it has no contraction yet. |
 
+## Composite solution matrices
+
+`inv_into`, `lstsq_into` and `pinv_into` run the algorithm of their allocating
+entry and hand the destination to its last step: the solve against the identity,
+the triangular solve, and the contraction `(v diag(s⁺)) uᴴ`. The identity, the QR
+and SVD factors and the scaled products remain same-device intermediates, so a
+destination does not make these calls allocation-free. The destination's shape,
+dtype and overlap with the operands are checked before the first factorization,
+its placement at the latest by the step that writes it. `full_piv_lu_solve_into`
+is one provider call (`LinalgBackend::full_piv_lu_solve_read_into`). The registry
+`layout` entry of each operation states when its last step copies instead of
+writing directly.
+
 ## Elementwise
 
 `_into` writes are overwrite unless the `Dest` says otherwise. `_in_place`
