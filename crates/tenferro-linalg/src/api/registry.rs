@@ -667,20 +667,20 @@ assert_eq!(r.p.shape(), &[3, 3]);
 # Ok::<(), tenferro_tensor::Error>(())"#;
     }
     op full_piv_lu_solve {
-        summary: "Solves `a x = b` through the complete-pivot LU of `a`; a rank-deficient system is rejected.";
+        summary: "Solves `a x = b` through the complete-pivot LU of `a`; a rank-deficient system is rejected. `full_piv_lu_solve_into` overwrites a destination.";
         operands: (a, b);
         options: none;
         output: V;
         dtypes: "`a` and `b`: the same dtype, one of f32, f64, Complex32 or Complex64. `x` has that dtype.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
-        layout: "`a` and `b` that are not owned compact tensors (views, typed tensors) are first made compact (same placement and dtype); owned tensors are read in place. Operands stay on their device; nothing is transferred.";
+        layout: "`a` and `b` that are not owned compact tensors (views, typed tensors) are first made compact (same placement and dtype); owned tensors are read in place. Operands stay on their device; nothing is transferred. `full_piv_lu_solve_into` reads a strided operand with non-negative strides in place and writes a single solution straight into `dest` when `dest` is a compact column-major host tensor of the shape of `b`. For a batch with multiple systems, it stages the solutions in pooled scratch and copies them only after every system succeeds. A strided `dest`, a negative-stride or empty operand, a vector right-hand side whose matrix descriptor does not fit inline, or a provider without a destination path uses the allocating solve and a same-device copy. `a` and `b` are never modified. A rejected call or a singular system anywhere in the batch leaves `dest` untouched. CUDA has no complete-pivot solve, so there is no fallback: `full_piv_lu_solve` and `full_piv_lu_solve_into` both return `Unsupported` there, and `dest` is untouched.";
         errors: [Validation, Unsupported, NumericalFailure(Singular)];
-        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`"];
+        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`", "`full_piv_lu_solve_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched"];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{LinalgOps};
-use tenferro_tensor::{Tensor};
+use tenferro_tensor::{Tensor, Dest};
 
 let mut engine = CpuEngine::serial();
 let a = Tensor::from_vec_col_major(vec![2, 2], vec![4.0_f64, 2.0, 2.0, 3.0])?;
@@ -692,6 +692,11 @@ assert_eq!(rt.shape(), &[2, 1]);
 // [[4, 2], [2, 3]] x = [1, 2] has the solution [-1/8, 3/4].
 let x = rt.as_slice::<f64>()?;
 assert!(close(x[0], -0.125) && close(x[1], 0.75));
+
+// `full_piv_lu_solve_into` overwrites the destination, whatever it held before.
+let mut out = Tensor::from_vec_col_major(vec![2, 1], vec![f64::NAN; 2])?;
+a.full_piv_lu_solve_into(&b, &mut engine, Dest::overwrite(&mut out))?;
+assert_eq!(out.as_slice::<f64>()?, rt.as_slice::<f64>()?);
 # Ok::<(), tenferro_tensor::Error>(())"#;
         example traced: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{TracedLinalgOps};
@@ -830,20 +835,20 @@ assert!(close(x[0], -0.125) && close(x[1], 0.75));
 # Ok::<(), tenferro_ad::Error>(())"#;
     }
     op lstsq {
-        summary: "Least-squares solution of `a x = b` for a tall or square, full-column-rank `a` (thin QR, then a triangular solve).";
+        summary: "Least-squares solution of `a x = b` for a tall or square, full-column-rank `a` (thin QR, then a triangular solve). `lstsq_into` overwrites a destination.";
         operands: (a, b);
         options: none;
         output: V;
         dtypes: "`a` and `b`: the same dtype, one of f32, f64, Complex32 or Complex64. `x` has that dtype.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
-        layout: "`a` is read like `qr` reads it (rank-2 with non-negative strides in place, otherwise gathered once into a compact buffer of the same placement and dtype); `b` is read in place by the contraction. Operands stay on their device; nothing is transferred.";
+        layout: "`a` is read like `qr` reads it (rank-2 with non-negative strides in place, otherwise gathered once into a compact buffer of the same placement and dtype); `b` is read in place by the contraction. Operands stay on their device; nothing is transferred. `lstsq_into` runs the same QR and contraction into same-device intermediates; the closing triangular solve writes straight into `dest` when `dest` is a compact column-major host tensor of the shape of `x`, and otherwise (a strided `dest`, an empty system, a provider without a direct write) solves in a same-device temporary and copies it in; CUDA always takes this copy. `dest` must be on the engine's device, which is checked before the QR. `a` and `b` are never modified. A rejected call leaves `dest` untouched; after a provider failure in the triangular solve its contents are unspecified.";
         errors: [Validation, Unsupported];
-        omissions: ["an underdetermined (wide, `rows < cols`) system returns a `Validation` error", "lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`"];
+        omissions: ["an underdetermined (wide, `rows < cols`) system returns a `Validation` error", "lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`", "`lstsq_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched"];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{LinalgOps};
-use tenferro_tensor::{Tensor};
+use tenferro_tensor::{Tensor, Dest};
 
 let mut engine = CpuEngine::serial();
 let a = Tensor::from_vec_col_major(vec![3, 2], vec![1.0_f64, 0.0, 0.0, 0.0, 1.0, 0.0])?;
@@ -855,6 +860,11 @@ assert_eq!(rt.shape(), &[2, 1]);
 // The columns of `a` are the first two unit vectors, so x = [1, 2].
 let x = rt.as_slice::<f64>()?;
 assert!(close(x[0], 1.0) && close(x[1], 2.0));
+
+// `lstsq_into` overwrites the destination, whatever it held before.
+let mut out = Tensor::from_vec_col_major(vec![2, 1], vec![f64::NAN; 2])?;
+a.lstsq_into(&b, &mut engine, Dest::overwrite(&mut out))?;
+assert_eq!(out.as_slice::<f64>()?, rt.as_slice::<f64>()?);
 # Ok::<(), tenferro_tensor::Error>(())"#;
         example traced: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{TracedLinalgOps};
@@ -1559,20 +1569,20 @@ assert!((rt.as_slice::<f64>()?[0] - 8.0).abs() < 1e-10);
 # Ok::<(), tenferro_ad::Error>(())"#;
     }
     op inv {
-        summary: "Inverse of a square matrix (a solve against the identity).";
+        summary: "Inverse of a square matrix (a solve against the identity). `inv_into` overwrites a destination.";
         operands: (a);
         options: none;
         output: V;
         dtypes: "`a`: f32, f64, Complex32 or Complex64. The result has the dtype of `a`.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
-        layout: "A rank-2 `a` is read in place by the solve (the identity right-hand side is allocated compact); any other shape or layout is gathered once into a compact buffer of the same placement and dtype. Operands stay on their device; nothing is transferred.";
+        layout: "A rank-2 `a` is read in place by the solve (the identity right-hand side is allocated compact); any other shape or layout is gathered once into a compact buffer of the same placement and dtype. Operands stay on their device; nothing is transferred. `inv_into` allocates the identity and solves straight into `dest` when `a` is a non-empty rank-2 matrix and `dest` is a column-major host matrix (a leading dimension is allowed); a batched `a`, any other `dest` layout or a provider without a direct write computes the inverse in a same-device temporary and copies it in; CUDA always takes this copy. `dest` must be on the engine's device, which is checked before the solve. `a` is never modified. A rejected call leaves `dest` untouched. On the CPU a singular `a` is a `NumericalFailure` and also leaves `dest` untouched; the CUDA solve does not check singularity, so a singular `a` there reports no error and `dest` receives non-finite or meaningless values.";
         errors: [Validation, Unsupported, NumericalFailure(Singular)];
-        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`"];
+        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`", "`inv_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched"];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{LinalgOps};
-use tenferro_tensor::{Tensor};
+use tenferro_tensor::{Tensor, Dest};
 
 let mut engine = CpuEngine::serial();
 let a = Tensor::from_vec_col_major(vec![2, 2], vec![4.0_f64, 2.0, 2.0, 3.0])?;
@@ -1583,6 +1593,11 @@ assert_eq!(rt.shape(), &[2, 2]);
 // inv([[4, 2], [2, 3]]) = [[3, -2], [-2, 4]] / 8.
 let m = rt.as_slice::<f64>()?;
 assert!(close(m[0], 0.375) && close(m[1], -0.25) && close(m[3], 0.5));
+
+// `inv_into` overwrites the destination, whatever it held before.
+let mut out = Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4])?;
+a.inv_into(&mut engine, Dest::overwrite(&mut out))?;
+assert_eq!(out.as_slice::<f64>()?, rt.as_slice::<f64>()?);
 # Ok::<(), tenferro_tensor::Error>(())"#;
         example traced: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{TracedLinalgOps};
@@ -1635,20 +1650,20 @@ assert!(close(m[0], 0.375) && close(m[1], -0.25) && close(m[3], 0.5));
 # Ok::<(), tenferro_ad::Error>(())"#;
     }
     op pinv {
-        summary: "Moore-Penrose pseudoinverse through the SVD; singular values below `rtol * max(s)` are dropped.";
+        summary: "Moore-Penrose pseudoinverse through the SVD; singular values below `rtol * max(s)` are dropped. `pinv_into` overwrites a destination.";
         operands: (a);
         options: PinvOptions;
         output: V;
         dtypes: "`a`: f32, f64, Complex32 or Complex64. The result has the dtype of `a`.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
-        layout: "A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the SVD. Operands stay on their device; nothing is transferred.";
+        layout: "A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the SVD. Operands stay on their device; nothing is transferred. `pinv_into` runs the same SVD and scaling into same-device intermediates; the closing contraction overwrites `dest` through the engine's destination-aware `dot_general`, which on the CPU writes compact and strided destinations directly; on CUDA the contraction writes an owned `dest` directly, while for a supported writable view it computes the result in a compact same-device temporary and copies it into the view. `dest` must be on the engine's device, which is checked before the SVD. `a` is never modified. A rejected call or a non-converged SVD leaves `dest` untouched.";
         errors: [Validation, Unsupported, NumericalFailure(NonConvergence)];
-        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`"];
+        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`", "`pinv_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched"];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{LinalgOps, PinvOptions};
-use tenferro_tensor::{Tensor};
+use tenferro_tensor::{Tensor, Dest};
 
 let mut engine = CpuEngine::serial();
 let a = Tensor::from_vec_col_major(vec![2, 2], vec![4.0_f64, 2.0, 2.0, 3.0])?;
@@ -1662,6 +1677,11 @@ assert_eq!(rt.shape(), &[2, 2]);
 let m = rt.as_slice::<f64>()?;
 assert!(close(m[0], 0.375) && close(m[1], -0.25) && close(m[3], 0.5));
 assert!(close(wt.as_slice::<f64>()?[0], 0.375));
+
+// `pinv_into` overwrites the destination, whatever it held before.
+let mut out = Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4])?;
+a.pinv_into(&PinvOptions::default(), &mut engine, Dest::overwrite(&mut out))?;
+assert_eq!(out.as_slice::<f64>()?, rt.as_slice::<f64>()?);
 # Ok::<(), tenferro_tensor::Error>(())"#;
         example traced: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{TracedLinalgOps, PinvOptions};

@@ -59,9 +59,10 @@
 
 use core::mem::MaybeUninit;
 
+use strided_view::RawStridedRef;
 use tcontract_exec::Exec;
-use tenferro_cpu::BufferPool;
-use tenferro_tensor::{TypedTensorView, TypedTensorViewMut};
+use tenferro_cpu::{BufferPool, UninitOutput};
+use tenferro_tensor::{ShapeVec, StrideVec, TypedTensorView, TypedTensorViewMut};
 use tlinalg::Op;
 
 use super::{
@@ -371,5 +372,79 @@ pub(crate) fn triangular_solve_into<T: FaerLinalg>(
         exec,
     )
     .map_err(provider(Op::TriangularSolve))?;
+    Ok(true)
+}
+
+/// A vector RHS is passed to the provider as a one-column matrix.
+pub(crate) fn full_piv_lu_solve_into<T: FaerLinalg>(
+    exec: &mut Exec<'_>,
+    buffers: &mut BufferPool,
+    a: &TypedTensorView<'_, T>,
+    b: &TypedTensorView<'_, T>,
+    vector_rhs: bool,
+    out: &mut TypedTensorViewMut<'_, T>,
+) -> tenferro_tensor::Result<bool> {
+    const OP: &str = "full_piv_lu_solve_read_into";
+    let mut column_shape = ShapeVec::new();
+    let mut column_strides = StrideVec::new();
+    let rhs_shape = if vector_rhs {
+        if b.shape().len() >= tenferro_tensor::INLINE_RANK {
+            return Ok(false);
+        }
+        column_shape.extend_from_slice(b.shape());
+        column_shape.insert(1, 1);
+        column_shape.as_slice()
+    } else {
+        b.shape()
+    };
+    let (n, nrhs, batch_shape) = solve_shapes(OP, a.shape(), rhs_shape, true)?;
+    let reversed = |strides: &[isize]| strides.iter().any(|&stride| stride < 0);
+    if has_zero_dim(a.shape())
+        || has_zero_dim(b.shape())
+        || reversed(a.strides())
+        || reversed(b.strides())
+    {
+        return Ok(false);
+    }
+    let Some(x) = direct_slice(out, b.shape())? else {
+        return Ok(false);
+    };
+    let batch = checked_product(OP, "batch shape", batch_shape)?;
+    let rhs = if vector_rhs {
+        // The inserted column axis has extent one, so its stride is never stepped.
+        column_strides.extend_from_slice(b.strides());
+        column_strides.insert(1, 1);
+        RawStridedRef::new(b.host_storage()?, rhs_shape, &column_strides, b.offset())
+            .map_err(|error| tenferro_tensor::Error::invalid_argument(OP, "b", error.to_string()))?
+    } else {
+        raw_view(OP, b)?
+    };
+    let mut workspace = pooled_workspace::<T>(
+        buffers,
+        tlinalg::full_piv_lu::full_piv_lu_solve_workspace::<T>(n, nrhs, batch, exec)
+            .map_err(provider(Op::FullPivLuSolve)),
+    )?;
+    // A later singular item must not publish the solutions of earlier items.
+    let mut staged = if batch > 1 {
+        Some(UninitOutput::<T>::new(buffers, [x.len()])?)
+    } else {
+        None
+    };
+    let target = staged
+        .as_mut()
+        .map_or(&mut *x, |out| out.as_uninit_slice_mut());
+    tlinalg::full_piv_lu::full_piv_lu_solve_into(
+        Op::FullPivLuSolve,
+        raw_view(OP, a)?,
+        rhs,
+        false,
+        target,
+        workspace.bytes_mut(),
+        exec,
+    )
+    .map_err(provider(Op::FullPivLuSolve))?;
+    if let Some(mut staged) = staged {
+        x.copy_from_slice(staged.as_uninit_slice_mut());
+    }
     Ok(true)
 }

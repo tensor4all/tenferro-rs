@@ -19,6 +19,8 @@ use tenferro_tensor::{DType, Error, Tensor, TensorRead, TypedTensor};
 
 #[path = "gpu_linalg/householder_qr.rs"]
 mod householder_qr;
+#[path = "gpu_linalg/solution_into.rs"]
+mod solution_into;
 #[path = "gpu_linalg/svd_auto.rs"]
 mod svd_auto;
 #[path = "gpu_linalg/svd_batched.rs"]
