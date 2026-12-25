@@ -17,7 +17,9 @@ once and specialized for each concrete shape it is prepared at.
 | `Subprogram`: closed, shape-generic program | `tenferro_runtime::program::Subprogram` | step 1 (PR 1) |
 | `TraceContext::record` and `RecordedProgram` | `tenferro_runtime` | step 1 (PR 1) |
 | v2 semantic identity with sub-program calls | `program/identity.rs` | step 1 (PR 1) |
-| Builder entry that attaches calls, preparation, execution | — | PR 2 |
+| Attaching calls (traced) and validating them | `SemanticProgramBuilder` / `TraceContext::add_extension_with_subprograms` | step 1 (PR 2) |
+| Preparing callees with the outer program | `runtime/machinery/preparation.rs` | step 1 (PR 2) |
+| Running a callee from an extension command (CPU) | `ExtensionExecutionContext::run_subprogram_into`, `execute_with_subprograms` | step 1 (PR 2) |
 | AD through sub-programs (`SubprogramAd`) | — | PR 3 |
 | `scan`, `cond`/`switch`, `while_loop` | — | PRs 4–6 |
 
@@ -57,12 +59,13 @@ once and specialized for each concrete shape it is prepared at.
 ## Calls and identity
 
 - A `SemanticOperation` carries `subprograms: Box<[SubprogramCall]>`, which is
-  empty for every operation today. A call is the callee plus `input_meta`: the
+  empty for an operation without calls. A call is the callee, `input_meta` (the
   callee's inputs stated in the carrying operation's **operation-local**
-  symbols. In those symbols, `InputDim { input_idx }` names that operation's own
-  input, the same convention that operation payloads use. Snapshots and imports
-  renumber program inputs but never an operation's own inputs, so they copy
-  calls unchanged.
+  symbols) and `output_meta`, which follows from the other two and is therefore
+  not part of the identity. In those symbols, `InputDim { input_idx }` names
+  that operation's own input, the same convention that operation payloads use.
+  Snapshots and imports renumber program inputs but never an operation's own
+  inputs, so they copy calls unchanged.
 - Sub-programs live on the operation, not in `ExtensionOp` payloads. The runtime
   owns their identity, validation and preparation, and extension authors never
   hash a program.
@@ -90,7 +93,63 @@ once and specialized for each concrete shape it is prepared at.
 - Retained-byte accounting charges a call's `input_meta` **and its callee**.
   A shared callee is counted at every call, which over-estimates sharing but
   never under-counts what a program keeps alive.
-- Import copies calls without checking `input_meta` against the carrying
-  operation, because no call can exist yet. The PR 2 builder entry validates
-  calls, and import must apply the same check to calls arriving from a source
-  program.
+- Import checks the calls of an extension operation against its operands in the
+  destination program, with the same code as the builder entry.
+
+## Attaching calls
+
+- An extension opts in with `ExtensionOp::subprogram_count` and states what each
+  callee receives in `infer_subprogram_inputs`. `infer_output_meta` reads the
+  callees' results with `ExtensionShapeContext::subprogram_outputs`.
+- `input_count` counts the operation's own operands. The captures of each callee
+  follow them, in the order of the calls; `TraceContext` appends them.
+- A callee's parameters take the dtypes and shapes the operation states; its
+  captures take those of the capture operands. Its shape guards become guards of
+  the carrying operation.
+- Callees must be free of effects and have outputs whose extents are determined
+  by their inputs.
+- Calls are **traced only**: the eager entries take an operation without a
+  program to carry a sub-program, and refuse a payload that needs one. An eager
+  entry can come with AD (PR 3).
+
+## Preparation
+
+- Callees are prepared **before** the outer cache producer, one after another,
+  so the guard against nested preparation is unchanged.
+- They are prepared for the extents the operands have under the outer signature,
+  with the engine of the carrying operation. The outer plan keeps them and is
+  charged for them in the cache.
+- **Limit:** a program that has calls is specialized on the rank and **every
+  concrete extent of all its inputs**. This is coarser than needed: two sizes
+  that could share a plan, because no callee depends on the extent that differs,
+  get one plan each. Programs without calls are specialized as before.
+- Only a host engine is accepted, and an executor must answer
+  `PreparedOperationExecutor::supports_subprograms`.
+
+## Execution
+
+- An extension supplies `execute_with_subprograms` to
+  `define_extension_runtime!`. Its context is
+  `ExtensionExecutionContext<dyn ExecutionEngine>`, with `subprogram_count`,
+  `run_subprogram_into` and `run_subprogram`.
+- A call runs the callee's schedule on the **same engine** and the **same
+  extension cache store** as the command that calls it. No engine set is built
+  from the caller's engines, no session is opened and no engine is created, so
+  `REPOSITORY_RULES.md`, "Execution Engine Entry", is unaffected. The store is
+  moved to the nested run and back, also when the callee fails or panics. A
+  panic marks the engine broken, as for any extension command.
+- The engine must complete each launch inline (`completes_launches_inline`).
+- Inputs are all inputs of the callee, parameters then captures, as compact
+  column-major host tensors of the prepared dtypes and shapes.
+- Each output is copied once, from a pooled buffer, into the caller's
+  destination. Writing into the destination from the producing kernel can be
+  added without changing the interface.
+
+## What rejects an operation with calls
+
+No path may run such an operation without its calls, so each of these returns a
+typed error and has a test: an executor without sub-program support, an engine
+that does not take host tensors, immediate (eager) and destination preparation,
+recording an eager extension, semantic `jvp` / `vjp` (until PR 3), XLA
+lowering, and arity mismatches at every entry that takes no sub-programs.
+Fusion does not splice the elementwise body of such an operation.

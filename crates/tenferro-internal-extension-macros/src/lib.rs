@@ -393,7 +393,7 @@ fn expand_extension_runtime(args: RuntimeArgs) -> syn::Result<proc_macro2::Token
                     extension_caches: &mut tenferro_runtime::ExtensionCacheStore,
                     inputs: &[tenferro_tensor::TensorRead<'_>],
                 ) -> tenferro_runtime::Result<Vec<tenferro_tensor::Tensor>> {
-                    let subprograms = context.subprograms();
+                    let subprograms = context.prepared_subprograms();
                     let engine = context
                         .downcast_mut::<B>(self.binding.context_identity())
                         .map_err(|source| tenferro_runtime::Error::runtime_state_source(

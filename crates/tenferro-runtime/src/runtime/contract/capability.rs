@@ -540,10 +540,10 @@ impl<'a> ErasedExecutionContext<'a> {
     ///
     /// let mut engine = 0_u8;
     /// let context = ErasedExecutionContext::new(&mut engine);
-    /// assert!(context.subprograms().is_empty());
+    /// assert!(context.prepared_subprograms().is_empty());
     /// ```
     #[must_use]
-    pub fn subprograms(&self) -> PreparedSubprograms {
+    pub fn prepared_subprograms(&self) -> PreparedSubprograms {
         self.subprograms.clone()
     }
 

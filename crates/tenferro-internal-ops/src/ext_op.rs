@@ -668,9 +668,9 @@ pub trait ExtensionOp: Debug + Send + Sync + 'static {
     /// # Errors
     ///
     /// The default returns [`tenferro_tensor::Error::Validation`] with
-    /// `InvalidArgument`: a payload that declares sub-programs must implement
-    /// this method. Implementations return the same typed errors as
-    /// [`Self::infer_output_meta`].
+    /// [`tenferro_tensor::ValidationError::InvalidArgument`]: a payload that
+    /// declares sub-programs must implement this method. Implementations return
+    /// the same typed errors as [`Self::infer_output_meta`].
     fn infer_subprogram_inputs(
         &self,
         _index: usize,

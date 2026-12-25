@@ -204,8 +204,9 @@ impl<'a> ExtensionShapeContext<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`tenferro_tensor::Error::Validation`] with `InvalidArgument`
-    /// when the operation was built without a sub-program at `index`, and in
+    /// Returns [`tenferro_tensor::Error::Validation`] with
+    /// [`tenferro_tensor::ValidationError::InvalidArgument`] when the operation
+    /// was built without a sub-program at `index`, and in
     /// `infer_subprogram_inputs`, where outputs are not known yet.
     pub fn subprogram_outputs(
         &self,

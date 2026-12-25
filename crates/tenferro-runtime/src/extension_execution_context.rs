@@ -83,7 +83,7 @@ impl<'a, B: Engine + ?Sized> ExtensionExecutionContext<'a, B> {
     /// Create a context that can also run the operation's sub-programs.
     ///
     /// `subprograms` comes from
-    /// [`crate::ErasedExecutionContext::subprograms`]. Running them needs
+    /// [`crate::ErasedExecutionContext::prepared_subprograms`]. Running them needs
     /// `B = dyn ExecutionEngine`.
     ///
     /// # Examples
@@ -190,10 +190,12 @@ impl<'e> ExtensionExecutionContext<'_, dyn ExecutionEngine + 'e> {
     ///
     /// # Errors
     ///
-    /// Returns `InvalidArgument` for an unknown `index` or for inputs or
-    /// outputs whose number, dtype, shape or layout do not fit, `Unsupported`
-    /// for an engine that does not complete launches inline, and otherwise the
-    /// errors of the sub-program's operations.
+    /// Returns [`crate::Error::Validation`] with
+    /// [`tenferro_tensor::ValidationError::InvalidArgument`] for an unknown
+    /// `index` or for inputs or outputs whose number, dtype, shape or layout do
+    /// not fit, [`crate::Error::Unsupported`] for an engine that does not
+    /// complete launches inline, and otherwise the errors of the sub-program's
+    /// operations.
     pub fn run_subprogram_into<'o>(
         &mut self,
         index: usize,
@@ -223,7 +225,10 @@ impl<'e> ExtensionExecutionContext<'_, dyn ExecutionEngine + 'e> {
     ///
     /// # Errors
     ///
-    /// Same as [`Self::run_subprogram_into`].
+    /// Returns [`crate::Error::Validation`] with
+    /// [`tenferro_tensor::ValidationError::InvalidArgument`] for an unknown
+    /// `index` or for inputs that do not fit, and otherwise as
+    /// [`Self::run_subprogram_into`].
     pub fn run_subprogram(
         &mut self,
         index: usize,
