@@ -169,3 +169,37 @@ External einsum and FFT registries stay source-compatible because
 The functional AD boundary is unchanged: traced tensors have no mutable
 destination surface, and eager `_into` writes a caller-owned `Tensor` and
 rejects tracked operands or active trace capture before touching storage.
+
+## Verified Scope And Limitations
+
+`scripts/check-api-registry-conformance.py` enforces agreement between the
+`destination_policy;` registries, `docs/spec/generated/api-ops.md`, and the
+compiled concrete, eager, and traced public surfaces in CI (`api-surface` and
+`ci-config` lanes) without requiring physical GPU hardware on CPU jobs. Run
+`python3 scripts/check-api-registry-conformance.py --destination-report` to
+inspect current versus target progress.
+
+The registry target matrix tracks public concrete method declarations only; it
+does not certify backend execution behavior. At the current baseline (106
+registered core and linalg operations: 14 implemented overwrite targets, 73
+planned targets remaining under `#3349`, and 19 intentional omissions), the 14
+currently declared concrete `*_into` methods behave across backends as follows:
+
+| Backend | Core elementwise (`add`/`sub`/`mul`/`div`/`neg`/`conj`) | Linalg (`svd`/`svdvals`/`qr`/`solve`/`triangular_solve`/`cholesky`/`eigh`/`eigvalsh`) | Verification boundary |
+| --- | --- | --- | --- |
+| CPU (`CpuEngine`) | Direct write (`TensorElementwise::elementwise_read_into`). | Direct write for default options and compact column-major destinations (`LinalgBackend::*_read_into`); same-device temporary + `copy_read_into` fallback for non-default options (`Uplo::Upper`, gauges, `SvdShape::Full`, complex adjoint triangular solve) or non-compact destinations. | Verified by CPU `tenferro-runtime`, `tenferro-linalg`, and `tenferro-ad` unit/integration tests. |
+| CUDA (`CudaEngine`) | Direct device write (`CudaEngine::elementwise_read_into`), with same-device staging when layout requires. | Same-device fallback via `LinalgBackend::*_read_into_default` (allocates same-device result and calls `copy_read_into`). | Device-only; unverified on CPU-only runners (covered by `#[ignore]` CUDA suites in `tenferro-gpu` and `tenferro-ad`). |
+| Metal (`MetalEngine`) | Direct write for Metal-supported dtypes via `MetalEngine::elementwise_read_into`; unsupported dtypes/ops return `Unsupported`. | Unsupported (`MetalEngine` provides no `LinalgBackend` implementation). | macOS-only; unverified on Linux runners (covered by macOS `metal_engine` tests). |
+| ROCm (`RocmEngine`) | Unsupported (no tensor op dispatches to `RocmEngine` yet). | Unsupported (no tensor op dispatches to `RocmEngine` yet). | Device-only; unverified without ROCm hardware. |
+
+Limitations:
+
+- 73 target operations remain planned under `#3349` (including `matmul_into`
+  and `dot_general_into` with `overwrite`, `accumulate`, and `scaled`); keep
+  `#3349` open until every agreed `target_into` mode is implemented and
+  verified.
+- Traced tensors remain strictly functional (`TracedTensor`, `TraceContext`,
+  and `TracedLinalgOps` expose no `*_into`, `*_in_place`, or `Dest<...>`
+  surface). Eager `EagerSession::{add,sub,mul,div,neg,conj}_into` (#2701) write
+  only to a caller-owned `TensorWrite` and reject tracked operands or active
+  trace capture before touching the destination.

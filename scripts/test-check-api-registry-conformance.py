@@ -1017,6 +1017,42 @@ def test_destination_report_flags_unresolved_targets_and_matches_repo() -> None:
     assert "UNRESOLVED TARGETS" in report_text and "#3349" in report_text, report_text
     assert "do not certify per-backend" in report_text, report_text
 
+    # An all-implemented fixture reports 0 unresolved targets.
+    complete_reg = """\
+api_ops! {
+    family: complete;
+    destination_policy;
+
+    layer concrete {
+        trait_def: pub trait CompleteOps;
+        dest: tenferro_tensor::Dest<W>;
+    }
+
+    op alpha {
+        options: none;
+        layers: [concrete];
+        into: [overwrite];
+        target_into: [overwrite];
+    }
+    op view_only {
+        options: none;
+        layers: [concrete];
+        into: [];
+        target_into: [];
+        into_rationale: "Metadata-only view.";
+    }
+}
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp) / "root"
+        reg_path = root / "crates/tenferro-complete/src/api/registry.rs"
+        reg_path.parent.mkdir(parents=True)
+        reg_path.write_text(complete_reg, encoding="utf-8")
+        done_report, done_unresolved = CHECKER.destination_report(root)
+        assert done_unresolved == 0, done_report
+        assert "ALL TARGETS IMPLEMENTED" in done_report, done_report
+        assert "| `complete` | 2 | 1 | 0 | 1 |" in done_report, done_report
+
 
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
