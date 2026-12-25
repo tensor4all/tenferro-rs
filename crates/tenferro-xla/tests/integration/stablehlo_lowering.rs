@@ -531,6 +531,34 @@ fn lowers_norms_and_their_gradients_through_standard_ops() {
 }
 
 #[test]
+fn rejects_negative_rms_norm_epsilon_from_semantic_builder() {
+    use tenferro_runtime::program::{CoreSemanticOp, ProgramInputSpec};
+
+    let mut builder = SemanticProgramBuilder::new();
+    let x = builder
+        .input(ProgramInputSpec::new(DType::F64, [2usize.into()]))
+        .unwrap();
+    let outputs = builder
+        .add_op(
+            CoreSemanticOp::NormRow {
+                axis: 0,
+                eps: -1.0,
+                center: false,
+                weight: false,
+                bias: false,
+            },
+            &[x],
+        )
+        .unwrap();
+    let program = builder.finish(&outputs).unwrap();
+    assert!(matches!(
+        lower_to_stablehlo(&program.program),
+        Err(tenferro_xla::Error::InvalidProgram { message })
+            if message.contains("eps must be finite and non-negative")
+    ));
+}
+
+#[test]
 fn lowers_empty_norm_axis_to_zero_statistics() {
     use tenferro_runtime::program::{CoreSemanticOp, ProgramInputSpec};
 
