@@ -6,6 +6,63 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Array API composites** (#3295, #3341, #3383): added
+  `reduce_{sum,mean,max,min,prod}_keepdims`, `expand_dims`, `squeeze` and
+  `moveaxis` to the concrete (`CoreOps`), traced and eager layers; added
+  `zeros_like` and `ones_like` to the concrete, traced and eager layers and
+  rank-1 `outer` to `tenferro-linalg` (`LinalgOps`, `TracedLinalgOps`,
+  `EagerLinalgOps`). They compose existing primitives, so no backend kernel or
+  AD rule is added. `zeros_like`/`ones_like` read only shape and dtype
+  metadata, accept symbolic shapes on the traced surface and are
+  non-differentiable; `outer` requires rank-1 operands and differentiates
+  through `dot_general`. The traced forms accept symbolic shapes; only a
+  listed `squeeze` axis must be known to be 1 at trace time. Only CPU
+  execution is verified.
+- **Destination mode matrix** (#3372): the API registry now carries a
+  generated destination mode matrix (current/target/planned modes and
+  intentional omissions) for every core and linalg entry, with a workspace
+  check that rejects missing decisions and out-of-policy declarations for the
+  target. No runtime behavior or signatures changed.
+- **`matmul_into` and `dot_general_into`** (#3375): exposed on the concrete
+  typed and erased `CoreOps` surfaces with all three `Dest` modes
+  (`Overwrite`, `Accumulate`, `Scaled`), forwarding conjugation options and
+  destination overlap validation to `Engine::dot_general_read_into_accum`.
+  Traced and eager layers remain allocating.
+- **Conjugation through destination-aware dot execution** (#3376): left and
+  right `dot_general` operand conjugation now has one tested and documented
+  route through every `Dest` mode on the CPU engine and on providers that use
+  the trait defaults. The default `TensorDot::dot_general_read_into_accum`
+  refuses a destination outside host memory with `Unsupported` (or
+  `ReadOnlyStorage` for read-only storage) before the contraction runs.
+
+### Changed
+
+- **The unmasked `f64` softmax forward runs `strided_nn::row` on the CPU**
+  (#3340, #3138 M2): short rows only. Results can differ from before in the
+  last bits, because the sum order changed and the last step multiplies by the
+  reciprocal of the sum. `f32`, the log and masked forms, long rows and the
+  backward are unchanged.
+
+### Fixed
+
+- **Per-node eager `jvp` derives only the tangents the result needs** (#3338,
+  #3235, #3262): for a multi-output operation the per-node forward walk derived
+  and executed the tangent of every output, so `jvp` of a function of the
+  singular values also paid for the singular-vector tangents. The walk now
+  passes each fragment only the outputs that reach the differentiated value,
+  covering recorded and `no_grad` `jvp`, including `jvp` inside higher-order
+  derivatives. Derivative values and the public API are unchanged.
+- **CPU norm-row VJP saved statistic shape validation** (#3382, #3381):
+  saved CPU norm-row VJP statistics now require the exact reduced shape,
+  matching runtime composite validation without changing arithmetic.
+- **Empty-axis NormRow statistics and XLA epsilon validation** (#3385, #3380):
+  empty-axis NormRow statistics and their tangents stay zero for both static
+  and runtime-resolved extents, and invalid epsilon is rejected in XLA
+  lowering even when the program bypasses eager validation. Positive axis
+  lengths retain the same denominator.
+
 ## [0.17.0]
 
 ### Breaking changes
