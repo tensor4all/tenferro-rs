@@ -476,11 +476,12 @@ impl TensorElementwise for MetalEngine {
             (ElementwiseReadOp::Divide, [lhs, rhs]) => self.div_read(lhs.clone(), rhs.clone())?,
             (ElementwiseReadOp::Negate, [input]) => self.neg_read(input.clone())?,
             (ElementwiseReadOp::Conj, [input]) => self.conj_read(input.clone())?,
+            (ElementwiseReadOp::Sign, [input]) => self.sign_read(input.clone())?,
             _ => {
                 return Err(Self::not_yet(
                     NAME,
                     "this elementwise entry (the Metal catalogue carries binary arithmetic and \
-                     unary neg/conj only)",
+                     unary neg/conj/sign only)",
                 ))
             }
         };

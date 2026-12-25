@@ -1,5 +1,5 @@
 //! Reusable destination validation and sentinel tests for concrete `_into`
-//! methods (#3351).
+//! methods (#3351, extended to the unary family by #3355).
 //!
 //! # Verified scope and limitations
 //!
@@ -384,8 +384,44 @@ struct ErasedOverwriteCase {
     run_read_into: ErasedReadRunInto,
 }
 
-fn all_typed_overwrite_cases() -> [TypedOverwriteCase; 6] {
-    [
+macro_rules! unary_cases {
+    ($case:ident, $view:ident: $($op:ident, $into:ident;)*) => {
+        [$($case {
+            name: stringify!($into),
+            alloc_ref: |a, _, e| Ok(a.$op(e)?),
+            run_into: |a, _, e, d| a.$into(e, d),
+            $view: |a, _, e, d| a.$into(e, d),
+        },)*]
+    };
+}
+
+/// The unary operations #3355 added, as cases of either representation.
+macro_rules! added_unary_cases {
+    ($case:ident, $view:ident) => {
+        unary_cases! { $case, $view:
+            exp, exp_into;
+            sign, sign_into;
+            log, log_into;
+            expm1, expm1_into;
+            log1p, log1p_into;
+            erf, erf_into;
+            erfc, erfc_into;
+            sin, sin_into;
+            cos, cos_into;
+            tanh, tanh_into;
+            sqrt, sqrt_into;
+            rsqrt, rsqrt_into;
+            sigmoid, sigmoid_into;
+            silu, silu_into;
+            softplus, softplus_into;
+            gelu, gelu_into;
+            gelu_tanh, gelu_tanh_into;
+        }
+    };
+}
+
+fn all_typed_overwrite_cases() -> Vec<TypedOverwriteCase> {
+    let mut cases = vec![
         TypedOverwriteCase {
             name: "add_into",
             alloc_ref: |a, b, e| Ok(a.add(b, e)?),
@@ -422,11 +458,13 @@ fn all_typed_overwrite_cases() -> [TypedOverwriteCase; 6] {
             run_into: |a, _, e, d| a.conj_into(e, d),
             run_view_into: |a, _, e, d| a.conj_into(e, d),
         },
-    ]
+    ];
+    cases.extend(added_unary_cases!(TypedOverwriteCase, run_view_into));
+    cases
 }
 
-fn all_erased_overwrite_cases() -> [ErasedOverwriteCase; 6] {
-    [
+fn all_erased_overwrite_cases() -> Vec<ErasedOverwriteCase> {
+    let mut cases = vec![
         ErasedOverwriteCase {
             name: "add_into",
             alloc_ref: |a, b, e| Ok(a.add(b, e)?),
@@ -463,7 +501,9 @@ fn all_erased_overwrite_cases() -> [ErasedOverwriteCase; 6] {
             run_into: |a, _, e, d| a.conj_into(e, d),
             run_read_into: |a, _, e, d| a.conj_into(e, d),
         },
-    ]
+    ];
+    cases.extend(added_unary_cases!(ErasedOverwriteCase, run_read_into));
+    cases
 }
 
 fn assert_typed_overwrite_contract(case: &TypedOverwriteCase) -> TR<()> {
@@ -1105,7 +1145,8 @@ fn binary_add_into_covers_typed_and_erased_destination_contract_and_broadcasting
 }
 
 #[test]
-fn all_six_core_overwrite_methods_pass_shared_typed_and_erased_destination_suite() -> TR<()> {
+fn every_same_dtype_core_overwrite_method_passes_shared_typed_and_erased_destination_suite(
+) -> TR<()> {
     for case in all_typed_overwrite_cases() {
         assert_typed_overwrite_contract(&case)?;
     }

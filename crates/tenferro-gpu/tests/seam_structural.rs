@@ -1394,6 +1394,95 @@ fn copy_read_into_writes_a_strided_destination_view() {
     }
 }
 
+/// Every unary `_into` route writes the allocating result through compact and strided
+/// destinations, and refuses `erfc` (no kernel) without touching them (#3355).
+#[test]
+#[ignore = "requires CUDA"]
+fn unary_read_into_writes_the_allocating_result() {
+    use tenferro_tensor::{ActivationOp, ElementwiseReadOp as Op, TensorAnalytic};
+
+    let Some(mut engine) = engine() else { return };
+    let ops = [
+        Op::Sign,
+        Op::Exp,
+        Op::Log,
+        Op::Expm1,
+        Op::Log1p,
+        Op::Erf,
+        Op::Sin,
+        Op::Cos,
+        Op::Tanh,
+        Op::Sqrt,
+        Op::Rsqrt,
+        Op::Activation(ActivationOp::Sigmoid),
+        Op::Activation(ActivationOp::Silu),
+        Op::Activation(ActivationOp::Softplus),
+        Op::Activation(ActivationOp::Gelu),
+        Op::Activation(ActivationOp::GeluTanh),
+    ];
+    let source = write_operand(&engine, 0.25);
+    for op in ops {
+        let input = TensorRead::from_tensor(&source);
+        let allocated = match op {
+            Op::Sign => engine.sign_read(input),
+            Op::Exp => engine.exp_read(input),
+            Op::Log => engine.log_read(input),
+            Op::Expm1 => engine.expm1_read(input),
+            Op::Log1p => engine.log1p_read(input),
+            Op::Erf => engine.erf_read(input),
+            Op::Sin => engine.sin_read(input),
+            Op::Cos => engine.cos_read(input),
+            Op::Tanh => engine.tanh_read(input),
+            Op::Sqrt => engine.sqrt_read(input),
+            Op::Rsqrt => engine.rsqrt_read(input),
+            Op::Activation(activation) => engine.activation_read(activation, input),
+            other => panic!("{other:?} is not in the table"),
+        }
+        .expect("allocating unary");
+        let expected = read(&engine, &allocated);
+        let mut compact = write_operand(&engine, -1.0);
+        engine
+            .elementwise_read_into(
+                op,
+                &[TensorRead::from_tensor(&source)],
+                TensorWrite::from_tensor(&mut compact),
+            )
+            .expect("compact unary destination");
+        assert_eq!(read(&engine, &compact), expected, "{op:?} compact");
+        for (flavour, shape, strides, offset) in write_view_flavours() {
+            let mut root = write_root(&engine);
+            let observed = write_through_view(
+                &mut engine,
+                &mut root,
+                shape.clone(),
+                strides.clone(),
+                offset,
+                |engine, out| {
+                    engine.elementwise_read_into(op, &[TensorRead::from_tensor(&source)], out)
+                },
+            );
+            let region = region_indices(&shape, &strides, offset);
+            assert_eq!(
+                observed,
+                expected_root(&region, &expected),
+                "{op:?} into the {flavour} destination"
+            );
+        }
+    }
+
+    let mut out = write_operand(&engine, -1.0);
+    let before = read(&engine, &out);
+    let refused = engine
+        .elementwise_read_into(
+            Op::Erfc,
+            &[TensorRead::from_tensor(&source)],
+            TensorWrite::from_tensor(&mut out),
+        )
+        .expect_err("erfc has no CUDA kernel");
+    assert_eq!(refused.kind(), tenferro_tensor::ErrorKind::Unsupported);
+    assert_eq!(read(&engine, &out), before, "a refusal writes nothing");
+}
+
 #[test]
 #[ignore = "requires CUDA"]
 fn copy_read_into_writes_high_rank_destination_views() {

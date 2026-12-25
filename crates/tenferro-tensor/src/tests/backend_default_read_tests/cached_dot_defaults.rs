@@ -326,8 +326,21 @@ fn allocating_elementwise_fallback_copies_each_op_result_into_the_output() {
         (ElementwiseReadOp::Negate, "neg"),
         (ElementwiseReadOp::Conj, "conj"),
         (ElementwiseReadOp::Divide, "div"),
+        (ElementwiseReadOp::Sign, "sign"),
+        (ElementwiseReadOp::Exp, "exp"),
+        (ElementwiseReadOp::Log, "log"),
+        (ElementwiseReadOp::Expm1, "expm1"),
+        (ElementwiseReadOp::Log1p, "log1p"),
+        (ElementwiseReadOp::Erf, "erf"),
+        (ElementwiseReadOp::Erfc, "erfc"),
+        (ElementwiseReadOp::Sin, "sin"),
+        (ElementwiseReadOp::Cos, "cos"),
+        (ElementwiseReadOp::Tanh, "tanh"),
+        (ElementwiseReadOp::Sqrt, "sqrt"),
+        (ElementwiseReadOp::Rsqrt, "rsqrt"),
     ];
     for (op, call) in cases {
+        assert_eq!(op.label(), call);
         let mut backend = DefaultReadBackend::default();
         let mut out = f64_tensor(vec![1], vec![0.0]);
         let inputs = [TensorRead::from_tensor(&lhs), TensorRead::from_tensor(&rhs)];
@@ -343,6 +356,23 @@ fn allocating_elementwise_fallback_copies_each_op_result_into_the_output() {
         assert_eq!(out.as_slice::<f64>().unwrap(), &[42.0], "{call}");
         assert_eq!(backend.calls, vec![call]);
     }
+}
+
+#[test]
+fn allocating_elementwise_fallback_leaves_the_output_when_the_activation_is_unsupported() {
+    let input = f64_tensor(vec![1], vec![1.0]);
+    let op = ElementwiseReadOp::Activation(crate::ActivationOp::Gelu);
+    assert_eq!((op.label(), op.arity()), ("gelu", 1));
+    let mut out = f64_tensor(vec![1], vec![-1.0]);
+    let err = elementwise_read_into_via_allocating_ops(
+        &mut DefaultReadBackend::default(),
+        op,
+        &[TensorRead::from_tensor(&input)],
+        TensorWrite::from_tensor(&mut out),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), crate::ErrorKind::Unsupported);
+    assert_eq!(out.as_slice::<f64>().unwrap(), &[-1.0]);
 }
 
 #[test]

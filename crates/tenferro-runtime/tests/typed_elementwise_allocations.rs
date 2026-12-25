@@ -144,6 +144,19 @@ fn typed_elementwise_allocates_no_heap_metadata_at_small_rank() {
             "typed add_into made {into_allocations} heap allocations ({into_bytes} bytes)"
         );
         assert_eq!(out.host_data().unwrap(), &[5.0; LEN]);
+        // The unary family writes a compact output directly: no result-sized temporary, warm
+        // pool or not (#3355).
+        macro_rules! into_budget {
+            ($($into:ident)*) => {$(
+                session.reset_buffer_pool();
+                let (result, allocations, bytes) =
+                    measure(|| a.$into(session, tenferro_tensor::Dest::overwrite(&mut out)));
+                result.unwrap();
+                let op = stringify!($into);
+                assert_eq!(allocations, 0, "typed {op}: {bytes} bytes");
+            )*};
+        }
+        into_budget!(exp_into sqrt_into sign_into gelu_into);
         // A wrong-shaped output is refused before anything is written.
         let mut wrong =
             TypedTensor::<f64>::from_vec_col_major(vec![LEN + 1], vec![9.0; LEN + 1]).unwrap();

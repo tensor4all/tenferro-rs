@@ -13,6 +13,8 @@ use crate::CoreOps;
 
 #[path = "destination.rs"]
 mod destination;
+#[path = "unary_into.rs"]
+mod unary_into;
 
 type TR<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -163,7 +165,34 @@ fn elementwise_into_is_declared_for_overwrite_only() {
         .collect();
     let mut names: Vec<&str> = into.iter().map(|(name, _)| *name).collect();
     names.sort_unstable();
-    assert_eq!(names, ["add", "conj", "div", "mul", "neg", "sub"]);
+    assert_eq!(
+        names,
+        [
+            "add",
+            "conj",
+            "cos",
+            "div",
+            "erf",
+            "erfc",
+            "exp",
+            "expm1",
+            "gelu",
+            "gelu_tanh",
+            "log",
+            "log1p",
+            "mul",
+            "neg",
+            "rsqrt",
+            "sigmoid",
+            "sign",
+            "silu",
+            "sin",
+            "softplus",
+            "sqrt",
+            "sub",
+            "tanh"
+        ]
+    );
     for (name, modes) in into {
         assert_eq!(modes, ["overwrite"], "{name}");
     }
@@ -180,8 +209,8 @@ type IntoCase = (
 );
 
 /// Every declared `_into` with the allocating form it must match bit for bit.
-fn into_cases() -> [IntoCase; 6] {
-    [
+fn into_cases() -> Vec<IntoCase> {
+    vec![
         (
             "add",
             |a, e| Ok(Tensor::from_typed(a.add(a, e)?)),
@@ -211,6 +240,91 @@ fn into_cases() -> [IntoCase; 6] {
             "conj",
             |a, e| Ok(Tensor::from_typed(a.conj(e)?)),
             |a, e, d| a.conj_into(e, d),
+        ),
+        (
+            "exp",
+            |a, e| Ok(Tensor::from_typed(a.exp(e)?)),
+            |a, e, d| a.exp_into(e, d),
+        ),
+        (
+            "sign",
+            |a, e| Ok(Tensor::from_typed(a.sign(e)?)),
+            |a, e, d| a.sign_into(e, d),
+        ),
+        (
+            "log",
+            |a, e| Ok(Tensor::from_typed(a.log(e)?)),
+            |a, e, d| a.log_into(e, d),
+        ),
+        (
+            "expm1",
+            |a, e| Ok(Tensor::from_typed(a.expm1(e)?)),
+            |a, e, d| a.expm1_into(e, d),
+        ),
+        (
+            "log1p",
+            |a, e| Ok(Tensor::from_typed(a.log1p(e)?)),
+            |a, e, d| a.log1p_into(e, d),
+        ),
+        (
+            "erf",
+            |a, e| Ok(Tensor::from_typed(a.erf(e)?)),
+            |a, e, d| a.erf_into(e, d),
+        ),
+        (
+            "erfc",
+            |a, e| Ok(Tensor::from_typed(a.erfc(e)?)),
+            |a, e, d| a.erfc_into(e, d),
+        ),
+        (
+            "sin",
+            |a, e| Ok(Tensor::from_typed(a.sin(e)?)),
+            |a, e, d| a.sin_into(e, d),
+        ),
+        (
+            "cos",
+            |a, e| Ok(Tensor::from_typed(a.cos(e)?)),
+            |a, e, d| a.cos_into(e, d),
+        ),
+        (
+            "tanh",
+            |a, e| Ok(Tensor::from_typed(a.tanh(e)?)),
+            |a, e, d| a.tanh_into(e, d),
+        ),
+        (
+            "sqrt",
+            |a, e| Ok(Tensor::from_typed(a.sqrt(e)?)),
+            |a, e, d| a.sqrt_into(e, d),
+        ),
+        (
+            "rsqrt",
+            |a, e| Ok(Tensor::from_typed(a.rsqrt(e)?)),
+            |a, e, d| a.rsqrt_into(e, d),
+        ),
+        (
+            "sigmoid",
+            |a, e| Ok(Tensor::from_typed(a.sigmoid(e)?)),
+            |a, e, d| a.sigmoid_into(e, d),
+        ),
+        (
+            "silu",
+            |a, e| Ok(Tensor::from_typed(a.silu(e)?)),
+            |a, e, d| a.silu_into(e, d),
+        ),
+        (
+            "softplus",
+            |a, e| Ok(Tensor::from_typed(a.softplus(e)?)),
+            |a, e, d| a.softplus_into(e, d),
+        ),
+        (
+            "gelu",
+            |a, e| Ok(Tensor::from_typed(a.gelu(e)?)),
+            |a, e, d| a.gelu_into(e, d),
+        ),
+        (
+            "gelu_tanh",
+            |a, e| Ok(Tensor::from_typed(a.gelu_tanh(e)?)),
+            |a, e, d| a.gelu_tanh_into(e, d),
         ),
     ]
 }

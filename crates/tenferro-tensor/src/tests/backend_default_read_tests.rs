@@ -119,7 +119,15 @@ impl TensorElementwise for DefaultReadBackend {
                 format!("expected {expected} inputs, got {}", inputs.len()),
             ));
         }
-        let direct = out.dtype() == DType::F64
+        let direct = matches!(
+            op,
+            ElementwiseReadOp::Add
+                | ElementwiseReadOp::Subtract
+                | ElementwiseReadOp::Multiply
+                | ElementwiseReadOp::Negate
+                | ElementwiseReadOp::Conj
+                | ElementwiseReadOp::Divide
+        ) && out.dtype() == DType::F64
             && out.as_read().backend_family().is_none()
             && inputs.iter().all(|input| {
                 matches!(input, TensorRead::Tensor(tensor)
@@ -151,6 +159,7 @@ impl TensorElementwise for DefaultReadBackend {
             ElementwiseReadOp::Negate => -values[0][index],
             ElementwiseReadOp::Conj => values[0][index],
             ElementwiseReadOp::Divide => values[0][index] / values[1][index],
+            other => unreachable!("{other:?} takes the allocating route"),
         };
         match out {
             TensorWrite::Tensor(output) => {
