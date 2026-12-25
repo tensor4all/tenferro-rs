@@ -75,7 +75,8 @@ fn same_dtype_as_destination(
 }
 
 /// Validate an overwrite-only destination for the structural materialize-and-copy
-/// routes before any result is computed or written.
+/// routes before the structural result is computed. The result shape is checked
+/// before the copy in [`copy_structural_result`].
 fn prepare_structural_dest<'a, X: AsView + ?Sized>(
     op: &'static str,
     inputs: &[TensorRead<'_>],
@@ -91,6 +92,16 @@ where
         && out.dtype() != expected_dtype
     {
         return Err(Error::dtype_mismatch(op, expected_dtype, out.dtype()));
+    }
+    let out_read = out.as_read();
+    for input in inputs {
+        if input.placement() != out_read.placement() {
+            return Err(Error::invalid_argument(
+                op,
+                "placement",
+                "tensor inputs must have compatible placement",
+            ));
+        }
     }
     validate_read_into_destination(op, inputs, &out)?;
     Ok(out)

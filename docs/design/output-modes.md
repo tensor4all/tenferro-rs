@@ -114,10 +114,10 @@ non-finite or meaningless values.
 The concrete-layer structural destinations `tril_into`, `triu_into`,
 `extract_diag_into`, `embed_diag_into`, `pad_into` and `concatenate_into`
 declare `Dest::Overwrite` only and are materialize-and-copy routes: each
-validates the destination (overwrite mode, dtype, writable storage, storage
-disjoint from every input, and result shape before writing), computes the
-result through the existing structural `*_read` entry, and copies it with the
-provider's `copy_read_into`. They allocate one result-sized temporary on the
+validates the destination before computing (overwrite mode, dtype, writable
+storage, placement compatibility, and storage disjoint from every input),
+computes the result through the existing structural `*_read` entry, checks the
+result shape, and copies it with the provider's `copy_read_into`. They allocate one result-sized temporary on the
 same placement; they are not direct destination writes and do not transfer
 devices. Every defined element is written, including structural zeros and
 padded regions. `extract_diag_into` writes independent destination storage even
