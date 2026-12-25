@@ -941,3 +941,115 @@ fn the_capability_table_agrees_with_a_live_launch() {
         tenferro_tensor::BackendId::Other("metal")
     );
 }
+
+/// Every destination contraction is refused with the destination, the submission count and
+/// the transfer counters unchanged. No Metal contraction exists, so there is no admitted
+/// product to compare; `alternating_elementwise_destinations_are_overwritten` covers writes.
+#[test]
+fn a_destination_contraction_is_refused_before_any_work() {
+    use num_complex::Complex32;
+    use tenferro_runtime::CoreOps;
+    use tenferro_tensor::{Conj, Dest, DotGeneralConfig, DotGeneralOptions};
+
+    let Some(context) = context() else { return };
+    let mut engine = context.engine();
+    let config = || DotGeneralConfig {
+        lhs_contracting_dims: [1].as_slice().into(),
+        rhs_contracting_dims: [0].as_slice().into(),
+        lhs_batch_dims: Default::default(),
+        rhs_batch_dims: Default::default(),
+    };
+    let real = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f32, 2.0, 3.0, 4.0])
+        .expect("a real operand");
+    let complex = Tensor::from_vec_col_major(vec![2, 2], vec![Complex32::new(1.0, 2.0); 4])
+        .expect("a complex operand");
+    let a = context
+        .upload(TensorRead::from_tensor(&real))
+        .expect("upload the real operand");
+    let c = context
+        .upload(TensorRead::from_tensor(&complex))
+        .expect("upload the complex operand");
+    let mut out = context
+        .upload(TensorRead::from_tensor(&real))
+        .expect("upload the real destination");
+    let mut complex_out = context
+        .upload(TensorRead::from_tensor(&complex))
+        .expect("upload the complex destination");
+    let mut host_out = Tensor::from_vec_col_major(vec![2, 2], vec![Complex32::new(1.0, 2.0); 4])
+        .expect("a host destination");
+
+    let before = stats_of(&context);
+    let conjugated = DotGeneralOptions::default().lhs(Conj::Yes).rhs(Conj::Yes);
+    let errors = [
+        a.matmul_into(&a, &mut engine, Dest::overwrite(&mut out)),
+        a.matmul_into(&a, &mut engine, Dest::accumulate(&mut out)),
+        a.matmul_into(&a, &mut engine, Dest::scaled(&mut out, 2.0_f32, 0.0_f32)),
+        c.dot_general_into(
+            &c,
+            config(),
+            &conjugated,
+            &mut engine,
+            Dest::overwrite(&mut complex_out),
+        ),
+        c.dot_general_into(
+            &c,
+            config(),
+            &conjugated,
+            &mut engine,
+            Dest::overwrite(&mut host_out),
+        ),
+        c.dot_general_with(&c, config(), &conjugated, &mut engine)
+            .map(drop),
+    ];
+    for (index, result) in errors.into_iter().enumerate() {
+        let error = result.expect_err("Metal serves no contraction");
+        assert!(
+            matches!(error, Error::Unsupported { .. }),
+            "case {index}: got {error}"
+        );
+    }
+    assert_eq!(stats_of(&context), before, "a refusal does no work");
+    assert_eq!(floats(&out), [1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(complexes(&complex_out), [Complex32::new(1.0, 2.0); 4]);
+    assert_eq!(complexes(&host_out), [Complex32::new(1.0, 2.0); 4]);
+}
+
+/// The admitted real destination path: two destinations used in turn keep their own
+/// allocation, NaN contents are never read, and no upload or download is counted.
+#[test]
+fn alternating_elementwise_destinations_are_overwritten() {
+    let Some(context) = context() else { return };
+    let mut engine = context.engine();
+    let len = 257;
+    let operand = context
+        .upload(TensorRead::from_tensor(&host_f32(len)))
+        .expect("upload the operand");
+    let nan = Tensor::from_vec_col_major(vec![len], vec![f32::NAN; len]).expect("a NaN tensor");
+    let mut outs = [(); 2].map(|()| {
+        context
+            .upload(TensorRead::from_tensor(&nan))
+            .expect("upload a NaN destination")
+    });
+    let identities = [allocation(&outs[0]), allocation(&outs[1])];
+    assert_ne!(identities[0], identities[1]);
+    let before = stats_of(&context);
+    for round in 0..4 {
+        let out = tenferro_tensor::TensorWrite::from_tensor(&mut outs[round % 2]);
+        let read = TensorRead::from_tensor(&operand);
+        if round % 2 == 0 {
+            engine.add_read_into(read.clone(), read, out)
+        } else {
+            engine.mul_read_into(read.clone(), read, out)
+        }
+        .expect("an admitted f32 destination");
+    }
+    let after = stats_of(&context);
+    assert_eq!(after.upload_bytes, before.upload_bytes);
+    assert_eq!(after.download_bytes, before.download_bytes);
+    assert_eq!([allocation(&outs[0]), allocation(&outs[1])], identities);
+    let values = host_values(len);
+    let sum: Vec<f32> = values.iter().map(|value| value + value).collect();
+    let product: Vec<f32> = values.iter().map(|value| value * value).collect();
+    assert_eq!(floats(&outs[0]), sum);
+    assert_eq!(floats(&outs[1]), product);
+}

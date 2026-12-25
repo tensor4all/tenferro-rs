@@ -83,7 +83,7 @@ zero `beta` never reads the destination.
 | CPU (`f32`, `f64`, `c32`, `c64`) | Direct write to compact and strided host destinations. The flags are part of the plan key; coefficients and buffers are arguments of each call. |
 | CUDA | Native flags. A compact destination is written directly; a strided one goes through a same-device compact scratch. The cached entry ignores the slot. |
 | Provider using the trait defaults | Result-sized temporary, plus `conj_read` copies unless the provider overrides `dot_general_with_conj_read`; then a host update. A destination outside host memory is `Unsupported` before the provider runs. |
-| Metal | `Unsupported`: it has no contraction yet. |
+| Metal | `Unsupported` for every dtype, coefficient, conjugation flag and destination layout: it has no contraction yet. Metadata, read-only, dtype and allocation-domain errors are reported first, from metadata alone; nothing is allocated, submitted or written. |
 
 ## Composite solution matrices
 
