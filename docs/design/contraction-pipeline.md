@@ -159,6 +159,33 @@ f64, three alternating shapes and an eight-block recoupling sequence measured
 forced to one. The rebuilt lower plan itself may still allocate: large packed
 plans allocate their own state.
 
+### Destination writes and temporaries
+
+`CpuEngine` overrides the destination hooks (`dot_general_read_into`,
+`dot_general_read_into_accum` and its cached form), so the materializing default
+`dot_general_accum_via_temp` is not on the CPU path. The caller's storage, the
+coefficients and both conjugation flags go to the cpueinsum plan. The plan holds
+layouts and flags, never addresses: operand and output pointers are bound on each
+call. `beta == 0` does not read the destination.
+
+`crates/tenferro-cpu/tests/dot_into_allocations.rs` (#3354) checks this at the
+engine hook, with `K = 4` and `M`, `N` growing to 385 x 387:
+
+- **Verified:** compact f64 and Complex64 `matmul` and one-batch-axis
+  `dot_general`; overwrite, add and scaled; every conjugation pair for Complex64;
+  serial and two-thread engines; two alternating output buffers on one warm plan.
+  A warm call makes no heap allocation and leaves nothing in the engine's output
+  pool, while the materializing control requests the full result.
+- **Scratch is not a result temporary.** A packed route may need scratch, which
+  the engine keeps between calls. With retention off
+  (`set_buffer_pool_limit_bytes(0)`) it is requested on every call. The first
+  call of a geometry also builds its plan and the plan-cache tables.
+- **Strided destinations:** one offset, gapped rank-2 overwrite (serial, f64 and
+  Complex64) is also checked for values and untouched gaps. Its allocation count
+  is reported by the test but is not a guarantee.
+- **Not covered:** f32/Complex32, metadata above the inline rank, and other
+  backends. Integer and `Bool` operands are refused before any write.
+
 ## CubeCL/CUDA Execution
 
 When a compiled program is evaluated with `CudaBackend`, the same graph-level

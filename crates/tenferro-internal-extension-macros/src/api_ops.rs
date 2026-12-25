@@ -84,6 +84,22 @@ pub(crate) struct Op {
     pub dtypes: LitStr,
     pub layers: Vec<Ident>,
     pub into: Vec<Ident>,
+    /// `target_into: [...]`: policy modes, independent of the generated methods.
+    pub target_into: Option<Vec<Ident>>,
+    /// `into_rationale: "..."`: policy explanation, required for an empty target.
+    pub into_rationale: Option<LitStr>,
+    /// `destination_class: ...`: closed destination classification required by
+    /// `destination_policy;` (`materializing`, `view_transform`, `non_concrete`,
+    /// `opaque_state`).
+    pub destination_class: Option<Ident>,
+    /// `view_route: ...`: how a `view_transform` reaches its result
+    /// (`metadata_view`, `conditional_view`, `materializing`).
+    pub view_route: Option<Ident>,
+    /// `destructive_aliasing: allowed|forbidden`: explicit destructive input/destination
+    /// aliasing decision, required by `destination_policy;`.
+    pub destructive_aliasing: Option<Ident>,
+    /// `destructive_aliasing_rationale: "..."`: required with `destructive_aliasing: allowed`.
+    pub destructive_aliasing_rationale: Option<LitStr>,
     /// `dest: <type>;`: the destination type of `_into` for an op whose destination is not the
     /// layer's single-tensor `dest` (a multi-output op takes one destination per output). The
     /// layer `types` names and `Output` are substituted as in the layer `dest`.
@@ -118,6 +134,7 @@ pub(crate) struct Exception {
 
 pub(crate) struct Registry {
     pub family: Ident,
+    pub destination_policy: bool,
     pub layers: Vec<Layer>,
     pub ops: Vec<Op>,
     pub exceptions: Vec<Exception>,
@@ -159,6 +176,9 @@ pub(crate) fn error_text(entry: &ErrorEntry) -> String {
         None => path,
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 impl Registry {
     pub(crate) fn layer(&self, name: &str) -> Option<&Layer> {
@@ -212,7 +232,7 @@ impl Registry {
                     ));
                 }
             }
-            for mode in &op.into {
+            for mode in op.into.iter().chain(op.target_into.iter().flatten()) {
                 if !matches!(
                     mode.to_string().as_str(),
                     "overwrite" | "accumulate" | "scaled"
@@ -225,6 +245,192 @@ impl Registry {
                         ),
                     ));
                 }
+            }
+            match &op.target_into {
+                Some(target) => {
+                    for mode in &op.into {
+                        if !target.contains(mode) {
+                            return Err(syn::Error::new_spanned(
+                                mode,
+                                format!(
+                                    "op `{}`: declared mode `{mode}` is outside `target_into`",
+                                    op.name
+                                ),
+                            ));
+                        }
+                    }
+                    if target.is_empty() && op.into_rationale.is_none() {
+                        return Err(syn::Error::new_spanned(
+                            &op.name,
+                            format!(
+                                "op `{}`: an empty `target_into` requires `into_rationale`",
+                                op.name
+                            ),
+                        ));
+                    }
+                }
+                None if self.destination_policy || op.into_rationale.is_some() => {
+                    return Err(syn::Error::new_spanned(
+                        &op.name,
+                        format!("op `{}`: missing `target_into` decision", op.name),
+                    ));
+                }
+                None => {}
+            }
+            if let Some(reason) = &op.into_rationale {
+                if reason.value().trim().is_empty() {
+                    return Err(syn::Error::new_spanned(
+                        reason,
+                        "`into_rationale` must not be blank",
+                    ));
+                }
+            }
+            let class = op.destination_class.as_ref().map(|c| c.to_string());
+            if self.destination_policy && class.is_none() {
+                return Err(syn::Error::new_spanned(
+                    &op.name,
+                    format!("op `{}`: missing `destination_class` decision", op.name),
+                ));
+            }
+            if let Some(class) = &class {
+                if !matches!(
+                    class.as_str(),
+                    "materializing" | "view_transform" | "non_concrete" | "opaque_state"
+                ) {
+                    return Err(syn::Error::new_spanned(
+                        op.destination_class.as_ref().unwrap_or(&op.name),
+                        format!(
+                            "op `{}`: unknown `destination_class` `{class}`; expected materializing, view_transform, non_concrete or opaque_state",
+                            op.name
+                        ),
+                    ));
+                }
+                let target_empty = op.target_into.as_ref().is_some_and(|t| t.is_empty());
+                match class.as_str() {
+                    "materializing" => {
+                        if !op.target_into.as_ref().is_some_and(|t| !t.is_empty()) {
+                            return Err(syn::Error::new_spanned(
+                                &op.name,
+                                format!(
+                                    "op `{}`: materializing ops require a non-empty `target_into`",
+                                    op.name
+                                ),
+                            ));
+                        }
+                    }
+                    "view_transform" | "non_concrete" | "opaque_state" => {
+                        if !target_empty || !op.into.is_empty() {
+                            return Err(syn::Error::new_spanned(
+                                &op.name,
+                                format!(
+                                    "op `{}`: `{class}` ops must declare empty `into` and `target_into`",
+                                    op.name
+                                ),
+                            ));
+                        }
+                        if op.into_rationale.is_none() {
+                            return Err(syn::Error::new_spanned(
+                                &op.name,
+                                format!("op `{}`: `{class}` ops require `into_rationale`", op.name),
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+                if class == "view_transform" {
+                    let route = op.view_route.as_ref().map(|r| r.to_string());
+                    match route.as_deref() {
+                        Some("metadata_view" | "conditional_view" | "materializing") => {}
+                        Some(other) => {
+                            return Err(syn::Error::new_spanned(
+                                op.view_route.as_ref().unwrap_or(&op.name),
+                                format!(
+                                    "op `{}`: unknown `view_route` `{other}`; expected metadata_view, conditional_view or materializing",
+                                    op.name
+                                ),
+                            ));
+                        }
+                        None => {
+                            return Err(syn::Error::new_spanned(
+                                &op.name,
+                                format!(
+                                    "op `{}`: a `view_transform` requires `view_route`",
+                                    op.name
+                                ),
+                            ));
+                        }
+                    }
+                } else if op.view_route.is_some() {
+                    return Err(syn::Error::new_spanned(
+                        op.view_route.as_ref().unwrap_or(&op.name),
+                        format!(
+                            "op `{}`: `view_route` is only valid with `destination_class: view_transform`",
+                            op.name
+                        ),
+                    ));
+                }
+                if class == "non_concrete" && op.layers.iter().any(|l| l == "concrete") {
+                    return Err(syn::Error::new_spanned(
+                        &op.name,
+                        format!(
+                            "op `{}`: a `non_concrete` op must not list the `concrete` layer",
+                            op.name
+                        ),
+                    ));
+                }
+            }
+            let aliasing = op.destructive_aliasing.as_ref().map(|a| a.to_string());
+            if self.destination_policy && aliasing.is_none() {
+                return Err(syn::Error::new_spanned(
+                    &op.name,
+                    format!("op `{}`: missing `destructive_aliasing` decision", op.name),
+                ));
+            }
+            if let Some(aliasing) = &aliasing {
+                match aliasing.as_str() {
+                    "forbidden" => {
+                        if let Some(reason) = &op.destructive_aliasing_rationale {
+                            return Err(syn::Error::new_spanned(
+                                reason,
+                                format!(
+                                    "op `{}`: `destructive_aliasing_rationale` requires `destructive_aliasing: allowed`",
+                                    op.name
+                                ),
+                            ));
+                        }
+                    }
+                    "allowed" => {
+                        let Some(reason) = &op.destructive_aliasing_rationale else {
+                            return Err(syn::Error::new_spanned(
+                                &op.name,
+                                format!(
+                                    "op `{}`: `destructive_aliasing: allowed` requires `destructive_aliasing_rationale`",
+                                    op.name
+                                ),
+                            ));
+                        };
+                        if reason.value().trim().is_empty() {
+                            return Err(syn::Error::new_spanned(
+                                reason,
+                                "`destructive_aliasing_rationale` must not be blank",
+                            ));
+                        }
+                    }
+                    other => {
+                        return Err(syn::Error::new_spanned(
+                            op.destructive_aliasing.as_ref().unwrap_or(&op.name),
+                            format!(
+                                "op `{}`: unknown `destructive_aliasing` `{other}`; expected allowed or forbidden",
+                                op.name
+                            ),
+                        ));
+                    }
+                }
+            } else if let Some(reason) = &op.destructive_aliasing_rationale {
+                return Err(syn::Error::new_spanned(
+                    reason,
+                    "`destructive_aliasing_rationale` requires `destructive_aliasing: allowed`",
+                ));
             }
             if op.operands.is_empty() {
                 return Err(syn::Error::new_spanned(

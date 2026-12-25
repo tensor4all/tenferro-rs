@@ -82,7 +82,7 @@ named structs: `Svd { u, s, vh }`, `Qr { q, r }`, `Lu { p, l, u, parity }`,
 | Operation family | Operations | Options |
 | --- | --- | --- |
 | Dense solve | `solve`; concrete `solve_into` (overwrite) | none |
-| Least squares | `lstsq` | none |
+| Least squares | `lstsq`; concrete `lstsq_into` (overwrite) | none |
 | Triangular solve | `triangular_solve`, `triangular_solve_with` | `TriangularSolveOptions` (`side`, `uplo`, `op`, `diag`) |
 | Cholesky | `cholesky`, `cholesky_with` | `CholeskyOptions` |
 | SVD | `svd`, `svd_with`, `svdvals`, `svdvals_with` | `SvdOptions` (`shape(SvdShape::Full)` for full factors, `gauge`, `derivative_eps`, `driver`), `SvdvalsOptions` |
@@ -92,11 +92,11 @@ named structs: `Svd { u, s, vh }`, `Qr { q, r }`, `Lu { p, l, u, parity }`,
 | Hermitian eigen | `eigh`, `eigh_with`, `eigvalsh`, `eigvalsh_with` | `EighOptions`, `EigvalshOptions` |
 | General eigen | `eig`, `eigvals` | none |
 | LU | `lu` | none |
-| Complete-pivot LU | `full_piv_lu`, `full_piv_lu_solve` | none |
+| Complete-pivot LU | `full_piv_lu`, `full_piv_lu_solve`; concrete `full_piv_lu_solve_into` (overwrite) | none |
 | Rank-truncated complete-pivot LU | `full_piv_lu_truncated`, `full_piv_lu_truncated_with` (concrete layer only) | `FullPivLuTruncation` (`max_rank`, `abs_tol`, `rel_tol`) |
-| Pseudoinverse | `pinv`, `pinv_with` | `PinvOptions` (`rtol`) |
+| Pseudoinverse | `pinv`, `pinv_with`; concrete `pinv_into` (overwrite) | `PinvOptions` (`rtol`) |
 | Determinants | `det`, `slogdet` | none |
-| Matrix inverse | `inv` | none |
+| Matrix inverse | `inv`; concrete `inv_into` (overwrite) | none |
 | Norms | `norm`, `norm_with` | `NormOptions` (`ord: NormOrd`, `axes`, `keep_dims`) |
 
 Options types are `#[non_exhaustive]`; build them with
@@ -158,6 +158,36 @@ assert_eq!(x.shape(), &[2, 1]);
 assert_eq!(x.as_slice::<f64>()?, &[2.0, 3.0]);
 ```
 <!-- end-snippet-source -->
+
+### Reusing CPU destinations across a solve
+
+Run from the repository root:
+
+```sh
+cargo run -p tenferro-linalg --example reusable_solve
+```
+
+The example uses one serial CPU engine and allocates the row-scaled matrix and
+solution buffers before the loop. `mul_into` broadcasts a column of row weights
+into the preallocated matrix; `reduce_sum_keepdims` then allocates a new RHS
+column each iteration because there is no public `reduce_sum_keepdims_into`.
+`solve_into` writes directly to the compact column-major solution buffer on
+this path. Provider LU scratch is separate from the caller's buffers, and
+other destination layouts can require a full same-device result followed by a
+copy. The example checks two different RHS inputs, NaN-poisoned initial
+buffers, and the residual against the allocating RHS.
+
+To reproduce the isolated warm solve allocation check (not a measurement of
+all three stages), run:
+
+```sh
+cargo test -p tenferro-linalg --test cpu_linalg_allocation solve_into_and_complex_eigh_into_allocate_nothing_per_call
+```
+
+For the test's warmed 16 × 16 `f64` solve, the Rust allocator observes zero
+allocation calls and thus zero newly allocated temporary bytes per measured
+call. This does not count retained provider scratch or the allocating RHS in
+the example.
 
 ## Conjugated Products
 

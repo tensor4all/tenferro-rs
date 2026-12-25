@@ -821,6 +821,59 @@ where
     })
 }
 
+pub(crate) fn full_piv_lu_solve_into<X: AsView + ?Sized>(
+    a: &X,
+    b: &impl AsView<Repr = X::Repr>,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: LinalgRepr,
+{
+    let out = value_target::<X>("full_piv_lu_solve_into", dest)?;
+    with_linalg_backend(e, "full_piv_lu_solve_into", |backend| {
+        backend.full_piv_lu_solve_read_into(a.as_read(), b.as_read(), out)
+    })
+}
+
+pub(crate) fn lstsq_into<X: AsView + ?Sized>(
+    a: &X,
+    b: &impl AsView<Repr = X::Repr>,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: LinalgRepr,
+{
+    let out = value_target::<X>("lstsq_into", dest)?;
+    crate::tensor_ext::lstsq_read_into(a.as_read(), b.as_read(), out, e)
+}
+
+pub(crate) fn inv_into<X: AsView + ?Sized>(
+    a: &X,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: LinalgRepr,
+{
+    let out = value_target::<X>("inv_into", dest)?;
+    crate::tensor_ext::inv_read_into(a.as_read(), out, e)
+}
+
+pub(crate) fn pinv_into<X: AsView + ?Sized>(
+    a: &X,
+    o: &PinvOptions,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: LinalgRepr,
+{
+    let out = value_target::<X>("pinv_into", dest)?;
+    crate::tensor_ext::pinv_read_into(a.as_read(), o.rtol, out, e)
+}
+
 // ------------------------------------------------------------ determinant family
 
 fn slogdet_body(a: TensorRead<'_>, e: &mut dyn Engine) -> Res<Slogdet<Tensor>> {
@@ -917,4 +970,20 @@ where
     X::Repr: LinalgRepr,
 {
     re::<X>(norm_body(a.as_read(), o, e)?)
+}
+
+fn outer_body(a: TensorRead<'_>, b: TensorRead<'_>, e: &mut dyn Engine) -> Res<Tensor> {
+    let config = crate::validation::outer_dot_general_config(a.shape().len(), b.shape().len())?;
+    e.dot_general_read(a, b, &config)
+}
+
+pub(crate) fn outer<X: AsView + ?Sized>(
+    a: &X,
+    b: &impl AsView<Repr = X::Repr>,
+    e: &mut dyn Engine,
+) -> Res<Val<X>>
+where
+    X::Repr: LinalgRepr,
+{
+    val::<X>(outer_body(a.as_read(), b.as_read(), e)?)
 }

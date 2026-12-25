@@ -31,6 +31,15 @@ traced.op_with(operands…, &opts)   // traced: no exec, run through prepare →
 not the `_with` options form. Every other spelling of input kind, parameters, layer or output mode is not a
 suffix: it is a receiver type, an options field or a `Dest` value.
 
+The destination policy table records each operation's classification, view
+route, destructive-aliasing decision and omission reason. View transforms and
+non-concrete entries have no `_into` spelling; copy a view into distinct
+storage with `TypedTensorView::to_col_major` (strided/offset),
+`TypedTensorView::duplicate` (compact), `Engine::to_contiguous_read` or
+`EagerSession::duplicate_value`. Destructive in-place execution exists only in
+the external FFT exceptions E01/E23 (`_in_place`), never as `_into`; see
+`docs/design/output-modes.md` for the route and aliasing boundary.
+
 <!-- api-ops:linalg:begin -->
 ## linalg
 
@@ -44,9 +53,9 @@ suffix: it is a receiver type, an options field or a `Dest` value.
 | `lu` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `lu` |
 | `full_piv_lu` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `full_piv_lu` |
 | `full_piv_lu_truncated` | LinalgOps | — | — | `full_piv_lu_truncated`, `full_piv_lu_truncated_with` |
-| `full_piv_lu_solve` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `full_piv_lu_solve` |
+| `full_piv_lu_solve` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `full_piv_lu_solve`, `full_piv_lu_solve_into` (overwrite) |
 | `solve` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `solve`, `solve_into` (overwrite) |
-| `lstsq` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `lstsq` |
+| `lstsq` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `lstsq`, `lstsq_into` (overwrite) |
 | `triangular_solve` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `triangular_solve`, `triangular_solve_with`, `triangular_solve_into` (overwrite) |
 | `cholesky` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `cholesky`, `cholesky_with`, `cholesky_into` (overwrite) |
 | `eig` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `eig` |
@@ -55,9 +64,42 @@ suffix: it is a receiver type, an options field or a `Dest` value.
 | `eigvalsh` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `eigvalsh`, `eigvalsh_with`, `eigvalsh_into` (overwrite) |
 | `slogdet` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `slogdet` |
 | `det` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `det` |
-| `inv` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `inv` |
-| `pinv` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `pinv`, `pinv_with` |
+| `inv` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `inv`, `inv_into` (overwrite) |
+| `pinv` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `pinv`, `pinv_with`, `pinv_into` (overwrite) |
 | `norm` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `norm`, `norm_with` |
+| `outer` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `outer` |
+
+### Destination policy
+
+Current modes come from `into:`. Planned modes are targets not yet declared. Modes outside the target are intentionally out of scope. This matrix does not certify backend, device, layout, dtype, allocation, or destructive-aliasing behavior; aliasing is recorded per op in the `Aliasing` column.
+
+Classification counts: `materializing` 22, `view_transform` 0, `non_concrete` 0, `opaque_state` 1.
+
+| Op | Class | View route | Aliasing | Current | Target | Planned | Rationale |
+|---|---|---|---|---|---|---|---|
+| `svd` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `svdvals` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `qr` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `householder_qr` | opaque_state | — | forbidden | — | — | — | Opaque Householder state is not a writable destination (#3366). |
+| `rank_revealing_qr` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `lu` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `full_piv_lu` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `full_piv_lu_truncated` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `full_piv_lu_solve` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `solve` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `lstsq` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `triangular_solve` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `cholesky` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `eig` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `eigvals` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `eigh` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `eigvalsh` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `slogdet` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `det` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `inv` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `pinv` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `norm` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `outer` | materializing | — | forbidden | — | overwrite, accumulate, scaled | overwrite, accumulate, scaled | — |
 
 ### svd
 
@@ -166,15 +208,16 @@ Rank-truncated complete-pivot LU `p a qᵀ ≈ l u`: the factorization stops at 
 
 ### full_piv_lu_solve
 
-Solves `a x = b` through the complete-pivot LU of `a`; a rank-deficient system is rejected.
+Solves `a x = b` through the complete-pivot LU of `a`; a rank-deficient system is rejected. `full_piv_lu_solve_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: `a` and `b`: the same dtype, one of f32, f64, Complex32 or Complex64. `x` has that dtype.
-- Layout: `a` and `b` that are not owned compact tensors (views, typed tensors) are first made compact (same placement and dtype); owned tensors are read in place. Operands stay on their device; nothing is transferred.
+- Layout: `a` and `b` that are not owned compact tensors (views, typed tensors) are first made compact (same placement and dtype); owned tensors are read in place. Operands stay on their device; nothing is transferred. `full_piv_lu_solve_into` reads a strided operand with non-negative strides in place and writes a single solution straight into `dest` when `dest` is a compact column-major host tensor of the shape of `b`. For a batch with multiple systems, it stages the solutions in pooled scratch and copies them only after every system succeeds. A strided `dest`, a negative-stride or empty operand, a vector right-hand side whose matrix descriptor does not fit inline, or a provider without a destination path uses the allocating solve and a same-device copy. `a` and `b` are never modified. A rejected call or a singular system anywhere in the batch leaves `dest` untouched. CUDA has no complete-pivot solve, so there is no fallback: `full_piv_lu_solve` and `full_piv_lu_solve_into` both return `Unsupported` there, and `dest` is untouched.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(Singular)`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
+  - `full_piv_lu_solve_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### solve
 
@@ -191,16 +234,17 @@ Solves `a x = b` with a partial-pivot LU of `a`; `solve_into` overwrites a desti
 
 ### lstsq
 
-Least-squares solution of `a x = b` for a tall or square, full-column-rank `a` (thin QR, then a triangular solve).
+Least-squares solution of `a x = b` for a tall or square, full-column-rank `a` (thin QR, then a triangular solve). `lstsq_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: `a` and `b`: the same dtype, one of f32, f64, Complex32 or Complex64. `x` has that dtype.
-- Layout: `a` is read like `qr` reads it (rank-2 with non-negative strides in place, otherwise gathered once into a compact buffer of the same placement and dtype); `b` is read in place by the contraction. Operands stay on their device; nothing is transferred.
+- Layout: `a` is read like `qr` reads it (rank-2 with non-negative strides in place, otherwise gathered once into a compact buffer of the same placement and dtype); `b` is read in place by the contraction. Operands stay on their device; nothing is transferred. `lstsq_into` runs the same QR and contraction into same-device intermediates; the closing triangular solve writes straight into `dest` when `dest` is a compact column-major host tensor of the shape of `x`, and otherwise (a strided `dest`, an empty system, a provider without a direct write) solves in a same-device temporary and copies it in; CUDA always takes this copy. `dest` must be on the engine's device, which is checked before the QR. `a` and `b` are never modified. A rejected call leaves `dest` untouched; after a provider failure in the triangular solve its contents are unspecified.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - an underdetermined (wide, `rows < cols`) system returns a `Validation` error
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
+  - `lstsq_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### triangular_solve
 
@@ -304,27 +348,29 @@ Determinant of a square matrix, computed as `sign * exp(log_abs_det)`.
 
 ### inv
 
-Inverse of a square matrix (a solve against the identity).
+Inverse of a square matrix (a solve against the identity). `inv_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. The result has the dtype of `a`.
-- Layout: A rank-2 `a` is read in place by the solve (the identity right-hand side is allocated compact); any other shape or layout is gathered once into a compact buffer of the same placement and dtype. Operands stay on their device; nothing is transferred.
+- Layout: A rank-2 `a` is read in place by the solve (the identity right-hand side is allocated compact); any other shape or layout is gathered once into a compact buffer of the same placement and dtype. Operands stay on their device; nothing is transferred. `inv_into` allocates the identity and solves straight into `dest` when `a` is a non-empty rank-2 matrix and `dest` is a column-major host matrix (a leading dimension is allowed); a batched `a`, any other `dest` layout or a provider without a direct write computes the inverse in a same-device temporary and copies it in; CUDA always takes this copy. `dest` must be on the engine's device, which is checked before the solve. `a` is never modified. A rejected call leaves `dest` untouched. On the CPU a singular `a` is a `NumericalFailure` and also leaves `dest` untouched; the CUDA solve does not check singularity, so a singular `a` there reports no error and `dest` receives non-finite or meaningless values.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(Singular)`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
+  - `inv_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### pinv
 
-Moore-Penrose pseudoinverse through the SVD; singular values below `rtol * max(s)` are dropped.
+Moore-Penrose pseudoinverse through the SVD; singular values below `rtol * max(s)` are dropped. `pinv_into` overwrites a destination.
 
 - Options: `PinvOptions`
 - Output: `V`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. The result has the dtype of `a`.
-- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the SVD. Operands stay on their device; nothing is transferred.
+- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the SVD. Operands stay on their device; nothing is transferred. `pinv_into` runs the same SVD and scaling into same-device intermediates; the closing contraction overwrites `dest` through the engine's destination-aware `dot_general`, which on the CPU writes compact and strided destinations directly; on CUDA the contraction writes an owned `dest` directly, while for a supported writable view it computes the result in a compact same-device temporary and copies it into the view. `dest` must be on the engine's device, which is checked before the SVD. `a` is never modified. A rejected call or a non-converged SVD leaves `dest` untouched.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(NonConvergence)`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
+  - `pinv_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### norm
 
@@ -337,6 +383,18 @@ Vector or matrix norm over the chosen axes, selected by `NormOrd`; `NormOrd::Zer
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
+
+### outer
+
+Outer product of two rank-1 tensors: `out[i, j] = a[i] * b[j]` (neither operand is conjugated).
+
+- Options: none
+- Output: `V`
+- Dtypes: Same dtype rules as `dot_general` on the same surface (concrete requires matching dtypes; traced and eager follow `dot_general`). Typed inputs require `LinalgScalar` (f32, f64, Complex32, Complex64).
+- Layout: Composed from `dot_general` with no contracting and no batch dimensions; operands stay on their device and are read through `TensorRead`. Symbolic extents of both rank-1 operands are carried into the traced `[m, n]` result.
+- Errors: `Validation`, `Unsupported`
+- Omissions:
+  - rank-1 operands only; batched products use `dot_general` directly
 
 ### Exceptions
 
@@ -380,11 +438,11 @@ Vector or matrix norm over the chosen axes, selected by `NormOrd`; `NormOrd::Zer
 | `maximum` | CoreOps | described | described | `maximum` |
 | `minimum` | CoreOps | described | described | `minimum` |
 | `add` | CoreOps | described | described | `add`, `add_into` (overwrite) |
-| `matmul` | CoreOps | described | described | `matmul` |
+| `matmul` | CoreOps | described | described | `matmul`, `matmul_into` (overwrite, accumulate, scaled) |
 | `compare` | CoreOps | described | described | `compare` |
 | `clamp` | CoreOps | described | described | `clamp` |
 | `where_select` | CoreOps | described | described | `where_select` |
-| `dot_general` | CoreOps | described | described | `dot_general`, `dot_general_with` |
+| `dot_general` | CoreOps | described | described | `dot_general`, `dot_general_with`, `dot_general_into` (overwrite, accumulate, scaled) |
 | `reduce_sum` | CoreOps | described | described | `reduce_sum` |
 | `reduce_max` | CoreOps | described | described | `reduce_max` |
 | `reduce_min` | CoreOps | described | described | `reduce_min` |
@@ -410,13 +468,13 @@ Vector or matrix norm over the chosen axes, selected by `NormOrd`; `NormOrd::Zer
 | `cast` | CoreOps | described | described | `cast` |
 | `scale_real` | CoreOps | described | described | `scale_real` |
 | `scale_complex` | CoreOps | described | described | `scale_complex` |
-| `softmax` | CoreOps | described | described | `softmax` |
-| `log_softmax` | CoreOps | described | described | `log_softmax` |
-| `masked_softmax` | CoreOps | described | described | `masked_softmax` |
-| `masked_log_softmax` | CoreOps | described | described | `masked_log_softmax` |
+| `softmax` | CoreOps | described | described | `softmax`, `softmax_into` (overwrite) |
+| `log_softmax` | CoreOps | described | described | `log_softmax`, `log_softmax_into` (overwrite) |
+| `masked_softmax` | CoreOps | described | described | `masked_softmax`, `masked_softmax_into` (overwrite) |
+| `masked_log_softmax` | CoreOps | described | described | `masked_log_softmax`, `masked_log_softmax_into` (overwrite) |
 | `take_along_axis` | CoreOps | described | described | `take_along_axis` |
-| `layer_norm` | CoreOps | described | described | `layer_norm` |
-| `rms_norm` | CoreOps | described | described | `rms_norm` |
+| `layer_norm` | CoreOps | described | described | `layer_norm`, `layer_norm_into` (overwrite) |
+| `rms_norm` | CoreOps | described | described | `rms_norm`, `rms_norm_into` (overwrite) |
 | `select` | — | described | described | `select` |
 | `stack` | — | described | described | `stack` |
 | `index_select` | — | described | described | `index_select` |
@@ -435,6 +493,103 @@ Vector or matrix norm over the chosen axes, selected by `NormOrd`; `NormOrd::Zer
 | `expand_dims` | CoreOps | described | described | `expand_dims` |
 | `squeeze` | CoreOps | described | described | `squeeze` |
 | `moveaxis` | CoreOps | described | described | `moveaxis` |
+| `zeros_like` | CoreOps | described | described | `zeros_like` |
+| `ones_like` | CoreOps | described | described | `ones_like` |
+
+### Destination policy
+
+Current modes come from `into:`. Planned modes are targets not yet declared. Modes outside the target are intentionally out of scope. This matrix does not certify backend, device, layout, dtype, allocation, or destructive-aliasing behavior; aliasing is recorded per op in the `Aliasing` column.
+
+Classification counts: `materializing` 68, `view_transform` 8, `non_concrete` 10, `opaque_state` 0.
+
+| Op | Class | View route | Aliasing | Current | Target | Planned | Rationale |
+|---|---|---|---|---|---|---|---|
+| `exp` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `neg` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `sign` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `conj` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `log` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `expm1` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `log1p` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `erf` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `erfc` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `sin` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `cos` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `tanh` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `sqrt` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `rsqrt` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `abs` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `sigmoid` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `silu` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `softplus` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `gelu` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `gelu_tanh` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `mul` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `sub` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `div` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `rem` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `pow` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `xlogy` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `maximum` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `minimum` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `add` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `matmul` | materializing | — | forbidden | overwrite, accumulate, scaled | overwrite, accumulate, scaled | — | — |
+| `compare` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `clamp` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `where_select` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `dot_general` | materializing | — | forbidden | overwrite, accumulate, scaled | overwrite, accumulate, scaled | — | — |
+| `reduce_sum` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `reduce_max` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `reduce_min` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `reduce_prod` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `reduce_sum_squares` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `reduce_mean` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `reshape` | view_transform | conditional_view | forbidden | — | — | — | Conditional view transform: no destination spelling; concrete returns an owned copy, eager shares a retained view when the layout can express it and otherwise materializes, and traced `Reshape` folds/reuses a compact source only conditionally (#3359). |
+| `broadcast_in_dim` | view_transform | metadata_view | forbidden | — | — | — | View transform: no destination spelling; concrete returns an owned copy, eager shares a stride-0 retained view, and traced `BroadcastInDim` folds as a metadata input view or reads a borrowed input as a view and otherwise materializes (#3359). |
+| `transpose` | view_transform | metadata_view | forbidden | — | — | — | View transform: no destination spelling; concrete returns an owned copy, eager shares a retained view, and traced `Transpose` folds as a metadata input view or reads a borrowed input as a view and otherwise materializes (#3359). |
+| `reverse` | view_transform | materializing | forbidden | — | — | — | Materializing transform: no destination spelling; concrete, eager and traced `Reverse` materialize an owned result because reverse has no metadata view form (#3359). |
+| `tril` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `triu` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `extract_diag` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `embed_diag` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `slice` | view_transform | metadata_view | forbidden | — | — | — | View transform: no destination spelling; concrete returns an owned copy, eager shares a retained view, and traced `Slice` folds as a metadata input view or reads a borrowed input as a view and otherwise materializes (#3359). |
+| `pad` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `gather` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `scatter` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `dynamic_slice` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `dynamic_update_slice` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `concatenate` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `convert` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `cast` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `scale_real` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `scale_complex` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `log_softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `masked_softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `masked_log_softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `take_along_axis` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `layer_norm` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `rms_norm` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `select` | non_concrete | — | forbidden | — | — | — | No concrete receiver: traced/eager alias of `where_select`; the concrete form is intentionally omitted (#3359). |
+| `stack` | non_concrete | — | forbidden | — | — | — | No concrete receiver: traced/eager only; the concrete form is intentionally omitted in favor of `reshape` and `concatenate` (#3359). |
+| `index_select` | non_concrete | — | forbidden | — | — | — | No concrete receiver: traced/eager only; the concrete form is intentionally omitted in favor of `gather` (#3359). |
+| `slice_axis` | non_concrete | — | forbidden | — | — | — | No concrete receiver: traced/eager only; the concrete form is intentionally omitted in favor of `slice` (#3359). |
+| `take_axis` | non_concrete | — | forbidden | — | — | — | No concrete receiver: traced/eager only; the concrete form is intentionally omitted in favor of `gather` (#3359). |
+| `take_rows` | non_concrete | — | forbidden | — | — | — | No concrete receiver: eager-only helper; concrete and traced forms are intentionally omitted (#3359). |
+| `take_cols` | non_concrete | — | forbidden | — | — | — | No concrete receiver: eager-only helper; concrete and traced forms are intentionally omitted (#3359). |
+| `take_block` | non_concrete | — | forbidden | — | — | — | No concrete receiver: eager-only helper; concrete and traced forms are intentionally omitted (#3359). |
+| `dynamic_truncate` | non_concrete | — | forbidden | — | — | — | No concrete receiver: traced-only graph op; concrete and eager forms are intentionally omitted (#3359). |
+| `pad_to_match` | non_concrete | — | forbidden | — | — | — | No concrete receiver: traced-only graph op; concrete and eager forms are intentionally omitted (#3359). |
+| `reduce_sum_keepdims` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `reduce_mean_keepdims` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `reduce_max_keepdims` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `reduce_min_keepdims` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `reduce_prod_keepdims` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `expand_dims` | view_transform | conditional_view | forbidden | — | — | — | Conditional view transform: no destination spelling; composed from `reshape`, so concrete copies, eager shares a retained view only when the layout is expressible, and traced follows the conditional reshape route (#3359). |
+| `squeeze` | view_transform | conditional_view | forbidden | — | — | — | Conditional view transform: no destination spelling; composed from `reshape`, so concrete copies, eager shares a retained view only when the layout is expressible, and traced follows the conditional reshape route (#3359). |
+| `moveaxis` | view_transform | metadata_view | forbidden | — | — | — | View transform: no destination spelling; composed from `transpose`, so concrete copies, eager shares a retained view, and traced follows the metadata transpose view route and otherwise materializes (#3359). |
+| `zeros_like` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `ones_like` | materializing | — | forbidden | — | overwrite | overwrite | — |
 
 ### exp
 
@@ -770,9 +925,10 @@ Matrix product of the two leading axes, batched over trailing axes.
 - Options: none
 - Output: `V`
 - Dtypes: Both operands share a numeric dtype; the result has that dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `matmul_into` validates the rank-2 shape helper (`matmul_config_for_shapes`), shared operand/destination dtype, `Dest` scalar dtypes, and non-overlapping destination storage, then dispatches through `Engine::dot_general_read_into_accum` with `Dest::Overwrite`, `Dest::Accumulate`, or `Dest::Scaled` semantics (`Overwrite` and `beta == 0` never read previous destination values; validation and unsupported errors occur before writes).
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `matmul`; `matmul_into` exists on the concrete layer only
 
 ### compare
 
@@ -814,10 +970,11 @@ General contraction with batch dimensions (`DotGeneralConfig`); `DotGeneralOptio
 - Options: `tenferro_tensor::DotGeneralOptions`
 - Output: `V`
 - Dtypes: Both operands share a numeric dtype; the result has that dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `dot_general_into` validates shared operand/destination dtype, `Dest` scalar dtypes, and non-overlapping destination storage, maps `DotGeneralOptions` conjugation and `Dest` through `Dest::into_accumulation`, and dispatches through `Engine::dot_general_read_into_accum` (`Overwrite` and `beta == 0` never read previous destination values; validation and unsupported errors occur before writes).
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - traced: no `dot_general_with`; conjugate an operand with `conj()` first
+  - traced and eager: no `dot_general_into`; `dot_general_into` exists on the concrete layer only
 
 ### reduce_sum
 
@@ -892,7 +1049,7 @@ Reshape to `shape` in column-major element order.
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. A view that is not compact in column-major order is gathered by the engine; reshape is a data operation, not a metadata query.
+- Layout: Concrete execution calls `Engine::reshape_read` and returns an owned compact result (a copy). Eager execution shares the retained container as a view when its layout can express the new shape and otherwise materializes through the engine. Traced execution records `Reshape`: the compiler folds it as an input view only from a compact engine result with no pending view, reads a standalone borrowed input as a view when the view form applies, relabels a last-use owned compact tensor in place, and otherwise materializes; a noncompact strided source materializes.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -903,7 +1060,7 @@ Broadcast to `shape`; `dims[i]` is the output axis of input axis `i` (an IR-leve
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Concrete execution calls `Engine::broadcast_in_dim_read` and materializes an owned compact result (zero-stride reads, copied on output). Eager execution shares the retained container as a stride-0 view without copying. Traced execution records `BroadcastInDim`: the compiler folds it as a zero-stride metadata input view when its single consumer reads through a view, reads a standalone borrowed input as a view via `view_backend_op`, and otherwise materializes.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -914,7 +1071,7 @@ Permute axes; `perm` is signed (`-1` is the last axis).
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Concrete execution calls `Engine::transpose_read` and returns an owned compact result. Eager execution shares the retained container as a view without copying. Traced execution records `Transpose`: the compiler folds it as a metadata input view when its single consumer reads through a view, reads a standalone borrowed input as a view via `view_backend_op`, and otherwise materializes.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -925,7 +1082,7 @@ Reverse the order of elements along `axes` (signed).
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Concrete execution calls `Engine::reverse_read` and returns an owned compact result; eager execution runs the engine op and returns an owned result. Traced execution records `Reverse` as a materializing command; reverse is not in `InputView`, so it never folds to a metadata view.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -980,7 +1137,7 @@ Static strided slice (`SliceConfig`).
 - Options: none
 - Output: `V`
 - Dtypes: Any numeric dtype the engine supports for the operation; the result has the input dtype.
-- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Layout: Concrete execution calls `Engine::slice_read` and returns an owned compact result. Eager execution shares the retained container as a view without copying. Traced execution records `Slice`: the compiler folds it as a metadata input view when its single consumer reads through a view, reads a standalone borrowed input as a view via `view_backend_op`, and otherwise materializes.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1097,47 +1254,55 @@ Multiply by a complex scalar.
 
 ### softmax
 
-Softmax along `axis` (signed).
+Softmax along `axis` (signed). `softmax_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `softmax_into` calls the same provider route as `softmax` (the CPU fused `SoftmaxRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its row-reduction scratch from the engine pool. `dest` must have the input shape and dtype, share the input placement, and not overlap the input; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `softmax`; `softmax_into` exists on the concrete layer only
+  - `softmax_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### log_softmax
 
-Log-softmax along `axis` (signed).
+Log-softmax along `axis` (signed). `log_softmax_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `log_softmax_into` calls the same provider route as `log_softmax` (the CPU fused `SoftmaxRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its row-reduction scratch from the engine pool. `dest` must have the input shape and dtype, share the input placement, and not overlap the input; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `log_softmax`; `log_softmax_into` exists on the concrete layer only
+  - `log_softmax_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### masked_softmax
 
-Softmax along `axis` over the entries where `mask` is true.
+Softmax along `axis` over the entries where `mask` is true. `masked_softmax_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: Input f32 or f64; mask `bool` of any representation.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `masked_softmax_into` calls the same provider route as `masked_softmax` (the CPU fused `SoftmaxRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its row-reduction scratch from the engine pool. `dest` must have the input shape and dtype, share the placement of the input and mask, and not overlap either operand; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `masked_softmax`; `masked_softmax_into` exists on the concrete layer only
+  - `masked_softmax_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### masked_log_softmax
 
-Log-softmax along `axis` over the entries where `mask` is true.
+Log-softmax along `axis` over the entries where `mask` is true. `masked_log_softmax_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: Input f32 or f64; mask `bool` of any representation.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `masked_log_softmax_into` calls the same provider route as `masked_log_softmax` (the CPU fused `SoftmaxRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its row-reduction scratch from the engine pool. `dest` must have the input shape and dtype, share the placement of the input and mask, and not overlap either operand; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `masked_log_softmax`; `masked_log_softmax_into` exists on the concrete layer only
+  - `masked_log_softmax_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### take_along_axis
 
@@ -1152,25 +1317,29 @@ Gather along `axis` (signed) with per-position integer `indices`.
 
 ### layer_norm
 
-Layer normalization over `axis` (signed) with optional affine `weight` and `bias`.
+Layer normalization over `axis` (signed) with optional affine `weight` and `bias`. `layer_norm_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64; weight and bias share the input representation.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `layer_norm_into` calls the same provider route as `layer_norm` (the CPU fused `NormRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's row-statistic and reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its scratch from the engine pool. `dest` must have the input shape and dtype, share the placement of the input and any supplied weight or bias, and not overlap them; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `layer_norm`; `layer_norm_into` exists on the concrete layer only
+  - `layer_norm_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### rms_norm
 
-RMS normalization over `axis` (signed) with optional affine `weight` and `bias`.
+RMS normalization over `axis` (signed) with optional affine `weight` and `bias`. `rms_norm_into` overwrites a destination.
 
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64; weight and bias share the input representation.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `rms_norm_into` calls the same provider route as `rms_norm` (the CPU fused `NormRow` kernel when available, otherwise the shared composite reference) into a same-device, output-sized result temporary, then overwrites `dest` through the engine's validated `copy_read_into` path. The provider's row-statistic and reduction scratch is separate from that output temporary and from `dest`; on the CPU the fused kernel takes its scratch from the engine pool. `dest` must have the input shape and dtype, share the placement of the input and any supplied weight or bias, and not overlap them; invalid modes and metadata are rejected before the provider runs or any write occurs, and `Dest::Overwrite` never reads the old destination. The temporary and copy path do not transfer devices. A provider or copy failure after validation leaves the destination contents unspecified.
 - Errors: `Validation`, `Unsupported`
-- Omissions: none
+- Omissions:
+  - traced and eager: only `rms_norm`; `rms_norm_into` exists on the concrete layer only
+  - `rms_norm_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched
 
 ### select
 
@@ -1179,7 +1348,7 @@ Alias of `where_select` with the condition as the first argument.
 - Options: none
 - Output: `V`
 - Dtypes: See the method documentation.
-- Layout: Recorded as graph operations (traced) or executed by the eager engine.
+- Layout: Traced `TracedTensor::select` aliases `where_select` (recorded as `Select`); eager `EagerSession::select` aliases `where_select`. No concrete method is registered.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - concrete: use `where_select`
@@ -1191,7 +1360,7 @@ Stack equally shaped tensors along a new signed axis.
 - Options: none
 - Output: `V`
 - Dtypes: See the method documentation.
-- Layout: Recorded as graph operations (traced) or executed by the eager engine.
+- Layout: Traced `TracedTensor::stack` reshapes each input and records `Concatenate`; eager `EagerSession::stack` reshapes and concatenates on the session engine. No concrete method is registered.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - concrete: not available; use `reshape` and `concatenate`
@@ -1203,7 +1372,7 @@ Select positions along a signed axis.
 - Options: none
 - Output: `V`
 - Dtypes: See the method documentation.
-- Layout: Recorded as graph operations (traced) or executed by the eager engine.
+- Layout: Traced `TracedTensor::index_select` records `Gather` with a host-built index tensor; eager `EagerSession::index_select` calls `gather` on the session engine. No concrete method is registered.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - concrete: not available; use `gather`
@@ -1215,7 +1384,7 @@ Slice a range along a signed axis.
 - Options: none
 - Output: `V`
 - Dtypes: See the method documentation.
-- Layout: Recorded as graph operations (traced) or executed by the eager engine.
+- Layout: Traced `TracedTensor::slice_axis` lowers through the slice builder to `Slice`; eager `EagerSession::slice_axis` lowers through the slice builder to `slice`. No concrete method is registered.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - concrete: not available; use `slice`
@@ -1227,7 +1396,7 @@ Take the listed positions along a signed axis.
 - Options: none
 - Output: `V`
 - Dtypes: See the method documentation.
-- Layout: Recorded as graph operations (traced) or executed by the eager engine.
+- Layout: Traced `TracedTensor::take_axis` aliases `index_select` (`Gather`); eager `EagerSession::take_axis` aliases `index_select`. No concrete method is registered.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - concrete: not available; use `gather`
@@ -1239,7 +1408,7 @@ Take the listed rows of a matrix.
 - Options: none
 - Output: `V`
 - Dtypes: See the method documentation.
-- Layout: Recorded as graph operations (traced) or executed by the eager engine.
+- Layout: Eager-only helper: `EagerSession::take_rows` forwards to `take_axis(axis 0)` -> `index_select` -> `gather`. No concrete or traced method is registered.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - concrete and traced: not available
@@ -1251,7 +1420,7 @@ Take the listed columns of a matrix.
 - Options: none
 - Output: `V`
 - Dtypes: See the method documentation.
-- Layout: Recorded as graph operations (traced) or executed by the eager engine.
+- Layout: Eager-only helper: `EagerSession::take_cols` forwards to `take_axis(axis 1)` -> `index_select` -> `gather`. No concrete or traced method is registered.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - concrete and traced: not available
@@ -1263,7 +1432,7 @@ Take a block given row and column positions.
 - Options: none
 - Output: `V`
 - Dtypes: See the method documentation.
-- Layout: Recorded as graph operations (traced) or executed by the eager engine.
+- Layout: Eager-only helper: `EagerSession::take_block` composes `take_rows` and `take_cols` (`gather` twice). No concrete or traced method is registered.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - concrete and traced: not available
@@ -1275,7 +1444,7 @@ Truncate a signed axis to a run-time size.
 - Options: none
 - Output: `V`
 - Dtypes: See the method documentation.
-- Layout: Recorded as graph operations (traced) or executed by the eager engine.
+- Layout: Traced-only graph op: `TracedTensor::dynamic_truncate` records `DynamicTruncate { axis }`. No concrete or eager method is registered.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - concrete and eager: not available
@@ -1287,7 +1456,7 @@ Zero-pad a signed axis to the size of a reference tensor.
 - Options: none
 - Output: `V`
 - Dtypes: See the method documentation.
-- Layout: Recorded as graph operations (traced) or executed by the eager engine.
+- Layout: Traced-only graph op: `TracedTensor::pad_to_match` records `PadToMatch { axis }`. No concrete or eager method is registered.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - concrete and eager: not available
@@ -1360,7 +1529,7 @@ Insert axes of length 1 at the signed positions `axes` of the result.
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::expand_dims(&self, &[isize]) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
 - Dtypes: Any dtype the engine can reshape.
-- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Layout: Composed from `reshape`: concrete execution calls the reshape path and returns an owned compact copy; eager execution shares a retained view when the retained layout can express the reshaped layout and otherwise materializes; traced execution builds `Reshape` and follows its conditional fold, borrowed-view and last-use in-place routes.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1372,7 +1541,7 @@ Remove the listed axes, each of which must have length 1.
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::squeeze(&self, &[isize]) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
 - Dtypes: Any dtype the engine can reshape.
-- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Layout: Composed from `reshape`: concrete execution calls the reshape path and returns an owned compact copy; eager execution shares a retained view when the retained layout can express the reshaped layout and otherwise materializes; traced execution builds `Reshape` and follows its conditional fold, borrowed-view and last-use in-place routes.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1384,7 +1553,31 @@ Move the axes `source` to the positions `destination`, keeping the other axes in
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::moveaxis(&self, &[isize], &[isize]) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
 - Dtypes: Any dtype the engine can transpose.
-- Layout: Composed from core primitives; the operand is read through `TensorRead` and intermediates are engine allocations.
+- Layout: Composed from `transpose`: concrete execution calls the transpose path and returns an owned compact copy; eager execution shares a retained view; traced execution builds `Transpose` and follows its metadata fold and borrowed-view routes, materializing otherwise.
+- Errors: `Validation`, `Unsupported`
+- Omissions: none
+
+### zeros_like
+
+Zero-filled tensor with the shape and dtype of the receiver (`false` for `Bool`).
+
+- Options: none
+- Output: `V`
+- Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::zeros_like(&self) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
+- Dtypes: Any built-in dtype (f32, f64, Complex32, Complex64, i32, i64, bool); external scalars return `InvalidArgument`.
+- Layout: Reads only the receiver's shape and dtype metadata; elements are never read and nothing is read back to host. Allocates on the engine in use.
+- Errors: `Validation`, `Unsupported`
+- Omissions: none
+
+### ones_like
+
+One-filled tensor with the shape and dtype of the receiver (`true` for `Bool`).
+
+- Options: none
+- Output: `V`
+- Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::ones_like(&self) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
+- Dtypes: Any built-in dtype (f32, f64, Complex32, Complex64, i32, i64, bool); external scalars return `InvalidArgument`.
+- Layout: Reads only the receiver's shape and dtype metadata; elements are never read and nothing is read back to host. Allocates on the engine in use.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1449,6 +1642,8 @@ Move the axes `source` to the positions `destination`, keeping the other axes in
 | `expand_dims` | described | `expand_dims` |
 | `squeeze` | described | `squeeze` |
 | `moveaxis` | described | `moveaxis` |
+| `zeros_like` | described | `zeros_like` |
+| `ones_like` | described | `ones_like` |
 
 ### grad
 
@@ -1696,6 +1891,32 @@ Move the axes `source` to the positions `destination`, keeping the other axes in
 - Errors: `ContextMismatch`, `Validation`, `Unsupported`
 - Omissions:
   - concrete (`CoreOps::moveaxis`) and traced (`TracedTensor::moveaxis`) are registered in the `core` registry
+
+### zeros_like
+
+Zero-filled untracked tensor with the shape and dtype of the input (`false` for `Bool`), on eager tensors.
+
+- Options: none
+- Output: `EagerTensor`
+- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::zeros_like(&mut self, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
+- Dtypes: Any built-in dtype (f32, f64, Complex32, Complex64, i32, i64, bool); external scalars return `InvalidArgument`.
+- Layout: Reads only the input's shape and dtype metadata and constructs an untracked constant on the session's engine; no gradient flows to the input.
+- Errors: `ContextMismatch`, `Validation`, `Unsupported`
+- Omissions:
+  - concrete (`CoreOps::zeros_like`) and traced (`TracedTensor::zeros_like`) are registered in the `core` registry
+
+### ones_like
+
+One-filled untracked tensor with the shape and dtype of the input (`true` for `Bool`), on eager tensors.
+
+- Options: none
+- Output: `EagerTensor`
+- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::ones_like(&mut self, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
+- Dtypes: Any built-in dtype (f32, f64, Complex32, Complex64, i32, i64, bool); external scalars return `InvalidArgument`.
+- Layout: Reads only the input's shape and dtype metadata and constructs an untracked constant on the session's engine; no gradient flows to the input.
+- Errors: `ContextMismatch`, `Validation`, `Unsupported`
+- Omissions:
+  - concrete (`CoreOps::ones_like`) and traced (`TracedTensor::ones_like`) are registered in the `core` registry
 
 ### Exceptions
 

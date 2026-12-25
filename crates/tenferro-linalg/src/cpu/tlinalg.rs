@@ -31,22 +31,29 @@ use super::tlinalg_error::map_error;
 /// nothing here is typed. The region comes from the session's retained pool and returns to it when
 /// the call ends, which is what keeps the faer route allocation-free at steady state: the query
 /// sizes it, so the pool only has to serve the same capacity again on the next call.
-pub(crate) struct PooledWorkspace<T: PoolScalar> {
+///
+/// The lease is always counted in [`ScratchUnit`]s, never in the operand's scalar: the pool
+/// matches a request by size *and alignment*, so scratch leased as `f32` or `Complex32` could not
+/// serve a later, smaller `f64` or `Complex64` call and that call allocated a second region
+/// (#3367). Scratch has no dtype; only its byte count decides whether it can be reused.
+pub(crate) struct PooledWorkspace {
     /// `None` when the query reported no scratch: a zero-length checkout would still take a pooled
     /// buffer out of its bin and return it, which is exactly the churn the pool exists to avoid.
-    lease: Option<UninitOutput<T>>,
+    lease: Option<UninitOutput<ScratchUnit>>,
 }
 
-impl<T: PoolScalar> PooledWorkspace<T> {
+/// The storage unit of [`PooledWorkspace`]: the strictest alignment of the four linalg scalars.
+type ScratchUnit = f64;
+
+impl PooledWorkspace {
     /// Take a pooled region of at least `bytes` bytes from `pool`.
     pub(crate) fn new(pool: &BufferPool, bytes: usize) -> tenferro_tensor::Result<Self> {
         if bytes == 0 {
             return Ok(Self { lease: None });
         }
-        // INVARIANT: a pooled scalar's size is nonzero, and the region is byte-addressed above.
-        let elements = bytes.div_ceil(core::mem::size_of::<T>());
+        let elements = bytes.div_ceil(core::mem::size_of::<ScratchUnit>());
         Ok(Self {
-            lease: Some(UninitOutput::<T>::new(pool, [elements])?),
+            lease: Some(UninitOutput::<ScratchUnit>::new(pool, [elements])?),
         })
     }
 
@@ -82,7 +89,7 @@ pub(crate) fn factor_batch<T: FaerScalar + PoolScalar>(
     pivots: &mut [i32],
     parity: &mut [T],
 ) -> tenferro_tensor::Result<()> {
-    let mut workspace = PooledWorkspace::<T>::new(
+    let mut workspace = PooledWorkspace::new(
         buffers,
         factor_workspace::<T>(m, n, parity.len(), exec).map_err(|error| map_error(op, error))?,
     )?;
@@ -151,7 +158,7 @@ pub(crate) fn factor_solve_batch<T: FaerScalar + PoolScalar>(
 ) -> tenferro_tensor::Result<()> {
     // The provider derives the batch from the packed factors; the query takes it explicitly.
     let batch = packed_lu.len() / n.saturating_mul(n).max(1);
-    let mut workspace = PooledWorkspace::<T>::new(
+    let mut workspace = PooledWorkspace::new(
         buffers,
         factor_solve_workspace::<T>(n, nrhs, batch, exec).map_err(|error| map_error(op, error))?,
     )?;

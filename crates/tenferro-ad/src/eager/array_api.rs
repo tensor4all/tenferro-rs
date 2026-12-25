@@ -254,4 +254,62 @@ impl EagerSession<'_> {
         let perm = array_api::moveaxis_perm(input.shape().len(), source, destination)?;
         self.transpose(input, &perm)
     }
+
+    /// Zero-filled untracked tensor with the shape and dtype of `input` (`false` for `Bool`).
+    ///
+    /// Reads only `input`'s shape and dtype metadata; elements are never read, the result is
+    /// allocated on this session's backend, and no gradient flows to `input` through it.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_ad::{EagerRuntime, Tensor};
+    /// let ctx = EagerRuntime::new()?;
+    /// let y = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+    ///     let x = s.constant_from_host(Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?)?;
+    ///     let y = s.zeros_like(&x)?;
+    ///     s.duplicate_value(&y)
+    /// })?;
+    /// assert_eq!(y.shape(), &[2, 2]);
+    /// assert_eq!(y.as_slice::<f64>()?, &[0.0, 0.0, 0.0, 0.0]);
+    /// # Ok::<(), tenferro_ad::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::ContextMismatch`] for a tensor from another runtime,
+    /// `InvalidArgument` when `input`'s dtype is an externally defined scalar, or a backend error.
+    pub fn zeros_like(&mut self, input: &EagerTensor) -> Result<EagerTensor> {
+        self.ensure_runtime(input)?;
+        self.zeros(input.dtype(), input.shape().to_vec())
+    }
+
+    /// One-filled untracked tensor with the shape and dtype of `input` (`true` for `Bool`).
+    ///
+    /// Reads only `input`'s shape and dtype metadata; elements are never read, the result is
+    /// allocated on this session's backend, and no gradient flows to `input` through it.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_ad::{EagerRuntime, Tensor};
+    /// let ctx = EagerRuntime::new()?;
+    /// let y = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+    ///     let x = s.constant_from_host(Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?)?;
+    ///     let y = s.ones_like(&x)?;
+    ///     s.duplicate_value(&y)
+    /// })?;
+    /// assert_eq!(y.shape(), &[2, 2]);
+    /// assert_eq!(y.as_slice::<f64>()?, &[1.0, 1.0, 1.0, 1.0]);
+    /// # Ok::<(), tenferro_ad::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::ContextMismatch`] for a tensor from another runtime,
+    /// `InvalidArgument` when `input`'s dtype is an externally defined scalar, or a backend error.
+    pub fn ones_like(&mut self, input: &EagerTensor) -> Result<EagerTensor> {
+        self.ensure_runtime(input)?;
+        self.ones(input.dtype(), input.shape().to_vec())
+    }
 }

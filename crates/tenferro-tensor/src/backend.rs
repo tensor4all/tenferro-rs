@@ -583,6 +583,13 @@ pub fn validate_dot_general_accumulation(
     Ok(shape)
 }
 
+/// The default [`TensorDot::dot_general_read_into_accum`]: contract into a
+/// provider-allocated temporary, then apply `alpha`/`beta` to a host `out`.
+///
+/// The temporary has the full result size, and a conjugated operand may be
+/// materialized by [`TensorDot::dot_general_with_conj_read`]. The update runs on
+/// the host, so a destination outside host memory is `Unsupported`; that and
+/// every metadata error is returned before the provider runs or `out` is written.
 #[doc(hidden)]
 pub fn dot_general_accum_via_temp<B: TensorDot + ?Sized>(
     backend: &mut B,
@@ -593,6 +600,13 @@ pub fn dot_general_accum_via_temp<B: TensorDot + ?Sized>(
     mut out: TensorWrite<'_>,
 ) -> crate::Result<()> {
     validate_dot_general_accumulation(&lhs, &rhs, config, accumulation, &out, "dot_general")?;
+    out.ensure_writable("dot_general")?;
+    if !out.is_host_memory() {
+        return Err(Error::unsupported(
+            "dot_general",
+            "the default accumulation path updates host destinations only; this provider has no native destination-writing contraction",
+        ));
+    }
     let dot = backend.dot_general_with_conj_read(
         lhs,
         rhs,
@@ -3246,7 +3260,18 @@ pub trait TensorDot: TensorElementwise {
     /// Apply scaled dot-general accumulation into caller-provided output.
     ///
     /// This is explicitly read-modify-write when `accumulation.beta` is nonzero:
-    /// `out = alpha * dot_general(lhs, rhs) + beta * out`.
+    /// `out = alpha * dot_general(lhs, rhs) + beta * out`. `accumulation.lhs_conj`
+    /// and `accumulation.rhs_conj` conjugate the operands of the product, never
+    /// `out`, `alpha` or `beta`. A zero `beta` does not read `out`.
+    ///
+    /// The default needs only [`TensorDot::dot_general_read`] and `conj_read`: it
+    /// contracts into a result-sized temporary and updates a host `out`. It returns
+    /// [`crate::Error::Unsupported`] for any other destination, before writing.
+    /// Providers that can write the destination directly override this method.
+    ///
+    /// The default implementation materializes the full product in a temporary
+    /// before updating `out`. A backend that can write into the destination
+    /// overrides it, as the CPU engine does.
     ///
     /// # Examples
     ///
@@ -3324,6 +3349,10 @@ pub trait SessionCachedDot: TensorDot {
     ///
     /// The cache slot is session-local metadata; `accumulation` still controls
     /// overwrite versus read-modify-write semantics.
+    ///
+    /// A cached plan must be keyed by `accumulation.lhs_conj` and `rhs_conj` as well
+    /// as the layouts, and must not retain `alpha`, `beta` or a buffer address. The
+    /// default ignores the slot and calls [`TensorDot::dot_general_read_into_accum`].
     ///
     /// # Examples
     ///

@@ -196,6 +196,45 @@ fn norm_row_forward_f32_matches_the_f64_reference() {
 }
 
 #[test]
+fn norm_row_vjp_rejects_same_count_wrong_statistic_shape() {
+    let mut cpu = CpuEngine::serial();
+    let x = tensor(&[2, 3], vec![1., 2., 3., 4., 5., 6.]);
+    let dy = tensor(&[2, 3], vec![1.; 6]);
+    let inv = tensor(&[1, 3], vec![1.; 3]);
+    let stats = || NormRowStats {
+        mean: None,
+        inv: read(&inv),
+    };
+    let fused = cpu
+        .norm_row_vjp_input_read(read(&x), stats(), None, read(&dy), 0)
+        .unwrap_err();
+    // A borrowed CPU lane declines the fused hook, forcing runtime validation.
+    let fallback = cpu
+        .with_lanes(&[1], &mut [crate::BufferPool::new()], |_, lane| {
+            assert!(lane
+                .norm_row_vjp_input_read(read(&x), stats(), None, read(&dy), 0)
+                .unwrap()
+                .is_none());
+            tenferro_runtime::composite::norm_row_vjp_input_read(
+                lane,
+                read(&x),
+                stats(),
+                None,
+                read(&dy),
+                0,
+            )
+            .unwrap_err()
+        })
+        .unwrap();
+    let expected =
+        tenferro_tensor::Error::shape_mismatch("norm_row_vjp_input", vec![3], vec![1, 3]);
+    for err in [&fused, &fallback[0]] {
+        assert_eq!(err.kind(), expected.kind());
+        assert_eq!(err.to_string(), expected.to_string());
+    }
+}
+
+#[test]
 fn norm_row_vjps_match_central_differences() {
     let mut engine = cpu_engine(2).unwrap();
     for &(shape, axis) in SHAPES {

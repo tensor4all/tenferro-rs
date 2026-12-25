@@ -10,6 +10,7 @@ use super::{ErrorEntry, Exception, GenLayer, Layer, LayerKind, Op, Operand, Rece
 /// Parses a whole `api_ops!` invocation.
 pub(crate) fn parse_registry(input: ParseStream<'_>) -> syn::Result<Registry> {
     let mut family: Option<Ident> = None;
+    let mut destination_policy = None;
     let mut layers = Vec::new();
     let mut ops = Vec::new();
     let mut exceptions = Vec::new();
@@ -20,6 +21,10 @@ pub(crate) fn parse_registry(input: ParseStream<'_>) -> syn::Result<Registry> {
             "family" => {
                 input.parse::<Token![:]>()?;
                 set(&mut family, &key, input.parse()?)?;
+                end_key(input)?;
+            }
+            "destination_policy" => {
+                set(&mut destination_policy, &key, ())?;
                 end_key(input)?;
             }
             "layer" => layers.push(parse_layer(input)?),
@@ -36,7 +41,7 @@ pub(crate) fn parse_registry(input: ParseStream<'_>) -> syn::Result<Registry> {
                 return Err(syn::Error::new_spanned(
                     &key,
                     format!(
-                        "unknown item `{other}`; expected `family`, `layer`, `op` or `exceptions`"
+                        "unknown item `{other}`; expected `family`, `destination_policy`, `layer`, `op` or `exceptions`"
                     ),
                 ))
             }
@@ -45,6 +50,7 @@ pub(crate) fn parse_registry(input: ParseStream<'_>) -> syn::Result<Registry> {
     let family = family.ok_or_else(|| syn::Error::new(start, "missing required key `family`"))?;
     Ok(Registry {
         family,
+        destination_policy: destination_policy.is_some(),
         layers,
         ops,
         exceptions,
@@ -302,6 +308,12 @@ fn parse_op(input: ParseStream<'_>) -> syn::Result<Op> {
     let mut dtypes = None;
     let mut layers = None;
     let mut into = None;
+    let mut target_into = None;
+    let mut into_rationale = None;
+    let mut destination_class = None;
+    let mut view_route = None;
+    let mut destructive_aliasing = None;
+    let mut destructive_aliasing_rationale = None;
     let mut op_dest = None;
     let mut layout = None;
     let mut errors = None;
@@ -377,6 +389,18 @@ fn parse_op(input: ParseStream<'_>) -> syn::Result<Op> {
             "dtypes" => set(&mut dtypes, &key, input.parse::<LitStr>()?)?,
             "layers" => set(&mut layers, &key, list::<Ident>(input)?)?,
             "into" => set(&mut into, &key, list::<Ident>(input)?)?,
+            "target_into" => set(&mut target_into, &key, list::<Ident>(input)?)?,
+            "into_rationale" => set(&mut into_rationale, &key, input.parse()?)?,
+            "destination_class" => set(&mut destination_class, &key, input.parse::<Ident>()?)?,
+            "view_route" => set(&mut view_route, &key, input.parse::<Ident>()?)?,
+            "destructive_aliasing" => {
+                set(&mut destructive_aliasing, &key, input.parse::<Ident>()?)?
+            }
+            "destructive_aliasing_rationale" => set(
+                &mut destructive_aliasing_rationale,
+                &key,
+                input.parse::<LitStr>()?,
+            )?,
             "dest" => set(&mut op_dest, &key, input.parse::<Type>()?)?,
             "layout" => set(&mut layout, &key, input.parse::<LitStr>()?)?,
             "errors" => set(&mut errors, &key, list::<ErrorEntry>(input)?)?,
@@ -401,6 +425,12 @@ fn parse_op(input: ParseStream<'_>) -> syn::Result<Op> {
         dtypes: need(dtypes, &name, "dtypes")?,
         layers: need(layers, &name, "layers")?,
         into: need(into, &name, "into")?,
+        target_into,
+        into_rationale,
+        destination_class,
+        view_route,
+        destructive_aliasing,
+        destructive_aliasing_rationale,
         dest: op_dest,
         layout: need(layout, &name, "layout")?,
         errors: need(errors, &name, "errors")?,

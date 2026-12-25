@@ -118,8 +118,10 @@ impl<V: Copy + Eq + std::hash::Hash> Row<V> {
         role: SemanticTransformRole,
     ) -> Result<V> {
         let shape = exact_value_shape(builder, self.x, role, "normalized input")?;
+        // Empty rows have constant zero statistics. Keep their reduced sums
+        // zero rather than dividing by zero.
         let count = if let DimExpr::Const(n) = shape[self.axis] {
-            real_float_constant_like(builder, stat, n as f64, role)?
+            real_float_constant_like(builder, stat, n.max(1) as f64, role)?
         } else {
             // The length is known only at run time: count the axis positions.
             let dtype = builder.value_metadata(stat)?.dtype();
@@ -134,6 +136,7 @@ impl<V: Copy + Eq + std::hash::Hash> Row<V> {
             let ones = builder.add_op(op, &inputs)?[0];
             let axes = vec![0];
             let count = builder.add_op(CoreSemanticOp::ReduceSum { axes }, &[ones])?[0];
+            let count = builder.add_op(CoreSemanticOp::Maximum, &[count, one])?[0];
             let metadata = builder.value_metadata(stat)?.clone();
             broadcast_scalar_like(builder, count, stat, &metadata, role, "row statistic")?
         };

@@ -262,6 +262,32 @@ api_ops! {
         omissions: ["concrete (`CoreOps::moveaxis`) and traced (`TracedTensor::moveaxis`) are registered in the `core` registry"];
         signature eager: "pub fn tenferro_ad::EagerSession<'_>::moveaxis(&mut self, &tenferro_ad::EagerTensor, &[isize], &[isize]) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
     }
+    op zeros_like {
+        summary: "Zero-filled untracked tensor with the shape and dtype of the input (`false` for `Bool`), on eager tensors.";
+        operands: (a);
+        options: none;
+        output: EagerTensor;
+        dtypes: "Any built-in dtype (f32, f64, Complex32, Complex64, i32, i64, bool); external scalars return `InvalidArgument`.";
+        layers: [eager];
+        into: [];
+        layout: "Reads only the input's shape and dtype metadata and constructs an untracked constant on the session's engine; no gradient flows to the input.";
+        errors: [ContextMismatch, Validation, Unsupported];
+        omissions: ["concrete (`CoreOps::zeros_like`) and traced (`TracedTensor::zeros_like`) are registered in the `core` registry"];
+        signature eager: "pub fn tenferro_ad::EagerSession<'_>::zeros_like(&mut self, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
+    }
+    op ones_like {
+        summary: "One-filled untracked tensor with the shape and dtype of the input (`true` for `Bool`), on eager tensors.";
+        operands: (a);
+        options: none;
+        output: EagerTensor;
+        dtypes: "Any built-in dtype (f32, f64, Complex32, Complex64, i32, i64, bool); external scalars return `InvalidArgument`.";
+        layers: [eager];
+        into: [];
+        layout: "Reads only the input's shape and dtype metadata and constructs an untracked constant on the session's engine; no gradient flows to the input.";
+        errors: [ContextMismatch, Validation, Unsupported];
+        omissions: ["concrete (`CoreOps::ones_like`) and traced (`TracedTensor::ones_like`) are registered in the `core` registry"];
+        signature eager: "pub fn tenferro_ad::EagerSession<'_>::ones_like(&mut self, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
+    }
 
     exceptions {
         E11 {

@@ -6,12 +6,12 @@
 
 use num_complex::Complex64;
 use tenferro_ops::broadcast::{broadcast_error_to_validation, broadcast_shape, broadcast_shapes};
-use tenferro_tensor::backend::NormRowParams;
+use tenferro_tensor::backend::{validate_read_into_destination, NormRowParams};
 use tenferro_tensor::validate::matmul_config_for_shapes;
 use tenferro_tensor::{
-    ActivationOp, CompareDir, DType, DotGeneralConfig, Engine, Error, GatherConfig, PadConfig,
-    Result, ScalarBinaryOp, ScalarOperandSide, ScatterConfig, SliceConfig, Tensor, TensorRead,
-    TensorWrite,
+    ActivationOp, CompareDir, DType, DotGeneralAccumulation, DotGeneralConfig, Engine, Error,
+    GatherConfig, PadConfig, Result, ScalarBinaryOp, ScalarOperandSide, ScatterConfig, SliceConfig,
+    Tensor, TensorRead, TensorWrite,
 };
 
 use crate::composite;
@@ -175,6 +175,17 @@ pub(crate) fn matmul(a: R<'_>, b: R<'_>, e: &mut dyn Engine) -> Result<Tensor> {
     e.dot_general_read(a, b, &config)
 }
 
+pub(crate) fn matmul_into(
+    a: R<'_>,
+    b: R<'_>,
+    e: &mut dyn Engine,
+    accumulation: DotGeneralAccumulation,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    let config = matmul_config_for_shapes("matmul_into", a.shape(), b.shape())?;
+    dot_general_into_with_op("matmul_into", a, b, &config, accumulation, e, out)
+}
+
 pub(crate) fn dot_general(
     a: R<'_>,
     b: R<'_>,
@@ -188,6 +199,30 @@ pub(crate) fn dot_general(
     } else {
         e.dot_general_read(a, b, config)
     }
+}
+
+pub(crate) fn dot_general_into(
+    a: R<'_>,
+    b: R<'_>,
+    config: &DotGeneralConfig,
+    accumulation: DotGeneralAccumulation,
+    e: &mut dyn Engine,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    dot_general_into_with_op("dot_general_into", a, b, config, accumulation, e, out)
+}
+
+fn dot_general_into_with_op(
+    op: &'static str,
+    a: R<'_>,
+    b: R<'_>,
+    config: &DotGeneralConfig,
+    accumulation: DotGeneralAccumulation,
+    e: &mut dyn Engine,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    validate_read_into_destination(op, &[a.clone(), b.clone()], &out)?;
+    e.dot_general_read_into_accum(a, b, config, accumulation, out)
 }
 
 pub(crate) fn reshape(a: R<'_>, shape: &[usize], e: &mut dyn Engine) -> Result<Tensor> {
@@ -343,6 +378,74 @@ fn norm(
         emit_stats: false,
     };
     Ok(composite::norm_row_read(e, a, weight, bias, params)?.output)
+}
+
+pub(crate) fn softmax_into(
+    a: R<'_>,
+    axis: usize,
+    e: &mut dyn Engine,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    let result = softmax(a, axis, e)?;
+    e.copy_read_into(TensorRead::from_tensor(&result), out)
+}
+
+pub(crate) fn log_softmax_into(
+    a: R<'_>,
+    axis: usize,
+    e: &mut dyn Engine,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    let result = log_softmax(a, axis, e)?;
+    e.copy_read_into(TensorRead::from_tensor(&result), out)
+}
+
+pub(crate) fn masked_softmax_into(
+    a: R<'_>,
+    mask: R<'_>,
+    axis: usize,
+    e: &mut dyn Engine,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    let result = masked_softmax(a, mask, axis, e)?;
+    e.copy_read_into(TensorRead::from_tensor(&result), out)
+}
+
+pub(crate) fn masked_log_softmax_into(
+    a: R<'_>,
+    mask: R<'_>,
+    axis: usize,
+    e: &mut dyn Engine,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    let result = masked_log_softmax(a, mask, axis, e)?;
+    e.copy_read_into(TensorRead::from_tensor(&result), out)
+}
+
+pub(crate) fn layer_norm_into(
+    a: R<'_>,
+    axis: usize,
+    weight: Option<R<'_>>,
+    bias: Option<R<'_>>,
+    eps: f64,
+    e: &mut dyn Engine,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    let result = layer_norm(a, axis, weight, bias, eps, e)?;
+    e.copy_read_into(TensorRead::from_tensor(&result), out)
+}
+
+pub(crate) fn rms_norm_into(
+    a: R<'_>,
+    axis: usize,
+    weight: Option<R<'_>>,
+    bias: Option<R<'_>>,
+    eps: f64,
+    e: &mut dyn Engine,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    let result = rms_norm(a, axis, weight, bias, eps, e)?;
+    e.copy_read_into(TensorRead::from_tensor(&result), out)
 }
 
 pub(crate) fn take_along_axis(
@@ -511,4 +614,27 @@ pub(crate) fn moveaxis(
     let perm = array_api::moveaxis_perm(a.shape().len(), source, destination)?;
     let perm = crate::api::axes::perm("moveaxis", &perm, a.shape().len())?;
     transpose(a, &perm, e)
+}
+
+fn full_like(a: R<'_>, value: f64, e: &mut dyn Engine) -> Result<Tensor> {
+    let dtype = a.dtype();
+    let shape = a.shape();
+    if matches!(dtype, DType::F32 | DType::F64 | DType::C32 | DType::C64) {
+        let scalar = tenferro_tensor::ContractionScalar::from_f64(dtype, value)?;
+        return e.fill_scalar(shape, scalar);
+    }
+    let scalar = Tensor::full(dtype, [0_usize; 0], value)?;
+    let device = e.upload_host_tensor(TensorRead::from_tensor(&scalar))?;
+    if shape.is_empty() {
+        return Ok(device);
+    }
+    e.broadcast_in_dim_read(TensorRead::from_tensor(&device), shape, &[])
+}
+
+pub(crate) fn zeros_like(a: R<'_>, e: &mut dyn Engine) -> Result<Tensor> {
+    full_like(a, 0.0, e)
+}
+
+pub(crate) fn ones_like(a: R<'_>, e: &mut dyn Engine) -> Result<Tensor> {
+    full_like(a, 1.0, e)
 }

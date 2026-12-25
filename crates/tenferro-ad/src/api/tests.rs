@@ -26,7 +26,9 @@ fn eager_ad_rows_declare_their_session_signature() {
             "reduce_prod_keepdims",
             "expand_dims",
             "squeeze",
-            "moveaxis"
+            "moveaxis",
+            "zeros_like",
+            "ones_like"
         ]
     );
     for op in API_OPS {
