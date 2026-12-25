@@ -783,3 +783,117 @@ fn structural_into_rejects_placement_mismatch_before_writing() -> TR<()> {
     }
     Ok(())
 }
+
+#[test]
+fn structural_into_typed_refuses_read_only_destination_before_writing() -> TR<()> {
+    use tenferro_tensor::{MemoryKind, Placement, StorageBuffer};
+
+    let mut e = CpuEngine::serial();
+    let placement = Placement {
+        memory_kind: MemoryKind::Device,
+        device: None,
+        cpu_affinity: None,
+    };
+    let make = |shape: &[usize], read_only: bool, id: u64| -> TR<TypedTensor<f64>> {
+        let len: usize = shape.iter().product();
+        Ok(TypedTensor::<f64>::from_buffer_col_major(
+            shape.to_vec(),
+            StorageBuffer::Backend(Box::new(SharedStorage {
+                domain: AllocationDomainId::fresh(),
+                allocation: AllocationId::from_backend_id(id),
+                len,
+                read_only,
+            })),
+            placement.clone(),
+        )?)
+    };
+    let input = make(&[2, 2], false, 90)?;
+    let config = PadConfig {
+        edge_padding_low: vec![1, 0],
+        edge_padding_high: vec![0, 0],
+        interior_padding: vec![0, 0],
+    };
+    for (name, shape, call) in [
+        ("tril_into", vec![2, 2], 0usize),
+        ("triu_into", vec![2, 2], 1),
+        ("extract_diag_into", vec![2], 2),
+        ("embed_diag_into", vec![2, 2, 2], 3),
+        ("pad_into", vec![3, 2], 4),
+        ("concatenate_into", vec![2, 4], 5),
+    ] {
+        let mut out = make(&shape, true, 91)?;
+        let result = match call {
+            0 => input.tril_into(0, &mut e, Dest::overwrite(&mut out)),
+            1 => input.triu_into(0, &mut e, Dest::overwrite(&mut out)),
+            2 => input.extract_diag_into(0, 1, &mut e, Dest::overwrite(&mut out)),
+            3 => input.embed_diag_into(0, 1, &mut e, Dest::overwrite(&mut out)),
+            4 => input.pad_into(config.clone(), &mut e, Dest::overwrite(&mut out)),
+            _ => TypedTensor::<f64>::concatenate_into(
+                &[&input, &input],
+                -1,
+                &mut e,
+                Dest::overwrite(&mut out),
+            ),
+        };
+        let err = result.expect_err(name);
+        assert!(
+            matches!(err, tenferro_tensor::Error::ReadOnlyStorage { op } if op == name),
+            "{name}: {err}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn structural_into_typed_rejects_placement_mismatch_before_writing() -> TR<()> {
+    let mut e = CpuEngine::serial();
+    let input = TypedTensor::<f64>::from_vec_col_major(vec![2, 2], data(4))?;
+    let config = PadConfig {
+        edge_padding_low: vec![1, 0],
+        edge_padding_high: vec![0, 0],
+        interior_padding: vec![0, 0],
+    };
+    let pinned = tenferro_tensor::Placement {
+        memory_kind: tenferro_tensor::MemoryKind::PinnedHost,
+        device: None,
+        cpu_affinity: None,
+    };
+    for (name, shape, call) in [
+        ("tril_into", vec![2, 2], 0usize),
+        ("triu_into", vec![2, 2], 1),
+        ("extract_diag_into", vec![2], 2),
+        ("embed_diag_into", vec![2, 2, 2], 3),
+        ("pad_into", vec![3, 2], 4),
+        ("concatenate_into", vec![2, 4], 5),
+    ] {
+        let len: usize = shape.iter().product();
+        let mut out = TypedTensor::<f64>::from_vec_col_major(shape, vec![9.25_f64; len])?;
+        out.set_placement(pinned.clone())?;
+        let before = out.as_slice()?.to_vec();
+        let result = match call {
+            0 => input.tril_into(0, &mut e, Dest::overwrite(&mut out)),
+            1 => input.triu_into(0, &mut e, Dest::overwrite(&mut out)),
+            2 => input.extract_diag_into(0, 1, &mut e, Dest::overwrite(&mut out)),
+            3 => input.embed_diag_into(0, 1, &mut e, Dest::overwrite(&mut out)),
+            4 => input.pad_into(config.clone(), &mut e, Dest::overwrite(&mut out)),
+            _ => TypedTensor::<f64>::concatenate_into(
+                &[&input, &input],
+                -1,
+                &mut e,
+                Dest::overwrite(&mut out),
+            ),
+        };
+        let err = result.expect_err(name);
+        assert!(
+            matches!(err.kind(), ErrorKind::Validation(_)),
+            "{name}: {err}"
+        );
+        assert!(err.to_string().contains("placement"), "{name}: {err}");
+        assert_eq!(
+            out.as_slice()?,
+            before.as_slice(),
+            "{name} modified destination"
+        );
+    }
+    Ok(())
+}
