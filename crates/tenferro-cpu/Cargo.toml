@@ -142,6 +142,7 @@ path = "tests/prepared_dot.rs"
 [[test]]
 name = "dot_into_allocations"
 path = "tests/dot_into_allocations.rs"
+required-features = ["dtype-c64"]
 
 [[bench]]
 name = "prepared_dot_replay"

@@ -216,6 +216,19 @@ fn reference<T: Element>(
     out
 }
 
+fn measure_alternating(mut call: impl FnMut(usize) -> Heap) -> [Heap; 2] {
+    let mut best: [Option<Heap>; 2] = [None, None];
+    for round in 0..6 {
+        let dest = round % 2;
+        let sample = call(dest);
+        best[dest] = Some(match best[dest] {
+            Some(prev) if (prev.count, prev.bytes) <= (sample.count, sample.bytes) => prev,
+            _ => sample,
+        });
+    }
+    best.map(|heap| heap.expect("rounds"))
+}
+
 fn check_shape<T: Element>(
     engine_name: &str,
     new_engine: &dyn Fn() -> CpuEngine,
@@ -324,21 +337,18 @@ fn check_shape<T: Element>(
                 "{label}: the alternate call wrote the first output"
             );
 
-            // Steady state, still alternating. The minimum discards unrelated harness activity.
-            let warm = (0..6)
-                .map(|round| measure(|| run(&mut engine, round % 2, &mut outputs[round % 2])))
-                .min_by_key(|heap| (heap.count, heap.bytes))
-                .expect("rounds");
+            // Steady state, still alternating. Taking the minimum per destination discards
+            // unrelated harness activity without letting one destination hide the other.
+            let warm =
+                measure_alternating(|dest| measure(|| run(&mut engine, dest, &mut outputs[dest])));
             let pooled = engine.buffer_pool_stats();
 
             // Packing scratch alone: the plan is warm, but nothing is retained between calls, so
             // every call requests its scratch again.
             let limit = engine.buffer_pool_limit_bytes();
             engine.set_buffer_pool_limit_bytes(0);
-            let scratch = (0..6)
-                .map(|round| measure(|| run(&mut engine, round % 2, &mut outputs[round % 2])))
-                .min_by_key(|heap| (heap.count, heap.bytes))
-                .expect("rounds");
+            let scratch =
+                measure_alternating(|dest| measure(|| run(&mut engine, dest, &mut outputs[dest])));
             engine.set_buffer_pool_limit_bytes(limit);
 
             // The control: the same request through the materializing default, on an engine whose
@@ -375,13 +385,22 @@ fn check_shape<T: Element>(
                     "{label}: the first call requested a result's worth of memory: {first:?}"
                 );
             }
-            for (call, heap) in [("second", second), ("unretained", scratch)] {
+            for (call, heap) in [
+                ("second", second),
+                ("unretained[0]", scratch[0]),
+                ("unretained[1]", scratch[1]),
+            ] {
                 assert!(
                     heap.largest < result_bytes,
                     "{label}: the {call} call requested a result-sized block: {heap:?}"
                 );
             }
-            assert_eq!(warm.count, 0, "{label}: warm call allocated: {warm:?}");
+            for (dest, heap) in warm.into_iter().enumerate() {
+                assert_eq!(
+                    heap.count, 0,
+                    "{label}: warm[{dest}] call allocated: {heap:?}"
+                );
+            }
             assert_eq!(
                 pooled.buffers, 0,
                 "{label}: a result temporary went through the engine's output pool"
