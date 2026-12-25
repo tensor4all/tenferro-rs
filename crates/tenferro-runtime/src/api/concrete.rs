@@ -12,7 +12,8 @@ use tenferro_tensor::validate::checked_shape_product;
 use tenferro_tensor::{
     AsView, CompareDir, Conj, DType, Dest, DestMode, DotGeneralAccumulation, DotGeneralConfig,
     DotGeneralOptions, DynRank, Engine, Error, GatherConfig, PadConfig, Repr, ScatterConfig,
-    SliceConfig, Tensor, TensorLayout, TensorRead, TensorViewMut, TensorWrite, TypedTensorViewMut,
+    ShapeVec, SliceConfig, Tensor, TensorLayout, TensorRead, TensorViewMut, TensorWrite,
+    TypedTensorViewMut,
 };
 
 use super::{axes, body};
@@ -247,33 +248,29 @@ where
     Ok((out, accumulation))
 }
 
-fn binary_result_shape(a: &TensorRead<'_>, b: &TensorRead<'_>) -> Res<Vec<usize>> {
-    tenferro_ops::broadcast::broadcast_shape(a.shape(), b.shape())
-        .map(|shape| shape.to_vec())
-        .map_err(|err| {
-            Error::validation(
-                "broadcast",
-                tenferro_ops::broadcast::broadcast_error_to_validation(err),
-            )
-        })
+fn binary_result_shape(a: &TensorRead<'_>, b: &TensorRead<'_>) -> Res<ShapeVec> {
+    tenferro_ops::broadcast::broadcast_shape(a.shape(), b.shape()).map_err(|err| {
+        Error::validation(
+            "broadcast",
+            tenferro_ops::broadcast::broadcast_error_to_validation(err),
+        )
+    })
 }
 
 fn ternary_result_shape(
     a: &TensorRead<'_>,
     b: &TensorRead<'_>,
     c: &TensorRead<'_>,
-) -> Res<Vec<usize>> {
-    tenferro_ops::broadcast::broadcast_shapes([a.shape(), b.shape(), c.shape()])
-        .map(|shape| shape.to_vec())
-        .map_err(|err| {
-            Error::validation(
-                "broadcast",
-                tenferro_ops::broadcast::broadcast_error_to_validation(err),
-            )
-        })
+) -> Res<ShapeVec> {
+    tenferro_ops::broadcast::broadcast_shapes([a.shape(), b.shape(), c.shape()]).map_err(|err| {
+        Error::validation(
+            "broadcast",
+            tenferro_ops::broadcast::broadcast_error_to_validation(err),
+        )
+    })
 }
 
-fn reduced_result_shape(shape: &[usize], axes: Option<&[usize]>) -> Vec<usize> {
+fn reduced_result_shape(shape: &[usize], axes: Option<&[usize]>) -> ShapeVec {
     match axes {
         Some(axes) => shape
             .iter()
@@ -281,20 +278,20 @@ fn reduced_result_shape(shape: &[usize], axes: Option<&[usize]>) -> Vec<usize> {
             .filter(|(axis, _)| !axes.contains(axis))
             .map(|(_, &extent)| extent)
             .collect(),
-        None => Vec::new(),
+        None => ShapeVec::new(),
     }
 }
 
-fn keepdims_result_shape(shape: &[usize], axes: Option<&[usize]>) -> Vec<usize> {
+fn keepdims_result_shape(shape: &[usize], axes: Option<&[usize]>) -> ShapeVec {
     match axes {
         Some(axes) => {
-            let mut out = shape.to_vec();
+            let mut out: ShapeVec = shape.iter().copied().collect();
             for &axis in axes {
                 out[axis] = 1;
             }
             out
         }
-        None => vec![1; shape.len()],
+        None => std::iter::repeat_n(1, shape.len()).collect(),
     }
 }
 
@@ -317,7 +314,7 @@ macro_rules! binary_into {
             let out = prepare_overwrite_dest(
                 op,
                 &[&a, &b],
-                Some(&shape),
+                Some(&shape[..]),
                 Some(a.dtype()),
                 out,
             )?;
@@ -438,7 +435,7 @@ macro_rules! binary_copy_into {
             let out = prepare_overwrite_dest(
                 op,
                 &[&a, &b],
-                Some(&shape),
+                Some(&shape[..]),
                 Some(a.dtype()),
                 out,
             )?;
@@ -474,7 +471,7 @@ where
     let out = prepare_overwrite_dest(
         op,
         &[&a, &lower, &upper],
-        Some(&shape),
+        Some(&shape[..]),
         Some(a.dtype()),
         out,
     )?;
@@ -583,7 +580,7 @@ where
     let out = prepare_overwrite_dest(
         op,
         &[&condition, &on_true, &on_false],
-        Some(&shape),
+        Some(&shape[..]),
         Some(result_dtype),
         out,
     )?;
@@ -955,7 +952,7 @@ where
     let out = <X::Repr as CoreRepr>::erase_bool_write(overwrite_target(op, dest)?);
     let _ = same_dtype_operands(op, &[&a, &b])?;
     let shape = binary_result_shape(&a, &b)?;
-    let out = prepare_overwrite_dest(op, &[&a, &b], Some(&shape), Some(DType::Bool), out)?;
+    let out = prepare_overwrite_dest(op, &[&a, &b], Some(&shape[..]), Some(DType::Bool), out)?;
     let result = body::compare(a, b, dir, e)?;
     copy_result_into(op, result, out, e)
 }
@@ -1145,7 +1142,7 @@ macro_rules! reduction_into {
             let out = prepare_overwrite_dest(
                 op,
                 &[&a],
-                Some(&shape),
+                Some(&shape[..]),
                 Some(a.dtype()),
                 out,
             )?;
@@ -1185,7 +1182,7 @@ macro_rules! reduction_keepdims_into {
             let out = prepare_overwrite_dest(
                 op,
                 &[&a],
-                Some(&shape),
+                Some(&shape[..]),
                 Some(a.dtype()),
                 out,
             )?;
