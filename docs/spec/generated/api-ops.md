@@ -563,13 +563,13 @@ Classification counts: `materializing` 68, `view_transform` 8, `non_concrete` 10
 | `cast` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `scale_real` | materializing | — | forbidden | — | overwrite | overwrite | — |
 | `scale_complex` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `softmax` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `log_softmax` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `masked_softmax` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `masked_log_softmax` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `log_softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `masked_softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `masked_log_softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `take_along_axis` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `layer_norm` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `rms_norm` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `layer_norm` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `rms_norm` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `select` | non_concrete | — | forbidden | — | — | — | No concrete receiver: traced/eager alias of `where_select`; the concrete form is intentionally omitted (#3359). |
 | `stack` | non_concrete | — | forbidden | — | — | — | No concrete receiver: traced/eager only; the concrete form is intentionally omitted in favor of `reshape` and `concatenate` (#3359). |
 | `index_select` | non_concrete | — | forbidden | — | — | — | No concrete receiver: traced/eager only; the concrete form is intentionally omitted in favor of `gather` (#3359). |

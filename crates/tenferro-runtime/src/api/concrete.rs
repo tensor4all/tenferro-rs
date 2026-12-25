@@ -995,136 +995,111 @@ where
     )
 }
 
-pub(crate) fn softmax_into<X: AsView + ?Sized>(
-    a: &X,
-    axis: isize,
-    e: &mut dyn Engine,
-    dest: Dest<<X::Repr as Repr>::Write<'_>>,
-) -> Res<()>
-where
-    X::Repr: CoreRepr,
-{
-    const OP: &str = "softmax_into";
-    let a = a.as_read();
-    let out = prepare_composite_overwrite_dest::<X>(OP, &[&a], a.shape(), a.dtype(), dest)?;
-    let axis = axes::axis("softmax", axis, a.shape().len())?;
-    body::softmax_into(a, axis, e, out)
+macro_rules! softmax_overwrite_into {
+    ($($name:ident, $dest_op:literal, $input_op:literal, $body:ident;)*) => {$(
+        pub(crate) fn $name<X: AsView + ?Sized>(
+            a: &X,
+            axis: isize,
+            e: &mut dyn Engine,
+            dest: Dest<<X::Repr as Repr>::Write<'_>>,
+        ) -> Res<()>
+        where
+            X::Repr: CoreRepr,
+        {
+            let a = a.as_read();
+            let out = prepare_composite_overwrite_dest::<X>(
+                $dest_op,
+                &[&a],
+                a.shape(),
+                a.dtype(),
+                dest,
+            )?;
+            let axis = axes::axis($input_op, axis, a.shape().len())?;
+            body::$body(a, axis, e, out)
+        }
+    )*};
 }
 
-pub(crate) fn log_softmax_into<X: AsView + ?Sized>(
-    a: &X,
-    axis: isize,
-    e: &mut dyn Engine,
-    dest: Dest<<X::Repr as Repr>::Write<'_>>,
-) -> Res<()>
-where
-    X::Repr: CoreRepr,
-{
-    const OP: &str = "log_softmax_into";
-    let a = a.as_read();
-    let out = prepare_composite_overwrite_dest::<X>(OP, &[&a], a.shape(), a.dtype(), dest)?;
-    let axis = axes::axis("log_softmax", axis, a.shape().len())?;
-    body::log_softmax_into(a, axis, e, out)
+softmax_overwrite_into! {
+    softmax_into, "softmax_into", "softmax", softmax_into;
+    log_softmax_into, "log_softmax_into", "log_softmax", log_softmax_into;
 }
 
-pub(crate) fn masked_softmax_into<X: AsView + ?Sized>(
-    a: &X,
-    mask: &impl AsView,
-    axis: isize,
-    e: &mut dyn Engine,
-    dest: Dest<<X::Repr as Repr>::Write<'_>>,
-) -> Res<()>
-where
-    X::Repr: CoreRepr,
-{
-    const OP: &str = "masked_softmax_into";
-    let a = a.as_read();
-    let mask = mask.as_read();
-    let out = prepare_composite_overwrite_dest::<X>(OP, &[&a, &mask], a.shape(), a.dtype(), dest)?;
-    let axis = axes::axis("masked_softmax", axis, a.shape().len())?;
-    body::masked_softmax_into(a, mask, axis, e, out)
+macro_rules! masked_softmax_overwrite_into {
+    ($($name:ident, $dest_op:literal, $input_op:literal, $body:ident;)*) => {$(
+        pub(crate) fn $name<X: AsView + ?Sized>(
+            a: &X,
+            mask: &impl AsView,
+            axis: isize,
+            e: &mut dyn Engine,
+            dest: Dest<<X::Repr as Repr>::Write<'_>>,
+        ) -> Res<()>
+        where
+            X::Repr: CoreRepr,
+        {
+            let a = a.as_read();
+            let mask = mask.as_read();
+            let out = prepare_composite_overwrite_dest::<X>(
+                $dest_op,
+                &[&a, &mask],
+                a.shape(),
+                a.dtype(),
+                dest,
+            )?;
+            let axis = axes::axis($input_op, axis, a.shape().len())?;
+            body::$body(a, mask, axis, e, out)
+        }
+    )*};
 }
 
-pub(crate) fn masked_log_softmax_into<X: AsView + ?Sized>(
-    a: &X,
-    mask: &impl AsView,
-    axis: isize,
-    e: &mut dyn Engine,
-    dest: Dest<<X::Repr as Repr>::Write<'_>>,
-) -> Res<()>
-where
-    X::Repr: CoreRepr,
-{
-    const OP: &str = "masked_log_softmax_into";
-    let a = a.as_read();
-    let mask = mask.as_read();
-    let out = prepare_composite_overwrite_dest::<X>(OP, &[&a, &mask], a.shape(), a.dtype(), dest)?;
-    let axis = axes::axis("masked_log_softmax", axis, a.shape().len())?;
-    body::masked_log_softmax_into(a, mask, axis, e, out)
+masked_softmax_overwrite_into! {
+    masked_softmax_into, "masked_softmax_into", "masked_softmax", masked_softmax_into;
+    masked_log_softmax_into, "masked_log_softmax_into", "masked_log_softmax", masked_log_softmax_into;
 }
 
-pub(crate) fn layer_norm_into<X: AsView + ?Sized>(
-    a: &X,
-    axis: isize,
-    weight: Option<&X>,
-    bias: Option<&X>,
-    eps: f64,
-    e: &mut dyn Engine,
-    dest: Dest<<X::Repr as Repr>::Write<'_>>,
-) -> Res<()>
-where
-    X::Repr: CoreRepr,
-{
-    const OP: &str = "layer_norm_into";
-    let a = a.as_read();
-    let weight = weight.map(|w| w.as_read());
-    let bias = bias.map(|b| b.as_read());
-    let mut inputs = [&a, &a, &a];
-    let mut count = 1;
-    if let Some(weight) = &weight {
-        inputs[count] = weight;
-        count += 1;
-    }
-    if let Some(bias) = &bias {
-        inputs[count] = bias;
-        count += 1;
-    }
-    let out =
-        prepare_composite_overwrite_dest::<X>(OP, &inputs[..count], a.shape(), a.dtype(), dest)?;
-    let axis = axes::axis("layer_norm", axis, a.shape().len())?;
-    body::layer_norm_into(a, axis, weight, bias, eps, e, out)
+macro_rules! norm_overwrite_into {
+    ($($name:ident, $dest_op:literal, $input_op:literal, $body:ident;)*) => {$(
+        pub(crate) fn $name<X: AsView + ?Sized>(
+            a: &X,
+            axis: isize,
+            weight: Option<&X>,
+            bias: Option<&X>,
+            eps: f64,
+            e: &mut dyn Engine,
+            dest: Dest<<X::Repr as Repr>::Write<'_>>,
+        ) -> Res<()>
+        where
+            X::Repr: CoreRepr,
+        {
+            let a = a.as_read();
+            let weight = weight.map(|w| w.as_read());
+            let bias = bias.map(|b| b.as_read());
+            let mut inputs = [&a, &a, &a];
+            let mut count = 1;
+            if let Some(weight) = &weight {
+                inputs[count] = weight;
+                count += 1;
+            }
+            if let Some(bias) = &bias {
+                inputs[count] = bias;
+                count += 1;
+            }
+            let out = prepare_composite_overwrite_dest::<X>(
+                $dest_op,
+                &inputs[..count],
+                a.shape(),
+                a.dtype(),
+                dest,
+            )?;
+            let axis = axes::axis($input_op, axis, a.shape().len())?;
+            body::$body(a, axis, weight, bias, eps, e, out)
+        }
+    )*};
 }
 
-pub(crate) fn rms_norm_into<X: AsView + ?Sized>(
-    a: &X,
-    axis: isize,
-    weight: Option<&X>,
-    bias: Option<&X>,
-    eps: f64,
-    e: &mut dyn Engine,
-    dest: Dest<<X::Repr as Repr>::Write<'_>>,
-) -> Res<()>
-where
-    X::Repr: CoreRepr,
-{
-    const OP: &str = "rms_norm_into";
-    let a = a.as_read();
-    let weight = weight.map(|w| w.as_read());
-    let bias = bias.map(|b| b.as_read());
-    let mut inputs = [&a, &a, &a];
-    let mut count = 1;
-    if let Some(weight) = &weight {
-        inputs[count] = weight;
-        count += 1;
-    }
-    if let Some(bias) = &bias {
-        inputs[count] = bias;
-        count += 1;
-    }
-    let out =
-        prepare_composite_overwrite_dest::<X>(OP, &inputs[..count], a.shape(), a.dtype(), dest)?;
-    let axis = axes::axis("rms_norm", axis, a.shape().len())?;
-    body::rms_norm_into(a, axis, weight, bias, eps, e, out)
+norm_overwrite_into! {
+    layer_norm_into, "layer_norm_into", "layer_norm", layer_norm_into;
+    rms_norm_into, "rms_norm_into", "rms_norm", rms_norm_into;
 }
 
 pub(crate) fn take_along_axis<X: AsView + ?Sized>(
