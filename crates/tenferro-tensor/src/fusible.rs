@@ -314,8 +314,8 @@ impl FusibleBodyBuilder {
     ///
     /// # Errors
     ///
-    /// Returns a validation error when `index` is not smaller than the input
-    /// count.
+    /// Returns [`Error::Validation`] with `ValidationError::InvalidArgument` when `index` is not
+    /// smaller than the input count.
     ///
     /// # Examples
     ///
@@ -346,10 +346,11 @@ impl FusibleBodyBuilder {
     ///
     /// # Errors
     ///
-    /// Returns a validation error when the operand count is wrong for `op` or
-    /// an operand belongs to another builder, and an unsupported-dtype error
-    /// for [`FusibleOp::Abs`] in a complex body. Other dtypes that a kernel
-    /// does not support are reported when the body is executed.
+    /// Returns [`Error::Validation`] with `ValidationError::InvalidArgument` when the operand
+    /// count is wrong for `op` or an operand belongs to another builder, and
+    /// [`Error::UnsupportedDType`] for [`FusibleOp::Abs`] in a complex body.
+    /// Other dtypes that a kernel does not support are reported when the body
+    /// is executed.
     ///
     /// # Examples
     ///
@@ -394,8 +395,8 @@ impl FusibleBodyBuilder {
     ///
     /// # Errors
     ///
-    /// Returns a validation error when the body has no input or no output, or
-    /// an output belongs to another builder.
+    /// Returns [`Error::Validation`] with `ValidationError::InvalidArgument` when the body has no
+    /// input or no output, or an output belongs to another builder.
     ///
     /// # Examples
     ///
