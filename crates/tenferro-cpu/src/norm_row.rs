@@ -943,7 +943,6 @@ fn vjp_operands<'r, T: NormFloat>(
         return Err(Error::shape_mismatch(op, shape, cotangent.shape().to_vec()));
     }
     let axis_shape = split_axis_shape(&shape, axis);
-    let rows = axis_shape.inner * axis_shape.outer;
     for read in [Some(&cotangent), stats.mean.as_ref(), Some(&stats.inv)]
         .into_iter()
         .flatten()
@@ -956,7 +955,11 @@ fn vjp_operands<'r, T: NormFloat>(
         .into_iter()
         .flatten()
     {
-        if read.shape().iter().product::<usize>() != rows {
+        if !read
+            .shape()
+            .iter()
+            .eq(shape[..axis].iter().chain(&shape[axis + 1..]))
+        {
             return Err(Error::shape_mismatch(
                 op,
                 reduced_shape(&shape, axis),
