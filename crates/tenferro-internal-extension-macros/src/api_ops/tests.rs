@@ -102,6 +102,10 @@ fn destination_policy_distinguishes_planned_modes_and_omissions() {
             Some(row)
         );
     }
+}
+
+#[test]
+fn destination_policy_requires_rationale_for_empty_target() {
     let reg = registry(quote! { into: []; target_into: []; });
     assert_eq!(
         reg.validate().unwrap_err().to_string(),
@@ -396,8 +400,16 @@ fn validate_rejects_duplicate_invalid_status_and_empty_symbol_exceptions() {
 }
 
 #[test]
-fn valid_registry_with_generated_layer_errors_and_exceptions_expands_and_renders() {
-    let reg = parse(quote! {
+fn destination_policy_rejects_unknown_target_mode() {
+    let reg = registry(quote! { into: [overwrite]; target_into: [overwrite, replace]; });
+    assert_eq!(
+        reg.validate().unwrap_err().to_string(),
+        "op `example`: unknown `into` mode `replace`; expected overwrite, accumulate or scaled"
+    );
+}
+
+fn generated_registry() -> Registry {
+    parse(quote! {
         family: sample;
         destination_policy;
         layer concrete {
@@ -453,8 +465,34 @@ fn valid_registry_with_generated_layer_errors_and_exceptions_expands_and_renders
                 distinct_from: "scale";
             }
         }
-    });
+    })
+}
 
+#[test]
+fn expand_rejects_missing_generating_layer_example() {
+    let mut reg = generated_registry();
+    reg.ops[0].examples.clear();
+    reg.validate().unwrap();
+    assert_eq!(
+        expand(&reg).unwrap_err().to_string(),
+        r##"op `scale` is missing `example concrete: r#"..."#;` required by generating layer `concrete`"##
+    );
+}
+
+#[test]
+fn expand_rejects_unmapped_output_placeholder() {
+    let mut reg = generated_registry();
+    reg.ops[0].output = syn::parse_quote!((V, R));
+    reg.validate().unwrap();
+    assert_eq!(
+        expand(&reg).unwrap_err().to_string(),
+        "op `scale` uses `R`, but layer `concrete` has no `types` mapping for it"
+    );
+}
+
+#[test]
+fn valid_registry_with_generated_layer_errors_and_exceptions_expands_and_renders() {
+    let reg = generated_registry();
     reg.validate().unwrap();
     let md = markdown::render(&reg);
     assert!(md.contains("`Validation`, `NumericalFailure(Overflow)`"));
