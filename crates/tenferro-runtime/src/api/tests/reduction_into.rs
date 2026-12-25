@@ -127,8 +127,7 @@ fn with_guarded_f64_dest(
         logical.push(physical as usize);
     });
     {
-        let view =
-            TypedTensorViewMut::<f64>::from_slice(shape.to_vec(), strides, offset, &mut storage)?;
+        let view = TypedTensorViewMut::<f64>::from_slice(shape, strides, offset, &mut storage)?;
         run(TensorViewMut::F64(view))?;
     }
     let want = expected.as_slice::<f64>()?;

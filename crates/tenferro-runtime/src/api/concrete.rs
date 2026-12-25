@@ -126,7 +126,7 @@ fn validate_destination_layout(op: &'static str, out: &TensorWrite<'_>) -> Res<(
 /// input.
 fn prepare_overwrite_dest<'a>(
     op: &'static str,
-    inputs: &[TensorRead<'_>],
+    inputs: &[&TensorRead<'_>],
     expected_shape: Option<&[usize]>,
     expected_dtype: Option<DType>,
     out: TensorWrite<'a>,
@@ -158,7 +158,9 @@ fn prepare_overwrite_dest<'a>(
             ));
         }
     }
-    validate_read_into_destination(op, inputs, &out)?;
+    for input in inputs {
+        validate_read_into_destination(op, std::slice::from_ref(*input), &out)?;
+    }
     Ok(out)
 }
 
@@ -166,7 +168,7 @@ fn prepare_overwrite_dest<'a>(
 /// writer.
 fn prepare_typed_overwrite_dest<'a, X: AsView + ?Sized>(
     op: &'static str,
-    inputs: &[TensorRead<'_>],
+    inputs: &[&TensorRead<'_>],
     expected_shape: Option<&[usize]>,
     expected_dtype: Option<DType>,
     dest: Dest<<X::Repr as Repr>::Write<'a>>,
@@ -190,14 +192,7 @@ fn prepare_composite_overwrite_dest<'a, X: AsView + ?Sized>(
 where
     X::Repr: CoreRepr,
 {
-    let inputs: Vec<TensorRead<'_>> = inputs.iter().map(|input| (*input).clone()).collect();
-    prepare_typed_overwrite_dest::<X>(
-        op,
-        &inputs,
-        Some(expected_shape),
-        Some(expected_dtype),
-        dest,
-    )
+    prepare_typed_overwrite_dest::<X>(op, inputs, Some(expected_shape), Some(expected_dtype), dest)
 }
 
 /// Validate an overwrite-only destination for the structural materialize-and-copy
@@ -205,7 +200,7 @@ where
 /// before the copy in [`copy_result_into`].
 fn prepare_structural_dest<'a, X: AsView + ?Sized>(
     op: &'static str,
-    inputs: &[TensorRead<'_>],
+    inputs: &[&TensorRead<'_>],
     expected_dtype: Option<DType>,
     dest: Dest<<X::Repr as Repr>::Write<'a>>,
 ) -> Res<TensorWrite<'a>>
@@ -321,7 +316,7 @@ macro_rules! binary_into {
             let shape = binary_result_shape(&a, &b)?;
             let out = prepare_overwrite_dest(
                 op,
-                &[a.clone(), b.clone()],
+                &[&a, &b],
                 Some(&shape),
                 Some(a.dtype()),
                 out,
@@ -354,7 +349,7 @@ macro_rules! unary_into {
             same_dtype_as_destination(op, &[&a], &out)?;
             let out = prepare_overwrite_dest(
                 op,
-                std::slice::from_ref(&a),
+                &[&a],
                 Some(a.shape()),
                 Some(a.dtype()),
                 out,
@@ -389,7 +384,7 @@ macro_rules! unary_copy_into {
             same_dtype_as_destination(op, &[&a], &out)?;
             let out = prepare_overwrite_dest(
                 op,
-                std::slice::from_ref(&a),
+                &[&a],
                 Some(a.shape()),
                 Some(a.dtype()),
                 out,
@@ -442,7 +437,7 @@ macro_rules! binary_copy_into {
             let shape = binary_result_shape(&a, &b)?;
             let out = prepare_overwrite_dest(
                 op,
-                &[a.clone(), b.clone()],
+                &[&a, &b],
                 Some(&shape),
                 Some(a.dtype()),
                 out,
@@ -478,7 +473,7 @@ where
     let shape = ternary_result_shape(&a, &lower, &upper)?;
     let out = prepare_overwrite_dest(
         op,
-        &[a.clone(), lower.clone(), upper.clone()],
+        &[&a, &lower, &upper],
         Some(&shape),
         Some(a.dtype()),
         out,
@@ -501,13 +496,7 @@ where
     let a = a.as_read();
     let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
     same_dtype_as_destination(op, &[&a], &out)?;
-    let out = prepare_overwrite_dest(
-        op,
-        std::slice::from_ref(&a),
-        Some(a.shape()),
-        Some(a.dtype()),
-        out,
-    )?;
+    let out = prepare_overwrite_dest(op, &[&a], Some(a.shape()), Some(a.dtype()), out)?;
     if let Some(alpha) = crate::scale::contraction_scalar(&scalar)? {
         return e.scale_read_into(alpha, a, out);
     }
@@ -593,7 +582,7 @@ where
     let shape = ternary_result_shape(&condition, &on_true, &on_false)?;
     let out = prepare_overwrite_dest(
         op,
-        &[condition.clone(), on_true.clone(), on_false.clone()],
+        &[&condition, &on_true, &on_false],
         Some(&shape),
         Some(result_dtype),
         out,
@@ -645,8 +634,9 @@ where
         None => 0,
     };
     let reads: Vec<_> = inputs.iter().map(|x| x.as_read()).collect();
+    let read_refs: Vec<&TensorRead<'_>> = reads.iter().collect();
     let expected_dtype = reads.first().map(TensorRead::dtype);
-    let out = prepare_structural_dest::<X>("concatenate_into", &reads, expected_dtype, dest)?;
+    let out = prepare_structural_dest::<X>("concatenate_into", &read_refs, expected_dtype, dest)?;
     let result = body::concatenate(&reads, axis, e)?;
     copy_result_into("concatenate_into", result, out, e)
 }
@@ -769,7 +759,7 @@ where
     let out = <X::Repr as CoreRepr>::erase_real_write(overwrite_target(op, dest)?);
     let out = prepare_overwrite_dest(
         op,
-        std::slice::from_ref(&a),
+        &[&a],
         Some(a.shape()),
         Some(crate::shape_infer::real_dtype_for_abs(a.dtype())),
         out,
@@ -965,13 +955,7 @@ where
     let out = <X::Repr as CoreRepr>::erase_bool_write(overwrite_target(op, dest)?);
     let _ = same_dtype_operands(op, &[&a, &b])?;
     let shape = binary_result_shape(&a, &b)?;
-    let out = prepare_overwrite_dest(
-        op,
-        &[a.clone(), b.clone()],
-        Some(&shape),
-        Some(DType::Bool),
-        out,
-    )?;
+    let out = prepare_overwrite_dest(op, &[&a, &b], Some(&shape), Some(DType::Bool), out)?;
     let result = body::compare(a, b, dir, e)?;
     copy_result_into(op, result, out, e)
 }
@@ -1160,7 +1144,7 @@ macro_rules! reduction_into {
             let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
             let out = prepare_overwrite_dest(
                 op,
-                std::slice::from_ref(&a),
+                &[&a],
                 Some(&shape),
                 Some(a.dtype()),
                 out,
@@ -1200,7 +1184,7 @@ macro_rules! reduction_keepdims_into {
             let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
             let out = prepare_overwrite_dest(
                 op,
-                std::slice::from_ref(&a),
+                &[&a],
                 Some(&shape),
                 Some(a.dtype()),
                 out,
@@ -1292,8 +1276,7 @@ where
     X::Repr: CoreRepr,
 {
     let input = a.as_read();
-    let out =
-        prepare_structural_dest::<X>(op, std::slice::from_ref(&input), Some(input.dtype()), dest)?;
+    let out = prepare_structural_dest::<X>(op, &[&input], Some(input.dtype()), dest)?;
     let result = if lower {
         body::tril(input, k, e)?
     } else {
@@ -1369,8 +1352,7 @@ where
     let rank = input.shape().len();
     let axis_a = axes::axis(op, axis_a, rank)?;
     let axis_b = axes::axis(op, axis_b, if embed { rank + 1 } else { rank })?;
-    let out =
-        prepare_structural_dest::<X>(op, std::slice::from_ref(&input), Some(input.dtype()), dest)?;
+    let out = prepare_structural_dest::<X>(op, &[&input], Some(input.dtype()), dest)?;
     let result = if embed {
         body::embed_diag(input, axis_a, axis_b, e)?
     } else {
@@ -1453,12 +1435,7 @@ where
     X::Repr: CoreRepr,
 {
     let input = a.as_read();
-    let out = prepare_structural_dest::<X>(
-        "pad_into",
-        std::slice::from_ref(&input),
-        Some(input.dtype()),
-        dest,
-    )?;
+    let out = prepare_structural_dest::<X>("pad_into", &[&input], Some(input.dtype()), dest)?;
     let result = body::pad(input, &config, e)?;
     copy_result_into("pad_into", result, out, e)
 }
@@ -1558,7 +1535,7 @@ where
     let a = a.as_read();
     let out = prepare_overwrite_dest(
         op,
-        std::slice::from_ref(&a),
+        &[&a],
         Some(a.shape()),
         Some(to),
         overwrite_target(op, dest)?,

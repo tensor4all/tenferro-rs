@@ -313,7 +313,7 @@ fn check_typed_admission<T: UnaryScalar>() -> TR<()> {
                 let shape = T::SHAPE;
                 let strides = [2isize, 4];
                 let offset = 1isize;
-                let len = 1 + 1 * 2 + 3 * 4 + 2;
+                let len = 1 + 2 + 3 * 4 + 2;
                 let mut storage = vec![T::sentinel(); len];
                 let mut logical = Vec::new();
                 for j in 0..shape[1] {
@@ -325,12 +325,8 @@ fn check_typed_admission<T: UnaryScalar>() -> TR<()> {
                     }
                 }
                 {
-                    let view = TypedTensorViewMut::<T>::from_slice(
-                        shape.to_vec(),
-                        strides.to_vec(),
-                        offset,
-                        &mut storage,
-                    )?;
+                    let view =
+                        TypedTensorViewMut::<T>::from_slice(shape, strides, offset, &mut storage)?;
                     T::run_into(op, &a, &mut e, Dest::overwrite(view))?;
                 }
                 for (index, (&got, &expected)) in

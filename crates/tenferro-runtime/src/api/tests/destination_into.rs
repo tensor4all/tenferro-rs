@@ -170,12 +170,7 @@ fn with_guarded_dest(
         logical.push(physical as usize);
     });
     {
-        let view = TypedTensorViewMut::<f64>::from_slice(
-            shape.to_vec(),
-            strides.to_vec(),
-            offset,
-            &mut storage,
-        )?;
+        let view = TypedTensorViewMut::<f64>::from_slice(shape, strides, offset, &mut storage)?;
         run(view)?;
     }
     assert_eq!(logical.len(), expected.len());
@@ -446,9 +441,9 @@ fn overlap_and_read_only_destinations_are_rejected_before_writing() -> TR<()> {
     let shape = [2usize, 3];
 
     for op in OPS {
-        let lhs = device_tensor(&shape, domain.clone(), shared.clone(), false)?;
-        let rhs = device_tensor(&shape, domain.clone(), other.clone(), false)?;
-        let mut out = device_tensor(&shape, domain.clone(), shared.clone(), false)?;
+        let lhs = device_tensor(&shape, domain, shared, false)?;
+        let rhs = device_tensor(&shape, domain, other, false)?;
+        let mut out = device_tensor(&shape, domain, shared, false)?;
         let err = op
             .run_erased(&lhs, &rhs, &mut e, Dest::overwrite(&mut out))
             .expect_err("overlapping destination");
@@ -463,7 +458,7 @@ fn overlap_and_read_only_destinations_are_rejected_before_writing() -> TR<()> {
             op.name()
         );
 
-        let mut out = device_tensor(&shape, domain.clone(), other.clone(), true)?;
+        let mut out = device_tensor(&shape, domain, other, true)?;
         let err = op
             .run_erased(&lhs, &rhs, &mut e, Dest::overwrite(&mut out))
             .expect_err("read-only destination");
