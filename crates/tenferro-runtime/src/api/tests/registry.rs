@@ -166,9 +166,12 @@ fn declared_into_modes_match_core_registry() {
         names,
         [
             "add",
+            "concatenate",
             "conj",
             "div",
             "dot_general",
+            "embed_diag",
+            "extract_diag",
             "layer_norm",
             "log_softmax",
             "masked_log_softmax",
@@ -176,9 +179,12 @@ fn declared_into_modes_match_core_registry() {
             "matmul",
             "mul",
             "neg",
+            "pad",
             "rms_norm",
             "softmax",
             "sub",
+            "tril",
+            "triu",
         ]
     );
     for (name, modes) in into {

@@ -144,6 +144,56 @@ where
     Ok(out)
 }
 
+/// Validate an overwrite-only destination for the structural materialize-and-copy
+/// routes before the structural result is computed. The result shape is checked
+/// before the copy in [`copy_structural_result`].
+fn prepare_structural_dest<'a, X: AsView + ?Sized>(
+    op: &'static str,
+    inputs: &[TensorRead<'_>],
+    expected_dtype: Option<DType>,
+    dest: Dest<<X::Repr as Repr>::Write<'a>>,
+) -> Res<TensorWrite<'a>>
+where
+    X::Repr: CoreRepr,
+{
+    let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
+    out.ensure_writable(op)?;
+    if let Some(expected_dtype) = expected_dtype
+        && out.dtype() != expected_dtype
+    {
+        return Err(Error::dtype_mismatch(op, expected_dtype, out.dtype()));
+    }
+    let out_read = out.as_read();
+    for input in inputs {
+        if input.placement() != out_read.placement() {
+            return Err(Error::invalid_argument(
+                op,
+                "placement",
+                "tensor inputs must have compatible placement",
+            ));
+        }
+    }
+    validate_read_into_destination(op, inputs, &out)?;
+    Ok(out)
+}
+
+/// Copy the materialized structural result into the validated destination.
+fn copy_structural_result(
+    op: &'static str,
+    result: Tensor,
+    out: TensorWrite<'_>,
+    e: &mut dyn Engine,
+) -> Res<()> {
+    if result.shape() != out.shape() {
+        return Err(Error::shape_mismatch(
+            op,
+            result.shape().to_vec(),
+            out.shape().to_vec(),
+        ));
+    }
+    e.copy_read_into(TensorRead::from_tensor(&result), out)
+}
+
 /// Map a concrete contraction destination (`Overwrite`, `Accumulate` or
 /// `Scaled`) and operand conjugation flags into the provider accumulation
 /// contract, checking shared operand/destination dtypes before any write.
@@ -257,6 +307,26 @@ where
         }
     };
     val::<X>("concatenate", out)
+}
+
+pub(crate) fn concatenate_into<X: AsView>(
+    inputs: &[&X],
+    axis: isize,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let axis = match inputs.first() {
+        Some(first) => axes::axis("concatenate_into", axis, first.as_read().shape().len())?,
+        None => 0,
+    };
+    let reads: Vec<_> = inputs.iter().map(|x| x.as_read()).collect();
+    let expected_dtype = reads.first().map(TensorRead::dtype);
+    let out = prepare_structural_dest::<X>("concatenate_into", &reads, expected_dtype, dest)?;
+    let result = body::concatenate(&reads, axis, e)?;
+    copy_structural_result("concatenate_into", result, out, e)
 }
 
 pub(crate) fn exp<X: AsView + ?Sized>(a: &X, e: &mut dyn Engine) -> Res<Val<X>>
@@ -760,11 +830,57 @@ where
     val::<X>("tril", body::tril(a.as_read(), k, e)?)
 }
 
+fn triangular_into<X: AsView + ?Sized>(
+    op: &'static str,
+    a: &X,
+    k: i64,
+    lower: bool,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let input = a.as_read();
+    let out =
+        prepare_structural_dest::<X>(op, std::slice::from_ref(&input), Some(input.dtype()), dest)?;
+    let result = if lower {
+        body::tril(input, k, e)?
+    } else {
+        body::triu(input, k, e)?
+    };
+    copy_structural_result(op, result, out, e)
+}
+
+pub(crate) fn tril_into<X: AsView + ?Sized>(
+    a: &X,
+    k: i64,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    triangular_into("tril_into", a, k, true, e, dest)
+}
+
 pub(crate) fn triu<X: AsView + ?Sized>(a: &X, k: i64, e: &mut dyn Engine) -> Res<Val<X>>
 where
     X::Repr: CoreRepr,
 {
     val::<X>("triu", body::triu(a.as_read(), k, e)?)
+}
+
+pub(crate) fn triu_into<X: AsView + ?Sized>(
+    a: &X,
+    k: i64,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    triangular_into("triu_into", a, k, false, e, dest)
 }
 
 pub(crate) fn extract_diag<X: AsView + ?Sized>(
@@ -787,6 +903,45 @@ where
     )
 }
 
+fn diagonal_into<X: AsView + ?Sized>(
+    op: &'static str,
+    a: &X,
+    axis_a: isize,
+    axis_b: isize,
+    embed: bool,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let input = a.as_read();
+    let rank = input.shape().len();
+    let axis_a = axes::axis(op, axis_a, rank)?;
+    let axis_b = axes::axis(op, axis_b, if embed { rank + 1 } else { rank })?;
+    let out =
+        prepare_structural_dest::<X>(op, std::slice::from_ref(&input), Some(input.dtype()), dest)?;
+    let result = if embed {
+        body::embed_diag(input, axis_a, axis_b, e)?
+    } else {
+        body::extract_diag(input, axis_a, axis_b, e)?
+    };
+    copy_structural_result(op, result, out, e)
+}
+
+pub(crate) fn extract_diag_into<X: AsView + ?Sized>(
+    a: &X,
+    axis_a: isize,
+    axis_b: isize,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    diagonal_into("extract_diag_into", a, axis_a, axis_b, false, e, dest)
+}
+
 pub(crate) fn embed_diag<X: AsView + ?Sized>(
     a: &X,
     axis_a: isize,
@@ -807,6 +962,19 @@ where
     )
 }
 
+pub(crate) fn embed_diag_into<X: AsView + ?Sized>(
+    a: &X,
+    axis_a: isize,
+    axis_b: isize,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    diagonal_into("embed_diag_into", a, axis_a, axis_b, true, e, dest)
+}
+
 pub(crate) fn slice<X: AsView + ?Sized>(
     a: &X,
     config: SliceConfig,
@@ -823,6 +991,26 @@ where
     X::Repr: CoreRepr,
 {
     val::<X>("pad", body::pad(a.as_read(), &config, e)?)
+}
+
+pub(crate) fn pad_into<X: AsView + ?Sized>(
+    a: &X,
+    config: PadConfig,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let input = a.as_read();
+    let out = prepare_structural_dest::<X>(
+        "pad_into",
+        std::slice::from_ref(&input),
+        Some(input.dtype()),
+        dest,
+    )?;
+    let result = body::pad(input, &config, e)?;
+    copy_structural_result("pad_into", result, out, e)
 }
 
 pub(crate) fn gather<X: AsView + ?Sized>(
