@@ -106,6 +106,15 @@ states when its last step copies instead of writing directly.
 | `pinv_into` | The contraction computes into an owned temporary; one device-local copy fills the destination only after the contraction submission succeeds, so an error leaves it untouched. |
 | `full_piv_lu_solve_into` | Intentionally `Unsupported`, like the allocating entry. |
 
+On a CUDA session the `pinv_into` preflight is `CudaEngine::preflight_dot_destination`
+(`#[doc(hidden)] pub`, an owner-scoped bridge listed in `api/allowlist.txt`).
+`tenferro-linalg` cannot depend on `t4a-cuda-kernels`, which defines the rank
+limit of the CUDA dot copy ABI, so `tenferro-gpu` owns the destination admission
+check and the linalg crate calls it through the optional CUDA bridge. The
+preflight runs the dot write path's admission without writing: destination
+writability, engine health, allocation ownership, and the destination-view rank
+limit.
+
 A singular input of `inv_into` is a numerical failure on the CPU and leaves the
 destination untouched. The CUDA forward solve does not check singularity, so
 there the call reports no error and the destination receives the solver's
