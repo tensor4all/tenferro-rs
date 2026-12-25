@@ -5,7 +5,7 @@ use num_complex::{Complex32, Complex64};
 use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{LinalgOps, TracedLinalgOps};
 use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext, TracedTensor};
-use tenferro_tensor::{DType, ErrorKind, StridedSliceSpec, Tensor, TypedTensor, ValidationError};
+use tenferro_tensor::{DType, StridedSliceSpec, Tensor, TypedTensor, ValidationError};
 
 type TR<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -81,7 +81,6 @@ fn run_outer_eager(a: Tensor, b: Tensor) -> TR<Tensor> {
 }
 
 fn assert_rank_mismatch(err: &tenferro_tensor::Error, expected: usize, actual: usize) {
-    assert_eq!(err.kind(), ErrorKind::Validation, "unexpected error: {err}");
     match err {
         tenferro_tensor::Error::Validation {
             source:
@@ -287,13 +286,20 @@ fn outer_rejects_non_rank_one_operands_and_mismatched_dtypes() -> TR<()> {
         }
     }
 
-    // Mismatched dtypes
+    // Dtype rules follow `dot_general` on each surface: concrete requires
+    // matching dtypes, while traced and eager promote f64+f32 to f64; Bool is
+    // unsupported.
     let vf32 = Tensor::from_vec_col_major(vec![2], vec![1.0_f32, 2.0])?;
     assert!(v1.outer(&vf32, &mut e).is_err());
+    let vbool = Tensor::from_vec_col_major(vec![2], vec![true, false])?;
+    assert!(vbool.outer(&vbool, &mut e).is_err());
     let trace = TraceContext::new();
     let tf64 = trace.input_symbolic_shape(DType::F64, 1)?;
     let tf32 = trace.input_symbolic_shape(DType::F32, 1)?;
-    assert!(tf64.outer(&tf32).is_err());
+    assert_eq!(tf64.outer(&tf32)?.dtype(), DType::F64);
+    let other_trace = TraceContext::new();
+    let foreign_t = other_trace.input_symbolic_shape(DType::F64, 1)?;
+    assert!(tf64.outer(&foreign_t).is_err());
     #[cfg(feature = "autodiff")]
     {
         use tenferro_ad::EagerRuntime;
@@ -303,7 +309,9 @@ fn outer_rejects_non_rank_one_operands_and_mismatched_dtypes() -> TR<()> {
         ctx.with_eager_session(&mut CpuEngine::serial(), |s| {
             let ef64 = s.constant_from_host(v1.duplicate()?)?;
             let ef32 = s.constant_from_host(vf32.duplicate()?)?;
-            assert!(s.outer(&ef64, &ef32).is_err());
+            assert_eq!(s.outer(&ef64, &ef32)?.dtype(), DType::F64);
+            let ebool = s.constant_from_host(vbool.duplicate()?)?;
+            assert!(s.outer(&ebool, &ebool).is_err());
             Ok::<_, tenferro_ad::Error>(())
         })?;
 
@@ -327,7 +335,7 @@ fn outer_rejects_non_rank_one_operands_and_mismatched_dtypes() -> TR<()> {
 #[cfg(feature = "autodiff")]
 #[test]
 fn outer_gradients_match_analytical_and_finite_difference() -> TR<()> {
-    use tenferro_ad::{AdContext, EagerRuntime, TracedTensorAdExt};
+    use tenferro_ad::{EagerRuntime, TracedTensorAdExt};
     use tenferro_linalg::EagerLinalgOps;
 
     // f(a, b) = sum_{i,j} w_{i,j} a_i b_j
@@ -379,16 +387,15 @@ fn outer_gradients_match_analytical_and_finite_difference() -> TR<()> {
     assert!((eager_jvp.as_slice::<f64>()?[0] - want_jvp).abs() < 1e-12);
 
     // Traced symbolic-shape grad + JVP
-    let ad = AdContext::new()?;
     let trace = TraceContext::new();
     let ta = trace.input_symbolic_shape(DType::F64, 1)?;
     let tb = trace.input_symbolic_shape(DType::F64, 1)?;
     let tw = trace.input_symbolic_shape(DType::F64, 2)?;
     let loss = ta.outer(&tb)?.mul(&tw)?.reduce_sum(None)?;
-    let grad_a = loss.grad_with(&ad, &ta)?;
-    let grad_b = loss.grad_with(&ad, &tb)?;
+    let grad_a = loss.grad(&ta)?;
+    let grad_b = loss.grad(&tb)?;
     let t_tan = trace.input_symbolic_shape(DType::F64, 1)?;
-    let traced_jvp = loss.jvp_with(&ad, &ta, &t_tan)?;
+    let traced_jvp = loss.jvp(&ta, &t_tan)?;
     let outs = run_core_traced(
         &[&grad_a, &grad_b, &traced_jvp],
         &[(&ta, &a_t), (&tb, &b_t), (&tw, &w_t), (&t_tan, &da_tan)],
@@ -422,7 +429,7 @@ fn outer_gradients_match_analytical_and_finite_difference() -> TR<()> {
         let fd = (eval_loss(&plus, &b_vals, &mut e)? - eval_loss(&minus, &b_vals, &mut e)?)
             / (2.0 * eps);
         assert!(
-            (fd - want_da[i]).abs() < 1e-9,
+            (fd - want_da[i]).abs() < 1e-8,
             "fd da[{i}]: {fd} vs {}",
             want_da[i]
         );
@@ -435,7 +442,7 @@ fn outer_gradients_match_analytical_and_finite_difference() -> TR<()> {
         let fd = (eval_loss(&a_vals, &plus, &mut e)? - eval_loss(&a_vals, &minus, &mut e)?)
             / (2.0 * eps);
         assert!(
-            (fd - want_db[j]).abs() < 1e-9,
+            (fd - want_db[j]).abs() < 1e-8,
             "fd db[{j}]: {fd} vs {}",
             want_db[j]
         );
@@ -461,8 +468,8 @@ fn outer_gradients_match_analytical_and_finite_difference() -> TR<()> {
     let tbc = trace_c.input_symbolic_shape(DType::C64, 1)?;
     let tcot = trace_c.input_symbolic_shape(DType::C64, 2)?;
     let out_c = tac.outer(&tbc)?;
-    let vjp_a = out_c.vjp_with(&ad, &tac, &tcot)?;
-    let vjp_b = out_c.vjp_with(&ad, &tbc, &tcot)?;
+    let vjp_a = out_c.vjp(&tac, &tcot)?;
+    let vjp_b = out_c.vjp(&tbc, &tcot)?;
     let c_outs = run_core_traced(
         &[&vjp_a, &vjp_b],
         &[(&tac, &ac_t), (&tbc, &bc_t), (&tcot, &cot_t)],

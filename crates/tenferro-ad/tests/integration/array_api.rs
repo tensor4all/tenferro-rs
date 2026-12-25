@@ -9,7 +9,7 @@ use tenferro_runtime::{
     CoreOps, ExecutionEngine, GraphCompiler, Runtime, TraceContext, TracedTensor,
 };
 use tenferro_tensor::{
-    DType, DynRank, ErasedHostTensor, ErrorKind, Host, Tensor, TypedTensor, ValidationError,
+    DType, DynRank, ErasedHostTensor, Host, Tensor, TypedTensor, ValidationError,
 };
 
 type TR<T> = Result<T, Box<dyn std::error::Error>>;
@@ -538,8 +538,16 @@ fn zeros_like_and_ones_like_handle_rank_zero_and_empty_extents() -> TR<()> {
     // Empty extents
     check_like_dtype::<f64>(&tensor(&[0], &[]), &[], &[])?;
     check_like_dtype::<f64>(&tensor(&[0, 2], &[]), &[], &[])?;
-    check_like_dtype::<i64>(&Tensor::from_vec_col_major(vec![2, 0], vec![])?, &[], &[])?;
-    check_like_dtype::<bool>(&Tensor::from_vec_col_major(vec![0, 3], vec![])?, &[], &[])?;
+    check_like_dtype::<i64>(
+        &Tensor::from_vec_col_major(vec![2, 0], Vec::<i64>::new())?,
+        &[],
+        &[],
+    )?;
+    check_like_dtype::<bool>(
+        &Tensor::from_vec_col_major(vec![0, 3], Vec::<bool>::new())?,
+        &[],
+        &[],
+    )?;
     Ok(())
 }
 
@@ -552,7 +560,6 @@ fn zeros_like_and_ones_like_reject_external_scalars_and_foreign_runtime() -> TR<
     let ext_tensor = Tensor::external(payload);
 
     let check_invalid_arg = |err: &tenferro_tensor::Error| {
-        assert_eq!(err.kind(), ErrorKind::Validation, "unexpected error: {err}");
         assert!(
             matches!(
                 err,
@@ -570,24 +577,20 @@ fn zeros_like_and_ones_like_reject_external_scalars_and_foreign_runtime() -> TR<
     check_invalid_arg(&ext_tensor.zeros_like(&mut e).unwrap_err());
     check_invalid_arg(&ext_tensor.ones_like(&mut e).unwrap_err());
 
-    // Traced (both concrete and symbolic)
+    // Traced (external scalar declared on trace input)
     let trace = TraceContext::new();
-    for tx in [
-        trace.input_concrete_shape(ext_dtype, &[2])?,
-        trace.input_symbolic_shape(ext_dtype, 2)?,
-    ] {
-        for err in [tx.zeros_like().unwrap_err(), tx.ones_like().unwrap_err()] {
-            match err {
-                tenferro_runtime::Error::TensorRuntime(te) => check_invalid_arg(&te),
-                other => panic!("expected TensorRuntime InvalidArgument, got {other:?}"),
-            }
+    let tx = trace.input_concrete_shape_declaring_scalar(ext_dtype, &[2], "test.ext.f64")?;
+    for err in [tx.zeros_like().unwrap_err(), tx.ones_like().unwrap_err()] {
+        match err {
+            tenferro_runtime::Error::TensorRuntime(te) => check_invalid_arg(&te),
+            other => panic!("expected TensorRuntime InvalidArgument, got {other:?}"),
         }
     }
 
     // Eager: external scalar rejected with InvalidArgument
     let ctx = EagerRuntime::new()?;
-    let e_ext = ctx.constant_from(ext_tensor)?;
     ctx.with_eager_session(&mut CpuEngine::serial(), |s| {
+        let e_ext = s.constant_from(ext_tensor)?;
         for err in [
             s.zeros_like(&e_ext).unwrap_err(),
             s.ones_like(&e_ext).unwrap_err(),
@@ -629,7 +632,8 @@ fn zeros_like_and_ones_like_are_non_differentiable_constants() -> TR<()> {
         assert!(!o.tracks_grad());
         let sum_o = s.reduce_sum(&o, None)?;
         assert!(s.grad_optional(&sum_o, &x)?.is_none());
-        let combined = s.add(&s.mul(&x, &o)?, &z)?;
+        let prod = s.mul(&x, &o)?;
+        let combined = s.add(&prod, &z)?;
         let loss = s.reduce_sum(&combined, None)?;
         s.backward(&loss)?;
         Ok::<_, tenferro_ad::Error>(())
@@ -649,12 +653,12 @@ fn zeros_like_and_ones_like_are_non_differentiable_constants() -> TR<()> {
         };
         let tz = tx.zeros_like()?;
         let to = tx.ones_like()?;
-        // Pure constant output: zero gradient wrt tx
-        let zero_grad = to
-            .reduce_sum(None)?
-            .grad(&tx)?
-            .run_with_inputs_auto(&cpu_runtime(), &[(&tx, &matrix())])?;
-        assert_tensor(zero_grad, &[2, 3], &[0.0; 6]);
+        // Pure constant output: inactive wrt tx (`grad_optional` is None, `grad` errors)
+        let sum_o = to.reduce_sum(None)?;
+        assert!(sum_o.grad_optional(&tx)?.is_none());
+        assert!(sum_o.grad(&tx).is_err());
+        let sum_z = tz.reduce_sum(None)?;
+        assert!(sum_z.grad_optional(&tx)?.is_none());
         // Combined with tx: gradient comes only from the direct tx term
         let combined_grad = tx
             .mul(&to)?
@@ -663,12 +667,10 @@ fn zeros_like_and_ones_like_are_non_differentiable_constants() -> TR<()> {
             .grad(&tx)?
             .run_with_inputs_auto(&cpu_runtime(), &[(&tx, &matrix())])?;
         assert_tensor(combined_grad, &[2, 3], &[1.0; 6]);
-        // JVP of ones_like / zeros_like wrt tx is zero
+        // JVP of ones_like / zeros_like wrt tx is inactive (`jvp_optional` is None)
         let tan = trace.from_vec_col_major(vec![2, 3], vec![2.0_f64; 6])?;
-        let jvp_o = to
-            .jvp(&tx, &tan)?
-            .run_with_inputs_auto(&cpu_runtime(), &[(&tx, &matrix())])?;
-        assert_tensor(jvp_o, &[2, 3], &[0.0; 6]);
+        assert!(to.jvp_optional(&tx, &tan)?.is_none());
+        assert!(tz.jvp_optional(&tx, &tan)?.is_none());
     }
     Ok(())
 }

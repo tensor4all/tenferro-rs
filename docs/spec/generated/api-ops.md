@@ -375,7 +375,7 @@ Outer product of two rank-1 tensors: `out[i, j] = a[i] * b[j]` (neither operand 
 
 - Options: none
 - Output: `V`
-- Dtypes: Same dtype rules as `dot_general` on the same surface; no implicit dtype promotion. Typed inputs require `LinalgScalar` (f32, f64, Complex32, Complex64).
+- Dtypes: Same dtype rules as `dot_general` on the same surface (concrete requires matching dtypes; traced and eager follow `dot_general`). Typed inputs require `LinalgScalar` (f32, f64, Complex32, Complex64).
 - Layout: Composed from `dot_general` with no contracting and no batch dimensions; operands stay on their device and are read through `TensorRead`. Symbolic extents of both rank-1 operands are carried into the traced `[m, n]` result.
 - Errors: `Validation`, `Unsupported`
 - Omissions:

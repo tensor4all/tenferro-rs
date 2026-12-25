@@ -1808,7 +1808,7 @@ assert!((wt.as_slice::<f64>()?[0] - 6.0).abs() < 1e-12);
         operands: (a, b);
         options: none;
         output: V;
-        dtypes: "Same dtype rules as `dot_general` on the same surface; no implicit dtype promotion. Typed inputs require `LinalgScalar` (f32, f64, Complex32, Complex64).";
+        dtypes: "Same dtype rules as `dot_general` on the same surface (concrete requires matching dtypes; traced and eager follow `dot_general`). Typed inputs require `LinalgScalar` (f32, f64, Complex32, Complex64).";
         layers: [concrete, traced, eager];
         into: [];
         target_into: [overwrite, accumulate, scaled];
