@@ -681,19 +681,26 @@ assert_eq!(y.shape(), &[2, 2]);
         output: V;
         dtypes: "Both operands share a numeric dtype; the result has that dtype.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite, accumulate, scaled];
         target_into: [overwrite, accumulate, scaled];
-        layout: "Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.";
+        layout: "Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `matmul_into` validates the rank-2 shape helper (`matmul_config_for_shapes`), shared operand/destination dtype, `Dest` scalar dtypes, and non-overlapping destination storage, then dispatches through `Engine::dot_general_read_into_accum` with `Dest::Overwrite`, `Dest::Accumulate`, or `Dest::Scaled` semantics (`Overwrite` and `beta == 0` never read previous destination values; validation and unsupported errors occur before writes).";
         errors: [Validation, Unsupported];
-        omissions: [];
+        omissions: ["traced and eager: only `matmul`; `matmul_into` exists on the concrete layer only"];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_runtime::CoreOps;
-use tenferro_tensor::{Tensor};
+use tenferro_tensor::{Dest, Tensor};
 
 let mut engine = CpuEngine::serial();
 let a = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
 let y = a.matmul(&a, &mut engine)?;
 assert_eq!(y.shape(), &[2, 2]);
+
+let mut out = Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4])?;
+a.matmul_into(&a, &mut engine, Dest::overwrite(&mut out))?;
+assert_eq!(out.as_slice::<f64>()?, y.as_slice::<f64>()?);
+a.matmul_into(&a, &mut engine, Dest::scaled(&mut out, 0.5_f64, 1.0_f64))?;
+assert_eq!(out.shape(), &[2, 2]);
+assert_eq!(out.as_slice::<f64>()?, &[10.5, 15.0, 22.5, 33.0]);
 # Ok::<(), Box<dyn std::error::Error>>(())"#;
     }
     op compare {
@@ -772,14 +779,17 @@ assert_eq!(z.host_data()?, &[1.0, 4.0]);
         output: V;
         dtypes: "Both operands share a numeric dtype; the result has that dtype.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite, accumulate, scaled];
         target_into: [overwrite, accumulate, scaled];
-        layout: "Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.";
+        layout: "Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `dot_general_into` validates shared operand/destination dtype, `Dest` scalar dtypes, and non-overlapping destination storage, maps `DotGeneralOptions` conjugation and `Dest` through `Dest::into_accumulation`, and dispatches through `Engine::dot_general_read_into_accum` (`Overwrite` and `beta == 0` never read previous destination values; validation and unsupported errors occur before writes).";
         errors: [Validation, Unsupported];
-        omissions: ["traced: no `dot_general_with`; conjugate an operand with `conj()` first"];
+        omissions: [
+            "traced: no `dot_general_with`; conjugate an operand with `conj()` first",
+            "traced and eager: no `dot_general_into`; `dot_general_into` exists on the concrete layer only"
+        ];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_runtime::CoreOps;
-use tenferro_tensor::{DotGeneralConfig, Tensor};
+use tenferro_tensor::{Conj, Dest, DotGeneralConfig, DotGeneralOptions, Tensor};
 
 let mut engine = CpuEngine::serial();
 let a = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
@@ -789,8 +799,18 @@ let cfg = DotGeneralConfig {
     lhs_batch_dims: Default::default(),
     rhs_batch_dims: Default::default(),
 };
-let y = a.dot_general(&a, cfg, &mut engine)?;
+let y = a.dot_general(&a, cfg.clone(), &mut engine)?;
 assert_eq!(y.shape(), &[2, 2]);
+
+let mut out = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f64; 4])?;
+a.dot_general_into(
+    &a,
+    cfg,
+    &DotGeneralOptions::default().lhs(Conj::No),
+    &mut engine,
+    Dest::accumulate(&mut out),
+)?;
+assert_eq!(out.as_slice::<f64>()?, y.as_slice::<f64>()?);
 # Ok::<(), Box<dyn std::error::Error>>(())"#;
     }
     op reduce_sum {

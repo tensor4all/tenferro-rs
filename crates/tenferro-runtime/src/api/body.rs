@@ -6,12 +6,12 @@
 
 use num_complex::Complex64;
 use tenferro_ops::broadcast::{broadcast_error_to_validation, broadcast_shape, broadcast_shapes};
-use tenferro_tensor::backend::NormRowParams;
+use tenferro_tensor::backend::{validate_read_into_destination, NormRowParams};
 use tenferro_tensor::validate::matmul_config_for_shapes;
 use tenferro_tensor::{
-    ActivationOp, CompareDir, DType, DotGeneralConfig, Engine, Error, GatherConfig, PadConfig,
-    Result, ScalarBinaryOp, ScalarOperandSide, ScatterConfig, SliceConfig, Tensor, TensorRead,
-    TensorWrite,
+    ActivationOp, CompareDir, DType, DotGeneralAccumulation, DotGeneralConfig, Engine, Error,
+    GatherConfig, PadConfig, Result, ScalarBinaryOp, ScalarOperandSide, ScatterConfig, SliceConfig,
+    Tensor, TensorRead, TensorWrite,
 };
 
 use crate::composite;
@@ -175,6 +175,17 @@ pub(crate) fn matmul(a: R<'_>, b: R<'_>, e: &mut dyn Engine) -> Result<Tensor> {
     e.dot_general_read(a, b, &config)
 }
 
+pub(crate) fn matmul_into(
+    a: R<'_>,
+    b: R<'_>,
+    e: &mut dyn Engine,
+    accumulation: DotGeneralAccumulation,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    let config = matmul_config_for_shapes("matmul_into", a.shape(), b.shape())?;
+    dot_general_into_with_op("matmul_into", a, b, &config, accumulation, e, out)
+}
+
 pub(crate) fn dot_general(
     a: R<'_>,
     b: R<'_>,
@@ -188,6 +199,30 @@ pub(crate) fn dot_general(
     } else {
         e.dot_general_read(a, b, config)
     }
+}
+
+pub(crate) fn dot_general_into(
+    a: R<'_>,
+    b: R<'_>,
+    config: &DotGeneralConfig,
+    accumulation: DotGeneralAccumulation,
+    e: &mut dyn Engine,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    dot_general_into_with_op("dot_general_into", a, b, config, accumulation, e, out)
+}
+
+fn dot_general_into_with_op(
+    op: &'static str,
+    a: R<'_>,
+    b: R<'_>,
+    config: &DotGeneralConfig,
+    accumulation: DotGeneralAccumulation,
+    e: &mut dyn Engine,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    validate_read_into_destination(op, &[a.clone(), b.clone()], &out)?;
+    e.dot_general_read_into_accum(a, b, config, accumulation, out)
 }
 
 pub(crate) fn reshape(a: R<'_>, shape: &[usize], e: &mut dyn Engine) -> Result<Tensor> {
