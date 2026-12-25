@@ -405,7 +405,7 @@ diff-scoped review bot.
   `python3 scripts/ci/local_gpu_gate.py publish --pr <n>` (CONTRIBUTING.md,
   "Local GPU validation instead of the paid gate"). The RunPod workflow then
   provisions nothing and publishes nothing for the PR; `local-gpu-gate.yml`
-  publishes the required `CI GPU gate` on the head SHA only after verifying that
+  publishes `CI GPU gate` on the head SHA only after verifying that
   an admin or maintainer recorded a passing run of the GPU lane on exactly that
   SHA. A push invalidates it. The paid gate is the route only for a change the
   host cannot cover: Apple/Metal, another vendor, or a matrix this machine cannot
