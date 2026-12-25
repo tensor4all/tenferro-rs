@@ -30,6 +30,10 @@ use crate::{DType, Error, Result};
 
 const BUILDER: &str = "FusibleBodyBuilder";
 
+/// The largest input count of a body. A plan stores one view per input, so an
+/// unbounded count would exhaust memory in [`FusibleBodyBuilder::finish`].
+const MAX_INPUT_COUNT: usize = u16::MAX as usize;
+
 /// Distinguishes the values of one builder from those of another. It is only
 /// kept in [`FusibleValue`] and the builder, never in a body or a plan.
 static NEXT_BUILDER: AtomicU64 = AtomicU64::new(0);
@@ -205,6 +209,10 @@ pub struct FusibleBody {
 impl FusibleBody {
     /// Start a body of `input_count` inputs of `dtype`.
     ///
+    /// A body has at most 65,535 inputs. This call accepts any count;
+    /// [`FusibleBodyBuilder::input`] and [`FusibleBodyBuilder::finish`] refuse
+    /// a larger one.
+    ///
     /// # Examples
     ///
     /// ```
@@ -314,8 +322,8 @@ impl FusibleBodyBuilder {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] with `ValidationError::InvalidArgument` when `index` is not
-    /// smaller than the input count.
+    /// Returns [`Error::Validation`] with `ValidationError::InvalidArgument` when the input
+    /// count is above 65,535, or `index` is not smaller than the input count.
     ///
     /// # Examples
     ///
@@ -329,6 +337,7 @@ impl FusibleBodyBuilder {
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     pub fn input(&mut self, index: usize) -> Result<FusibleValue> {
+        self.check_input_count()?;
         if index >= self.input_count {
             return Err(Error::invalid_argument(
                 BUILDER,
@@ -382,6 +391,9 @@ impl FusibleBodyBuilder {
                 "Abs of a complex value is real, and a fusible body has one dtype",
             ));
         }
+        // INVARIANT: no overflow. `op` takes at least one operand, and every
+        // operand of this builder comes from a successful `input` or `apply`,
+        // so `input_count <= MAX_INPUT_COUNT`; `ops.len()` is bounded by memory.
         let index = self.input_count + self.ops.len();
         let inputs = operands.iter().map(|value| value.index).collect();
         self.ops
@@ -396,7 +408,7 @@ impl FusibleBodyBuilder {
     /// # Errors
     ///
     /// Returns [`Error::Validation`] with `ValidationError::InvalidArgument` when the body has no
-    /// input or no output, or an output belongs to another builder.
+    /// input or more than 65,535 inputs, has no output, or an output belongs to another builder.
     ///
     /// # Examples
     ///
@@ -408,6 +420,7 @@ impl FusibleBodyBuilder {
     /// assert!(body.finish(&[]).is_err());
     /// ```
     pub fn finish(self, outputs: &[FusibleValue]) -> Result<FusibleBody> {
+        self.check_input_count()?;
         if self.input_count == 0 {
             return Err(Error::invalid_argument(
                 BUILDER,
@@ -427,6 +440,20 @@ impl FusibleBodyBuilder {
         Ok(FusibleBody {
             plan: ElementwiseFusionPlan::new(self.dtype, self.input_count, outputs, self.ops),
         })
+    }
+
+    fn check_input_count(&self) -> Result<()> {
+        if self.input_count > MAX_INPUT_COUNT {
+            return Err(Error::invalid_argument(
+                BUILDER,
+                "input_count",
+                format!(
+                    "a fusible body has at most {MAX_INPUT_COUNT} inputs, got {}",
+                    self.input_count
+                ),
+            ));
+        }
+        Ok(())
     }
 
     fn value(&self, index: usize) -> FusibleValue {

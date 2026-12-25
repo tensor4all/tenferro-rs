@@ -247,10 +247,11 @@ program behind a body is not part of the contract.
 
 The builder reports, as typed errors: an input index out of range; a wrong
 operand count; a value of another builder, in `apply` or `finish`; `Abs` in a
-complex body (its result is real); a body with no input or no output. A body
-has one dtype. The builder does not check which dtypes a kernel supports: an
-unsupported pair, such as `Exp` on `I32`, is an error at execution. A body has
-no view or broadcast operation.
+complex body (its result is real); a body with no input or no output; an input
+count above 65,535, from `input` and `finish`. A body has one dtype. The
+builder does not check which dtypes a kernel supports: an unsupported pair, such
+as `Exp` on `I32`, is an error at execution. A body has no view or broadcast
+operation.
 
 A returned body MUST satisfy, for the requested `dtype`:
 

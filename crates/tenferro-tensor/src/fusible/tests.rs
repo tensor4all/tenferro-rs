@@ -211,3 +211,29 @@ fn finish_rejects_a_body_without_inputs_or_outputs() {
     assert_eq!(error.kind(), INVALID);
     assert!(error.to_string().contains("output"), "{error}");
 }
+
+/// The documented input-count limit.
+const LIMIT: usize = u16::MAX as usize;
+
+#[test]
+fn input_count_above_the_limit_is_a_typed_error() {
+    for count in [LIMIT + 1, usize::MAX] {
+        let mut builder = FusibleBody::builder(DType::F64, count);
+        let error = builder.input(0).unwrap_err();
+        assert_eq!(error.kind(), INVALID, "{count}");
+        assert!(error.to_string().contains("input_count"), "{error}");
+        let error = builder.finish(&[]).unwrap_err();
+        assert_eq!(error.kind(), INVALID, "{count}");
+        assert!(error.to_string().contains("input_count"), "{error}");
+    }
+}
+
+#[test]
+fn input_count_at_the_limit_builds_a_body() {
+    let mut builder = FusibleBody::builder(DType::F64, LIMIT);
+    let first = builder.input(0).unwrap();
+    let last = builder.input(LIMIT - 1).unwrap();
+    let sum = builder.apply(FusibleOp::Add, &[first, last]).unwrap();
+    let body = builder.finish(&[sum]).unwrap();
+    assert_eq!((body.input_count(), body.output_count()), (LIMIT, 1));
+}
