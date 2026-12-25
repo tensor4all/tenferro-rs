@@ -512,3 +512,26 @@ pub(crate) fn moveaxis(
     let perm = crate::api::axes::perm("moveaxis", &perm, a.shape().len())?;
     transpose(a, &perm, e)
 }
+
+fn full_like(a: R<'_>, value: f64, e: &mut dyn Engine) -> Result<Tensor> {
+    let dtype = a.dtype();
+    let shape = a.shape();
+    if matches!(dtype, DType::F32 | DType::F64 | DType::C32 | DType::C64) {
+        let scalar = tenferro_tensor::ContractionScalar::from_f64(dtype, value)?;
+        return e.fill_scalar(shape, scalar);
+    }
+    let scalar = Tensor::full(dtype, [0_usize; 0], value)?;
+    let device = e.upload_host_tensor(TensorRead::from_tensor(&scalar))?;
+    if shape.is_empty() {
+        return Ok(device);
+    }
+    e.broadcast_in_dim_read(TensorRead::from_tensor(&device), shape, &[])
+}
+
+pub(crate) fn zeros_like(a: R<'_>, e: &mut dyn Engine) -> Result<Tensor> {
+    full_like(a, 0.0, e)
+}
+
+pub(crate) fn ones_like(a: R<'_>, e: &mut dyn Engine) -> Result<Tensor> {
+    full_like(a, 1.0, e)
+}

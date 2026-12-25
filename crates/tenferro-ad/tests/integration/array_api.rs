@@ -2,13 +2,15 @@
 //! traced and eager layers.
 
 use crate::support::{cpu_runtime, RunTraced};
-use num_complex::Complex64;
+use num_complex::{Complex32, Complex64};
 use tenferro_ad::{EagerRuntime, EagerSession, EagerTensor, TracedTensorAdExt};
 use tenferro_cpu::CpuEngine;
 use tenferro_runtime::{
     CoreOps, ExecutionEngine, GraphCompiler, Runtime, TraceContext, TracedTensor,
 };
-use tenferro_tensor::{DType, Tensor};
+use tenferro_tensor::{
+    DType, DynRank, ErasedHostTensor, Host, Tensor, TypedTensor, ValidationError,
+};
 
 type TR<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -399,5 +401,276 @@ fn squeeze_gradient_restores_the_removed_axis() -> TR<()> {
         .grad(&x)?
         .run_with_inputs_auto(&cpu_runtime(), &[(&x, &input())])?;
     assert_tensor(traced_grad, &[2, 1, 3], &weights);
+    Ok(())
+}
+
+/// Run `zeros_like` / `ones_like` on concrete, traced (concrete and symbolic),
+/// and eager layers for any built-in dtype.
+fn check_like_dtype<T>(input: &Tensor, expected_zero: &[T], expected_one: &[T]) -> TR<()>
+where
+    T: tenferro_tensor::TensorScalar + PartialEq + std::fmt::Debug,
+{
+    let shape = input.shape();
+    let dtype = input.dtype();
+    let mut e = CpuEngine::serial();
+
+    // Concrete
+    let cz = input.zeros_like(&mut e)?;
+    let co = input.ones_like(&mut e)?;
+    assert_eq!(cz.shape(), shape);
+    assert_eq!(cz.dtype(), dtype);
+    assert_eq!(cz.as_slice::<T>()?, expected_zero);
+    assert_eq!(co.shape(), shape);
+    assert_eq!(co.dtype(), dtype);
+    assert_eq!(co.as_slice::<T>()?, expected_one);
+
+    // Traced (both concrete and symbolic shapes)
+    for symbolic in [false, true] {
+        let trace = TraceContext::new();
+        let tx = if symbolic {
+            trace.input_symbolic_shape(dtype, shape.len())?
+        } else {
+            trace.input_concrete_shape(dtype, shape)?
+        };
+        let tz = tx.zeros_like()?;
+        let to = tx.ones_like()?;
+        assert_eq!(tz.rank(), shape.len());
+        assert_eq!(to.rank(), shape.len());
+        if symbolic {
+            for axis in 0..shape.len() {
+                assert_eq!(tz.axis_sym_dim(axis as isize)?.constant_value(), None);
+                assert_eq!(to.axis_sym_dim(axis as isize)?.constant_value(), None);
+            }
+        } else {
+            assert_eq!(tz.try_concrete_shape(), Some(shape.to_vec()));
+            assert_eq!(to.try_concrete_shape(), Some(shape.to_vec()));
+        }
+        let gz = tz.run_with_inputs_auto(&cpu_runtime(), &[(&tx, input)])?;
+        let go = to.run_with_inputs_auto(&cpu_runtime(), &[(&tx, input)])?;
+        assert_eq!(gz.shape(), shape);
+        assert_eq!(gz.dtype(), dtype);
+        assert_eq!(gz.as_slice::<T>()?, expected_zero);
+        assert_eq!(go.shape(), shape);
+        assert_eq!(go.dtype(), dtype);
+        assert_eq!(go.as_slice::<T>()?, expected_one);
+    }
+
+    // Eager
+    let ez = eager(input.duplicate()?, |s, x| s.zeros_like(x))?;
+    let eo = eager(input.duplicate()?, |s, x| s.ones_like(x))?;
+    assert_eq!(ez.shape(), shape);
+    assert_eq!(ez.dtype(), dtype);
+    assert_eq!(ez.as_slice::<T>()?, expected_zero);
+    assert_eq!(eo.shape(), shape);
+    assert_eq!(eo.dtype(), dtype);
+    assert_eq!(eo.as_slice::<T>()?, expected_one);
+
+    Ok(())
+}
+
+#[test]
+fn zeros_like_and_ones_like_cover_all_builtin_dtypes() -> TR<()> {
+    // Include NaN/non-trivial entries to confirm input elements are never read.
+    check_like_dtype::<f32>(
+        &Tensor::from_vec_col_major(vec![2, 2], vec![f32::NAN, -3.5, 4.0, f32::INFINITY])?,
+        &[0.0; 4],
+        &[1.0; 4],
+    )?;
+    check_like_dtype::<f64>(
+        &Tensor::from_vec_col_major(vec![2, 3], vec![f64::NAN, 2.0, -3.0, 4.0, 5.0, 6.0])?,
+        &[0.0; 6],
+        &[1.0; 6],
+    )?;
+    check_like_dtype::<Complex32>(
+        &Tensor::from_vec_col_major(
+            vec![2],
+            vec![Complex32::new(1.0, -2.0), Complex32::new(f32::NAN, 3.0)],
+        )?,
+        &[Complex32::new(0.0, 0.0); 2],
+        &[Complex32::new(1.0, 0.0); 2],
+    )?;
+    check_like_dtype::<Complex64>(
+        &Tensor::from_vec_col_major(
+            vec![2],
+            vec![Complex64::new(1.0, -2.0), Complex64::new(3.0, 4.0)],
+        )?,
+        &[Complex64::new(0.0, 0.0); 2],
+        &[Complex64::new(1.0, 0.0); 2],
+    )?;
+    check_like_dtype::<i32>(
+        &Tensor::from_vec_col_major(vec![3], vec![-7_i32, 0, 42])?,
+        &[0_i32; 3],
+        &[1_i32; 3],
+    )?;
+    check_like_dtype::<i64>(
+        &Tensor::from_vec_col_major(vec![2, 2], vec![-1_i64, 2, 3, 4])?,
+        &[0_i64; 4],
+        &[1_i64; 4],
+    )?;
+    check_like_dtype::<bool>(
+        &Tensor::from_vec_col_major(vec![3], vec![true, false, true])?,
+        &[false; 3],
+        &[true; 3],
+    )?;
+
+    // TypedTensor and strided view on CoreOps
+    let mut e = CpuEngine::serial();
+    let typed = TypedTensor::<f64>::from_vec_col_major(vec![2, 3], vec![1.0; 6])?;
+    let view = typed.as_view().transpose_view([1, 0])?;
+    let tz = view.zeros_like(&mut e)?;
+    let to = view.ones_like(&mut e)?;
+    assert_eq!(tz.shape(), &[3, 2]);
+    assert_eq!(tz.host_data()?, &[0.0; 6]);
+    assert_eq!(to.shape(), &[3, 2]);
+    assert_eq!(to.host_data()?, &[1.0; 6]);
+    Ok(())
+}
+
+#[test]
+fn zeros_like_and_ones_like_handle_rank_zero_and_empty_extents() -> TR<()> {
+    // Rank 0
+    check_like_dtype::<f64>(&tensor(&[], &[9.0]), &[0.0], &[1.0])?;
+    check_like_dtype::<bool>(
+        &Tensor::from_vec_col_major(vec![], vec![true])?,
+        &[false],
+        &[true],
+    )?;
+    // Empty extents
+    check_like_dtype::<f64>(&tensor(&[0], &[]), &[], &[])?;
+    check_like_dtype::<f64>(&tensor(&[0, 2], &[]), &[], &[])?;
+    check_like_dtype::<i64>(
+        &Tensor::from_vec_col_major(vec![2, 0], Vec::<i64>::new())?,
+        &[],
+        &[],
+    )?;
+    check_like_dtype::<bool>(
+        &Tensor::from_vec_col_major(vec![0, 3], Vec::<bool>::new())?,
+        &[],
+        &[],
+    )?;
+    Ok(())
+}
+
+#[test]
+fn zeros_like_and_ones_like_reject_external_scalars_and_foreign_runtime() -> TR<()> {
+    let payload = ErasedHostTensor::new(
+        TypedTensor::<f64, DynRank, Host>::from_host_vec_col_major(vec![2], vec![1.0_f64, 2.0])?,
+    );
+    let ext_dtype = DType::External(payload.element_type_id());
+    let ext_tensor = Tensor::external(payload);
+
+    let check_invalid_arg = |err: &tenferro_tensor::Error| {
+        assert!(
+            matches!(
+                err,
+                tenferro_tensor::Error::Validation {
+                    source: ValidationError::InvalidArgument { .. },
+                    ..
+                }
+            ),
+            "expected InvalidArgument, got {err:?}"
+        );
+    };
+
+    // Concrete
+    let mut e = CpuEngine::serial();
+    check_invalid_arg(&ext_tensor.zeros_like(&mut e).unwrap_err());
+    check_invalid_arg(&ext_tensor.ones_like(&mut e).unwrap_err());
+
+    // Traced (external scalar declared on trace input)
+    let trace = TraceContext::new();
+    let tx = trace.input_concrete_shape_declaring_scalar(ext_dtype, &[2], "test.ext.f64")?;
+    for err in [tx.zeros_like().unwrap_err(), tx.ones_like().unwrap_err()] {
+        match err {
+            tenferro_runtime::Error::TensorRuntime(te) => check_invalid_arg(&te),
+            other => panic!("expected TensorRuntime InvalidArgument, got {other:?}"),
+        }
+    }
+
+    // Eager: external scalar rejected with InvalidArgument
+    let ctx = EagerRuntime::new()?;
+    ctx.with_eager_session(&mut CpuEngine::serial(), |s| {
+        let e_ext = s.constant_from(ext_tensor)?;
+        for err in [
+            s.zeros_like(&e_ext).unwrap_err(),
+            s.ones_like(&e_ext).unwrap_err(),
+        ] {
+            match err {
+                tenferro_ad::Error::TensorRuntime(te) => check_invalid_arg(&te),
+                other => panic!("expected TensorRuntime InvalidArgument, got {other:?}"),
+            }
+        }
+        Ok::<_, tenferro_ad::Error>(())
+    })?;
+
+    // Eager: foreign runtime rejected with ContextMismatch
+    let other_ctx = EagerRuntime::new()?;
+    let foreign = other_ctx.constant_from(matrix())?;
+    ctx.with_eager_session(&mut CpuEngine::serial(), |s| {
+        assert!(matches!(
+            s.zeros_like(&foreign).unwrap_err(),
+            tenferro_ad::Error::ContextMismatch { .. }
+        ));
+        assert!(matches!(
+            s.ones_like(&foreign).unwrap_err(),
+            tenferro_ad::Error::ContextMismatch { .. }
+        ));
+        Ok::<_, tenferro_ad::Error>(())
+    })?;
+    Ok(())
+}
+
+#[test]
+fn zeros_like_and_ones_like_are_non_differentiable_constants() -> TR<()> {
+    // Eager: untracked output; no gradient flows to input through zeros_like / ones_like.
+    let ctx = EagerRuntime::new()?;
+    let x = ctx.variable_from(matrix())?;
+    ctx.with_eager_session(&mut CpuEngine::serial(), |s| {
+        let z = s.zeros_like(&x)?;
+        let o = s.ones_like(&x)?;
+        assert!(!z.tracks_grad());
+        assert!(!o.tracks_grad());
+        let sum_o = s.reduce_sum(&o, None)?;
+        assert!(s.grad_optional(&sum_o, &x)?.is_none());
+        let prod = s.mul(&x, &o)?;
+        let combined = s.add(&prod, &z)?;
+        let loss = s.reduce_sum(&combined, None)?;
+        s.backward(&loss)?;
+        Ok::<_, tenferro_ad::Error>(())
+    })?;
+    let eager_grad = x
+        .grad()?
+        .ok_or("expected gradient through x * ones_like(x)")?;
+    assert_eq!(eager_grad.as_slice::<f64>()?, &[1.0; 6]);
+
+    // Traced (concrete and symbolic shapes): no gradient flows through the shape reference.
+    for symbolic in [false, true] {
+        let trace = TraceContext::new();
+        let tx = if symbolic {
+            trace.input_symbolic_shape(DType::F64, 2)?
+        } else {
+            trace.input_concrete_shape(DType::F64, &[2, 3])?
+        };
+        let tz = tx.zeros_like()?;
+        let to = tx.ones_like()?;
+        // Pure constant output: inactive wrt tx (`grad_optional` is None, `grad` errors)
+        let sum_o = to.reduce_sum(None)?;
+        assert!(sum_o.grad_optional(&tx)?.is_none());
+        assert!(sum_o.grad(&tx).is_err());
+        let sum_z = tz.reduce_sum(None)?;
+        assert!(sum_z.grad_optional(&tx)?.is_none());
+        // Combined with tx: gradient comes only from the direct tx term
+        let combined_grad = tx
+            .mul(&to)?
+            .add(&tz)?
+            .reduce_sum(None)?
+            .grad(&tx)?
+            .run_with_inputs_auto(&cpu_runtime(), &[(&tx, &matrix())])?;
+        assert_tensor(combined_grad, &[2, 3], &[1.0; 6]);
+        // JVP of ones_like / zeros_like wrt tx is inactive (`jvp_optional` is None)
+        let tan = trace.from_vec_col_major(vec![2, 3], vec![2.0_f64; 6])?;
+        assert!(to.jvp_optional(&tx, &tan)?.is_none());
+        assert!(tz.jvp_optional(&tx, &tan)?.is_none());
+    }
     Ok(())
 }

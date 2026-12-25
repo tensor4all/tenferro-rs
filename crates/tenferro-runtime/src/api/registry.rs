@@ -1835,6 +1835,54 @@ assert_eq!(y.shape(), &[2, 1]);
 assert_eq!(y.as_slice::<f64>()?, &[1.0, 2.0]);
 # Ok::<(), Box<dyn std::error::Error>>(())"#;
     }
+    op zeros_like {
+        summary: "Zero-filled tensor with the shape and dtype of the receiver (`false` for `Bool`).";
+        operands: (a);
+        options: none;
+        output: V;
+        dtypes: "Any built-in dtype (f32, f64, Complex32, Complex64, i32, i64, bool); external scalars return `InvalidArgument`.";
+        layers: [concrete, traced, eager];
+        into: [];
+        target_into: [overwrite];
+        layout: "Reads only the receiver's shape and dtype metadata; elements are never read and nothing is read back to host. Allocates on the engine in use.";
+        errors: [Validation, Unsupported];
+        omissions: [];
+        signature traced: "pub fn tenferro_runtime::traced::TracedTensor::zeros_like(&self) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>";
+        example concrete: r#"use tenferro_cpu::CpuEngine;
+use tenferro_runtime::CoreOps;
+use tenferro_tensor::Tensor;
+
+let mut engine = CpuEngine::serial();
+let a = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
+let y = a.zeros_like(&mut engine)?;
+assert_eq!(y.shape(), &[2, 2]);
+assert_eq!(y.as_slice::<f64>()?, &[0.0, 0.0, 0.0, 0.0]);
+# Ok::<(), Box<dyn std::error::Error>>(())"#;
+    }
+    op ones_like {
+        summary: "One-filled tensor with the shape and dtype of the receiver (`true` for `Bool`).";
+        operands: (a);
+        options: none;
+        output: V;
+        dtypes: "Any built-in dtype (f32, f64, Complex32, Complex64, i32, i64, bool); external scalars return `InvalidArgument`.";
+        layers: [concrete, traced, eager];
+        into: [];
+        target_into: [overwrite];
+        layout: "Reads only the receiver's shape and dtype metadata; elements are never read and nothing is read back to host. Allocates on the engine in use.";
+        errors: [Validation, Unsupported];
+        omissions: [];
+        signature traced: "pub fn tenferro_runtime::traced::TracedTensor::ones_like(&self) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>";
+        example concrete: r#"use tenferro_cpu::CpuEngine;
+use tenferro_runtime::CoreOps;
+use tenferro_tensor::Tensor;
+
+let mut engine = CpuEngine::serial();
+let a = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
+let y = a.ones_like(&mut engine)?;
+assert_eq!(y.shape(), &[2, 2]);
+assert_eq!(y.as_slice::<f64>()?, &[1.0, 1.0, 1.0, 1.0]);
+# Ok::<(), Box<dyn std::error::Error>>(())"#;
+    }
 
     exceptions {
         E04 {

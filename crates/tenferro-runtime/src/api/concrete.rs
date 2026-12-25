@@ -1041,3 +1041,17 @@ where
         body::moveaxis(a.as_read(), source, destination, e)?,
     )
 }
+
+pub(crate) fn zeros_like<X: AsView + ?Sized>(a: &X, e: &mut dyn Engine) -> Res<Val<X>>
+where
+    X::Repr: CoreRepr,
+{
+    val::<X>("zeros_like", body::zeros_like(a.as_read(), e)?)
+}
+
+pub(crate) fn ones_like<X: AsView + ?Sized>(a: &X, e: &mut dyn Engine) -> Res<Val<X>>
+where
+    X::Repr: CoreRepr,
+{
+    val::<X>("ones_like", body::ones_like(a.as_read(), e)?)
+}

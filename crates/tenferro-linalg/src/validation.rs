@@ -1,4 +1,25 @@
 use tenferro_runtime::{DType, Error, Result};
+use tenferro_tensor::DotGeneralConfig;
+
+/// Validate rank-1 operands for `outer` and return its dot-general config
+/// (no contracting dimensions and no batch dimensions).
+pub(crate) fn outer_dot_general_config(
+    lhs_rank: usize,
+    rhs_rank: usize,
+) -> tenferro_tensor::Result<DotGeneralConfig> {
+    if lhs_rank != 1 {
+        return Err(tenferro_tensor::Error::rank_mismatch("outer", 1, lhs_rank));
+    }
+    if rhs_rank != 1 {
+        return Err(tenferro_tensor::Error::rank_mismatch("outer", 1, rhs_rank));
+    }
+    Ok(DotGeneralConfig {
+        lhs_contracting_dims: [].as_slice().into(),
+        rhs_contracting_dims: [].as_slice().into(),
+        lhs_batch_dims: [].as_slice().into(),
+        rhs_batch_dims: [].as_slice().into(),
+    })
+}
 
 /// Validate that `shape` is a batched matrix with equal row and column extents.
 ///

@@ -49,6 +49,8 @@ mod linalg_internal_path_contract;
 #[cfg(feature = "autodiff")]
 #[path = "integration/oracle_replay.rs"]
 mod oracle_replay;
+#[path = "integration/outer.rs"]
+mod outer;
 #[path = "integration/small_append_performance_contract.rs"]
 mod small_append_performance_contract;
 #[path = "integration/small_cpu_operations.rs"]

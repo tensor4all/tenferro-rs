@@ -918,3 +918,19 @@ where
 {
     re::<X>(norm_body(a.as_read(), o, e)?)
 }
+
+fn outer_body(a: TensorRead<'_>, b: TensorRead<'_>, e: &mut dyn Engine) -> Res<Tensor> {
+    let config = crate::validation::outer_dot_general_config(a.shape().len(), b.shape().len())?;
+    e.dot_general_read(a, b, &config)
+}
+
+pub(crate) fn outer<X: AsView + ?Sized>(
+    a: &X,
+    b: &impl AsView<Repr = X::Repr>,
+    e: &mut dyn Engine,
+) -> Res<Val<X>>
+where
+    X::Repr: LinalgRepr,
+{
+    val::<X>(outer_body(a.as_read(), b.as_read(), e)?)
+}
