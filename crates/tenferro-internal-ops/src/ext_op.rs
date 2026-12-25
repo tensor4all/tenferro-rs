@@ -580,14 +580,13 @@ pub trait ExtensionOp: Debug + Send + Sync + 'static {
 
     /// Optionally expose this payload as one core elementwise program.
     ///
-    /// Return `Some(plan)` only when this extension, for inputs and outputs of
-    /// `dtype`, is exactly the elementwise program `plan` (spec Section 4,
-    /// "Fusible elementwise body"): `plan.input_count()` equals
-    /// [`Self::input_count`], `plan.outputs().len()` equals
-    /// [`Self::output_count`], `plan.dtype()` equals `dtype`, and every input
-    /// view is the identity. The native planner may then splice the program
-    /// into an adjacent elementwise region instead of dispatching the
-    /// extension as its own command.
+    /// Return `Some(body)` only when this extension, for inputs and outputs of
+    /// `dtype` that all have the same shape, is exactly the elementwise program
+    /// `body` (spec Section 4, "Fusible elementwise body"): `body.dtype()`
+    /// equals `dtype`, `body.input_count()` equals [`Self::input_count`] and
+    /// `body.output_count()` equals [`Self::output_count`]. The native planner
+    /// may then splice the program into an adjacent elementwise region instead
+    /// of dispatching the extension as its own command.
     ///
     /// The extension's standalone kernel MUST come from the same constructor
     /// as the returned program, so that the standalone result and the spliced

@@ -258,7 +258,7 @@ A returned body MUST satisfy, for the requested `dtype`:
   `body.output_count() == self.output_count()`; a body that does not is ignored
   by the planner and refused by `execute_fusible_body`;
 - every input and output of the extension has the same shape, and
-  `infer_output_meta` declares that shape. The runtime does not check this:
+  `infer_output_meta` declares that shape. The runtime does not check this (#3387):
   an extension that declares another output shape gets the shape the body
   computes, without an error;
 - the body computes exactly the extension's forward result. It is not a
