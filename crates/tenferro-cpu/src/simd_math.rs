@@ -157,8 +157,18 @@ pub(crate) fn apply<T: 'static>(
     }
 }
 
+/// Whether [`apply`] has a vectorized `kernel` for `T`.
+pub(crate) fn has_kernel<T: 'static>(kernel: VectorKernel) -> bool {
+    kernel != VectorKernel::None && is_vector_scalar::<T>()
+}
+
 /// Whether the vectorized `xlogy` slice kernel is available for `T`.
 pub(crate) fn has_xlogy<T: 'static>() -> bool {
+    is_vector_scalar::<T>()
+}
+
+/// The scalar types every slice kernel of this module covers.
+fn is_vector_scalar<T: 'static>() -> bool {
     #[cfg(feature = "simd-math")]
     {
         TypeId::of::<T>() == TypeId::of::<f64>() || TypeId::of::<T>() == TypeId::of::<f32>()

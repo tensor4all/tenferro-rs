@@ -1103,6 +1103,32 @@ pub enum ElementwiseReadOp {
     Conj,
     /// Binary division.
     Divide,
+    /// Unary sign.
+    Sign,
+    /// Unary exponential.
+    Exp,
+    /// Unary natural logarithm.
+    Log,
+    /// Unary `exp(x) - 1`.
+    Expm1,
+    /// Unary `log(1 + x)`.
+    Log1p,
+    /// Unary error function.
+    Erf,
+    /// Unary complementary error function.
+    Erfc,
+    /// Unary sine.
+    Sin,
+    /// Unary cosine.
+    Cos,
+    /// Unary hyperbolic tangent.
+    Tanh,
+    /// Unary square root.
+    Sqrt,
+    /// Unary reciprocal square root.
+    Rsqrt,
+    /// One of the fused real-float activations.
+    Activation(ActivationOp),
 }
 
 /// Binary operation of [`Engine::binary_scalar_read`].
@@ -1394,14 +1420,41 @@ impl ElementwiseReadOp {
             Self::Negate => "neg",
             Self::Conj => "conj",
             Self::Divide => "div",
+            Self::Sign => "sign",
+            Self::Exp => "exp",
+            Self::Log => "log",
+            Self::Expm1 => "expm1",
+            Self::Log1p => "log1p",
+            Self::Erf => "erf",
+            Self::Erfc => "erfc",
+            Self::Sin => "sin",
+            Self::Cos => "cos",
+            Self::Tanh => "tanh",
+            Self::Sqrt => "sqrt",
+            Self::Rsqrt => "rsqrt",
+            Self::Activation(op) => op.label(),
         }
     }
 
     #[doc(hidden)]
     pub fn arity(self) -> usize {
         match self {
-            Self::Negate | Self::Conj => 1,
             Self::Add | Self::Subtract | Self::Multiply | Self::Divide => 2,
+            Self::Negate
+            | Self::Conj
+            | Self::Sign
+            | Self::Exp
+            | Self::Log
+            | Self::Expm1
+            | Self::Log1p
+            | Self::Erf
+            | Self::Erfc
+            | Self::Sin
+            | Self::Cos
+            | Self::Tanh
+            | Self::Sqrt
+            | Self::Rsqrt
+            | Self::Activation(_) => 1,
         }
     }
 }
@@ -1812,7 +1865,7 @@ fn validate_read_destination_storage(
 /// Returns [`Error::Validation`] for wrong arity or overlapping output storage,
 /// and propagates the selected backend operation and copy errors.
 #[doc(hidden)]
-pub fn elementwise_read_into_via_allocating_ops<B: TensorElementwise + ?Sized>(
+pub fn elementwise_read_into_via_allocating_ops<B: TensorElementwise + TensorAnalytic + ?Sized>(
     backend: &mut B,
     op: ElementwiseReadOp,
     inputs: &[TensorRead<'_>],
@@ -1833,6 +1886,19 @@ pub fn elementwise_read_into_via_allocating_ops<B: TensorElementwise + ?Sized>(
         ElementwiseReadOp::Negate => backend.neg_read(inputs[0].clone())?,
         ElementwiseReadOp::Conj => backend.conj_read(inputs[0].clone())?,
         ElementwiseReadOp::Divide => backend.div_read(inputs[0].clone(), inputs[1].clone())?,
+        ElementwiseReadOp::Sign => backend.sign_read(inputs[0].clone())?,
+        ElementwiseReadOp::Exp => backend.exp_read(inputs[0].clone())?,
+        ElementwiseReadOp::Log => backend.log_read(inputs[0].clone())?,
+        ElementwiseReadOp::Expm1 => backend.expm1_read(inputs[0].clone())?,
+        ElementwiseReadOp::Log1p => backend.log1p_read(inputs[0].clone())?,
+        ElementwiseReadOp::Erf => backend.erf_read(inputs[0].clone())?,
+        ElementwiseReadOp::Erfc => backend.erfc_read(inputs[0].clone())?,
+        ElementwiseReadOp::Sin => backend.sin_read(inputs[0].clone())?,
+        ElementwiseReadOp::Cos => backend.cos_read(inputs[0].clone())?,
+        ElementwiseReadOp::Tanh => backend.tanh_read(inputs[0].clone())?,
+        ElementwiseReadOp::Sqrt => backend.sqrt_read(inputs[0].clone())?,
+        ElementwiseReadOp::Rsqrt => backend.rsqrt_read(inputs[0].clone())?,
+        ElementwiseReadOp::Activation(op) => backend.activation_read(op, inputs[0].clone())?,
     };
     backend.copy_read_into(TensorRead::from_tensor(&result), out)
 }

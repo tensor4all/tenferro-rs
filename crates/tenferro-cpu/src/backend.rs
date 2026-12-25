@@ -1,13 +1,15 @@
 //! Pool helpers shared by the CPU engine's operations.
 
+use std::mem::MaybeUninit;
+
 use num_complex::{Complex32, Complex64};
-use tenferro_tensor::{DType, ElementwiseReadOp};
+use tenferro_tensor::{DType, ElementwiseReadOp, TensorViewMut, TypedTensorViewMut};
 use threadteam::Exec;
 
 use crate::buffer_pool::{BufferPool, PoolScalar};
 use crate::{Tensor, TensorRead, TensorWrite, TypedTensor};
 
-use super::{copy_tensor_read_into, elementwise};
+use super::{activation, analytic, copy_tensor_read_into, elementwise};
 
 pub(crate) fn elementwise_read_into_fallback_with_pool(
     buffers: &mut BufferPool,
@@ -47,6 +49,53 @@ pub(crate) fn elementwise_read_into_fallback_with_pool(
             inputs[1].clone(),
             exec.reborrow(),
         )?,
+        ElementwiseReadOp::Sign => {
+            elementwise::sign_read_with_pool(buffers, inputs[0].clone(), exec.reborrow())?
+        }
+        // These own their destination: they write it directly where the result is bit-identical
+        // to the allocating form, and stage through the pool otherwise.
+        ElementwiseReadOp::Exp => {
+            return analytic::exp_read_into_with_pool(buffers, inputs[0].clone(), out, exec)
+        }
+        ElementwiseReadOp::Log => {
+            return analytic::log_read_into_with_pool(buffers, inputs[0].clone(), out, exec)
+        }
+        ElementwiseReadOp::Expm1 => {
+            return analytic::expm1_read_into_with_pool(buffers, inputs[0].clone(), out, exec)
+        }
+        ElementwiseReadOp::Log1p => {
+            return analytic::log1p_read_into_with_pool(buffers, inputs[0].clone(), out, exec)
+        }
+        ElementwiseReadOp::Erf => {
+            return analytic::erf_read_into_with_pool(buffers, inputs[0].clone(), out, exec)
+        }
+        ElementwiseReadOp::Erfc => {
+            return analytic::erfc_read_into_with_pool(buffers, inputs[0].clone(), out, exec)
+        }
+        ElementwiseReadOp::Sin => {
+            return analytic::sin_read_into_with_pool(buffers, inputs[0].clone(), out, exec)
+        }
+        ElementwiseReadOp::Cos => {
+            return analytic::cos_read_into_with_pool(buffers, inputs[0].clone(), out, exec)
+        }
+        ElementwiseReadOp::Tanh => {
+            return analytic::tanh_read_into_with_pool(buffers, inputs[0].clone(), out, exec)
+        }
+        ElementwiseReadOp::Sqrt => {
+            return analytic::sqrt_read_into_with_pool(buffers, inputs[0].clone(), out, exec)
+        }
+        ElementwiseReadOp::Rsqrt => {
+            return analytic::rsqrt_read_into_with_pool(buffers, inputs[0].clone(), out, exec)
+        }
+        ElementwiseReadOp::Activation(op) => {
+            return activation::activation_read_into_with_pool(
+                buffers,
+                op,
+                inputs[0].clone(),
+                out,
+                exec,
+            )
+        }
         _ => {
             return Err(crate::Error::unsupported(
                 "CpuEngine::elementwise_read_into",
@@ -54,6 +103,16 @@ pub(crate) fn elementwise_read_into_fallback_with_pool(
             ))
         }
     };
+    copy_staged_into(buffers, result, out, exec)
+}
+
+/// Copy a pooled result into the caller's destination and return its buffer to the pool.
+pub(crate) fn copy_staged_into(
+    buffers: &mut BufferPool,
+    result: Tensor,
+    out: TensorWrite<'_>,
+    exec: Exec<'_>,
+) -> crate::Result<()> {
     let copied = copy_tensor_read_into(
         "CpuEngine::elementwise_read_into",
         TensorRead::from_tensor(&result),
@@ -63,6 +122,55 @@ pub(crate) fn elementwise_read_into_fallback_with_pool(
     // The staged result is scratch: return it to the pool for the next op.
     reclaim_tensor(buffers, result);
     copied
+}
+
+/// Recover the typed destination behind an erased write target.
+///
+/// `Err` hands the target back unchanged when it holds another dtype, so the caller can report
+/// the mismatch through the staged copy.
+pub(crate) trait TypedDestination: PoolScalar + tenferro_tensor::TensorScalar {
+    fn typed_destination(
+        out: TensorWrite<'_>,
+    ) -> Result<TypedTensorViewMut<'_, Self>, TensorWrite<'_>>;
+}
+
+macro_rules! impl_typed_destination {
+    ($($ty:ty => $variant:ident;)*) => {$(
+        impl TypedDestination for $ty {
+            fn typed_destination(
+                out: TensorWrite<'_>,
+            ) -> Result<TypedTensorViewMut<'_, Self>, TensorWrite<'_>> {
+                match out {
+                    TensorWrite::View(TensorViewMut::$variant(view)) => Ok(view),
+                    TensorWrite::Tensor(tensor) if tensor.as_typed::<$ty>().is_some() => tensor
+                        .as_typed_mut::<$ty>()
+                        .map(|typed| typed.as_view_mut())
+                        .ok_or_else(|| unreachable!("the guard proved the dtype")),
+                    other => Err(other),
+                }
+            }
+        }
+    )*};
+}
+
+impl_typed_destination! {
+    f32 => F32;
+    f64 => F64;
+    Complex32 => C32;
+    Complex64 => C64;
+}
+
+/// Reborrow an initialized full-overwrite destination as kernel output slots.
+///
+/// # Safety
+///
+/// The caller must only store initialized values through the returned slice: the elements stay
+/// owned by the destination, which assumes they are initialized.
+pub(crate) unsafe fn as_overwrite_slots<T: Copy>(data: &mut [T]) -> &mut [MaybeUninit<T>] {
+    let len = data.len();
+    // SAFETY: `MaybeUninit<T>` has the layout of `T`, and the unique borrow moves into the
+    // result. The caller upholds that no uninitialized value is stored.
+    unsafe { std::slice::from_raw_parts_mut(data.as_mut_ptr().cast::<MaybeUninit<T>>(), len) }
 }
 
 pub(crate) fn reclaim_tensor(buffers: &mut BufferPool, tensor: Tensor) {

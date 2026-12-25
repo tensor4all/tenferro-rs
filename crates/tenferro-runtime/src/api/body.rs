@@ -9,9 +9,9 @@ use tenferro_ops::broadcast::{broadcast_error_to_validation, broadcast_shape, br
 use tenferro_tensor::backend::NormRowParams;
 use tenferro_tensor::validate::matmul_config_for_shapes;
 use tenferro_tensor::{
-    ActivationOp, CompareDir, DType, DotGeneralConfig, Engine, Error, GatherConfig, PadConfig,
-    Result, ScalarBinaryOp, ScalarOperandSide, ScatterConfig, SliceConfig, Tensor, TensorRead,
-    TensorWrite,
+    ActivationOp, CompareDir, DType, DotGeneralConfig, ElementwiseReadOp, Engine, Error,
+    GatherConfig, PadConfig, Result, ScalarBinaryOp, ScalarOperandSide, ScatterConfig, SliceConfig,
+    Tensor, TensorRead, TensorWrite,
 };
 
 use crate::composite;
@@ -121,6 +121,29 @@ binary_into! {
     sub_into => sub_read_into;
     mul_into => mul_read_into;
     div_into => div_read_into;
+}
+
+macro_rules! unary_into {
+    ($($name:ident => $op:ident;)*) => {$(
+        pub(crate) fn $name(a: R<'_>, e: &mut dyn Engine, out: TensorWrite<'_>) -> Result<()> {
+            e.elementwise_read_into(ElementwiseReadOp::$op, &[a], out)
+        }
+    )*};
+}
+
+unary_into! {
+    sign_into => Sign;
+    exp_into => Exp;
+    log_into => Log;
+    expm1_into => Expm1;
+    log1p_into => Log1p;
+    erf_into => Erf;
+    erfc_into => Erfc;
+    sin_into => Sin;
+    cos_into => Cos;
+    tanh_into => Tanh;
+    sqrt_into => Sqrt;
+    rsqrt_into => Rsqrt;
 }
 
 pub(crate) fn neg_into(a: R<'_>, e: &mut dyn Engine, out: TensorWrite<'_>) -> Result<()> {
@@ -261,22 +284,28 @@ fn scale_by_scalar(a: R<'_>, scalar: Tensor, e: &mut dyn Engine) -> Result<Tenso
 }
 
 macro_rules! activation {
-    ($($name:ident => $op:ident;)*) => {$(
+    ($($name:ident, $into:ident => $op:ident;)*) => {$(
         /// The activation as one semantic op: the backend's per-op kernel, the same
         /// implementation eager and traced programs reach.
         pub(crate) fn $name(a: R<'_>, e: &mut dyn Engine) -> Result<Tensor> {
             composite::require_activation_dtype(ActivationOp::$op, a.dtype())?;
             e.activation_read(ActivationOp::$op, a)
         }
+
+        /// The same activation kernel, overwriting a caller-provided destination.
+        pub(crate) fn $into(a: R<'_>, e: &mut dyn Engine, out: TensorWrite<'_>) -> Result<()> {
+            composite::require_activation_dtype(ActivationOp::$op, a.dtype())?;
+            e.elementwise_read_into(ElementwiseReadOp::Activation(ActivationOp::$op), &[a], out)
+        }
     )*};
 }
 
 activation! {
-    sigmoid => Sigmoid;
-    silu => Silu;
-    softplus => Softplus;
-    gelu => Gelu;
-    gelu_tanh => GeluTanh;
+    sigmoid, sigmoid_into => Sigmoid;
+    silu, silu_into => Silu;
+    softplus, softplus_into => Softplus;
+    gelu, gelu_into => Gelu;
+    gelu_tanh, gelu_tanh_into => GeluTanh;
 }
 
 pub(crate) fn softmax(a: R<'_>, axis: usize, e: &mut dyn Engine) -> Result<Tensor> {

@@ -5066,6 +5066,28 @@ impl tenferro_tensor::TensorElementwise for CudaEngine {
     ) -> crate::Result<()> {
         const NAME: &str = "elementwise_read_into";
         out.ensure_writable(NAME)?;
+        if let tenferro_tensor::ElementwiseReadOp::Activation(activation) = op {
+            // The emitted activation region allocates its own flat output, so this is a
+            // same-device temporary plus one copy. Everything is refused before it is computed.
+            {
+                let destination = self.write_region(&out, NAME)?;
+                self.validate_elementwise_read_into(
+                    op,
+                    inputs,
+                    destination.dtype,
+                    &destination.shape,
+                    NAME,
+                )?;
+            }
+            let computed = self.activation(activation, inputs[0].clone())?;
+            return tenferro_tensor::TensorStructural::copy_read_into(
+                self,
+                TensorRead::from_tensor(&computed),
+                out,
+            );
+        }
+        // Refuse an operation without a kernel before allocating a scratch or touching `out`.
+        unary_kernel(op, NAME)?;
         match out {
             TensorWrite::Tensor(tensor) => {
                 if is_host(tensor) {
@@ -5162,11 +5184,7 @@ impl CudaEngine {
     ) -> crate::Result<()> {
         // Each shape carries the operands it needs: one for the unary forms, two for the
         // binary ones.
-        let unary = matches!(
-            op,
-            tenferro_tensor::ElementwiseReadOp::Negate | tenferro_tensor::ElementwiseReadOp::Conj
-        );
-        let expected = if unary { 1 } else { 2 };
+        let expected = op.arity();
         if inputs.len() != expected {
             return Err(crate::Error::unsupported(
                 name,
@@ -5232,33 +5250,22 @@ impl CudaEngine {
         for operand in &operands {
             source_buffers.push(self.elementwise_operand_buffer(operand, name)?);
         }
+        if let Some(unary) = unary_kernel(op, name)? {
+            let mut dispatcher = self.dispatcher(&[Entry::Unary])?;
+            with_scalar!(dtype, |T| {
+                dispatcher.unary(
+                    unary,
+                    kernel,
+                    kernel,
+                    len,
+                    super::dispatch::Dest::Init(self.allocation_of::<T>(destination, name)?),
+                    source_buffers[0],
+                )
+            })?;
+            self.release_completed_staging();
+            return Ok(());
+        }
         match op {
-            tenferro_tensor::ElementwiseReadOp::Negate => {
-                let mut dispatcher = self.dispatcher(&[Entry::Unary])?;
-                with_scalar!(dtype, |T| {
-                    dispatcher.unary(
-                        t4a_cuda_kernels::UnaryOp::Neg,
-                        kernel,
-                        kernel,
-                        len,
-                        super::dispatch::Dest::Init(self.allocation_of::<T>(destination, name)?),
-                        source_buffers[0],
-                    )
-                })?;
-            }
-            tenferro_tensor::ElementwiseReadOp::Conj => {
-                let mut dispatcher = self.dispatcher(&[Entry::Unary])?;
-                with_scalar!(dtype, |T| {
-                    dispatcher.unary(
-                        t4a_cuda_kernels::UnaryOp::Conj,
-                        kernel,
-                        kernel,
-                        len,
-                        super::dispatch::Dest::Init(self.allocation_of::<T>(destination, name)?),
-                        source_buffers[0],
-                    )
-                })?;
-            }
             tenferro_tensor::ElementwiseReadOp::Divide
                 if !matches!(dtype, DType::F32 | DType::F64) =>
             {
@@ -5318,27 +5325,21 @@ impl CudaEngine {
         // An empty domain still goes through the planners, so a dtype the operation does not
         // serve is refused at length zero too; the empty launch itself is skipped.
         let dtype = operands[0].dtype();
+        if let Some(unary) = unary_kernel(op, name)? {
+            self.strided_unary_launch(
+                unary,
+                dtype,
+                out,
+                out_layout,
+                out_len,
+                &operands[0],
+                shape,
+                name,
+            )?;
+            self.release_completed_staging();
+            return Ok(());
+        }
         let binary = match op {
-            tenferro_tensor::ElementwiseReadOp::Negate
-            | tenferro_tensor::ElementwiseReadOp::Conj => {
-                let unary = if matches!(op, tenferro_tensor::ElementwiseReadOp::Negate) {
-                    t4a_cuda_kernels::UnaryOp::Neg
-                } else {
-                    t4a_cuda_kernels::UnaryOp::Conj
-                };
-                self.strided_unary_launch(
-                    unary,
-                    dtype,
-                    out,
-                    out_layout,
-                    out_len,
-                    &operands[0],
-                    shape,
-                    name,
-                )?;
-                self.release_completed_staging();
-                return Ok(());
-            }
             tenferro_tensor::ElementwiseReadOp::Add => StridedBinaryOp::Add,
             tenferro_tensor::ElementwiseReadOp::Subtract => StridedBinaryOp::Sub,
             tenferro_tensor::ElementwiseReadOp::Multiply => StridedBinaryOp::Mul,
@@ -5365,6 +5366,45 @@ impl CudaEngine {
             name,
         )
     }
+}
+
+/// The catalogue's unary kernel for an `_into` operation, or `None` for a binary one.
+///
+/// These are the kernels the allocating `*_read` entries launch.
+fn unary_kernel(
+    op: tenferro_tensor::ElementwiseReadOp,
+    name: &'static str,
+) -> crate::Result<Option<t4a_cuda_kernels::UnaryOp>> {
+    use t4a_cuda_kernels::UnaryOp;
+    use tenferro_tensor::ElementwiseReadOp as Op;
+    Ok(Some(match op {
+        Op::Add | Op::Subtract | Op::Multiply | Op::Divide => return Ok(None),
+        Op::Negate => UnaryOp::Neg,
+        Op::Conj => UnaryOp::Conj,
+        Op::Sign => UnaryOp::Sign,
+        Op::Exp => UnaryOp::Exp,
+        Op::Log => UnaryOp::Log,
+        Op::Expm1 => UnaryOp::Expm1,
+        Op::Log1p => UnaryOp::Log1p,
+        Op::Erf => UnaryOp::Erf,
+        Op::Sin => UnaryOp::Sin,
+        Op::Cos => UnaryOp::Cos,
+        Op::Tanh => UnaryOp::Tanh,
+        Op::Sqrt => UnaryOp::Sqrt,
+        Op::Rsqrt => UnaryOp::Rsqrt,
+        Op::Erfc => {
+            return Err(crate::Error::unsupported(
+                name,
+                "CUDA kernel for erfc is not yet available in t4a-cuda-kernels",
+            ))
+        }
+        other => {
+            return Err(crate::Error::unsupported(
+                name,
+                format!("{other:?} has no CUDA kernel in the unary catalogue"),
+            ))
+        }
+    }))
 }
 
 /// The kernel crate's dtype tag for a contraction, which cuTENSOR serves for all four.

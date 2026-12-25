@@ -193,6 +193,23 @@ macro_rules! unary_into {
 unary_into! {
     neg_into => neg_into;
     conj_into => conj_into;
+    exp_into => exp_into;
+    sign_into => sign_into;
+    log_into => log_into;
+    expm1_into => expm1_into;
+    log1p_into => log1p_into;
+    erf_into => erf_into;
+    erfc_into => erfc_into;
+    sin_into => sin_into;
+    cos_into => cos_into;
+    tanh_into => tanh_into;
+    sqrt_into => sqrt_into;
+    rsqrt_into => rsqrt_into;
+    sigmoid_into => sigmoid_into;
+    silu_into => silu_into;
+    softplus_into => softplus_into;
+    gelu_into => gelu_into;
+    gelu_tanh_into => gelu_tanh_into;
 }
 
 pub(crate) fn where_select<X: AsView + ?Sized, Y: SelectOperand<X::Repr> + ?Sized>(

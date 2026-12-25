@@ -7,13 +7,15 @@ use tenferro_core_ops::PrimitiveOpKind;
 #[cfg(test)]
 use super::typed_view;
 use super::{typed_view_from_view, PooledUninitOutput};
+use crate::backend::{as_overwrite_slots, copy_staged_into, TypedDestination};
 use crate::buffer_pool::{BufferPool, PoolScalar};
 use crate::simd_math::{self, VectorKernel};
 use tenferro_tensor::{
     BackendId, CapabilityAxis, DType, Tensor, TensorRank, TensorRead, TensorScalar, TensorView,
-    TypedTensor, TypedTensorView,
+    TensorWrite, TypedTensor, TypedTensorView,
 };
 use threadteam::Exec;
+use tinyvec::TinyVec;
 
 pub(crate) trait UnaryAnalyticElem: Copy + Clone + One + Zero {
     fn exp_elem(self) -> Self;
@@ -377,6 +379,60 @@ where
     Ok(T::typed_tensor_into_tensor(out))
 }
 
+/// Overwrite `out` with the elementwise map of `input`, bit for bit the allocating result.
+///
+/// The destination is written directly when it is compact column-major, or when the operation has
+/// no vector kernel for `T`. A strided destination of a vectorized operation is staged through the
+/// pool: the vector kernels only take flat runs, and the scalar path rounds differently.
+fn typed_unary_view_into<T, R>(
+    op: &'static str,
+    buffers: &mut BufferPool,
+    input: &TypedTensorView<'_, T, R>,
+    out: TensorWrite<'_>,
+    f: impl Fn(T) -> T + Copy + Sync,
+    vector: VectorKernel,
+    mut exec: Exec<'_>,
+) -> crate::Result<()>
+where
+    T: TypedDestination + Copy + 'static,
+    R: TensorRank,
+{
+    let out = match T::typed_destination(out) {
+        Ok(mut view) => {
+            let direct = view.host_storage().is_ok()
+                && view.shape() == input.shape()
+                && (!simd_math::has_kernel::<T>(vector)
+                    || view
+                        .layout()
+                        .is_compact_col_major()
+                        .map_err(|err| crate::Error::validation(op, err))?);
+            if direct {
+                let shape = TinyVec::<[usize; 8]>::from(view.shape());
+                let strides = TinyVec::<[isize; 8]>::from(view.strides());
+                let offset = view.offset();
+                // SAFETY: `map_unary` stores only values returned by `f` or by a kernel that
+                // writes every slot of the run it accepts.
+                let slots = unsafe { as_overwrite_slots(view.host_storage_mut()?) };
+                let mut slots =
+                    strided_kernel::StridedViewMut::new(slots, &shape, &strides, offset)
+                        .map_err(|err| crate::Error::backend_source(op, err))?;
+                return map_unary(
+                    op,
+                    &mut slots,
+                    &typed_view_from_view(op, input)?,
+                    f,
+                    vector,
+                    exec,
+                );
+            }
+            TensorWrite::from_view(T::tensor_view_mut(view))
+        }
+        Err(out) => out,
+    };
+    let staged = typed_unary_view_tensor_with_pool(op, buffers, input, f, vector, exec.reborrow())?;
+    copy_staged_into(buffers, staged, out, exec)
+}
+
 fn unsupported_analytic_dtype_message(dtype: DType) -> String {
     let remedy = matches!(dtype, DType::I32 | DType::I64)
         .then_some("; convert to F64 before this operation");
@@ -640,17 +696,18 @@ macro_rules! with_analytic_read {
 }
 
 macro_rules! define_unary_analytic_dispatch {
-    ($dispatch_fn:ident, $dispatch_read_with_pool_fn:ident, $op_kind:ident, $elem_fn:ident, $vec:expr) => {
+    ($dispatch_fn:ident, $dispatch_read_with_pool_fn:ident, $dispatch_read_into_fn:ident, $op_kind:ident, $elem_fn:ident, $vec:expr) => {
         define_unary_analytic_dispatch!(
             $dispatch_fn,
             $dispatch_read_with_pool_fn,
+            $dispatch_read_into_fn,
             $op_kind,
             UnaryAnalyticElem::$elem_fn,
             float_complex,
             $vec
         );
     };
-    ($dispatch_fn:ident, $dispatch_read_with_pool_fn:ident, $op_kind:ident, $elem:path, $dtypes:ident, $vec:expr) => {
+    ($dispatch_fn:ident, $dispatch_read_with_pool_fn:ident, $dispatch_read_into_fn:ident, $op_kind:ident, $elem:path, $dtypes:ident, $vec:expr) => {
         #[cfg(test)]
         pub(crate) fn $dispatch_fn(input: &Tensor) -> crate::Result<Tensor> {
             with_test_pool(|buffers| {
@@ -681,16 +738,70 @@ macro_rules! define_unary_analytic_dispatch {
                 )
             })
         }
+
+        pub(crate) fn $dispatch_read_into_fn(
+            buffers: &mut BufferPool,
+            input: TensorRead<'_>,
+            out: TensorWrite<'_>,
+            exec: Exec<'_>,
+        ) -> crate::Result<()> {
+            require_cpu_capability(
+                PrimitiveOpKind::$op_kind,
+                stringify!($dispatch_fn),
+                input.dtype(),
+                CapabilityAxis::ReadInputs,
+            )?;
+            with_analytic_read!(input, $dtypes, stringify!($dispatch_fn), |view| {
+                typed_unary_view_into(
+                    stringify!($dispatch_fn),
+                    buffers,
+                    &view,
+                    out,
+                    $elem,
+                    $vec,
+                    exec,
+                )
+            })
+        }
     };
 }
 
-define_unary_analytic_dispatch!(exp, exp_read_with_pool, Exp, exp_elem, VectorKernel::Exp);
-define_unary_analytic_dispatch!(log, log_read_with_pool, Log, log_elem, VectorKernel::Log);
-define_unary_analytic_dispatch!(sin, sin_read_with_pool, Sin, sin_elem, VectorKernel::Sin);
-define_unary_analytic_dispatch!(cos, cos_read_with_pool, Cos, cos_elem, VectorKernel::Cos);
+define_unary_analytic_dispatch!(
+    exp,
+    exp_read_with_pool,
+    exp_read_into_with_pool,
+    Exp,
+    exp_elem,
+    VectorKernel::Exp
+);
+define_unary_analytic_dispatch!(
+    log,
+    log_read_with_pool,
+    log_read_into_with_pool,
+    Log,
+    log_elem,
+    VectorKernel::Log
+);
+define_unary_analytic_dispatch!(
+    sin,
+    sin_read_with_pool,
+    sin_read_into_with_pool,
+    Sin,
+    sin_elem,
+    VectorKernel::Sin
+);
+define_unary_analytic_dispatch!(
+    cos,
+    cos_read_with_pool,
+    cos_read_into_with_pool,
+    Cos,
+    cos_elem,
+    VectorKernel::Cos
+);
 define_unary_analytic_dispatch!(
     tanh,
     tanh_read_with_pool,
+    tanh_read_into_with_pool,
     Tanh,
     tanh_elem,
     VectorKernel::Tanh
@@ -699,6 +810,7 @@ define_unary_analytic_dispatch!(
 define_unary_analytic_dispatch!(
     sqrt,
     sqrt_read_with_pool,
+    sqrt_read_into_with_pool,
     Sqrt,
     sqrt_elem,
     VectorKernel::None
@@ -706,6 +818,7 @@ define_unary_analytic_dispatch!(
 define_unary_analytic_dispatch!(
     rsqrt,
     rsqrt_read_with_pool,
+    rsqrt_read_into_with_pool,
     Rsqrt,
     rsqrt_elem,
     VectorKernel::None
@@ -713,6 +826,7 @@ define_unary_analytic_dispatch!(
 define_unary_analytic_dispatch!(
     expm1,
     expm1_read_with_pool,
+    expm1_read_into_with_pool,
     Expm1,
     expm1_elem,
     VectorKernel::Expm1
@@ -720,6 +834,7 @@ define_unary_analytic_dispatch!(
 define_unary_analytic_dispatch!(
     log1p,
     log1p_read_with_pool,
+    log1p_read_into_with_pool,
     Log1p,
     log1p_elem,
     VectorKernel::Log1p
@@ -727,6 +842,7 @@ define_unary_analytic_dispatch!(
 define_unary_analytic_dispatch!(
     erf,
     erf_read_with_pool,
+    erf_read_into_with_pool,
     Erf,
     RealAnalyticElem::erf_elem,
     float_only,
@@ -735,6 +851,7 @@ define_unary_analytic_dispatch!(
 define_unary_analytic_dispatch!(
     erfc,
     erfc_read_with_pool,
+    erfc_read_into_with_pool,
     Erfc,
     RealAnalyticElem::erfc_elem,
     float_only,

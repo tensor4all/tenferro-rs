@@ -15,8 +15,9 @@ use std::cell::Cell;
 use std::mem::MaybeUninit;
 
 use tenferro_cpu_basic::PooledUninitOutput;
-use tenferro_tensor::{ActivationOp, DType, Tensor, TensorRead, TensorScalar};
+use tenferro_tensor::{ActivationOp, DType, Tensor, TensorRead, TensorScalar, TensorWrite};
 
+use crate::backend::{as_overwrite_slots, copy_staged_into, reclaim_tensor, TypedDestination};
 use crate::buffer_pool::{BufferPool, PoolScalar};
 use crate::materialize_tensor_read;
 use crate::parallel::run_chunks;
@@ -173,6 +174,74 @@ pub(crate) fn activation_read_with_pool(
             format!("{} is defined for real F32/F64 tensors", op.label()),
         )),
     }
+}
+
+/// Overwrite `out` with the activation of `input`, bit for bit the allocating result.
+///
+/// The kernels take flat slices, so a compact column-major host destination is written directly and
+/// any other destination is staged through the pool and copied.
+///
+/// # Errors
+///
+/// The errors of [`activation_read_with_pool`], raised before `out` is written, and the copy's.
+pub(crate) fn activation_read_into_with_pool(
+    buffers: &mut BufferPool,
+    op: ActivationOp,
+    input: TensorRead<'_>,
+    out: TensorWrite<'_>,
+    exec: Exec<'_>,
+) -> crate::Result<()> {
+    crate::blas1::validate_cpu_read(op.label(), &input)?;
+    count_activation_kernel_entry();
+    match input.dtype() {
+        #[cfg(feature = "dtype-f32")]
+        DType::F32 => activation_into(buffers, op, kernel_f32(op), input, out, exec),
+        #[cfg(feature = "dtype-f64")]
+        DType::F64 => activation_into(buffers, op, kernel_f64(op), input, out, exec),
+        // The allocating entry owns the dtype refusal.
+        _ => activation_read_with_pool(buffers, op, input, exec).map(|_| ()),
+    }
+}
+
+fn activation_into<T: TypedDestination + Copy + Send + Sync>(
+    buffers: &mut BufferPool,
+    op: ActivationOp,
+    kernel: Kernel<T>,
+    input: TensorRead<'_>,
+    out: TensorWrite<'_>,
+    mut exec: Exec<'_>,
+) -> crate::Result<()> {
+    let out = match T::typed_destination(out) {
+        Ok(mut view) => {
+            if view.shape() == input.shape()
+                && view.host_storage().is_ok()
+                && view.as_read_only().as_slice().is_ok()
+            {
+                let len = view.n_elements();
+                if len == 0 {
+                    return Ok(());
+                }
+                // INVARIANT: `as_slice` accepted the view, so it is one compact in-bounds run of
+                // `len` elements starting at its non-negative offset.
+                let start = view.offset() as usize;
+                let dst = &mut view.host_storage_mut()?[start..start + len];
+                // SAFETY: each kernel stores one computed value in every slot.
+                let dst = unsafe { as_overwrite_slots(dst) };
+                if let Ok(data) = input.as_slice::<T>() {
+                    apply_parallel(kernel, data, dst, exec);
+                    return Ok(());
+                }
+                let staged = materialize_tensor_read(buffers, op.label(), input, exec.reborrow())?;
+                apply_parallel(kernel, staged.as_slice::<T>()?, dst, exec);
+                reclaim_tensor(buffers, staged);
+                return Ok(());
+            }
+            TensorWrite::from_view(T::tensor_view_mut(view))
+        }
+        Err(out) => out,
+    };
+    let staged = activation_read_with_pool(buffers, op, input, exec.reborrow())?;
+    copy_staged_into(buffers, staged, out, exec)
 }
 
 #[cfg(test)]

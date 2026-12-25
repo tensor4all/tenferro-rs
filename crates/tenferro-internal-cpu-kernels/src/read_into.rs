@@ -59,7 +59,8 @@ fn one_shot_supports(op: ElementwiseReadOp, dtype: DType) -> bool {
         | ElementwiseReadOp::Subtract
         | ElementwiseReadOp::Multiply
         | ElementwiseReadOp::Divide
-        | ElementwiseReadOp::Negate => !matches!(dtype, DType::Bool),
+        | ElementwiseReadOp::Negate
+        | ElementwiseReadOp::Sign => !matches!(dtype, DType::Bool),
         _ => false,
     }
 }
@@ -365,6 +366,7 @@ fn execute_one_shot_elementwise(
         ElementwiseReadOp::Divide => dispatch_zip!(ErasedZipOp::Divide),
         ElementwiseReadOp::Negate => dispatch_map!(ErasedMapOp::Negate),
         ElementwiseReadOp::Conj => dispatch_map!(ErasedMapOp::Conj),
+        ElementwiseReadOp::Sign => dispatch_map!(ErasedMapOp::Sign),
         _ => Err(Error::unsupported(
             "elementwise_read_into",
             "unsupported operation",
