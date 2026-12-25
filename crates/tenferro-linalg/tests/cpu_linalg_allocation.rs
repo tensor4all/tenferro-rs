@@ -771,11 +771,8 @@ fn solution_destinations_do_not_allocate_a_result_sized_buffer() {
 
     let options = PinvOptions::default();
     type Call<'c> = Box<dyn FnMut(&mut dyn Engine) + 'c>;
-    let cases: Vec<(
-        &str,
-        Call<'_>,
-        Box<dyn FnMut(&mut dyn Engine, &mut Tensor) + '_>,
-    )> = vec![
+    type IntoCall<'c> = Box<dyn FnMut(&mut dyn Engine, &mut Tensor) + 'c>;
+    let cases: Vec<(&str, Call<'_>, IntoCall<'_>)> = vec![
         (
             "lstsq",
             Box::new(|e| drop(a.lstsq(&b, e).unwrap())),
