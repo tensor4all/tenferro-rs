@@ -7,10 +7,12 @@
 #![allow(clippy::too_many_arguments)]
 
 use num_complex::Complex64;
+use tenferro_tensor::backend::validate_read_into_destination;
+use tenferro_tensor::validate::checked_shape_product;
 use tenferro_tensor::{
     AsView, CompareDir, Conj, DType, Dest, DestMode, DotGeneralAccumulation, DotGeneralConfig,
-    DotGeneralOptions, Engine, Error, GatherConfig, PadConfig, Repr, ScatterConfig, SliceConfig,
-    Tensor,
+    DotGeneralOptions, DynRank, Engine, Error, GatherConfig, PadConfig, Repr, ScatterConfig,
+    SliceConfig, Tensor, TensorLayout, TensorRead, TensorViewMut, TensorWrite, TypedTensorViewMut,
 };
 
 use super::{axes, body};
@@ -71,6 +73,75 @@ fn same_dtype_as_destination(
         }
     }
     Ok(())
+}
+
+/// Validate a mutable destination view's storage layout before any write.
+fn validate_write_view<T: 'static>(op: &'static str, view: &TypedTensorViewMut<'_, T>) -> Res<()> {
+    let layout = view.layout();
+    let buffer_len = match view.backend_buffer() {
+        Some(buffer) => buffer.len(),
+        None => view.host_storage()?.len(),
+    };
+    TensorLayout::<DynRank>::from_parts(
+        layout.shape().iter().copied().collect(),
+        layout.strides().iter().copied().collect(),
+        layout.offset(),
+        buffer_len,
+    )
+    .and_then(|layout| layout.validate_mutable_no_overlap())
+    .map_err(|err| Error::validation(op, err))
+}
+
+/// Validate and erase an overwrite-only destination for the composite
+/// normalization and softmax families before any provider work.
+fn prepare_composite_overwrite_dest<'a, X: AsView + ?Sized>(
+    op: &'static str,
+    inputs: &[&TensorRead<'_>],
+    expected_shape: &[usize],
+    expected_dtype: DType,
+    dest: Dest<<X::Repr as Repr>::Write<'a>>,
+) -> Res<TensorWrite<'a>>
+where
+    X::Repr: CoreRepr,
+{
+    let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
+    out.ensure_writable(op)?;
+    if out.dtype() != expected_dtype {
+        return Err(Error::dtype_mismatch(op, expected_dtype, out.dtype()));
+    }
+    if out.shape() != expected_shape {
+        return Err(Error::shape_mismatch(
+            op,
+            expected_shape.to_vec(),
+            out.shape().to_vec(),
+        ));
+    }
+    checked_shape_product(op, "shape", out.shape())?;
+    if let TensorWrite::View(view) = &out {
+        match view {
+            TensorViewMut::F32(view) => validate_write_view(op, view)?,
+            TensorViewMut::F64(view) => validate_write_view(op, view)?,
+            TensorViewMut::I32(view) => validate_write_view(op, view)?,
+            TensorViewMut::I64(view) => validate_write_view(op, view)?,
+            TensorViewMut::Bool(view) => validate_write_view(op, view)?,
+            TensorViewMut::C32(view) => validate_write_view(op, view)?,
+            TensorViewMut::C64(view) => validate_write_view(op, view)?,
+        }
+    }
+    let out_read = out.as_read();
+    for input in inputs {
+        if input.placement() != out_read.placement() {
+            return Err(Error::invalid_argument(
+                op,
+                "placement",
+                "tensor inputs must have compatible placement",
+            ));
+        }
+    }
+    for input in inputs {
+        validate_read_into_destination(op, std::slice::from_ref(*input), &out)?;
+    }
+    Ok(out)
 }
 
 /// Map a concrete contraction destination (`Overwrite`, `Accumulate` or
@@ -922,6 +993,138 @@ where
             e,
         )?,
     )
+}
+
+pub(crate) fn softmax_into<X: AsView + ?Sized>(
+    a: &X,
+    axis: isize,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    const OP: &str = "softmax_into";
+    let a = a.as_read();
+    let out = prepare_composite_overwrite_dest::<X>(OP, &[&a], a.shape(), a.dtype(), dest)?;
+    let axis = axes::axis("softmax", axis, a.shape().len())?;
+    body::softmax_into(a, axis, e, out)
+}
+
+pub(crate) fn log_softmax_into<X: AsView + ?Sized>(
+    a: &X,
+    axis: isize,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    const OP: &str = "log_softmax_into";
+    let a = a.as_read();
+    let out = prepare_composite_overwrite_dest::<X>(OP, &[&a], a.shape(), a.dtype(), dest)?;
+    let axis = axes::axis("log_softmax", axis, a.shape().len())?;
+    body::log_softmax_into(a, axis, e, out)
+}
+
+pub(crate) fn masked_softmax_into<X: AsView + ?Sized>(
+    a: &X,
+    mask: &impl AsView,
+    axis: isize,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    const OP: &str = "masked_softmax_into";
+    let a = a.as_read();
+    let mask = mask.as_read();
+    let out = prepare_composite_overwrite_dest::<X>(OP, &[&a, &mask], a.shape(), a.dtype(), dest)?;
+    let axis = axes::axis("masked_softmax", axis, a.shape().len())?;
+    body::masked_softmax_into(a, mask, axis, e, out)
+}
+
+pub(crate) fn masked_log_softmax_into<X: AsView + ?Sized>(
+    a: &X,
+    mask: &impl AsView,
+    axis: isize,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    const OP: &str = "masked_log_softmax_into";
+    let a = a.as_read();
+    let mask = mask.as_read();
+    let out = prepare_composite_overwrite_dest::<X>(OP, &[&a, &mask], a.shape(), a.dtype(), dest)?;
+    let axis = axes::axis("masked_log_softmax", axis, a.shape().len())?;
+    body::masked_log_softmax_into(a, mask, axis, e, out)
+}
+
+pub(crate) fn layer_norm_into<X: AsView + ?Sized>(
+    a: &X,
+    axis: isize,
+    weight: Option<&X>,
+    bias: Option<&X>,
+    eps: f64,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    const OP: &str = "layer_norm_into";
+    let a = a.as_read();
+    let weight = weight.map(|w| w.as_read());
+    let bias = bias.map(|b| b.as_read());
+    let mut inputs = [&a, &a, &a];
+    let mut count = 1;
+    if let Some(weight) = &weight {
+        inputs[count] = weight;
+        count += 1;
+    }
+    if let Some(bias) = &bias {
+        inputs[count] = bias;
+        count += 1;
+    }
+    let out =
+        prepare_composite_overwrite_dest::<X>(OP, &inputs[..count], a.shape(), a.dtype(), dest)?;
+    let axis = axes::axis("layer_norm", axis, a.shape().len())?;
+    body::layer_norm_into(a, axis, weight, bias, eps, e, out)
+}
+
+pub(crate) fn rms_norm_into<X: AsView + ?Sized>(
+    a: &X,
+    axis: isize,
+    weight: Option<&X>,
+    bias: Option<&X>,
+    eps: f64,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    const OP: &str = "rms_norm_into";
+    let a = a.as_read();
+    let weight = weight.map(|w| w.as_read());
+    let bias = bias.map(|b| b.as_read());
+    let mut inputs = [&a, &a, &a];
+    let mut count = 1;
+    if let Some(weight) = &weight {
+        inputs[count] = weight;
+        count += 1;
+    }
+    if let Some(bias) = &bias {
+        inputs[count] = bias;
+        count += 1;
+    }
+    let out =
+        prepare_composite_overwrite_dest::<X>(OP, &inputs[..count], a.shape(), a.dtype(), dest)?;
+    let axis = axes::axis("rms_norm", axis, a.shape().len())?;
+    body::rms_norm_into(a, axis, weight, bias, eps, e, out)
 }
 
 pub(crate) fn take_along_axis<X: AsView + ?Sized>(
