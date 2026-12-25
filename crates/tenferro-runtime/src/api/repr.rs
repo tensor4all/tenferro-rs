@@ -100,9 +100,33 @@ pub trait CoreRepr: Repr {
     fn wrap_bool(op: &'static str, t: Tensor) -> tenferro_tensor::Result<Self::Bool>;
 
     /// Erase a real-result writable target to [`TensorWrite`]. Metadata only.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::CoreRepr;
+    /// use tenferro_tensor::{Erased, Tensor, TensorWrite};
+    ///
+    /// let mut t = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
+    /// let erased = <Erased as CoreRepr>::erase_real_write(TensorWrite::from_tensor(&mut t));
+    /// assert_eq!(erased.shape(), &[2]);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
     fn erase_real_write<'a>(w: Self::RealWrite<'a>) -> TensorWrite<'a>;
 
     /// Erase a predicate-result writable target to [`TensorWrite`]. Metadata only.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::CoreRepr;
+    /// use tenferro_tensor::{Erased, Tensor, TensorWrite};
+    ///
+    /// let mut t = Tensor::from_vec_col_major(vec![2], vec![true, false])?;
+    /// let erased = <Erased as CoreRepr>::erase_bool_write(TensorWrite::from_tensor(&mut t));
+    /// assert_eq!(erased.shape(), &[2]);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
     fn erase_bool_write<'a>(w: Self::BoolWrite<'a>) -> TensorWrite<'a>;
 }
 
