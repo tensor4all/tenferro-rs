@@ -292,8 +292,8 @@ impl TracedTensor {
     ///
     /// # Errors
     ///
-    /// Returns `InvalidArgument` when `self`'s dtype is an externally defined scalar, or a
-    /// graph-registration error.
+    /// Returns `ValidationError::InvalidArgument` when `self`'s dtype is an externally defined
+    /// scalar, or a graph-registration error.
     pub fn zeros_like(&self) -> Result<TracedTensor> {
         self.full_like(0.0)
     }
@@ -316,8 +316,8 @@ impl TracedTensor {
     ///
     /// # Errors
     ///
-    /// Returns `InvalidArgument` when `self`'s dtype is an externally defined scalar, or a
-    /// graph-registration error.
+    /// Returns `ValidationError::InvalidArgument` when `self`'s dtype is an externally defined
+    /// scalar, or a graph-registration error.
     pub fn ones_like(&self) -> Result<TracedTensor> {
         self.full_like(1.0)
     }

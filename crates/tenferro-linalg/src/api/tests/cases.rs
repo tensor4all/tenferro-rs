@@ -1,7 +1,8 @@
 //! One forwarding case per (operation, layer). For an operation with options
 //! the plain call and the call with default options must agree bit for bit;
 //! an operation without options has no `_with` form, so its case runs the same
-//! plain call twice and requires identical bits (a determinism check).
+//! plain call twice and requires identical bits (a determinism check), except
+//! `outer`, which is compared with the direct `dot_general` call.
 //!
 //! The list is checked against `API_OPS` by
 //! `every_registry_entry_has_a_forwarding_case`, so a new registry entry
@@ -9,7 +10,8 @@
 
 use num_complex::Complex64;
 use tenferro_cpu::CpuEngine;
-use tenferro_runtime::TraceContext;
+use tenferro_runtime::{CoreOps, TraceContext};
+use tenferro_tensor::DotGeneralConfig;
 
 use super::support::*;
 #[cfg(feature = "autodiff")]
@@ -681,12 +683,23 @@ fn vec3<T: Sample>() -> (Vec<usize>, Vec<T>) {
     )
 }
 
+/// The `dot_general` configuration `outer` must forward to: no contracting and
+/// no batch axes. Written out here so it is independent of the implementation.
+fn no_axes() -> DotGeneralConfig {
+    DotGeneralConfig {
+        lhs_contracting_dims: Default::default(),
+        rhs_contracting_dims: Default::default(),
+        lhs_batch_dims: Default::default(),
+        rhs_batch_dims: Default::default(),
+    }
+}
+
 fn concrete_outer<T: Sample>() -> TestResult<Pair> {
     let a = tensor::<T>(vec2::<T>())?;
     let b = tensor::<T>(vec3::<T>())?;
     let mut e = CpuEngine::serial();
     let p = a.outer(&b, &mut e)?;
-    let w = a.outer(&b, &mut e)?;
+    let w = CoreOps::dot_general(&a, &b, no_axes(), &mut e)?;
     Ok((p.bits()?, w.bits()?))
 }
 
@@ -697,7 +710,7 @@ fn traced_outer<T: Sample>() -> TestResult<Pair> {
     let a = trace.from_vec_col_major(sa, va)?;
     let b = trace.from_vec_col_major(sb, vb)?;
     let p = a.outer(&b)?;
-    let w = a.outer(&b)?;
+    let w = a.dot_general(&b, no_axes())?;
     traced_pair(&p.leaves(), &w.leaves())
 }
 
@@ -708,7 +721,7 @@ fn eager_outer<T: Sample>() -> TestResult<Pair> {
         let a = s.constant_from(raw::<T>(vec2::<T>())?)?;
         let b = s.constant_from(raw::<T>(vec3::<T>())?)?;
         let p = s.outer(&a, &b)?;
-        let w = s.outer(&a, &b)?;
+        let w = s.dot_general(&a, &b, no_axes())?;
         Ok::<_, tenferro_ad::Error>((p, w))
     })?;
     Ok((p.bits()?, w.bits()?))
