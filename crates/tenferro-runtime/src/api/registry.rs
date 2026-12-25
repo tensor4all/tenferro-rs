@@ -2280,5 +2280,24 @@ assert_eq!(y.as_slice::<f64>()?, &[1.0, 2.0]);
             exit_condition: "kept while tenferro-xla exposes a compile-once PJRT executable handle";
             status: retained;
         }
+        E45 {
+            symbols: [
+                "tenferro_tensor::fusible::FusibleBody::builder",
+                "tenferro_tensor::fusible::FusibleBody::dtype",
+                "tenferro_tensor::fusible::FusibleBody::input_count",
+                "tenferro_tensor::fusible::FusibleBody::output_count",
+                "tenferro_tensor::fusible::FusibleBodyBuilder::input",
+                "tenferro_tensor::fusible::FusibleBodyBuilder::apply",
+                "tenferro_tensor::fusible::FusibleBodyBuilder::finish"
+            ];
+            scope: "builder and metadata of the fusible elementwise body an extension returns from `ExtensionOp::fusible_elementwise_body`";
+            category: "extension interop | builder";
+            owner_module: "tenferro_tensor::fusible";
+            distinct_from: "inputs";
+            reason: "#3346: an extension describes its forward computation as data for the planner. These methods construct and inspect that program; they take no tensor, engine or destination, so they are not tensor operations of the three-layer grammar. `FusibleBodyBuilder::input` names one input value of the program, unlike an `inputs` accessor that returns a list";
+            verification: "tenferro-tensor `fusible::tests`, tenferro-runtime `fusible_body::tests` and `tests/integration/extension_fusible_body.rs`, the doctests of the seven functions, and `tests/run-extension-authoring-fixture.sh`";
+            exit_condition: "kept";
+            status: retained;
+        }
     }
 }

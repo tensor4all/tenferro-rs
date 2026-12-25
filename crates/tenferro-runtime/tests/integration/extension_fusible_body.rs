@@ -11,13 +11,13 @@ use std::sync::{Arc, Mutex};
 use tenferro_cpu::CpuEngine;
 use tenferro_runtime::extension::{
     apply, define_extension_runtime, execute_fusible_body, ExtensionAliasDeclaration,
-    ExtensionEffectDeclaration, ExtensionOp, ExtensionShapeContext,
+    ExtensionEffectDeclaration, ExtensionOp, ExtensionShapeContext, FusibleBody,
+    FusibleOp as BodyOp,
 };
 use tenferro_runtime::{
     CompiledGraph, DType, ExecutionEngine, ExtensionExecutionContext, GraphCompiler, Runtime,
     SymDim, Tensor, TensorRead, TraceContext, TracedTensor,
 };
-use tenferro_tensor::backend::{ElementwiseFusionInst, ElementwiseFusionOp, ElementwiseFusionPlan};
 use tenferro_tensor::Engine;
 
 const FUSIBLE_FAMILY: &str = "tenferro-tests.fusible-body.v1";
@@ -35,19 +35,15 @@ static SERIAL: Mutex<()> = Mutex::new(());
 
 /// The one constructor of `x * tanh(x) + exp(-x)`, shared by the standalone
 /// kernel and the splice.
-fn body(dtype: DType) -> ElementwiseFusionPlan {
-    ElementwiseFusionPlan::new(
-        dtype,
-        1,
-        vec![5],
-        vec![
-            ElementwiseFusionInst::new(ElementwiseFusionOp::Tanh, vec![0]),
-            ElementwiseFusionInst::new(ElementwiseFusionOp::Multiply, vec![0, 1]),
-            ElementwiseFusionInst::new(ElementwiseFusionOp::Negate, vec![0]),
-            ElementwiseFusionInst::new(ElementwiseFusionOp::Exp, vec![3]),
-            ElementwiseFusionInst::new(ElementwiseFusionOp::Add, vec![2, 4]),
-        ],
-    )
+fn body(dtype: DType) -> tenferro_tensor::Result<FusibleBody> {
+    let mut body = FusibleBody::builder(dtype, 1);
+    let x = body.input(0)?;
+    let tanh = body.apply(BodyOp::Tanh, &[x])?;
+    let product = body.apply(BodyOp::Multiply, &[x, tanh])?;
+    let negated = body.apply(BodyOp::Negate, &[x])?;
+    let exp = body.apply(BodyOp::Exp, &[negated])?;
+    let sum = body.apply(BodyOp::Add, &[product, exp])?;
+    body.finish(&[sum])
 }
 
 macro_rules! unary_op {
@@ -89,8 +85,10 @@ macro_rules! unary_op {
             ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
                 Ok(vec![(ctx.input_dtype(0)?, ctx.input_shape(0)?.to_vec())])
             }
-            fn fusible_elementwise_body(&self, dtype: DType) -> Option<ElementwiseFusionPlan> {
-                ($fusible && dtype == DType::F64).then(|| body(dtype))
+            fn fusible_elementwise_body(&self, dtype: DType) -> Option<FusibleBody> {
+                ($fusible && dtype == DType::F64)
+                    .then(|| body(dtype).ok())
+                    .flatten()
             }
         }
     };

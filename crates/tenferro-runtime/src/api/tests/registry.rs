@@ -351,7 +351,7 @@ fn exception_table_lists_concrete_symbols() {
         [
             "E04", "E05", "E06", "E09", "E10", "E16", "E17", "E18", "E19", "E24", "E25", "E26",
             "E27", "E28", "E29", "E30", "E31", "E32", "E33", "E34", "E35", "E36", "E37", "E38",
-            "E39", "E40", "E41", "E42", "E43", "E44"
+            "E39", "E40", "E41", "E42", "E43", "E44", "E45"
         ]
     );
     let allowlist = include_str!("../../../../../api/allowlist.txt");

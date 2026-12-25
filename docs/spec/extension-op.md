@@ -208,10 +208,10 @@ pub trait ExtensionOp: std::fmt::Debug + Send + Sync + 'static {
 
     /// Optional core elementwise body (provided; default `None`).
     ///
-    /// See "Fusible elementwise body" below. `Some(plan)` states that, for
+    /// See "Fusible elementwise body" below. `Some(body)` states that, for
     /// inputs and outputs of `dtype`, this payload IS the elementwise program
-    /// `plan`; the native planner may splice it into an adjacent region.
-    fn fusible_elementwise_body(&self, dtype: DType) -> Option<ElementwiseFusionPlan> {
+    /// `body`; the native planner may splice it into an adjacent region.
+    fn fusible_elementwise_body(&self, dtype: DType) -> Option<FusibleBody> {
         None
     }
 
@@ -225,19 +225,42 @@ Decision D4 of
 [tenferro-rs#3181](https://github.com/tensor4all/tenferro-rs/issues/3181).
 An extension whose computation is an elementwise composition of core
 primitives (an activation, for example) MAY expose that composition through
-the provided method `fusible_elementwise_body(dtype)`. It returns a core
-elementwise program (`tenferro_tensor::backend::ElementwiseFusionPlan`):
-the same program type the native planner builds for elementwise regions of
-core ops. The default, `None`, keeps the extension a single-instruction
-boundary, which is the behaviour of every extension that does not override
-the method.
+the provided method `fusible_elementwise_body(dtype)`. It returns a
+`FusibleBody`: an opaque elementwise program that the planner lowers into the
+program it builds for elementwise regions of core ops. The default, `None`,
+keeps the extension a single-instruction boundary, which is the behaviour of
+every extension that does not override the method.
+
+```rust
+fn gelu_tanh_body(dtype: DType) -> tenferro_tensor::Result<FusibleBody> {
+    let mut body = FusibleBody::builder(dtype, 1);
+    let x = body.input(0)?;
+    let y = body.apply(FusibleOp::GeluTanh, &[x])?;
+    body.finish(&[y])
+}
+```
+
+`FusibleBody`, `FusibleBodyBuilder`, `FusibleValue` and `FusibleOp` are public
+in `tenferro_tensor::fusible` and re-exported from
+`tenferro_runtime::extension`. `FusibleOp` is `#[non_exhaustive]`. The backend
+program behind a body is not part of the contract.
+
+The builder reports, as typed errors: an input index out of range; a wrong
+operand count; a value of another builder, in `apply` or `finish`; `Abs` in a
+complex body (its result is real); a body with no input or no output. A body
+has one dtype. The builder does not check which dtypes a kernel supports: an
+unsupported pair, such as `Exp` on `I32`, is an error at execution. A body has
+no view or broadcast operation.
 
 A returned body MUST satisfy, for the requested `dtype`:
 
-- `plan.dtype() == dtype`, `plan.input_count() == self.input_count()` and
-  `plan.outputs().len() == self.output_count()`;
-- every input view is the identity, and every instruction reads only the
-  inputs and earlier instruction values;
+- `body.dtype() == dtype`, `body.input_count() == self.input_count()` and
+  `body.output_count() == self.output_count()`; a body that does not is ignored
+  by the planner and refused by `execute_fusible_body`;
+- every input and output of the extension has the same shape, and
+  `infer_output_meta` declares that shape. The runtime does not check this:
+  an extension that declares another output shape gets the shape the body
+  computes, without an error;
 - the body computes exactly the extension's forward result. It is not a
   hint: a planner that splices it does not call the extension runtime.
 

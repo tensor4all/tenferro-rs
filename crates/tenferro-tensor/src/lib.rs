@@ -88,6 +88,7 @@ pub mod capability;
 pub mod config;
 pub mod dispatch;
 pub mod error;
+pub mod fusible;
 mod native_engine;
 pub mod prelude;
 pub mod types;

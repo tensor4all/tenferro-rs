@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use computegraph::graph::GraphBuilder;
 use computegraph::types::ValueRef;
-use tenferro_tensor::backend::ElementwiseFusionPlan;
+use tenferro_tensor::fusible::FusibleBody;
 use tenferro_tensor::{DType, ErrorKind, ValidationKind};
 
 use crate::std_tensor_op::StdTensorOp;
@@ -605,22 +605,16 @@ pub trait ExtensionOp: Debug + Send + Sync + 'static {
     /// use std::sync::Arc;
     /// use tenferro_ops::ext_op::ExtensionOp;
     /// use tenferro_ops::{ExtensionShapeContext, SymDim};
-    /// use tenferro_tensor::backend::{
-    ///     ElementwiseFusionInst, ElementwiseFusionOp, ElementwiseFusionPlan,
-    /// };
+    /// use tenferro_tensor::fusible::{FusibleBody, FusibleOp};
     /// use tenferro_tensor::DType;
     ///
     /// /// `x * tanh(x)`, built in one place for the standalone kernel and the splice.
-    /// fn body(dtype: DType) -> ElementwiseFusionPlan {
-    ///     ElementwiseFusionPlan::new(
-    ///         dtype,
-    ///         1,
-    ///         vec![2],
-    ///         vec![
-    ///             ElementwiseFusionInst::new(ElementwiseFusionOp::Tanh, vec![0]),
-    ///             ElementwiseFusionInst::new(ElementwiseFusionOp::Multiply, vec![0, 1]),
-    ///         ],
-    ///     )
+    /// fn body(dtype: DType) -> tenferro_tensor::Result<FusibleBody> {
+    ///     let mut body = FusibleBody::builder(dtype, 1);
+    ///     let x = body.input(0)?;
+    ///     let t = body.apply(FusibleOp::Tanh, &[x])?;
+    ///     let y = body.apply(FusibleOp::Multiply, &[x, t])?;
+    ///     body.finish(&[y])
     /// }
     ///
     /// #[derive(Clone, Debug)]
@@ -642,15 +636,17 @@ pub trait ExtensionOp: Debug + Send + Sync + 'static {
     ///     ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
     ///         Ok(vec![(ctx.input_dtype(0)?, ctx.input_shape(0)?.to_vec())])
     ///     }
-    ///     fn fusible_elementwise_body(&self, dtype: DType) -> Option<ElementwiseFusionPlan> {
-    ///         matches!(dtype, DType::F32 | DType::F64).then(|| body(dtype))
+    ///     fn fusible_elementwise_body(&self, dtype: DType) -> Option<FusibleBody> {
+    ///         matches!(dtype, DType::F32 | DType::F64)
+    ///             .then(|| body(dtype).ok())
+    ///             .flatten()
     ///     }
     /// }
     ///
     /// assert!(XTanhX.fusible_elementwise_body(DType::F64).is_some());
     /// assert!(XTanhX.fusible_elementwise_body(DType::I64).is_none());
     /// ```
-    fn fusible_elementwise_body(&self, _dtype: DType) -> Option<ElementwiseFusionPlan> {
+    fn fusible_elementwise_body(&self, _dtype: DType) -> Option<FusibleBody> {
         None
     }
 

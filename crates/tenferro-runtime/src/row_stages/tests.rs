@@ -1,10 +1,11 @@
 use tenferro_cpu::CpuEngine;
 use tenferro_tensor::backend::ElementwiseFusionOp;
+use tenferro_tensor::fusible::FusibleOp;
 use tenferro_tensor::{DType, Engine, Tensor, TensorRead};
 
 use super::*;
 use crate::exec::{ExecOp, ExecProgram};
-use crate::fusible_body::tests::{bits, ext, inst, unary_body};
+use crate::fusible_body::tests::{bits, ext, inst, unary_fusible};
 
 /// The row instruction: an extension without a body (a row family such as an
 /// NN-crate softmax).
@@ -28,7 +29,7 @@ fn chain(outputs: Vec<usize>) -> ExecProgram {
     program(
         vec![
             inst(ExecOp::Exp, vec![0], 1),
-            ext(Some(unary_body(&[ElementwiseFusionOp::Tanh])), vec![1], 2),
+            ext(Some(unary_fusible(&[FusibleOp::Tanh])), vec![1], 2),
             row(2, 3),
             inst(ExecOp::Negate, vec![3], 4),
             inst(ExecOp::Abs, vec![4], 5),
