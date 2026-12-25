@@ -261,16 +261,16 @@ impl<W> Dest<W> {
 
     /// Validate that this destination uses one of the `allowed` modes.
     ///
-    /// Owner-scoped helper shared by concrete `_into` wrappers to reject
-    /// undeclared destination modes before touching the target or dispatching
-    /// to a provider; it is not user API.
-    ///
     /// # Errors
     ///
     /// Returns [`Error::Unsupported`] naming `op` when [`Self::mode`] is not
     /// listed in `allowed`.
-    #[doc(hidden)]
-    pub fn validate_mode(&self, op: &'static str, allowed: &[DestMode]) -> crate::Result<()> {
+    #[cfg(test)]
+    pub(crate) fn validate_mode(
+        &self,
+        op: &'static str,
+        allowed: &[DestMode],
+    ) -> crate::Result<()> {
         if allowed.contains(&self.mode()) {
             return Ok(());
         }
@@ -290,15 +290,12 @@ impl<W> Dest<W> {
 
     /// Extract the target of an overwrite-only destination.
     ///
-    /// Owner-scoped helper shared by concrete overwrite `_into` wrappers; it is
-    /// not user API.
-    ///
     /// # Errors
     ///
     /// Returns [`Error::Unsupported`] naming `op` when this destination is not
     /// [`Dest::Overwrite`].
-    #[doc(hidden)]
-    pub fn into_overwrite_target(self, op: &'static str) -> crate::Result<W> {
+    #[cfg(test)]
+    pub(crate) fn into_overwrite_target(self, op: &'static str) -> crate::Result<W> {
         self.validate_mode(op, &[DestMode::Overwrite])?;
         Ok(self.into_target())
     }
@@ -306,11 +303,9 @@ impl<W> Dest<W> {
     /// Transform the destination target without changing its mode or scaling
     /// coefficients.
     ///
-    /// Owner-scoped bridge used by concrete `_into` wrappers to erase a typed
-    /// writer (`TypedTensorWrite`) into [`TensorWrite`] while preserving the
-    /// [`Dest`] variant; it is not user API.
-    #[doc(hidden)]
-    pub fn map_target<U>(self, f: impl FnOnce(W) -> U) -> Dest<U> {
+    /// Used in tests to erase a typed writer while preserving the [`Dest`] variant.
+    #[cfg(test)]
+    pub(crate) fn map_target<U>(self, f: impl FnOnce(W) -> U) -> Dest<U> {
         match self {
             Self::Overwrite(out) => Dest::Overwrite(f(out)),
             Self::Accumulate(out) => Dest::Accumulate(f(out)),
@@ -325,17 +320,18 @@ impl<W> Dest<W> {
     /// Validate that any scaling coefficients carried by this destination have
     /// `dtype`.
     ///
-    /// Non-scaled modes are accepted unchanged. Owner-scoped helper shared by
-    /// concrete `_into` wrappers and [`Self::into_accumulation`]; it is not
-    /// user API.
+    /// Non-scaled modes are accepted unchanged.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Validation`] with [`ValidationError::DTypeMismatch`]
     /// when `self` is [`Dest::Scaled`] and `alpha` or `beta` does not have
     /// `dtype`.
-    #[doc(hidden)]
-    pub fn validate_scaled_scalars(&self, op: &'static str, dtype: DType) -> crate::Result<()> {
+    pub(crate) fn validate_scaled_scalars(
+        &self,
+        op: &'static str,
+        dtype: DType,
+    ) -> crate::Result<()> {
         if let Self::Scaled { alpha, beta, .. } = *self {
             for scalar in [alpha, beta] {
                 if scalar.dtype() != dtype {
