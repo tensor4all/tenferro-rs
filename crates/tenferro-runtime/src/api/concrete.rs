@@ -515,14 +515,8 @@ where
     X::Repr: CoreRepr,
 {
     let (a, b) = (a.as_read(), b.as_read());
-    let (out, accumulation) = contraction_dest::<X>(
-        "dot_general_into",
-        &a,
-        &b,
-        options.lhs,
-        options.rhs,
-        dest,
-    )?;
+    let (out, accumulation) =
+        contraction_dest::<X>("dot_general_into", &a, &b, options.lhs, options.rhs, dest)?;
     body::dot_general_into(a, b, &config, accumulation, e, out)
 }
 
