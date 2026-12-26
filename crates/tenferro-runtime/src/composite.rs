@@ -1836,6 +1836,48 @@ fn coordinate_overflow(dtype: DType) -> Error {
     )
 }
 
+/// Validate `take_along_axis` operands and return its result shape before any
+/// provider work: `x`'s shape with `indices.shape[axis]` along `axis`.
+pub(crate) fn take_along_axis_output_shape(
+    shape: &[usize],
+    index_shape: &[usize],
+    index_dtype: DType,
+    axis: usize,
+) -> Result<Vec<usize>, Error> {
+    const OP: &str = "take_along_axis";
+    let rank = shape.len();
+    validate_axis(OP, axis, rank)?;
+    if index_shape.len() != rank {
+        return Err(Error::rank_mismatch(OP, rank, index_shape.len()));
+    }
+    if !matches!(index_dtype, DType::I32 | DType::I64) {
+        return Err(Error::unsupported_dtype(
+            OP,
+            index_dtype,
+            "indices must be I32 or I64",
+        ));
+    }
+    for dim in other_axes(rank, axis) {
+        if index_shape[dim] != shape[dim] && index_shape[dim] != 1 {
+            return Err(Error::shape_mismatch(
+                OP,
+                shape.to_vec(),
+                index_shape.to_vec(),
+            ));
+        }
+    }
+    if shape[axis] == 0 && index_shape[axis] > 0 {
+        return Err(Error::invalid_argument(
+            OP,
+            "indices",
+            format!("cannot take indices from zero-length axis {axis}"),
+        ));
+    }
+    let mut out_shape = shape.to_vec();
+    out_shape[axis] = index_shape[axis];
+    Ok(out_shape)
+}
+
 /// NumPy `take_along_axis`: `out[.., i, ..] = x[.., indices[.., i, ..], ..]` along `axis`.
 ///
 /// `indices` (I32 or I64) has the rank of `x`; every other dimension of
@@ -1870,31 +1912,11 @@ pub fn take_along_axis<O: CompositeOps>(
     indices: &O::Value,
     axis: usize,
 ) -> Result<O::Value, O::Error> {
-    const OP: &str = "take_along_axis";
     let shape = ops.shape(x)?;
     let index_shape = ops.shape(indices)?;
     let index_dtype = ops.dtype(indices);
     let rank = shape.len();
-    validate_axis(OP, axis, rank)?;
-    if index_shape.len() != rank {
-        return Err(Error::rank_mismatch(OP, rank, index_shape.len()).into());
-    }
-    if !matches!(index_dtype, DType::I32 | DType::I64) {
-        return Err(Error::unsupported_dtype(OP, index_dtype, "indices must be I32 or I64").into());
-    }
-    for dim in other_axes(rank, axis) {
-        if index_shape[dim] != shape[dim] && index_shape[dim] != 1 {
-            return Err(Error::shape_mismatch(OP, shape.clone(), index_shape.clone()).into());
-        }
-    }
-    if shape[axis] == 0 && index_shape[axis] > 0 {
-        return Err(Error::invalid_argument(
-            OP,
-            "indices",
-            format!("cannot take indices from zero-length axis {axis}"),
-        )
-        .into());
-    }
+    let _out_shape = take_along_axis_output_shape(&shape, &index_shape, index_dtype, axis)?;
 
     // Batch dimensions get an explicit coordinate in each index tuple; the
     // remaining (broadcast) dimensions are taken whole as gather windows.

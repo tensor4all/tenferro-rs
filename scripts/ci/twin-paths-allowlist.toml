@@ -1711,7 +1711,6 @@ Per-vendor storage trait implementation (design §7/Q3): `BackendStorage::len`
 converts this vendor's allocation byte count to elements.
 """
 
-
 # #3360: the concrete structural `_into` wrappers are called by the `CoreOps`
 # trait implementation that `api_ops!` expands; the source scanner does not
 # expand proc macros, so the generated call sites are invisible to it.
@@ -1802,3 +1801,36 @@ kind = "dead"
 left = "crates/tenferro-runtime/src/api/concrete.rs::cast_into"
 issue = "#3357"
 reason = "Called by the `CoreOps::cast_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."
+
+# #3361: the concrete indexing `_into` wrappers are called by the `CoreOps`
+# trait implementation that `api_ops!` expands; the source scanner does not
+# expand proc macros, so the generated call sites are invisible to it.
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-runtime/src/api/concrete.rs::gather_into"
+issue = "#3361"
+reason = "Called by the `CoreOps::gather_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-runtime/src/api/concrete.rs::scatter_into"
+issue = "#3361"
+reason = "Called by the `CoreOps::scatter_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-runtime/src/api/concrete.rs::dynamic_slice_into"
+issue = "#3361"
+reason = "Called by the `CoreOps::dynamic_slice_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-runtime/src/api/concrete.rs::dynamic_update_slice_into"
+issue = "#3361"
+reason = "Called by the `CoreOps::dynamic_update_slice_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-runtime/src/api/concrete.rs::take_along_axis_into"
+issue = "#3361"
+reason = "Called by the `CoreOps::take_along_axis_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."

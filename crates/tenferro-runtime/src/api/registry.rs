@@ -1285,13 +1285,16 @@ assert_eq!(y.shape(), &[3, 2]);
         output: V;
         dtypes: "Operand: any dtype; indices: an integer dtype.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
         destination_class: materializing;
         destructive_aliasing: forbidden;
-        layout: "Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.";
+        layout: "Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `gather_into` accepts only `Dest::Overwrite` and is a concrete-layer materialize-and-copy route: it validates destination mode, dtype, result shape (from the gather configuration and operand/index shapes), writable storage, placement and non-overlap with the operand and indices before the provider runs, computes the gather through `gather_read`, and copies the result with the engine's `copy_read_into` (one same-placement temporary). It preserves the allocating operation's index representation, dimension numbers and clamping of out-of-range index values; the base operand is never mutated. The temporary and copy path do not transfer devices; a provider or copy failure after validation leaves the destination contents unspecified. See `docs/design/output-modes.md`.";
         errors: [Validation, Unsupported];
-        omissions: [];
+        omissions: [
+            "traced and eager: only `gather`; `gather_into` exists on the concrete layer only",
+            "`gather_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched"
+        ];
         example concrete: r#"use tenferro_runtime::CoreOps;
 
 // See the `gather` tests for a complete configuration.
@@ -1304,13 +1307,16 @@ fn _uses_gather<X: CoreOps>() {}"#;
         output: V;
         dtypes: "Operand and updates share a dtype; indices: an integer dtype.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
         destination_class: materializing;
         destructive_aliasing: forbidden;
-        layout: "Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.";
+        layout: "Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `scatter_into` accepts only `Dest::Overwrite` and is a concrete-layer materialize-and-copy route: it validates destination mode, dtype, operand shape, writable storage, placement and non-overlap with the operand, indices and updates before the provider runs, computes the scatter through `scatter_read`, and copies the complete result with the engine's `copy_read_into` (one same-placement temporary). It preserves the allocating operation's index representation, dimension numbers, clamping of out-of-range indices and duplicate-index semantics; every untouched element equals the allocating result even when the destination initially holds garbage, and the additive scatter within the operation does not enable `Dest::Accumulate`. The base operand is never mutated. The temporary and copy path do not transfer devices; a provider or copy failure after validation leaves the destination contents unspecified. See `docs/design/output-modes.md`.";
         errors: [Validation, Unsupported];
-        omissions: [];
+        omissions: [
+            "traced and eager: only `scatter`; `scatter_into` exists on the concrete layer only",
+            "`scatter_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched"
+        ];
         example concrete: r#"use tenferro_runtime::CoreOps;
 
 // See the `scatter` tests for a complete configuration.
@@ -1323,13 +1329,16 @@ fn _uses_scatter<X: CoreOps>() {}"#;
         output: V;
         dtypes: "Operand: any dtype; starts: an integer dtype.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
         destination_class: materializing;
         destructive_aliasing: forbidden;
-        layout: "Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.";
+        layout: "Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `dynamic_slice_into` accepts only `Dest::Overwrite` and is a concrete-layer materialize-and-copy route: it validates destination mode, dtype, result shape (`sizes`), writable storage, placement and non-overlap with the operand and starts before the provider runs, computes the slice through `dynamic_slice_read`, and copies the result with the engine's `copy_read_into` (one same-placement temporary). It preserves the allocating operation's index representation, range clamping and empty-selection behavior; the base operand is never mutated. The temporary and copy path do not transfer devices; a provider or copy failure after validation leaves the destination contents unspecified. See `docs/design/output-modes.md`.";
         errors: [Validation, Unsupported];
-        omissions: [];
+        omissions: [
+            "traced and eager: only `dynamic_slice`; `dynamic_slice_into` exists on the concrete layer only",
+            "`dynamic_slice_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched"
+        ];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_runtime::CoreOps;
 use tenferro_tensor::{Tensor};
@@ -1348,13 +1357,16 @@ assert_eq!(y.shape(), &[1, 2]);
         output: V;
         dtypes: "Operand and update share a dtype; starts: an integer dtype.";
         layers: [concrete];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
         destination_class: materializing;
         destructive_aliasing: forbidden;
-        layout: "Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.";
+        layout: "Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel. `dynamic_update_slice_into` accepts only `Dest::Overwrite` and is a concrete-layer materialize-and-copy route: it validates destination mode, dtype, operand shape, writable storage, placement and non-overlap with the operand, update and starts before the provider runs, computes the updated tensor through `dynamic_update_slice_read`, and copies the complete result with the engine's `copy_read_into` (one same-placement temporary). It preserves the allocating operation's index representation and start clamping; every untouched element equals the allocating result even when the destination initially holds garbage, and the base operand is never mutated. The temporary and copy path do not transfer devices; a provider or copy failure after validation leaves the destination contents unspecified. See `docs/design/output-modes.md`.";
         errors: [Validation, Unsupported];
-        omissions: ["traced and eager: not available"];
+        omissions: [
+            "traced and eager: not available",
+            "`dynamic_update_slice_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched"
+        ];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_runtime::CoreOps;
 use tenferro_tensor::{Tensor};
@@ -1620,13 +1632,16 @@ assert_eq!(out.as_slice::<f64>()?, y.as_slice::<f64>()?);
         output: V;
         dtypes: "Input: any dtype; indices: an integer dtype.";
         layers: [concrete, traced, eager];
-        into: [];
+        into: [overwrite];
         target_into: [overwrite];
         destination_class: materializing;
         destructive_aliasing: forbidden;
-        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.";
+        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one. `take_along_axis_into` accepts only `Dest::Overwrite` and is a concrete-layer materialize-and-copy route: it validates destination mode, dtype, result shape (the operand shape with `indices.shape[axis]` along `axis`), writable storage, placement and non-overlap with the operand and indices before the provider runs, runs the same composite gather route as `take_along_axis`, and copies the result with the engine's `copy_read_into` (one same-placement temporary). It preserves the allocating operation's index representation, signed axis normalization and out-of-range index behavior; the base operand is never mutated. The temporary and copy path do not transfer devices; a provider or copy failure after validation leaves the destination contents unspecified. See `docs/design/output-modes.md`.";
         errors: [Validation, Unsupported];
-        omissions: [];
+        omissions: [
+            "traced and eager: only `take_along_axis`; `take_along_axis_into` exists on the concrete layer only",
+            "`take_along_axis_into` accepts only `Dest::Overwrite`; `Accumulate` and `Scaled` return `Unsupported` before `dest` is touched"
+        ];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_runtime::CoreOps;
 use tenferro_tensor::{Tensor};

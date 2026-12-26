@@ -3,6 +3,7 @@
 mod binary_into;
 mod contraction_into;
 mod destination_into;
+mod indexing_into;
 mod normalization_into;
 mod reduction_into;
 mod registry;
