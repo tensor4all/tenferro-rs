@@ -8,6 +8,8 @@ mod execution_engine_identity;
 mod execution_path_contract;
 #[path = "integration/extension_fusible_body.rs"]
 mod extension_fusible_body;
+#[path = "integration/extension_output_meta_validation.rs"]
+mod extension_output_meta_validation;
 #[path = "integration/metadata_views.rs"]
 mod metadata_views;
 #[path = "integration/public_surface_contract.rs"]

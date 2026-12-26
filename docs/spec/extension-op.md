@@ -259,9 +259,10 @@ A returned body MUST satisfy, for the requested `dtype`:
   `body.output_count() == self.output_count()`; a body that does not is ignored
   by the planner and refused by `execute_fusible_body`;
 - every input and output of the extension has the same shape, and
-  `infer_output_meta` declares that shape. The runtime does not check this (#3387):
-  an extension that declares another output shape gets the shape the body
-  computes, without an error;
+  `infer_output_meta` declares that shape. The planner only splices the body
+  when the declared output shape matches every input's shape; otherwise the
+  extension stays an FFI boundary and the runtime checks the returned output
+  metadata against `infer_output_meta`;
 - the body computes exactly the extension's forward result. It is not a
   hint: a planner that splices it does not call the extension runtime.
 
@@ -302,13 +303,16 @@ and the AD case `crates/tenferro-ad/tests/integration/extension_fusible_body_ad.
 execution program, which is built after AD, so AD residuals and backward
 reads are ordinary uses there. `segment.rs` treats an extension instruction
 with a well-formed single-output body (and no folded input view) as an
-elementwise instruction; `build_elementwise_fusion_plan` appends the body
-with its values renumbered into the region. A malformed body is ignored and
-the extension stays a boundary. Splicing never drops a value a later
-consumer needs: every slot produced in a region and read after it, or
-returned by the program, is a region output; only the body's internal
-values stay unmaterialized. When the engine declines the region, it runs
-per instruction and the extension runs through its own runtime.
+elementwise instruction only when its declared output shape equals every
+input's shape; `build_elementwise_fusion_plan` appends the body with its
+values renumbered into the region. A malformed body or an extension whose
+declared output shape differs from any input's shape is not spliced: the
+extension stays an FFI boundary and undergoes the runtime output metadata
+check. Splicing never drops a value a later consumer needs: every slot
+produced in a region and read after it, or returned by the program, is a
+region output; only the body's internal values stay unmaterialized. When the
+engine declines the region, it runs per instruction and the extension runs
+through its own runtime.
 
 **Row stages.** A prepared row executor (the `SoftmaxRow`/`NormRow`
 families of [`../design/nn-ops-speed.md`](../design/nn-ops-speed.md) §1.9)
@@ -1186,7 +1190,7 @@ these error types / behaviours in the listed scenarios.
 | AD dispatch (`linearize` / `linear_transpose` / primal VJP) encounters an `Extension` with no rule for the required role in the active `SemanticExtensionRuleSet` | Return `ADRuleError::Unsupported` with `family_id` and rule kind; traced transforms and eager `backward` / functional `grad` / `vjp` / `jvp` propagate it through the public `Error` type re-exported by the owning surface crate. |
 | Duplicate AD rule `(family_id, role)` in one `SemanticExtensionRuleSet` | Rule registration MUST reject with `ExtensionRegistryError::DuplicateRule { family_id, role }`. |
 | Arity mismatch: `input_count()` disagrees with the `primal_in.len()` the dispatcher passed | `Error::InvalidConfig { op: "extension", message: "family_id=<id>: expected N inputs, got M" }`. |
-| Output shape disagrees with `infer_output_meta` result length | `Error::InvalidConfig` with `family_id` and the mismatched counts. |
+| Output count, dtype, or concrete shape disagrees with `infer_output_meta` after extension execution (traced/compiled `Runtime::run` or eager execution) | `Error::Validation` (`op: "extension"`, `phase: ErrorPhase::Execution`, `ValidationError::InvalidArgument`) naming `family_id`, output index (`output {i}` for per-output mismatches), and both expected and actual count, dtype, or shape. |
 | A reachable extension equality is concretely false | `Error::ShapeConstraintViolation` before backend execution, with `family_id`, equality relation, expressions, values, and instruction provenance. |
 | A reachable extension equality cannot be evaluated because its input/axis is missing or arithmetic fails | `Error::ShapeConstraintEvaluation` with a typed `ShapeConstraintEvalError` cause. MUST NOT silently prune the live relation. |
 | An unresolved compiled equality is false for concrete runtime bindings | `Error::ShapeConstraintViolation` before upload, allocation, backend session creation, or extension dispatch. |
