@@ -204,7 +204,15 @@ fn assert_tensors_close(label: &str, eager: &EagerTensor, traced: &Tensor, tol: 
     let max_err = e
         .iter()
         .zip(&t)
-        .map(|(a, b)| (a - b).norm())
+        .enumerate()
+        .map(|(i, (a, b))| {
+            let error = (a - b).norm();
+            assert!(
+                error.is_finite(),
+                "{label}: gradient[{i}] eager={a}, traced={b}"
+            );
+            error
+        })
         .fold(0.0_f64, f64::max);
     assert!(
         max_err < tol,
