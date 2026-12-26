@@ -263,7 +263,8 @@ class PublishTests(unittest.TestCase):
 class PublishFlowTests(unittest.TestCase):
     """`publish` posts the record and dispatches the relay, or touches nothing."""
 
-    def publish(self, *, head: str) -> tuple[int, list[list[str]], list[dict]]:
+    def publish(self, *, head: str, login: str = "maint",
+                role: str = "admin") -> tuple[int, list[list[str]], list[dict]]:
         calls: list[list[str]] = []
         posted: list[dict] = []
 
@@ -271,15 +272,18 @@ class PublishFlowTests(unittest.TestCase):
             calls.append(list(command))
             if command[:2] == ["gh", "workflow"]:
                 return subprocess.CompletedProcess(command, 0, "", "")
+            if command[:3] == ["gh", "api", "graphql"]:
+                return subprocess.CompletedProcess(
+                    command, 0,
+                    json.dumps({"data": {"viewer": {"login": login}}}), "",
+                )
             path = command[4]
-            if path == "user":
-                data = {"login": "maint"}
-            elif path.endswith("/pulls/7"):
+            if path.endswith("/pulls/7"):
                 data = pr(head={"sha": head, "repo": {"full_name": REPO}})
             elif path.endswith("/labels"):
                 data = [{"name": gate.LABEL}]
             elif "/permission" in path:
-                data = {"role_name": "admin"}
+                data = {"role_name": role}
             elif path.endswith("/issues/7/comments"):
                 posted.append(json.loads(kwargs["input"]))
                 data = {"id": 99, "html_url": "https://x/c99"}
@@ -299,11 +303,26 @@ class PublishFlowTests(unittest.TestCase):
         code, calls, posted = self.publish(head=SHA)
         self.assertEqual(code, 0)
         self.assertEqual(posted, [{"body": gate.marker_line(SHA) + "\n"}])
+        self.assertFalse(any("user" in command for command in calls))
         self.assertEqual(
             calls[-1],
             ["gh", "workflow", "run", "local-gpu-gate.yml", "--repo", REPO, "--ref",
              "main", "-f", "pr_number=7", "-f", f"head_sha={SHA}", "-f", "comment_id=99"],
         )
+
+    def test_the_swarm_app_publishes_without_a_collaborator_role(self) -> None:
+        code, calls, posted = self.publish(
+            head=SHA, login=gate.ALLOWED_BOT, role=""
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(posted, [{"body": gate.marker_line(SHA) + "\n"}])
+        self.assertFalse(any("/permission" in command for command in calls))
+
+    def test_a_human_without_the_role_still_cannot_publish(self) -> None:
+        code, calls, posted = self.publish(head=SHA, role="write")
+        self.assertEqual(code, 1)
+        self.assertEqual(posted, [])
+        self.assertFalse(any(command[:2] == ["gh", "workflow"] for command in calls))
 
     def test_a_moved_head_posts_and_dispatches_nothing(self) -> None:
         code, calls, posted = self.publish(head=OTHER)
@@ -462,11 +481,12 @@ class RerunGateStepTests(unittest.TestCase):
 
 
 class EvidenceBodyTests(unittest.TestCase):
-    def test_body_has_no_absolute_home_path(self) -> None:
+    def body(self, env: dict[str, str]) -> str:
         home = str(Path.home())
         env = {
             "CUDARC_CUDA_VERSION": "12080",
             "TENFERRO_CUDA_ARTIFACT_CACHE": f"{home}/.cache/tenferro/t4a-cuda-artifacts",
+            **env,
         }
         steps = [
             ("CUDA archive", ["cargo", "nextest", "archive", "--archive-file",
@@ -475,12 +495,44 @@ class EvidenceBodyTests(unittest.TestCase):
         ]
         results = [(n, c, 0, ["1 passed"]) for n, c, _ in steps]
         facts = {"gpus": "A100", "driver_cuda": "12.9", "toolkit": "12.0"}
-        body = gate.evidence_body(sha=SHA, passed=True, facts=facts, env=env,
+        return gate.evidence_body(sha=SHA, passed=True, facts=facts, env=env,
                                   results=results, steps=steps)
+
+    def test_body_has_no_absolute_home_path(self) -> None:
+        home = str(Path.home())
+        body = self.body({})
         self.assertNotRegex(body, r"/(?:home|Users)/[^/\s]+/")
         self.assertNotIn(home, body)
         self.assertIn("TENFERRO_CUDA_ARTIFACT_CACHE=~/.cache/tenferro/t4a-cuda-artifacts", body)
         self.assertTrue(body.startswith(gate.marker_line(SHA)))
+
+    def test_the_written_record_has_the_lines_the_relay_parses(self) -> None:
+        body = self.body({"SLURM_JOB_ID": "17407"})
+        self.assertIn("- host: `", body)
+        self.assertIn("- slurm-job-id: `17407`", body)
+        bot = gate.ALLOWED_BOT
+        written = {
+            "issue_url": f"https://api.github.com/repos/{REPO}/issues/7",
+            "user": {"login": bot, "type": "Bot"},
+            "body": body,
+        }
+        self.assertEqual(gate.bot_evidence_errors(written), [])
+        self.assertEqual(
+            relay_errors(
+                actor=bot,
+                actor_role="",
+                comment=written,
+            ),
+            [],
+        )
+
+    def test_without_slurm_the_job_id_line_is_still_present(self) -> None:
+        body = self.body({})
+        written = {
+            "user": {"login": gate.ALLOWED_BOT, "type": "Bot"},
+            "body": body,
+        }
+        self.assertEqual(gate.bot_evidence_errors(written), [])
 
 
 if __name__ == "__main__":
