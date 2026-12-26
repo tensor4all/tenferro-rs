@@ -2200,7 +2200,7 @@ assert_eq!(y.as_slice::<f64>()?, &[1.0, 1.0, 1.0, 1.0]);
             status: retained;
         }
         E16 {
-            symbols: ["tenferro_ad::TracedTensorAdExt::checkpoint"];
+            symbols: ["tenferro_ad::TracedTensorAdExt::checkpoint", "pub fn tenferro_runtime::traced::TracedTensor::checkpoint(&mut self, &mut tenferro_runtime::graph::compiler::GraphCompiler, &tenferro_runtime::runtime::machinery::handle::Runtime, &mut dyn tenferro_runtime::runtime::machinery::engine::ExecutionEngine) -> tenferro_runtime::error::Result<()>"];
             scope: "checkpointing a traced tensor (`TracedTensor::checkpoint`, declared by `TracedTensorAdExt`): compile, prepare and run the recorded prefix now and keep its value";
             category: "lifecycle | traced method";
             owner_module: "tenferro_ad::traced";
