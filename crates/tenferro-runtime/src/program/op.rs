@@ -666,6 +666,28 @@ impl<'a> SemanticOperationView<'a> {
     pub fn placement(self) -> SemanticPlacementConstraint {
         self.operation.placement
     }
+
+    /// Number of sub-programs this operation carries, zero for most.
+    ///
+    /// A transformation or backend that cannot honor them must refuse an
+    /// operation whose count is not zero instead of ignoring them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::program::SemanticOperationView;
+    ///
+    /// fn is_supported(operation: SemanticOperationView<'_>) -> bool {
+    ///     operation.subprogram_count() == 0
+    /// }
+    /// ```
+    pub fn subprogram_count(self) -> usize {
+        self.operation.subprograms.len()
+    }
+
+    pub(crate) fn subprogram_calls(self) -> &'a [SubprogramCall] {
+        &self.operation.subprograms
+    }
 }
 
 impl std::fmt::Debug for SemanticOperationView<'_> {

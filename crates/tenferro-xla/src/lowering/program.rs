@@ -148,6 +148,14 @@ fn lower_semantic_operation(
                 })
         })
         .collect::<Result<Vec<_>>>()?;
+    // The standard-op expansion below sees only the operands, so it would drop
+    // a sub-program silently.
+    if operation.subprogram_count() > 0 {
+        return Err(Error::UnsupportedOp {
+            op: "Extension",
+            reason: "sub-programs are not supported",
+        });
+    }
     if let SemanticOpRef::Extension(extension) = operation.op() {
         let outputs =
             lower_extension_operation(program, extension, operation, &input_values, emitter)?;

@@ -64,7 +64,9 @@ pub use machinery::handle::{Runtime, RuntimeConfigBuilder};
 pub use machinery::light::{
     LightInputSpec, LightKernel, LightKernelFn, LightKernelLayout, LightKernelRequest,
 };
+pub use machinery::preparation::PreparedSubprograms;
 pub use machinery::snapshot::{EngineSnapshotView, RuntimeConfigSnapshot, RuntimeReconfiguration};
+pub(crate) use machinery::subprogram_run;
 pub(crate) use machinery::transfer::{
     FrozenTransferRegistry, ResolvedTransferEndpoint, ResolvedTransferRoute, TransferRoute,
 };

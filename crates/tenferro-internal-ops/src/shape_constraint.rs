@@ -160,6 +160,7 @@ pub struct ExtensionShapeContext<'a> {
     input_dtypes: &'a [DType],
     input_shapes: &'a [&'a [SymDim]],
     constraints: Vec<ExtensionShapeConstraint>,
+    subprogram_outputs: &'a [Vec<(DType, Vec<SymDim>)>],
 }
 
 impl<'a> ExtensionShapeContext<'a> {
@@ -175,7 +176,56 @@ impl<'a> ExtensionShapeContext<'a> {
             input_dtypes,
             input_shapes,
             constraints: Vec::new(),
+            subprogram_outputs: &[],
         }
+    }
+
+    pub(crate) fn set_subprogram_outputs(&mut self, outputs: &'a [Vec<(DType, Vec<SymDim>)>]) {
+        self.subprogram_outputs = outputs;
+    }
+
+    /// Return the output metadata of sub-program `index` of the operation being
+    /// inferred, in the symbols of its operands.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_ops::ExtensionShapeContext;
+    /// use tenferro_ops::SymDim;
+    /// use tenferro_tensor::DType;
+    ///
+    /// // The body of an `infer_output_meta` that returns what its callee returns.
+    /// fn infer(
+    ///     ctx: &ExtensionShapeContext<'_>,
+    /// ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
+    ///     Ok(ctx.subprogram_outputs(0)?.to_vec())
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`tenferro_tensor::Error::Validation`] with
+    /// [`tenferro_tensor::ValidationError::InvalidArgument`] when the operation
+    /// was built without a sub-program at `index`, and in
+    /// `infer_subprogram_inputs`, where outputs are not known yet.
+    pub fn subprogram_outputs(
+        &self,
+        index: usize,
+    ) -> tenferro_tensor::Result<&[(DType, Vec<SymDim>)]> {
+        self.subprogram_outputs
+            .get(index)
+            .map(Vec::as_slice)
+            .ok_or_else(|| {
+                tenferro_tensor::Error::invalid_argument(
+                    "ExtensionShapeContext::subprogram_outputs",
+                    "index",
+                    format!(
+                        "family_id={:?}: sub-program {index} is not available, {} are",
+                        self.family_id,
+                        self.subprogram_outputs.len()
+                    ),
+                )
+            })
     }
 
     /// Return the dtype of one extension input.

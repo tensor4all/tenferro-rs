@@ -94,6 +94,12 @@ impl Runtime {
                 "destination execution requires a host engine",
             ));
         }
+        if op.subprogram_count() > 0 {
+            return Err(unsupported(
+                PREPARE,
+                "destination execution of an extension with sub-programs is not supported",
+            ));
+        }
         let (dtype, shape) = infer_destination(op, signature)?;
         let capability =
             prepare_extension_in_snapshot(&snapshot, target.engine_id(), op, signature).map_err(

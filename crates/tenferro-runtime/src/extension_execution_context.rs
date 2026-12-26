@@ -6,7 +6,10 @@
 
 use std::fmt;
 
-use tenferro_tensor::Engine;
+use tenferro_tensor::{Engine, Tensor, TensorRead, TensorWrite};
+
+use crate::runtime::subprogram_run;
+use crate::{ExecutionEngine, PreparedSubprograms};
 
 use crate::extension_cache::ExtensionCacheStore;
 
@@ -55,6 +58,7 @@ use crate::extension_cache::ExtensionCacheStore;
 pub struct ExtensionExecutionContext<'a, B: Engine + ?Sized> {
     backend: &'a mut B,
     caches: &'a mut ExtensionCacheStore,
+    subprograms: PreparedSubprograms,
 }
 
 impl<B: Engine + ?Sized> fmt::Debug for ExtensionExecutionContext<'_, B> {
@@ -69,7 +73,46 @@ impl<B: Engine + ?Sized> fmt::Debug for ExtensionExecutionContext<'_, B> {
 impl<'a, B: Engine + ?Sized> ExtensionExecutionContext<'a, B> {
     /// Build a context from externally-owned backend and cache state.
     pub fn new(backend: &'a mut B, caches: &'a mut ExtensionCacheStore) -> Self {
-        Self { backend, caches }
+        Self {
+            backend,
+            caches,
+            subprograms: PreparedSubprograms::default(),
+        }
+    }
+
+    /// Create a context that can also run the operation's sub-programs.
+    ///
+    /// `subprograms` comes from
+    /// [`crate::ErasedExecutionContext::prepared_subprograms`]. Running them needs
+    /// `B = dyn ExecutionEngine`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_cpu::CpuEngine;
+    /// use tenferro_runtime::{
+    ///     ExecutionEngine, ExtensionCacheStore, ExtensionExecutionContext, PreparedSubprograms,
+    /// };
+    ///
+    /// let mut engine = CpuEngine::serial();
+    /// let mut caches = ExtensionCacheStore::new();
+    /// let context = ExtensionExecutionContext::<dyn ExecutionEngine>::with_subprograms(
+    ///     &mut engine,
+    ///     &mut caches,
+    ///     PreparedSubprograms::default(),
+    /// );
+    /// assert_eq!(context.subprogram_count(), 0);
+    /// ```
+    pub fn with_subprograms(
+        backend: &'a mut B,
+        caches: &'a mut ExtensionCacheStore,
+        subprograms: PreparedSubprograms,
+    ) -> Self {
+        Self {
+            backend,
+            caches,
+            subprograms,
+        }
     }
 
     /// Borrow the backend for non-mutating inspection.
@@ -95,6 +138,104 @@ impl<'a, B: Engine + ?Sized> ExtensionExecutionContext<'a, B> {
     /// Borrow backend and extension cache store as disjoint mutable parts.
     pub fn parts_mut(&mut self) -> (&mut B, &mut ExtensionCacheStore) {
         (self.backend, self.caches)
+    }
+}
+
+impl<'e> ExtensionExecutionContext<'_, dyn ExecutionEngine + 'e> {
+    /// Number of sub-programs the operation carries.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::{ExecutionEngine, ExtensionExecutionContext};
+    ///
+    /// fn has_operator(context: &ExtensionExecutionContext<'_, dyn ExecutionEngine + '_>) -> bool {
+    ///     context.subprogram_count() == 1
+    /// }
+    /// ```
+    #[must_use]
+    pub fn subprogram_count(&self) -> usize {
+        self.subprograms.len()
+    }
+
+    /// Run sub-program `index` on this context's engine and extension caches,
+    /// writing its outputs into `outputs`.
+    ///
+    /// `inputs` holds every input of the sub-program: its parameters, then its
+    /// captures, which the operation received as operands after its own. They
+    /// must be compact column-major host tensors with the dtypes and shapes the
+    /// sub-program was prepared for. No engine or session is created, and each
+    /// output is copied once from a pooled buffer. Nothing is written when an
+    /// error is returned before the copy.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::{ExecutionEngine, ExtensionExecutionContext};
+    /// use tenferro_tensor::{Tensor, TensorRead, TensorWrite};
+    ///
+    /// // One step of a fixed-point iteration: `next = callee(x)`.
+    /// fn step(
+    ///     context: &mut ExtensionExecutionContext<'_, dyn ExecutionEngine + '_>,
+    ///     x: &Tensor,
+    ///     next: &mut Tensor,
+    /// ) -> tenferro_runtime::Result<()> {
+    ///     context.run_subprogram_into(
+    ///         0,
+    ///         &[TensorRead::from_tensor(x)],
+    ///         [TensorWrite::from_tensor(next)],
+    ///     )
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::Validation`] with
+    /// [`tenferro_tensor::ValidationError::InvalidArgument`] for an unknown
+    /// `index` or for inputs or outputs whose number, dtype, shape or layout do
+    /// not fit, [`crate::Error::Unsupported`] for an engine that does not
+    /// complete launches inline, and otherwise the errors of the sub-program's
+    /// operations.
+    pub fn run_subprogram_into<'o>(
+        &mut self,
+        index: usize,
+        inputs: &[TensorRead<'_>],
+        outputs: impl IntoIterator<Item = TensorWrite<'o>>,
+    ) -> crate::Result<()> {
+        let callee = subprogram_run::callee(&self.subprograms, index)?;
+        subprogram_run::run_into(self.backend, self.caches, callee, inputs, outputs)
+    }
+
+    /// Run sub-program `index` like [`Self::run_subprogram_into`] and return
+    /// its outputs as new tensors.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::{ExecutionEngine, ExtensionExecutionContext};
+    /// use tenferro_tensor::{Tensor, TensorRead};
+    ///
+    /// fn apply(
+    ///     context: &mut ExtensionExecutionContext<'_, dyn ExecutionEngine + '_>,
+    ///     x: &Tensor,
+    /// ) -> tenferro_runtime::Result<Vec<Tensor>> {
+    ///     context.run_subprogram(0, &[TensorRead::from_tensor(x)])
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::Validation`] with
+    /// [`tenferro_tensor::ValidationError::InvalidArgument`] for an unknown
+    /// `index` or for inputs that do not fit, and otherwise as
+    /// [`Self::run_subprogram_into`].
+    pub fn run_subprogram(
+        &mut self,
+        index: usize,
+        inputs: &[TensorRead<'_>],
+    ) -> crate::Result<Vec<Tensor>> {
+        let callee = subprogram_run::callee(&self.subprograms, index)?;
+        subprogram_run::run(self.backend, self.caches, callee, inputs)
     }
 }
 

@@ -561,6 +561,10 @@ impl ExtensionOp for PairOp {
         self
     }
 
+    fn subprogram_count(&self) -> usize {
+        usize::from(self.mode == 3)
+    }
+
     fn input_count(&self) -> usize {
         2
     }
@@ -653,6 +657,13 @@ fn invalid_calls_return_typed_errors_and_record_nothing() {
     assert_eq!(
         record_source(&error),
         &RecordEagerExtensionError::AliasesNotAllFresh
+    );
+
+    // An eager record has nowhere to keep a sub-program.
+    let error = record_error(&ctx, PairOp { mode: 3 }, &[&a, &b], good());
+    assert_eq!(
+        record_source(&error),
+        &RecordEagerExtensionError::Subprograms
     );
 
     // Output count, then a mismatch on the later output.

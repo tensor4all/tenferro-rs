@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::program::SemanticOperationView;
 use crate::runtime::contract::specialization::InputCoverage;
+use crate::runtime::machinery::preparation::PreparedSubprograms;
 use crate::ExtensionCacheStore;
 use tenferro_tensor::{Dest, DestMode, Engine, Tensor, TensorRead, TensorWrite};
 
@@ -155,6 +156,25 @@ pub trait PreparedOperationExecutor: fmt::Debug + Send + Sync + 'static {
         false
     }
 
+    /// Whether [`Self::execute`] runs the sub-programs of its operation.
+    ///
+    /// The runtime refuses, at preparation, an operation that carries
+    /// sub-programs when its executor answers `false`, so that no executor
+    /// ignores them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::PreparedOperationExecutor;
+    ///
+    /// fn runs_subprograms(executor: &dyn PreparedOperationExecutor) -> bool {
+    ///     executor.supports_subprograms()
+    /// }
+    /// ```
+    fn supports_subprograms(&self) -> bool {
+        false
+    }
+
     /// Execute this prepared operation inside the scheduler-owned session.
     ///
     /// Implementations must use `session` directly and must not reacquire a
@@ -256,6 +276,9 @@ pub type PreparedOperationExecutorHandle = Arc<dyn PreparedOperationExecutor>;
 pub struct PreparedOperationPlan {
     operation: PreparedOperationHandle,
     executor: Option<PreparedOperationExecutorHandle>,
+    /// The prepared sub-programs of the operation. The runtime attaches them;
+    /// a provider never sees them here.
+    subprograms: Option<PreparedSubprograms>,
 }
 
 impl fmt::Debug for PreparedOperationPlan {
@@ -265,6 +288,16 @@ impl fmt::Debug for PreparedOperationPlan {
             .field("operation", &self.operation)
             .field("has_executor", &self.executor.is_some())
             .finish()
+    }
+}
+
+impl PreparedOperationPlan {
+    pub(in crate::runtime) fn set_subprograms(&mut self, subprograms: PreparedSubprograms) {
+        self.subprograms = Some(subprograms);
+    }
+
+    pub(in crate::runtime) fn subprograms(&self) -> Option<&PreparedSubprograms> {
+        self.subprograms.as_ref()
     }
 }
 
@@ -290,6 +323,7 @@ impl PreparedOperationPlan {
         Self {
             operation,
             executor: None,
+            subprograms: None,
         }
     }
 
@@ -323,6 +357,7 @@ impl PreparedOperationPlan {
         Self {
             operation,
             executor: Some(executor),
+            subprograms: None,
         }
     }
 
@@ -433,6 +468,7 @@ pub enum PrepareCapability {
 pub struct ErasedExecutionContext<'a> {
     identity: ExecutionContextIdentity,
     value: &'a mut dyn Any,
+    subprograms: PreparedSubprograms,
 }
 
 impl<'a> ErasedExecutionContext<'a> {
@@ -451,6 +487,7 @@ impl<'a> ErasedExecutionContext<'a> {
         Self {
             identity: ExecutionContextIdentity::of::<T>(),
             value,
+            subprograms: PreparedSubprograms::default(),
         }
     }
 
@@ -478,11 +515,40 @@ impl<'a> ErasedExecutionContext<'a> {
     /// assert_eq!(context.identity(), ExecutionContextIdentity::of::<u32>());
     /// ```
     pub fn from_dyn(identity: ExecutionContextIdentity, value: &'a mut dyn Any) -> Self {
-        Self { identity, value }
+        Self {
+            identity,
+            value,
+            subprograms: PreparedSubprograms::default(),
+        }
     }
 
     pub fn identity(&self) -> ExecutionContextIdentity {
         self.identity
+    }
+
+    /// The prepared sub-programs of the operation being executed, empty for an
+    /// operation without any.
+    ///
+    /// An executor passes them to
+    /// [`crate::ExtensionExecutionContext::with_subprograms`];
+    /// `define_extension_runtime!` does so for `execute_with_subprograms`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::ErasedExecutionContext;
+    ///
+    /// let mut engine = 0_u8;
+    /// let context = ErasedExecutionContext::new(&mut engine);
+    /// assert!(context.prepared_subprograms().is_empty());
+    /// ```
+    #[must_use]
+    pub fn prepared_subprograms(&self) -> PreparedSubprograms {
+        self.subprograms.clone()
+    }
+
+    pub(in crate::runtime) fn set_subprograms(&mut self, subprograms: PreparedSubprograms) {
+        self.subprograms = subprograms;
     }
 
     /// Downcast to the requested execution-context type after checking identity.

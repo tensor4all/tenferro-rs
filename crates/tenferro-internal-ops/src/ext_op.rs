@@ -104,22 +104,40 @@ pub fn invoke_extension_shape_inference(
     input_dtypes: &[DType],
     input_shapes: &[&[SymDim]],
 ) -> tenferro_tensor::Result<ExtensionShapeInference> {
-    let expected_inputs = op.input_count();
-    if input_dtypes.len() != expected_inputs || input_shapes.len() != expected_inputs {
-        return Err(tenferro_tensor::Error::invalid_argument(
-            "extension",
-            "input metadata",
-            format!(
-                "family_id={:?}: infer_output_meta expects {expected_inputs} input metadata entries, got {} dtypes and {} shapes",
-                op.family_id(),
-                input_dtypes.len(),
-                input_shapes.len()
-            ),
-        ));
-    }
+    invoke_extension_shape_inference_with_subprograms(op, input_dtypes, input_shapes, &[])
+}
+
+/// [`invoke_extension_shape_inference`] for an operation that carries
+/// sub-programs: `subprogram_outputs[i]` is the output metadata of sub-program
+/// `i`, which the payload reads with
+/// [`ExtensionShapeContext::subprogram_outputs`].
+///
+/// # Errors
+///
+/// Same as [`invoke_extension_shape_inference`].
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_ops::ext_op::{invoke_extension_shape_inference_with_subprograms, ExtensionOp};
+///
+/// fn output_count(op: &dyn ExtensionOp) -> tenferro_tensor::Result<usize> {
+///     let inferred = invoke_extension_shape_inference_with_subprograms(op, &[], &[], &[])?;
+///     Ok(inferred.output_metas.len())
+/// }
+/// ```
+#[doc(hidden)]
+pub fn invoke_extension_shape_inference_with_subprograms(
+    op: &dyn ExtensionOp,
+    input_dtypes: &[DType],
+    input_shapes: &[&[SymDim]],
+    subprogram_outputs: &[Vec<(DType, Vec<SymDim>)>],
+) -> tenferro_tensor::Result<ExtensionShapeInference> {
+    validate_input_arity("infer_output_meta", op, input_dtypes, input_shapes)?;
 
     let mut ctx =
         ExtensionShapeContext::new_for_inference(op.family_id(), input_dtypes, input_shapes);
+    ctx.set_subprogram_outputs(subprogram_outputs);
     let output_metas = op.infer_output_meta(&mut ctx)?;
     if output_metas.len() != op.output_count() {
         return Err(tenferro_tensor::Error::invalid_argument(
@@ -138,6 +156,62 @@ pub fn invoke_extension_shape_inference(
         output_metas,
         constraints: ctx.into_constraints(),
     })
+}
+
+/// Run `infer_subprogram_inputs(index)` for one extension operation, over its
+/// own operands.
+///
+/// # Errors
+///
+/// Returns the arity error of [`invoke_extension_shape_inference`] or any error
+/// the payload's callback returns.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_ops::ext_op::{invoke_extension_subprogram_inputs, ExtensionOp};
+///
+/// fn parameter_count(op: &dyn ExtensionOp) -> tenferro_tensor::Result<usize> {
+///     Ok(invoke_extension_subprogram_inputs(op, 0, &[], &[])?.output_metas.len())
+/// }
+/// ```
+#[doc(hidden)]
+pub fn invoke_extension_subprogram_inputs(
+    op: &dyn ExtensionOp,
+    index: usize,
+    input_dtypes: &[DType],
+    input_shapes: &[&[SymDim]],
+) -> tenferro_tensor::Result<ExtensionShapeInference> {
+    validate_input_arity("infer_subprogram_inputs", op, input_dtypes, input_shapes)?;
+    let mut ctx =
+        ExtensionShapeContext::new_for_inference(op.family_id(), input_dtypes, input_shapes);
+    let output_metas = op.infer_subprogram_inputs(index, &mut ctx)?;
+    Ok(ExtensionShapeInference {
+        output_metas,
+        constraints: ctx.into_constraints(),
+    })
+}
+
+fn validate_input_arity(
+    callback: &str,
+    op: &dyn ExtensionOp,
+    input_dtypes: &[DType],
+    input_shapes: &[&[SymDim]],
+) -> tenferro_tensor::Result<()> {
+    let expected_inputs = op.input_count();
+    if input_dtypes.len() != expected_inputs || input_shapes.len() != expected_inputs {
+        return Err(tenferro_tensor::Error::invalid_argument(
+            "extension",
+            "input metadata",
+            format!(
+                "family_id={:?}: {callback} expects {expected_inputs} input metadata entries, got {} dtypes and {} shapes",
+                op.family_id(),
+                input_dtypes.len(),
+                input_shapes.len()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Error returned when an extension cannot expand itself into standard ops.
@@ -544,6 +618,74 @@ pub trait ExtensionOp: Debug + Send + Sync + 'static {
         &self,
         ctx: &mut ExtensionShapeContext<'_>,
     ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>>;
+
+    // ----- Sub-programs (docs/design/subprograms.md) -----
+
+    /// Number of sub-programs an operation with this payload carries.
+    ///
+    /// The default is zero. An operation with a non-zero count is built with
+    /// `add_extension_with_subprograms` in `tenferro-runtime`, which takes one
+    /// sub-program per index. [`Self::input_count`] counts this payload's own
+    /// operands only; the captures of the sub-programs follow them as further
+    /// operands of the operation and are not visible to shape inference through
+    /// [`ExtensionShapeContext::input_shape`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_ops::ext_op::ExtensionOp;
+    ///
+    /// fn carries_a_subprogram(op: &dyn ExtensionOp) -> bool {
+    ///     op.subprogram_count() > 0
+    /// }
+    /// ```
+    fn subprogram_count(&self) -> usize {
+        0
+    }
+
+    /// State the metadata of the parameters of sub-program `index`, in the
+    /// symbols of this operation's own operands.
+    ///
+    /// Return one `(dtype, shape)` per declared parameter of that sub-program,
+    /// in order; captures are not listed. Requirements recorded on `ctx` become
+    /// shape guards of the operation. Outputs of sub-programs are not available
+    /// here.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_ops::{ExtensionShapeContext, SymDim};
+    /// use tenferro_tensor::DType;
+    ///
+    /// // The body of a payload's `infer_subprogram_inputs`: the callee maps a
+    /// // vector like operand 0.
+    /// fn like_first_operand(
+    ///     ctx: &mut ExtensionShapeContext<'_>,
+    /// ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
+    ///     Ok(vec![(ctx.input_dtype(0)?, ctx.input_shape(0)?.to_vec())])
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// The default returns [`tenferro_tensor::Error::Validation`] with
+    /// [`tenferro_tensor::ValidationError::InvalidArgument`]: a payload that
+    /// declares sub-programs must implement this method. Implementations return
+    /// the same typed errors as [`Self::infer_output_meta`].
+    fn infer_subprogram_inputs(
+        &self,
+        _index: usize,
+        _ctx: &mut ExtensionShapeContext<'_>,
+    ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
+        Err(tenferro_tensor::Error::invalid_argument(
+            "ExtensionOp::infer_subprogram_inputs",
+            "subprogram_count",
+            format!(
+                "family_id={:?} declares sub-programs but does not state their inputs",
+                self.family_id()
+            ),
+        ))
+    }
 
     /// Try to expand this extension into standard tensor graph operations.
     ///

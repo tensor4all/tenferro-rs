@@ -14,13 +14,14 @@ use super::bindings::PendingBinding;
 use super::identity::SemanticIdentity;
 use super::metadata::SemanticProvenance;
 use super::op::{SemanticOp, SemanticOperation};
+use super::subprogram::{attach_calls, AttachedCalls, Subprogram, SubprogramCall};
 use super::value::ProgramBuilderNonce;
 use super::{
     Alias, BindingKey, CoreSemanticOp, Effect, EffectAccess, EffectResource, FrozenProgram,
     ImportedProgramValues, ProgramBindingError, ProgramBindings, ProgramBuildError,
     ProgramFinishError, ProgramImport, ProgramInputSpec, ProgramShapeRelation,
     ProgramStructuralError, ProgramValue, ProgramValueMetadata, SemanticPlacementConstraint,
-    SemanticProgram, ShapeGuard,
+    SemanticProgram, ShapeGuard, SubprogramCallError,
 };
 
 /// One checkpointed value: a bound input whose pre-checkpoint definition stays
@@ -561,12 +562,20 @@ impl SemanticProgramBuilder {
             let operations_before = rebuild.operations.len();
             let rebuilt_outputs = match &operation.op {
                 SemanticOp::Core(core) => rebuild.add_op(core.clone(), &inputs),
-                SemanticOp::Extension(extension) => rebuild.add_extension(
-                    extension
-                        .prune_outputs(&live_outputs)
-                        .unwrap_or_else(|| extension.clone_arc()),
-                    &inputs,
-                ),
+                SemanticOp::Extension(extension) => {
+                    let callees: Vec<Subprogram> = operation
+                        .subprograms
+                        .iter()
+                        .map(|call| call.program.clone())
+                        .collect();
+                    rebuild.add_extension_with_subprograms(
+                        extension
+                            .prune_outputs(&live_outputs)
+                            .unwrap_or_else(|| extension.clone_arc()),
+                        &inputs,
+                        &callees,
+                    )
+                }
             }
             .map_err(snapshot_rebuild)?;
             if !operation.subprograms.is_empty() {
@@ -1010,21 +1019,98 @@ impl SemanticProgramBuilder {
         op: Arc<dyn ExtensionOp>,
         inputs: &[ProgramValue],
     ) -> Result<Box<[ProgramValue]>, ProgramBuildError> {
+        self.add_extension_with_subprograms(op, inputs, &[])
+    }
+
+    /// Add one extension operation that carries sub-programs.
+    ///
+    /// `inputs` are the payload's own [`ExtensionOp::input_count`] operands
+    /// followed by the captures of each sub-program, in the order of
+    /// `subprograms`. The payload states the parameters of each sub-program
+    /// ([`ExtensionOp::infer_subprogram_inputs`]) and reads their outputs while
+    /// inferring its own. With an empty `subprograms` this is
+    /// [`Self::add_extension`].
+    ///
+    /// The program runs in traced execution on a CPU host engine, with an
+    /// extension executor that runs sub-programs
+    /// ([`crate::PreparedOperationExecutor::supports_subprograms`]; in
+    /// `define_extension_runtime!`, `execute_with_subprograms`). Anything else
+    /// is a typed error at preparation. The limits are listed in the
+    /// [sub-program design](https://github.com/tensor4all/tenferro-rs/blob/main/docs/design/subprograms.md).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::extension::ExtensionOp;
+    /// use tenferro_runtime::program::{ProgramBuildError, SemanticProgramBuilder, Subprogram};
+    /// use std::sync::Arc;
+    ///
+    /// fn append(
+    ///     builder: &mut SemanticProgramBuilder,
+    ///     op: Arc<dyn ExtensionOp>,
+    ///     operand: tenferro_runtime::program::ProgramValue,
+    ///     callee: Subprogram,
+    /// ) -> Result<(), ProgramBuildError> {
+    ///     builder.add_extension_with_subprograms(op, &[operand], &[callee])?;
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProgramBuildError::Subprogram`] when the number of
+    /// sub-programs, a parameter or capture dtype, rank or constant extent, or
+    /// a callee's effects do not fit, [`ProgramBuildError::Arity`] when
+    /// `inputs` does not hold the operands and all captures, and otherwise the
+    /// errors of [`Self::add_extension`].
+    pub fn add_extension_with_subprograms(
+        &mut self,
+        op: Arc<dyn ExtensionOp>,
+        inputs: &[ProgramValue],
+        subprograms: &[Subprogram],
+    ) -> Result<Box<[ProgramValue]>, ProgramBuildError> {
         self.validate_inputs(inputs)?;
-        validate_arity(op.input_count(), inputs.len())?;
+        if op.subprogram_count() != subprograms.len() {
+            return Err(SubprogramCallError::Count {
+                family: op.family_id(),
+                expected: op.subprogram_count(),
+                actual: subprograms.len(),
+            }
+            .into());
+        }
+        let captures: usize = subprograms.iter().map(Subprogram::capture_count).sum();
+        validate_arity(op.input_count() + captures, inputs.len())?;
         let effects = extension_effects(op.as_ref())?;
         let aliases = extension_aliases(op.as_ref())?;
-        validate_aliases(&aliases, inputs.len(), op.output_count())?;
-        let (metadata, guards) = self.infer_extension_metadata(op.as_ref(), inputs)?;
+        // A payload declares aliases over its own operands only.
+        validate_aliases(&aliases, op.input_count(), op.output_count())?;
+        let attached = if subprograms.is_empty() {
+            AttachedCalls::default()
+        } else {
+            let operands = self.input_metadata(inputs)?;
+            attach_calls(
+                op.as_ref(),
+                &operands,
+                &inference_shapes(&operands),
+                subprograms,
+            )?
+        };
+        let (metadata, mut guards) =
+            self.infer_extension_metadata(op.as_ref(), inputs, &attached.calls)?;
         validate_output_count(op.output_count(), metadata.len())?;
-        self.append_operation(
+        guards.extend(attached.guards);
+        let outputs = self.append_operation(
             SemanticOp::Extension(op),
             inputs,
             metadata,
             effects,
             aliases,
             guards,
-        )
+        )?;
+        if let Some(operation) = self.operations.last_mut() {
+            operation.subprograms = attached.calls.into();
+        }
+        Ok(outputs)
     }
 
     fn next_value_slot(&self) -> Result<u32, ProgramBuildError> {
@@ -1106,6 +1192,7 @@ impl SemanticProgramBuilder {
         &self,
         op: &dyn ExtensionOp,
         inputs: &[ProgramValue],
+        calls: &[SubprogramCall],
     ) -> Result<(Vec<ProgramValueMetadata>, Vec<ShapeGuard>), ProgramBuildError> {
         let input_metadata = self.input_metadata(inputs)?;
         let precision = crate::shape_infer::extent_precision(
@@ -1121,6 +1208,7 @@ impl SemanticProgramBuilder {
             op,
             &input_dtypes,
             &input_shape_refs,
+            calls,
         )
         .map_err(metadata_error)?;
         let metadata = inferred
@@ -1440,6 +1528,22 @@ struct ImportTransaction {
 }
 
 impl ImportTransaction {
+    /// Metadata of a destination value, including one this transaction adds.
+    fn value<'a>(
+        &'a self,
+        destination: &'a SemanticProgramBuilder,
+        value: ProgramValue,
+    ) -> Result<&'a ProgramValueMetadata, ProgramBuildError> {
+        let slot = value.slot as usize;
+        match slot.checked_sub(destination.values.len()) {
+            Some(added) => self.values.get(added),
+            None => destination.values.get(slot),
+        }
+        .ok_or(ProgramBuildError::InvalidImport {
+            source: ProgramStructuralError::InvalidValueReference,
+        })
+    }
+
     fn prepare(
         destination: &SemanticProgramBuilder,
         request: ProgramImport<'_>,
@@ -1722,6 +1826,35 @@ impl ImportTransaction {
                     ))
                 })
                 .collect::<Vec<_>>();
+            let mut guards = guards;
+            let subprograms = match &op {
+                SemanticOp::Extension(op) if !operation.subprograms.is_empty() => {
+                    // The destination operands may differ from the source
+                    // ones, so the calls are validated against them again.
+                    let operands = inputs
+                        .iter()
+                        .map(|&value| transaction.value(destination, value))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let callees: Vec<Subprogram> = operation
+                        .subprograms
+                        .iter()
+                        .map(|call| call.program.clone())
+                        .collect();
+                    let attached = attach_calls(
+                        op.as_ref(),
+                        &operands,
+                        &inference_shapes(&operands),
+                        &callees,
+                    )?;
+                    for guard in attached.guards {
+                        if !guards.contains(&guard) {
+                            guards.push(guard);
+                        }
+                    }
+                    attached.calls.into_boxed_slice()
+                }
+                _ => operation.subprograms.clone(),
+            };
             transaction.operations.push(SemanticOperation {
                 op,
                 inputs,
@@ -1731,7 +1864,7 @@ impl ImportTransaction {
                 shape_guards: guards.into_boxed_slice(),
                 placement: operation.placement,
                 provenance: operation.provenance.clone(),
-                subprograms: operation.subprograms.clone(),
+                subprograms,
             });
         }
 

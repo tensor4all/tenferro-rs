@@ -2342,6 +2342,7 @@ assert_eq!(y.as_slice::<f64>()?, &[1.0, 1.0, 1.0, 1.0]);
                 "tenferro_runtime::PreparedOperationExecutor::execute_into",
                 "tenferro_runtime::PreparedOperationExecutor::execute_on_borrowed_engine",
                 "tenferro_runtime::PreparedOperationExecutor::supports_borrowed_engine",
+                "tenferro_runtime::PreparedOperationExecutor::supports_subprograms",
                 "tenferro_runtime::PreparedOperationExecutor::destination_modes"
             ];
             scope: "the execution bridge an extension provider attaches to a prepared operation (`PreparedOperationExecutor`, held as `PreparedOperationExecutorHandle`)";
@@ -2601,6 +2602,27 @@ assert_eq!(y.as_slice::<f64>()?, &[1.0, 1.0, 1.0, 1.0]);
             reason: "#3346: an extension describes its forward computation as data for the planner. These methods construct and inspect that program; they take no tensor, engine or destination, so they are not tensor operations of the three-layer grammar. `FusibleBodyBuilder::input` names one input value of the program, unlike an `inputs` accessor that returns a list";
             verification: "tenferro-tensor `fusible::tests`, tenferro-runtime `fusible_body::tests` and `tests/integration/extension_fusible_body.rs`, the doctests of the seven functions, and `tests/run-extension-authoring-fixture.sh`";
             exit_condition: "kept";
+            status: retained;
+        }
+        E46 {
+            symbols: [
+                "tenferro_runtime::TraceContext::add_extension_with_subprograms",
+                "tenferro_runtime::program::SemanticProgramBuilder::add_extension_with_subprograms",
+                "tenferro_runtime::program::SemanticOperationView::subprogram_count",
+                "tenferro_runtime::ExtensionExecutionContext::with_subprograms",
+                "tenferro_runtime::ExtensionExecutionContext::subprogram_count",
+                "tenferro_runtime::ExtensionExecutionContext::run_subprogram_into",
+                "tenferro_runtime::ExtensionExecutionContext::run_subprogram",
+                "tenferro_runtime::ErasedExecutionContext::prepared_subprograms",
+                "tenferro_runtime::PreparedSubprograms::len",
+                "tenferro_runtime::PreparedSubprograms::is_empty"
+            ];
+            scope: "attaching sub-programs to an extension operation and running them from its command (`docs/design/subprograms.md`)";
+            category: "lifecycle | builder | provider contract";
+            owner_module: "tenferro_runtime::{trace, program, extension_execution_context}";
+            reason: "#3345: an operation that takes a program as an argument is built by the trace and program builders and runs that program on the engine its extension command already holds; these attach, inspect and run a recorded program and are not tensor operations of the grammar";
+            verification: "tenferro-runtime `tests/integration/subprogram_calls.rs`, `subprogram_prepare.rs`, `subprogram_run.rs`, `subprogram_fixed_point.rs` and the doctests of the methods";
+            exit_condition: "kept while extension operations carry sub-programs";
             status: retained;
         }
     }

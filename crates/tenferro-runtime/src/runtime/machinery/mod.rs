@@ -11,4 +11,5 @@ pub(super) mod prepared_extension;
 pub(super) mod region;
 pub(super) mod schedule;
 pub(super) mod snapshot;
+pub(crate) mod subprogram_run;
 pub(super) mod transfer;

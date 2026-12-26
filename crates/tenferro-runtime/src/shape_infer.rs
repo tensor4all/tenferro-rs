@@ -3,8 +3,12 @@
 //! Called during `StdTensorOp -> ExecProgram` lowering to populate
 //! `ExecInstruction::output_shapes` and `ExecInstruction::dtype`.
 
+use crate::program::SubprogramCall;
 use tenferro_ops::dim_expr::DimExpr;
-use tenferro_ops::ext_op::{invoke_extension_shape_inference, ExtensionOp};
+use tenferro_ops::ext_op::{
+    invoke_extension_shape_inference, invoke_extension_shape_inference_with_subprograms,
+    invoke_extension_subprogram_inputs, ExtensionOp, ExtensionShapeInference,
+};
 use tenferro_ops::std_tensor_op::StdTensorOp;
 use tenferro_ops::sym_dim::SymDim;
 use tenferro_ops::ShapeExtent;
@@ -599,18 +603,91 @@ pub fn infer_extension_output_meta(
     input_dtypes: &[DType],
     input_shapes: &[&[DimExpr]],
 ) -> Result<Vec<(DType, Vec<DimExpr>)>> {
-    Ok(infer_extension_output_meta_with_constraints(op, input_dtypes, input_shapes)?.output_metas)
+    Ok(
+        infer_extension_output_meta_with_constraints(op, input_dtypes, input_shapes, &[])?
+            .output_metas,
+    )
 }
 
+/// Infer an extension operation's outputs.
+///
+/// `input_dtypes` and `input_shapes` cover every operand of the operation. A
+/// payload sees its own [`ExtensionOp::input_count`] operands; the captures of
+/// `calls` follow them and are visible only through the calls' output metadata.
 pub(crate) fn infer_extension_output_meta_with_constraints(
     op: &dyn ExtensionOp,
     input_dtypes: &[DType],
     input_shapes: &[&[DimExpr]],
+    calls: &[SubprogramCall],
 ) -> Result<InferredExtensionMeta> {
-    // Give each extension input a call-local tensor id. These ids deliberately
-    // do not reuse DimExpr program input indices: extension input order and
-    // program input order are different namespaces.
-    let symdim_storage: Vec<Vec<SymDim>> = input_shapes
+    let symdim_storage = extension_local_symdims(input_shapes)?;
+    let symdim_refs: Vec<&[SymDim]> = symdim_storage.iter().map(Vec::as_slice).collect();
+
+    let inferred = if calls.is_empty() {
+        invoke_extension_shape_inference(op, input_dtypes, &symdim_refs)?
+    } else {
+        // A call states its outputs in operation-local symbols: `InputDim`
+        // names an operand of this operation.
+        let outputs: Vec<Vec<(DType, Vec<SymDim>)>> = calls
+            .iter()
+            .map(|call| {
+                call.output_meta
+                    .iter()
+                    .map(|meta| {
+                        let shape = meta
+                            .shape()
+                            .iter()
+                            .map(|extent| match extent {
+                                ShapeExtent::Exact(expr) => {
+                                    Ok(SymDim::from_dim_expr(expr, &symdim_refs))
+                                }
+                                ShapeExtent::UpperBound(_) | ShapeExtent::Unknown => {
+                                    Err(shape_infer_invalid_argument(
+                                        "subprogram outputs",
+                                        "sub-program output extents must be exact",
+                                    ))
+                                }
+                            })
+                            .collect::<Result<Vec<_>>>()?;
+                        Ok((meta.dtype(), shape))
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })
+            .collect::<Result<_>>()?;
+        let own = op
+            .input_count()
+            .min(input_dtypes.len())
+            .min(symdim_refs.len());
+        invoke_extension_shape_inference_with_subprograms(
+            op,
+            &input_dtypes[..own],
+            &symdim_refs[..own],
+            &outputs,
+        )?
+    };
+
+    convert_inferred(op, input_shapes, inferred)
+}
+
+/// Infer the parameter metadata of sub-program `index` of an extension
+/// operation from its own operands, in the namespace of `input_shapes`.
+pub(crate) fn infer_extension_subprogram_inputs(
+    op: &dyn ExtensionOp,
+    index: usize,
+    input_dtypes: &[DType],
+    input_shapes: &[&[DimExpr]],
+) -> Result<InferredExtensionMeta> {
+    let symdim_storage = extension_local_symdims(input_shapes)?;
+    let symdim_refs: Vec<&[SymDim]> = symdim_storage.iter().map(Vec::as_slice).collect();
+    let inferred = invoke_extension_subprogram_inputs(op, index, input_dtypes, &symdim_refs)?;
+    convert_inferred(op, input_shapes, inferred)
+}
+
+/// Give each extension input a call-local tensor id. These ids deliberately do
+/// not reuse DimExpr program input indices: extension input order and program
+/// input order are different namespaces.
+fn extension_local_symdims(input_shapes: &[&[DimExpr]]) -> Result<Vec<Vec<SymDim>>> {
+    input_shapes
         .iter()
         .enumerate()
         .map(|(input_idx, shape)| -> Result<Vec<SymDim>> {
@@ -624,11 +701,14 @@ pub(crate) fn infer_extension_output_meta_with_constraints(
                 })
                 .collect())
         })
-        .collect::<Result<_>>()?;
-    let symdim_refs: Vec<&[SymDim]> = symdim_storage.iter().map(Vec::as_slice).collect();
+        .collect()
+}
 
-    let inferred = invoke_extension_shape_inference(op, input_dtypes, &symdim_refs)?;
-
+fn convert_inferred(
+    op: &dyn ExtensionOp,
+    input_shapes: &[&[DimExpr]],
+    inferred: ExtensionShapeInference,
+) -> Result<InferredExtensionMeta> {
     let tensor_map: Vec<(u64, usize)> = (0..input_shapes.len())
         .map(|input_idx| Ok((extension_local_tensor_id(input_idx)?, input_idx)))
         .collect::<Result<_>>()?;

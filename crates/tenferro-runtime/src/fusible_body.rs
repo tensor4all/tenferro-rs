@@ -37,6 +37,7 @@ pub(crate) fn spliceable_extension_body(inst: &ExecInstruction) -> Option<Elemen
         || inst.output_slots.len() != 1
         || op.output_count() != 1
         || inst.input_slots.len() != op.input_count()
+        || op.subprogram_count() > 0
     {
         return None;
     }

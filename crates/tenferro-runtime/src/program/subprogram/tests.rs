@@ -49,7 +49,7 @@ fn outer_with(calls: Vec<SubprogramCall>) -> FrozenProgram {
 }
 
 fn call(program: Subprogram) -> SubprogramCall {
-    SubprogramCall::new(program, local_meta())
+    SubprogramCall::new(program, local_meta(), local_meta())
 }
 
 fn assert_same(left: &FrozenProgram, right: &FrozenProgram) {
@@ -100,6 +100,7 @@ fn call_count_order_and_call_site_metadata_are_part_of_the_identity() {
     let concrete_meta = outer_with(vec![SubprogramCall::new(
         square(),
         Box::new([ProgramValueMetadata::new(DType::F64, [DimExpr::Const(3)])]),
+        local_meta(),
     )]);
     assert_distinct(&one, &concrete_meta);
 }

@@ -82,6 +82,12 @@ impl RecordedProgram {
     }
 }
 
+impl RecordedProgram {
+    pub(crate) fn retained_captures(&self) -> &[Arc<RetainedValue>] {
+        &self.captures
+    }
+}
+
 impl fmt::Debug for RecordedProgram {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter

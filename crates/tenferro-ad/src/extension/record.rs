@@ -56,6 +56,9 @@ pub enum RecordEagerExtensionError {
         "recording requires every output to be declared fresh; return `ExtensionAliasDeclaration::AllFresh` from `semantic_aliases`"
     )]
     AliasesNotAllFresh,
+    /// The op carries sub-programs, which an eager record cannot hold.
+    #[error("recording does not support an op that carries sub-programs")]
+    Subprograms,
     /// The caller passed a different number of outputs than the op declares.
     #[error("op declares {expected} outputs, got {actual}")]
     OutputCount {
@@ -137,7 +140,9 @@ impl RecordEagerExtensionError {
             | Self::UnresolvedOutputExtent { .. } => {
                 ErrorKind::Validation(ValidationKind::InvalidArgument)
             }
-            Self::EffectsNotPure | Self::AliasesNotAllFresh => ErrorKind::Unsupported,
+            Self::EffectsNotPure | Self::AliasesNotAllFresh | Self::Subprograms => {
+                ErrorKind::Unsupported
+            }
             Self::MissingRegistration { .. } => ErrorKind::RuntimeState,
         }
     }
@@ -296,6 +301,9 @@ fn validate_recording_semantics(
     }
     if !matches!(op.semantic_aliases(), ExtensionAliasDeclaration::AllFresh) {
         return Err(RecordEagerExtensionError::AliasesNotAllFresh);
+    }
+    if op.subprogram_count() > 0 {
+        return Err(RecordEagerExtensionError::Subprograms);
     }
     Ok(())
 }
