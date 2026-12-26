@@ -407,7 +407,14 @@ diff-scoped review bot.
   provisions nothing and publishes nothing for the PR; `local-gpu-gate.yml`
   publishes `CI GPU gate` on the head SHA only after verifying that
   an admin or maintainer recorded a passing run of the GPU lane on exactly that
-  SHA. A push invalidates it. The paid gate is the route only for a change the
+  SHA (the relay also accepts the swarm App as the dispatching account since
+  #3325, but `publish` itself requires the admin or maintainer role). A
+  contributor with write access who does not hold that role asks a maintainer in
+  a PR comment with the host, the Slurm job id, the lane output and the base64
+  evidence record; the maintainer runs
+  `python3 scripts/ci/local_gpu_gate.py publish --pr <n> --sha <sha>`
+  (CONTRIBUTING.md, "Local GPU validation instead of the paid gate"). A push
+  invalidates it. The paid gate is the route only for a change the
   host cannot cover: Apple/Metal, another vendor, or a matrix this machine cannot
   run. Keep CUDA-touching branches local until they are complete, and spend a
   hosted GPU gate once per finished PR, never to see whether CI passes.
