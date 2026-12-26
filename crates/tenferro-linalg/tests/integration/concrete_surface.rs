@@ -1517,6 +1517,36 @@ fn matrix_norm_with_identity_axes_reads_the_input_in_place() {
 }
 
 #[test]
+fn matrix_two_norm_with_leading_axes_reads_a_strided_view_in_place() {
+    // Column-major [[0, 4], [3, 0]]; its transposed view is [[0, 3], [4, 0]]
+    // with non-leading strides and exact singular values {4, 3}.
+    let owned =
+        TypedTensor::<f64>::from_vec_col_major(vec![2, 2], vec![0.0, 3.0, 4.0, 0.0]).unwrap();
+    let view = owned.as_view().transpose_view([1, 0]).unwrap();
+    let input = TensorRead::from_view(f64::tensor_view(view));
+    let mut host = CpuEngine::serial();
+    let axes = || Some([0, 1].into_iter().collect::<AxisVec>());
+    let scalar = |ord: NormOrd, host: &mut CpuEngine| {
+        input
+            .norm_with(&NormOptions::default().ord(ord).axes(axes()), host)
+            .unwrap()
+            .as_slice::<f64>()
+            .unwrap()[0]
+    };
+    let tolerance = 1e-12;
+    let largest = scalar(NormOrd::P(2.0), &mut host);
+    assert!(
+        (largest - 4.0).abs() <= tolerance,
+        "largest singular value {largest}, expected 4 within {tolerance:e}"
+    );
+    let smallest = scalar(NormOrd::P(-2.0), &mut host);
+    assert!(
+        (smallest - 3.0).abs() <= tolerance,
+        "smallest singular value {smallest}, expected 3 within {tolerance:e}"
+    );
+}
+
+#[test]
 #[cfg(target_pointer_width = "64")]
 fn require_batched_rejects_a_batch_product_that_overflows_usize() {
     // #3196: each trailing extent fits `usize` but their product does not. The

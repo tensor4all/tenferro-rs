@@ -1501,12 +1501,14 @@ fn abs_sum_or_fallback<T>(
 /// `ord = 2` (largest singular value) and `ord = -2` (smallest singular value)
 /// need an SVD; every other order is an elementwise reduction of `|input|`.
 ///
-/// For `ord = ±2`, compact column-major host inputs whose axes already lead are
-/// borrowed in place (#2636). For `ord = 2` on a nonempty CPU matrix, SVD
-/// computes only singular values. A numerical failure retries with the SVD
-/// that also computes singular vectors, which is the route for `ord = -2`,
-/// empty inputs, and other backends. Compiled-out CPU dtypes go through `svd`
-/// to keep its unsupported-operation error.
+/// For `ord = ±2`, host inputs whose axes already lead are read in place
+/// (#2636): a compact column-major owner is borrowed as `&Tensor`, and any
+/// other host input on CPU goes through the SVD read hooks, so a rank-2 strided
+/// view is decomposed without a staging copy. For `ord = 2` on a nonempty CPU
+/// matrix, SVD computes only singular values. A numerical failure retries with
+/// the SVD that also computes singular vectors, which is the route for
+/// `ord = -2`, empty inputs, and other backends. Compiled-out CPU dtypes go
+/// through `svd` to keep its unsupported-operation error.
 ///
 /// CUDA inputs go through `move_axes_to_front` (#2636 item 1). With leading
 /// axes, `to_contiguous_read` makes a device-to-device staging copy before the
@@ -1522,18 +1524,35 @@ fn matrix_norm<B: LinalgBackend + ?Sized>(
 ) -> tenferro_tensor::Result<Tensor> {
     let identity_axes = axes.iter().enumerate().all(|(index, &axis)| index == axis);
     if matches!(ord, Some(2.0) | Some(-2.0)) {
-        // The SVD hooks take `&Tensor`. Borrow a compact owned host tensor with
-        // leading matrix axes and stage other layouts through the backend.
+        // The SVD hooks take `&Tensor` for a compact owned host input. Other
+        // host inputs with leading matrix axes use the borrowed SVD hooks on
+        // CPU, so a strided host view is read in place instead of staged.
+        let host_leading_axes = identity_axes && input.is_host_memory();
         let borrowed = match input.as_tensor() {
-            Some(tensor)
-                if identity_axes
-                    && tensor.is_host_memory()
-                    && tensor.is_col_major_contiguous()? =>
-            {
-                Some(tensor)
-            }
+            Some(tensor) if host_leading_axes && tensor.is_col_major_contiguous()? => Some(tensor),
             _ => None,
         };
+        if host_leading_axes && borrowed.is_none() && with_cpu_engine(backend, |_| ()).is_some() {
+            let singular_values = if ord == Some(2.0)
+                && !input.shape().contains(&0)
+                && crate::error::disabled_dtype_feature(|| input.dtype()).is_none()
+            {
+                match backend.svd_values_read(input.clone()) {
+                    Ok(values) => values,
+                    Err(error) if error.kind() == tenferro_tensor::ErrorKind::NumericalFailure => {
+                        three(backend.svd_read(input.clone())?, "norm")?.1
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else {
+                three(backend.svd_read(input)?, "norm")?.1
+            };
+            return if ord == Some(2.0) {
+                reduce_max(&singular_values, &[0], backend)
+            } else {
+                reduce_min(&singular_values, &[0], backend)
+            };
+        }
         let staged;
         let matrix = match borrowed {
             Some(tensor) => tensor,
