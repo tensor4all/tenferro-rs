@@ -2082,3 +2082,460 @@ fn traced_complex_solve_vjp_matches_finite_diff() {
         );
     }
 }
+
+fn f32_tensor(shape: Vec<usize>, data: Vec<f32>) -> Tensor {
+    Tensor::from_typed::<f32>(TypedTensor::from_vec_col_major(shape, data).unwrap())
+}
+
+fn c32_tensor(shape: Vec<usize>, data: Vec<num_complex::Complex32>) -> Tensor {
+    Tensor::from_typed::<num_complex::Complex32>(
+        TypedTensor::from_vec_col_major(shape, data).unwrap(),
+    )
+}
+
+fn spectral_vectors(a: &TracedTensor, kind: &str) -> TracedTensor {
+    match kind {
+        "eigh_v" => a.eigh().unwrap().vectors,
+        "svd_u" => a.svd().unwrap().u,
+        "svd_vh" => a.svd().unwrap().vh,
+        _ => panic!("unknown spectral test output {kind}"),
+    }
+}
+
+fn weighted_spectral_hvps(
+    ad: &AdContext,
+    kind: &str,
+    a: &TracedTensor,
+    da: &TracedTensor,
+    weights: &TracedTensor,
+) -> Vec<Tensor> {
+    let vectors = spectral_vectors(a, kind);
+    let real = match a.dtype() {
+        DType::C32 => Some(DType::F32),
+        DType::C64 => Some(DType::F64),
+        _ => None,
+    };
+    let loss = if let Some(dtype) = real {
+        let abs_sq = (&vectors * &vectors.conj().unwrap()).unwrap();
+        reduce_all(&(&abs_sq * weights).unwrap())
+            .cast(dtype)
+            .unwrap()
+    } else {
+        reduce_all(&(&(&vectors * &vectors).unwrap() * weights).unwrap())
+    };
+    let g = ad.grad(&loss, a).unwrap();
+    let h_for = ad.jvp(&g, a, da).unwrap();
+    let h_rof = ad.grad(&ad.jvp(&loss, a, da).unwrap(), a).unwrap();
+    let inner = if let Some(dtype) = real {
+        reduce_all(&(&g.conj().unwrap() * da).unwrap())
+            .cast(dtype)
+            .unwrap()
+    } else {
+        reduce_all(&(&g * da).unwrap())
+    };
+    let h_ror = ad.grad(&inner, a).unwrap();
+    let outs = eval_many(&[&h_for, &h_rof, &h_ror]);
+    for (mode, out) in ["FoR", "RoF", "RoR"].into_iter().zip(&outs) {
+        assert_eq!(
+            out.shape(),
+            &[3, 3],
+            "{kind} {mode} HVP shape for {:?}",
+            a.dtype()
+        );
+    }
+    outs
+}
+
+#[test]
+fn traced_eigh_and_svd_second_order_rof_and_ror_match_for_f64_and_c64() {
+    use num_complex::Complex64;
+
+    let ad = ad_context();
+    let spd = vec![4.0_f64, 0.5, -0.3, 0.5, 3.0, 0.4, -0.3, 0.4, 2.5];
+    let dspd = vec![0.2_f64, -0.1, 0.05, -0.1, 0.15, -0.08, 0.05, -0.08, -0.12];
+    let weights = vec![1.1_f64, -0.4, 0.7, 0.3, 0.9, -0.5, -0.2, 0.6, 1.3];
+
+    // Real F64: eigh eigenvectors, svd U, and svd Vh across FoR / RoF / RoR.
+    for kind in ["eigh_v", "svd_u", "svd_vh"] {
+        let trace = TraceContext::new();
+        let a = trace
+            .from_tensor_concrete_shape(f64_tensor(vec![3, 3], spd.clone()))
+            .unwrap();
+        let da = trace
+            .from_tensor_concrete_shape(f64_tensor(vec![3, 3], dspd.clone()))
+            .unwrap();
+        let w = trace
+            .from_tensor_concrete_shape(f64_tensor(vec![3, 3], weights.clone()))
+            .unwrap();
+        let outs = weighted_spectral_hvps(&ad, kind, &a, &da, &w);
+        let for_data = get_f64_data(&outs[0]);
+        let rof_data = get_f64_data(&outs[1]);
+        let ror_data = get_f64_data(&outs[2]);
+        for (mode, actual) in [("RoF", rof_data), ("RoR", ror_data)] {
+            for (idx, (&got, &want)) in actual.iter().zip(for_data).enumerate() {
+                let err = (got - want).abs();
+                assert!(
+                    err <= 1.0e-11,
+                    "f64 {kind} {mode} idx {idx}: expected {want}, got {got}, err {err}"
+                );
+            }
+        }
+    }
+
+    // Complex C64: Hermitian eigh eigenvectors, svd U and Vh across FoR / RoF / RoR.
+    let c64_a = vec![
+        Complex64::new(4.0, 0.0),
+        Complex64::new(0.5, 0.2),
+        Complex64::new(-0.3, 0.1),
+        Complex64::new(0.5, -0.2),
+        Complex64::new(3.0, 0.0),
+        Complex64::new(0.4, -0.3),
+        Complex64::new(-0.3, -0.1),
+        Complex64::new(0.4, 0.3),
+        Complex64::new(2.5, 0.0),
+    ];
+    let c64_da = vec![
+        Complex64::new(0.2, 0.0),
+        Complex64::new(-0.1, 0.05),
+        Complex64::new(0.05, -0.02),
+        Complex64::new(-0.1, -0.05),
+        Complex64::new(0.15, 0.0),
+        Complex64::new(-0.08, 0.04),
+        Complex64::new(0.05, 0.02),
+        Complex64::new(-0.08, -0.04),
+        Complex64::new(-0.12, 0.0),
+    ];
+    let c64_w: Vec<Complex64> = weights.iter().map(|&x| Complex64::new(x, 0.0)).collect();
+    for kind in ["eigh_v", "svd_u", "svd_vh"] {
+        let trace = TraceContext::new();
+        let a = trace
+            .from_tensor_concrete_shape(c64_tensor(vec![3, 3], c64_a.clone()))
+            .unwrap();
+        let da = trace
+            .from_tensor_concrete_shape(c64_tensor(vec![3, 3], c64_da.clone()))
+            .unwrap();
+        let w = trace
+            .from_tensor_concrete_shape(c64_tensor(vec![3, 3], c64_w.clone()))
+            .unwrap();
+        let outs = weighted_spectral_hvps(&ad, kind, &a, &da, &w);
+        let for_data = get_c64_data(&outs[0]);
+        for (mode, actual) in [
+            ("RoF", get_c64_data(&outs[1])),
+            ("RoR", get_c64_data(&outs[2])),
+        ] {
+            for (idx, (&got, &want)) in actual.iter().zip(for_data).enumerate() {
+                let err = (got - want).norm();
+                assert!(
+                    err <= 1.0e-11,
+                    "c64 {kind} {mode} idx {idx}: expected {want:?}, got {got:?}, err {err}"
+                );
+            }
+        }
+    }
+
+    // Batched rank-3 [3, 3, 2] eigh eigenvectors: RoF matches FoR.
+    let mut spd_batched = spd.clone();
+    spd_batched.extend(spd.iter().map(|&x| x * 1.25));
+    let mut dspd_batched = dspd.clone();
+    dspd_batched.extend(dspd.iter().map(|&x| x * -0.75));
+    let mut w_batched = weights.clone();
+    w_batched.extend(weights.iter().map(|&x| x * 0.8));
+    let trace = TraceContext::new();
+    let a = trace
+        .from_tensor_concrete_shape(f64_tensor(vec![3, 3, 2], spd_batched))
+        .unwrap();
+    let da = trace
+        .from_tensor_concrete_shape(f64_tensor(vec![3, 3, 2], dspd_batched))
+        .unwrap();
+    let w = trace
+        .from_tensor_concrete_shape(f64_tensor(vec![3, 3, 2], w_batched))
+        .unwrap();
+    let Eigh { vectors, .. } = a.eigh().unwrap();
+    let y = reduce_all(&(&(&vectors * &vectors).unwrap() * &w).unwrap());
+    let grad = ad.grad(&y, &a).unwrap();
+    let h_for = ad.jvp(&grad, &a, &da).unwrap();
+    let dy = ad.jvp(&y, &a, &da).unwrap();
+    let h_rof = ad.grad(&dy, &a).unwrap();
+    let outs = eval_many(&[&h_for, &h_rof]);
+    assert_close_slice(get_f64_data(&outs[1]), get_f64_data(&outs[0]), 1.0e-11);
+}
+
+#[test]
+fn traced_eigh_and_svd_second_order_f32_and_c32_are_finite_and_consistent() {
+    use num_complex::Complex32;
+
+    let ad = ad_context();
+    let spd32 = vec![4.0_f32, 0.5, -0.3, 0.5, 3.0, 0.4, -0.3, 0.4, 2.5];
+    let dspd32 = vec![0.2_f32, -0.1, 0.05, -0.1, 0.15, -0.08, 0.05, -0.08, -0.12];
+    let w32 = vec![1.1_f32, -0.4, 0.7, 0.3, 0.9, -0.5, -0.2, 0.6, 1.3];
+
+    for kind in ["eigh_v", "svd_u", "svd_vh"] {
+        let trace = TraceContext::new();
+        let a = trace
+            .from_tensor_concrete_shape(f32_tensor(vec![3, 3], spd32.clone()))
+            .unwrap();
+        let da = trace
+            .from_tensor_concrete_shape(f32_tensor(vec![3, 3], dspd32.clone()))
+            .unwrap();
+        let w = trace
+            .from_tensor_concrete_shape(f32_tensor(vec![3, 3], w32.clone()))
+            .unwrap();
+        let outs = weighted_spectral_hvps(&ad, kind, &a, &da, &w);
+        let for_data = outs[0].as_slice::<f32>().unwrap();
+        let rof_data = outs[1].as_slice::<f32>().unwrap();
+        let ror_data = outs[2].as_slice::<f32>().unwrap();
+        assert!(
+            for_data.iter().all(|v| v.is_finite()),
+            "f32 {kind} FoR: {for_data:?}"
+        );
+        assert!(
+            rof_data.iter().all(|v| v.is_finite()),
+            "f32 {kind} RoF: {rof_data:?}"
+        );
+        assert!(
+            ror_data.iter().all(|v| v.is_finite()),
+            "f32 {kind} RoR: {ror_data:?}"
+        );
+        for idx in 0..for_data.len() {
+            assert!(
+                (rof_data[idx] - for_data[idx]).abs() <= 1.0e-5,
+                "f32 {kind} RoF vs FoR at {idx}: {} vs {}",
+                rof_data[idx],
+                for_data[idx]
+            );
+            assert!(
+                (ror_data[idx] - for_data[idx]).abs() <= 1.0e-5,
+                "f32 {kind} RoR vs FoR at {idx}: {} vs {}",
+                ror_data[idx],
+                for_data[idx]
+            );
+        }
+    }
+
+    let c32_a = vec![
+        Complex32::new(4.0, 0.0),
+        Complex32::new(0.5, 0.2),
+        Complex32::new(-0.3, 0.1),
+        Complex32::new(0.5, -0.2),
+        Complex32::new(3.0, 0.0),
+        Complex32::new(0.4, -0.3),
+        Complex32::new(-0.3, -0.1),
+        Complex32::new(0.4, 0.3),
+        Complex32::new(2.5, 0.0),
+    ];
+    let c32_da = vec![
+        Complex32::new(0.2, 0.0),
+        Complex32::new(-0.1, 0.05),
+        Complex32::new(0.05, -0.02),
+        Complex32::new(-0.1, -0.05),
+        Complex32::new(0.15, 0.0),
+        Complex32::new(-0.08, 0.04),
+        Complex32::new(0.05, 0.02),
+        Complex32::new(-0.08, -0.04),
+        Complex32::new(-0.12, 0.0),
+    ];
+    let c32_w: Vec<Complex32> = w32.iter().map(|&x| Complex32::new(x, 0.0)).collect();
+    for kind in ["eigh_v", "svd_u", "svd_vh"] {
+        let trace = TraceContext::new();
+        let a = trace
+            .from_tensor_concrete_shape(c32_tensor(vec![3, 3], c32_a.clone()))
+            .unwrap();
+        let da = trace
+            .from_tensor_concrete_shape(c32_tensor(vec![3, 3], c32_da.clone()))
+            .unwrap();
+        let w = trace
+            .from_tensor_concrete_shape(c32_tensor(vec![3, 3], c32_w.clone()))
+            .unwrap();
+        let outs = weighted_spectral_hvps(&ad, kind, &a, &da, &w);
+        let for_data = outs[0].as_slice::<Complex32>().unwrap();
+        for (mode, actual) in [
+            ("RoF", outs[1].as_slice::<Complex32>().unwrap()),
+            ("RoR", outs[2].as_slice::<Complex32>().unwrap()),
+        ] {
+            assert!(
+                actual.iter().all(|z| z.re.is_finite() && z.im.is_finite()),
+                "c32 {kind} {mode}: {actual:?}"
+            );
+            for (idx, (&got, &want)) in actual.iter().zip(for_data).enumerate() {
+                assert!(
+                    (got - want).norm() <= 1.0e-5,
+                    "c32 {kind} {mode} idx {idx}: expected {want:?}, got {got:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn eigh_cauchy_preserves_offdiag_bits_and_protects_the_diagonal() {
+    use tenferro_runtime::program::{CoreSemanticOp, ProgramImport, SemanticOpRef};
+    let ad = ad_context();
+    // With the large epsilon, the negative quotient for the smallest gap
+    // rounds to -0. The smaller epsilon makes the diagonal shift observable.
+    for eps in [0.5, 1e18] {
+        let trace = TraceContext::new();
+        let a = trace
+            .from_tensor_concrete_shape(f32_tensor(
+                vec![3, 3],
+                vec![0., 0., 0., 0., 1e-10, 0., 0., 0., 1.],
+            ))
+            .unwrap();
+        let da = trace
+            .from_tensor_concrete_shape(f32_tensor(vec![3, 3], vec![1.; 9]))
+            .unwrap();
+        let options = tenferro_linalg::EighOptions::default().derivative_eps(eps);
+        let v = a.eigh_with(&options).unwrap().vectors;
+        let dv = ad.jvp(&v, &a, &da).unwrap();
+        // Inspect F before V (F ⊙ (Vᴴ dA V)) can lose the sign of a zero in a dot product.
+        let frozen = trace.frozen_snapshot(&[dv.trace_value()]).unwrap();
+        let product = frozen
+            .program
+            .operations()
+            .filter(|op| matches!(op.op(), SemanticOpRef::Core(CoreSemanticOp::Mul)))
+            .last()
+            .unwrap();
+        let div = frozen
+            .program
+            .operations()
+            .find(|op| matches!(op.op(), SemanticOpRef::Core(CoreSemanticOp::Div)))
+            .unwrap();
+        let ctx = TraceContext::new();
+        let values = ctx
+            .import_values(ProgramImport {
+                program: &frozen.program,
+                bindings: Some(&frozen.bindings),
+                roots: &[product.inputs()[0], div.inputs()[1]],
+                input_map: &[],
+            })
+            .unwrap();
+        let f = ctx.derive_tensor(values[0]).unwrap();
+        let denom = ctx.derive_tensor(values[1]).unwrap();
+        let out = eval_many(&[&f, &denom]);
+        let f = out[0].as_slice::<f32>().unwrap();
+        let denom = out[1].as_slice::<f32>().unwrap();
+        let eps_sq = (eps * eps) as f32;
+        let w = [0.0_f32, 1e-10, 1.0];
+        for i in 0..9 {
+            let gap = w[i / 3] - w[i % 3];
+            let expected = if i % 4 == 0 {
+                assert_eq!(
+                    denom[i],
+                    1.0 + eps_sq,
+                    "eigh diagonal denominator {i}, eps={eps}"
+                );
+                0.0
+            } else {
+                gap / (gap * gap + eps_sq)
+            };
+            assert_eq!(
+                f[i].to_bits(),
+                expected.to_bits(),
+                "eigh Cauchy entry {i}, gap {gap}, eps={eps}"
+            );
+        }
+    }
+}
+
+#[test]
+fn symbolic_batched_spectral_hvps_cover_empty_singleton_and_rectangular_inputs() {
+    let ad = ad_context();
+    for kind in ["eigh_v", "svd_u", "svd_vh"] {
+        let trace = TraceContext::new();
+        let a = trace.input_symbolic_shape(DType::F64, 3).unwrap();
+        let da = trace.input_symbolic_shape(DType::F64, 3).unwrap();
+        let v = spectral_vectors(&a, kind);
+        // Fourth powers keep the loss independent of singular/eigenvector signs.
+        let squared = (&v * &v).unwrap();
+        let loss = reduce_all(&(&squared * &squared).unwrap());
+        let g = ad.grad(&loss, &a).unwrap();
+        let h_for = ad.jvp(&g, &a, &da).unwrap();
+        let rof = ad.grad(&ad.jvp(&loss, &a, &da).unwrap(), &a).unwrap();
+        let ror = ad.grad(&reduce_all(&(&g * &da).unwrap()), &a).unwrap();
+        let mut compiler = GraphCompiler::new();
+        let hvps = compiler.compile(&[&h_for, &rof, &ror], &[&a, &da]).unwrap();
+        let gradient = compiler.compile(&[&g], &[&a]).unwrap();
+
+        // Bind multiple sizes to the same traced graph. Each batch is column-major.
+        let shapes: &[_] = if kind == "eigh_v" {
+            &[(0, 0), (1, 1), (2, 2)]
+        } else {
+            &[(0, 0), (1, 1), (3, 2), (2, 3)]
+        };
+        for &(m, n) in shapes {
+            let shape = vec![m, n, 2];
+            let matrix: &[f64] = match (m, n) {
+                (0, 0) => &[],
+                (1, 1) => &[3.],
+                (2, 2) => &[3., 0.2, 0.2, 2.],
+                (3, 2) => &[3., 0.2, 0.1, 0.4, 2., 0.7],
+                _ => &[3., 0.4, 0.2, 2., 0.1, 0.7],
+            };
+            let d = &[0.2, -0.3, -0.3, 0.5, -0.1, 0.3][..m * n];
+            let batched = |xs: &[f64], scale: f64| {
+                xs.iter()
+                    .copied()
+                    .chain(xs.iter().map(|x| scale * x))
+                    .collect::<Vec<_>>()
+            };
+            let data = batched(matrix, 1.25);
+            let direction = batched(d, -0.75);
+            let input = |h: f64| {
+                f64_tensor(
+                    shape.clone(),
+                    data.iter()
+                        .zip(&direction)
+                        .map(|(x, d)| x + h * d)
+                        .collect(),
+                )
+            };
+            let out = support::run_all(
+                &hvps,
+                &[&input(0.), &f64_tensor(shape.clone(), direction.clone())],
+            )
+            .unwrap();
+            assert_eq!(out.len(), 3, "{kind} {shape:?} must return all HVP modes");
+            let reference = get_f64_data(&out[0]);
+            for (mode, hvp) in ["FoR", "RoF", "RoR"].into_iter().zip(&out) {
+                assert_eq!(hvp.shape(), shape, "{kind} {mode} HVP shape");
+                for (i, &x) in get_f64_data(hvp).iter().enumerate() {
+                    if m == 1 {
+                        assert_eq!(x, 0., "{kind} singleton {mode} batch {i}");
+                    }
+                    let expected = reference[i];
+                    assert!(
+                        (x - expected).abs() <= 1e-11,
+                        "{kind} {mode} {shape:?} index {i}: {x} vs {expected}"
+                    );
+                }
+            }
+            if m < 2 {
+                continue;
+            }
+            let grad_at = |h| support::run_all(&gradient, &[&input(h)]).unwrap().remove(0);
+            let errors = [1e-3, 5e-4, 2.5e-4].map(|h| {
+                let plus = grad_at(h);
+                let minus = grad_at(-h);
+                assert_eq!(plus.shape(), shape, "{kind} gradient at +{h}");
+                assert_eq!(minus.shape(), shape, "{kind} gradient at -{h}");
+                let mut err = 0.0_f64;
+                for (i, (&p, &q)) in get_f64_data(&plus)
+                    .iter()
+                    .zip(get_f64_data(&minus))
+                    .enumerate()
+                {
+                    let fd = (p - q) / (2. * h);
+                    assert!(
+                        fd.is_finite(),
+                        "{kind} {shape:?} finite difference at {i}, h={h}: {fd}"
+                    );
+                    err = err.max((fd - reference[i]).abs());
+                }
+                err
+            });
+            assert!(
+                errors[2] < 1e-7 && errors.windows(2).all(|e| e[1] < 0.30 * e[0]),
+                "{kind} {shape:?} HVP max errors must decay quadratically: {errors:?}"
+            );
+        }
+    }
+}
