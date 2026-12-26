@@ -185,9 +185,23 @@ pub(super) fn prepare_extension_in_snapshot(
     // binding the request asked for, or the provider
     // violated its contract. `NeedsSpecialization`/`Unsupported` are returned
     // untouched so callers fall back to the compiled path.
-    if let crate::runtime::PrepareCapability::Prepared(plan) = &capability {
-        validate_prepared_operation(plan.operation().as_ref(), &binding)?;
-    }
+    let capability = match capability {
+        crate::runtime::PrepareCapability::Prepared(plan) => {
+            validate_prepared_operation(plan.operation().as_ref(), &binding)?;
+            let wrapped = match plan.executor() {
+                Some(executor) => PreparedOperationPlan::executable(
+                    Arc::clone(plan.operation()),
+                    crate::runtime::machinery::prepared_extension::validated_extension_executor(
+                        op.clone_arc(),
+                        Arc::clone(executor),
+                    ),
+                ),
+                None => plan,
+            };
+            crate::runtime::PrepareCapability::Prepared(wrapped)
+        }
+        other => other,
+    };
     Ok(capability)
 }
 
@@ -412,11 +426,27 @@ impl PreparedProgramRoot {
             operation_locations,
             transfer_registry,
         )?);
+        let program_input_shapes: Vec<Option<Vec<DimExpr>>> = semantic
+            .inputs()
+            .iter()
+            .map(|&input| {
+                let metadata = semantic.value_metadata(input).ok()?;
+                metadata
+                    .shape()
+                    .iter()
+                    .map(|extent| match extent {
+                        ShapeExtent::Exact(expr) => Some(expr.clone()),
+                        ShapeExtent::UpperBound(_) | ShapeExtent::Unknown => None,
+                    })
+                    .collect::<Option<Vec<_>>>()
+            })
+            .collect();
         let regions: Arc<[crate::runtime::machinery::region::ElementwiseRegion]> =
             crate::runtime::machinery::region::plan_elementwise_regions(
                 &staging,
                 &schedule,
                 root_location.witness().max_fused_region_inputs(),
+                Some(program_input_shapes.as_slice()),
             )
             .into();
         let node_regions = crate::runtime::machinery::region::node_regions(&schedule, &regions);

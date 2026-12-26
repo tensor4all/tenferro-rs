@@ -63,6 +63,8 @@ mod engine_eval;
 mod erfc_xlogy;
 #[path = "integration/extension_fusible_body_ad.rs"]
 mod extension_fusible_body_ad;
+#[path = "integration/extension_output_meta_validation.rs"]
+mod extension_output_meta_validation;
 #[path = "integration/fallible_api.rs"]
 mod fallible_api;
 #[path = "integration/gpu_ad_tests.rs"]

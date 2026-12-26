@@ -26,12 +26,15 @@
 
 use std::ops::Range;
 
+use tenferro_ops::dim_expr::DimExpr;
 use tenferro_tensor::backend::ElementwiseFusionPlan;
 use tenferro_tensor::{Engine, Tensor, TensorRead};
 
 use crate::exec::{ExecInstruction, ExecProgram};
 use crate::fusible_body::{evaluate_elementwise_plan, spliceable_extension_body};
-use crate::segment::build_elementwise_fusion_plan;
+use crate::segment::{
+    build_elementwise_fusion_plan, extension_body_matches_slot_shapes, program_slot_shapes,
+};
 
 /// The elementwise stages a prepared row executor applies around its kernel.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -81,6 +84,7 @@ pub(crate) fn select_row_stages(program: &ExecProgram, row: usize) -> Option<Row
         return None;
     }
     let uses = UseCounts::new(program);
+    let slot_shapes = program_slot_shapes(program, None);
 
     // Prologue: walk back from the row's input.
     let mut start = row;
@@ -88,7 +92,7 @@ pub(crate) fn select_row_stages(program: &ExecProgram, row: usize) -> Option<Row
     while let Some(previous) = start.checked_sub(1) {
         let inst = &program.instructions[previous];
         if inst.output_slots != [value]
-            || !is_unary_stage(inst, row_inst)
+            || !is_unary_stage(inst, row_inst, &slot_shapes)
             || !uses.only_read_by_next(value)
         {
             break;
@@ -103,7 +107,7 @@ pub(crate) fn select_row_stages(program: &ExecProgram, row: usize) -> Option<Row
     let mut value = row_inst.output_slots[0];
     while let Some(inst) = program.instructions.get(end) {
         if inst.input_slots != [value]
-            || !is_unary_stage(inst, row_inst)
+            || !is_unary_stage(inst, row_inst, &slot_shapes)
             || !uses.only_read_by_next(value)
         {
             break;
@@ -139,7 +143,11 @@ pub(crate) fn select_row_stages(program: &ExecProgram, row: usize) -> Option<Row
 }
 
 /// A one-input, one-output elementwise instruction of the row's dtype.
-fn is_unary_stage(inst: &ExecInstruction, row: &ExecInstruction) -> bool {
+fn is_unary_stage(
+    inst: &ExecInstruction,
+    row: &ExecInstruction,
+    slot_shapes: &[Option<&[DimExpr]>],
+) -> bool {
     if inst.dtype != row.dtype
         || inst.input_slots.len() != 1
         || inst.output_slots.len() != 1
@@ -147,7 +155,9 @@ fn is_unary_stage(inst: &ExecInstruction, row: &ExecInstruction) -> bool {
     {
         return false;
     }
-    inst.op.elementwise_fusion_op().is_some() || spliceable_extension_body(inst).is_some()
+    inst.op.elementwise_fusion_op().is_some()
+        || (spliceable_extension_body(inst).is_some()
+            && extension_body_matches_slot_shapes(inst, slot_shapes, false))
 }
 
 /// The stage program for `range`, `Ok(None)` for an empty range. An outer

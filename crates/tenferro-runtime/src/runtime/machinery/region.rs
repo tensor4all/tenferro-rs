@@ -15,6 +15,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use tenferro_ops::dim_expr::DimExpr;
 use tenferro_tensor::backend::ElementwiseFusionPlan;
 
 use crate::exec::{ExecInstruction, ExecProgram};
@@ -114,6 +115,7 @@ pub(crate) fn plan_elementwise_regions(
     staging: &ExecProgram,
     schedule: &ScheduledGraph,
     max_inputs: Option<usize>,
+    program_input_shapes: Option<&[Option<Vec<DimExpr>>]>,
 ) -> Vec<ElementwiseRegion> {
     let node_of_instruction: HashMap<usize, usize> = schedule
         .operation_nodes()
@@ -122,7 +124,7 @@ pub(crate) fn plan_elementwise_regions(
 
     let mut regions = Vec::new();
     let mut cursor = 0usize;
-    for segment in segment_exec_program(staging) {
+    for segment in segment_exec_program(staging, program_input_shapes) {
         let Segment::Fused {
             instructions,
             input_slots,
