@@ -994,3 +994,69 @@ fn matrix_two_norm_with_leading_axes_does_not_copy_its_input() {
         "matrix 2-norm {value}, full SVD reference {expected}, residual {residual:e}, tolerance {tolerance:e}"
     );
 }
+
+/// A strided host view whose axes already lead is read in place by the matrix 2-norm (#2636).
+#[test]
+fn matrix_two_norm_with_leading_axes_does_not_copy_a_strided_view() {
+    use tenferro_linalg::{NormOptions, NormOrd};
+    use tenferro_tensor::{AxisVec, TensorRead, TensorReduction, TensorScalar, TypedTensor};
+
+    let _serial = serial_test();
+    let mut host = faer_backend();
+    let n = 48;
+    let owned = TypedTensor::<f64>::from_vec_col_major(vec![n, n], sample_real(n)).unwrap();
+    let view = owned.as_view().transpose_view([1, 0]).unwrap();
+    let input = TensorRead::from_view(f64::tensor_view(view));
+    let input_bytes = n * n * std::mem::size_of::<f64>();
+    let options = NormOptions::default()
+        .ord(NormOrd::P(2.0))
+        .axes(Some([0, 1].into_iter().collect::<AxisVec>()));
+
+    let norm = steady_state(&mut host, |e| {
+        input.norm_with(&options, e).unwrap();
+    });
+    let reference = steady_state(&mut host, |e| {
+        let values = input.svdvals(e).unwrap();
+        e.reduce_max_read(TensorRead::from_tensor(&values), &[0])
+            .unwrap();
+    });
+    let slack = norm
+        .allocated_bytes
+        .saturating_sub(reference.allocated_bytes);
+    println!("matrix 2-norm view/{n}: norm {norm:?}, svdvals + reduce_max {reference:?}");
+    assert!(
+        slack < input_bytes,
+        "norm(ord=2) on a strided view allocated {slack} bytes beyond svdvals + reduce_max, at least one {input_bytes}-byte input copy"
+    );
+
+    let mut norm_host = faer_backend();
+    let mut values_host = faer_backend();
+    let retention_limit = 100 * 1024 * 1024;
+    norm_host.set_buffer_pool_limit_bytes(retention_limit);
+    values_host.set_buffer_pool_limit_bytes(retention_limit);
+    let value = {
+        let out = input.norm_with(&options, &mut norm_host).unwrap();
+        out.as_slice::<f64>().unwrap()[0]
+    };
+    let values = input.svdvals(&mut values_host).unwrap();
+    drop(
+        values_host
+            .reduce_max_read(TensorRead::from_tensor(&values), &[0])
+            .unwrap(),
+    );
+    drop(values);
+    let norm_retained = norm_host.buffer_pool_stats().capacity_bytes;
+    let values_retained = values_host.buffer_pool_stats().capacity_bytes;
+    assert!(
+        norm_retained.saturating_sub(values_retained) < input_bytes,
+        "norm retained {norm_retained} bytes, svdvals control {values_retained}; input is {input_bytes} bytes"
+    );
+
+    let expected = input.svdvals(&mut host).unwrap().as_slice::<f64>().unwrap()[0];
+    let residual = (value - expected).abs();
+    let tolerance = 1e-10 + 1e-10 * expected.abs();
+    assert!(
+        residual <= tolerance,
+        "matrix 2-norm on a strided view {value}, svdvals reference {expected}, residual {residual:e}, tolerance {tolerance:e}"
+    );
+}
