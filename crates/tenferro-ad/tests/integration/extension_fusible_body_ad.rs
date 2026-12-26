@@ -19,14 +19,13 @@ use tenferro_ad::AdContext;
 use tenferro_cpu::CpuEngine;
 use tenferro_runtime::extension::{
     apply, define_extension_runtime, execute_fusible_body, ExtensionAliasDeclaration,
-    ExtensionEffectDeclaration, ExtensionOp, ExtensionShapeContext,
+    ExtensionEffectDeclaration, ExtensionOp, ExtensionShapeContext, FusibleBody, FusibleOp,
 };
 use tenferro_runtime::program::{CoreSemanticOp, SemanticProgramBuilder};
 use tenferro_runtime::{
     DType, ExecutionEngine, ExtensionExecutionContext, GraphCompiler, Runtime, SymDim, Tensor,
     TensorRead, TraceContext, TracedTensor,
 };
-use tenferro_tensor::backend::{ElementwiseFusionInst, ElementwiseFusionOp, ElementwiseFusionPlan};
 use tenferro_tensor::Engine;
 
 const FUSIBLE_FAMILY: &str = "tenferro-ad.test.fusible-exp.v1";
@@ -42,16 +41,11 @@ static SERIAL: Mutex<()> = Mutex::new(());
 
 /// The one constructor of `y = exp(x)`, shared by the standalone kernel
 /// (`execute_fusible_body`) and the planner's splice.
-fn body(dtype: DType) -> ElementwiseFusionPlan {
-    ElementwiseFusionPlan::new(
-        dtype,
-        1,
-        vec![1],
-        vec![ElementwiseFusionInst::new(
-            ElementwiseFusionOp::Exp,
-            vec![0],
-        )],
-    )
+fn body(dtype: DType) -> tenferro_tensor::Result<FusibleBody> {
+    let mut body = FusibleBody::builder(dtype, 1);
+    let x = body.input(0)?;
+    let y = body.apply(FusibleOp::Exp, &[x])?;
+    body.finish(&[y])
 }
 
 macro_rules! exp_op {
@@ -103,8 +97,10 @@ macro_rules! exp_op {
                 Ok(vec![(ctx.input_dtype(0)?, ctx.input_shape(0)?.to_vec())])
             }
 
-            fn fusible_elementwise_body(&self, dtype: DType) -> Option<ElementwiseFusionPlan> {
-                ($fusible && dtype == DType::F64).then(|| body(dtype))
+            fn fusible_elementwise_body(&self, dtype: DType) -> Option<FusibleBody> {
+                ($fusible && dtype == DType::F64)
+                    .then(|| body(dtype).ok())
+                    .flatten()
             }
         }
     };

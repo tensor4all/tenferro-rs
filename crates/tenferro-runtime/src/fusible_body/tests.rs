@@ -8,6 +8,7 @@ use tenferro_ops::{ExtensionShapeContext, ShapeExtent, SymDim};
 use tenferro_tensor::backend::{
     ElementwiseFusionInst, ElementwiseFusionOp, ElementwiseFusionPlan, TensorFusion,
 };
+use tenferro_tensor::fusible::{FusibleBody, FusibleOp};
 use tenferro_tensor::{DType, Tensor, TensorRead};
 
 use super::*;
@@ -18,7 +19,7 @@ use crate::segment::{build_elementwise_fusion_plan, segment_exec_program, Segmen
 #[derive(Clone, Debug)]
 pub(crate) struct BodyExt {
     pub(crate) inputs: usize,
-    pub(crate) body: Option<ElementwiseFusionPlan>,
+    pub(crate) body: Option<FusibleBody>,
 }
 
 impl ExtensionOp for BodyExt {
@@ -52,7 +53,7 @@ impl ExtensionOp for BodyExt {
     ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
         Ok(vec![(ctx.input_dtype(0)?, ctx.input_shape(0)?.to_vec())])
     }
-    fn fusible_elementwise_body(&self, dtype: DType) -> Option<ElementwiseFusionPlan> {
+    fn fusible_elementwise_body(&self, dtype: DType) -> Option<FusibleBody> {
         self.body.clone().filter(|body| body.dtype() == dtype)
     }
 }
@@ -64,6 +65,26 @@ pub(crate) fn unary_body(ops: &[ElementwiseFusionOp]) -> ElementwiseFusionPlan {
         .map(|(index, &op)| ElementwiseFusionInst::new(op, vec![index]))
         .collect::<Vec<_>>();
     ElementwiseFusionPlan::new(DType::F64, 1, vec![ops.len()], insts)
+}
+
+/// The same chain as [`unary_body`], built as an extension builds it.
+pub(crate) fn unary_fusible(ops: &[FusibleOp]) -> FusibleBody {
+    let mut body = FusibleBody::builder(DType::F64, 1);
+    let mut value = body.input(0).unwrap();
+    for &op in ops {
+        value = body.apply(op, &[value]).unwrap();
+    }
+    body.finish(&[value]).unwrap()
+}
+
+/// One operation on `arity` F64 inputs.
+fn one_op(op: FusibleOp, arity: usize) -> FusibleBody {
+    let mut body = FusibleBody::builder(DType::F64, arity);
+    let operands = (0..arity)
+        .map(|index| body.input(index).unwrap())
+        .collect::<Vec<_>>();
+    let value = body.apply(op, &operands).unwrap();
+    body.finish(&[value]).unwrap()
 }
 
 pub(crate) fn inst(op: ExecOp, inputs: Vec<usize>, output: usize) -> ExecInstruction {
@@ -84,11 +105,7 @@ pub(crate) fn inst(op: ExecOp, inputs: Vec<usize>, output: usize) -> ExecInstruc
     }
 }
 
-pub(crate) fn ext(
-    body: Option<ElementwiseFusionPlan>,
-    inputs: Vec<usize>,
-    output: usize,
-) -> ExecInstruction {
+pub(crate) fn ext(body: Option<FusibleBody>, inputs: Vec<usize>, output: usize) -> ExecInstruction {
     inst(
         ExecOp::Extension(Arc::new(BodyExt {
             inputs: inputs.len(),
@@ -111,7 +128,7 @@ fn program(instructions: Vec<ExecInstruction>, outputs: Vec<usize>, n_slots: usi
 
 #[test]
 fn extension_with_body_joins_the_elementwise_segment_and_is_spliced() {
-    let body = unary_body(&[ElementwiseFusionOp::Tanh, ElementwiseFusionOp::Exp]);
+    let body = unary_fusible(&[FusibleOp::Tanh, FusibleOp::Exp]);
     let program = program(
         vec![
             inst(ExecOp::Negate, vec![0], 1),
@@ -151,11 +168,29 @@ fn extension_with_body_joins_the_elementwise_segment_and_is_spliced() {
         .collect::<Vec<_>>();
     assert_eq!(inputs, [vec![0], vec![1], vec![2], vec![3]]);
     assert_eq!(plan.outputs(), &[4]);
+    // The region plan carries no trace of the builder: it is the hand-written
+    // program, so plan identity (and every cache keyed on it) is unchanged.
+    let direct = ElementwiseFusionPlan::new(
+        DType::F64,
+        1,
+        vec![4],
+        [
+            ElementwiseFusionOp::Negate,
+            ElementwiseFusionOp::Tanh,
+            ElementwiseFusionOp::Exp,
+            ElementwiseFusionOp::Abs,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(value, op)| ElementwiseFusionInst::new(op, vec![value]))
+        .collect(),
+    );
+    assert_eq!(plan, direct);
 }
 
 #[test]
 fn spliced_extension_output_read_later_stays_a_region_output() {
-    let body = unary_body(&[ElementwiseFusionOp::Tanh]);
+    let body = unary_fusible(&[FusibleOp::Tanh]);
     let program = program(
         vec![
             inst(ExecOp::Negate, vec![0], 1),
@@ -172,50 +207,72 @@ fn spliced_extension_output_read_later_stays_a_region_output() {
     assert_eq!(output_slots, &[2, 3]);
 }
 
-#[test]
-fn extension_without_a_well_formed_body_stays_an_ffi_boundary() {
-    let malformed = [
-        // Reads a value that is not defined yet.
-        ElementwiseFusionPlan::new(
-            DType::F64,
-            1,
-            vec![1],
-            vec![ElementwiseFusionInst::new(
-                ElementwiseFusionOp::Exp,
-                vec![1],
-            )],
-        ),
+/// Bodies that do not match a one-input, one-output F64 extension.
+fn mismatched_bodies() -> Vec<FusibleBody> {
+    let mut two_outputs = FusibleBody::builder(DType::F64, 1);
+    let x = two_outputs.input(0).unwrap();
+    let mut other_dtype = FusibleBody::builder(DType::F32, 1);
+    let y = other_dtype.input(0).unwrap();
+    vec![
         // Wrong input count.
-        ElementwiseFusionPlan::new(
-            DType::F64,
-            2,
-            vec![2],
-            vec![ElementwiseFusionInst::new(
-                ElementwiseFusionOp::Add,
-                vec![0, 1],
-            )],
-        ),
-        // Output past the last value.
-        ElementwiseFusionPlan::new(DType::F64, 1, vec![3], Vec::new()),
+        one_op(FusibleOp::Add, 2),
         // Two outputs for a one-output extension.
-        ElementwiseFusionPlan::new(DType::F64, 1, vec![0, 0], Vec::new()),
-        // A non-identity input view.
-        ElementwiseFusionPlan::with_input_views(
-            DType::F64,
-            vec![
-                tenferro_tensor::backend::ElementwiseFusionInputView::broadcast_in_dim(
-                    vec![4],
-                    vec![0],
-                ),
-            ],
-            vec![0],
-            Vec::new(),
-        ),
+        two_outputs.finish(&[x, x]).unwrap(),
         // Another dtype.
-        ElementwiseFusionPlan::new(DType::F32, 1, vec![0], Vec::new()),
-    ];
-    for body in [None].into_iter().chain(malformed.into_iter().map(Some)) {
-        let extension = ext(body.clone(), vec![1], 2);
+        other_dtype.finish(&[y]).unwrap(),
+    ]
+}
+
+/// An extension that hands out `body` whatever dtype is requested.
+#[derive(Debug)]
+struct AnyDtype(BodyExt);
+
+impl ExtensionOp for AnyDtype {
+    fn family_id(&self) -> &'static str {
+        "tenferro-runtime-tests.any-dtype.v1"
+    }
+    fn payload_hash(&self, state: &mut dyn Hasher) {
+        self.0.payload_hash(state);
+    }
+    fn payload_eq(&self, other: &dyn ExtensionOp) -> bool {
+        other.as_any().is::<Self>()
+    }
+    fn clone_arc(&self) -> Arc<dyn ExtensionOp> {
+        Arc::new(AnyDtype(self.0.clone()))
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn input_count(&self) -> usize {
+        1
+    }
+    fn output_count(&self) -> usize {
+        1
+    }
+    fn infer_output_meta(
+        &self,
+        ctx: &mut ExtensionShapeContext<'_>,
+    ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
+        self.0.infer_output_meta(ctx)
+    }
+    fn fusible_elementwise_body(&self, _dtype: DType) -> Option<FusibleBody> {
+        self.0.body.clone()
+    }
+}
+
+#[test]
+fn extension_without_a_matching_body_stays_an_ffi_boundary() {
+    let mut engine = CpuEngine::serial();
+    let x = tensor(&[0.0, 1.0]);
+    let bodies = mismatched_bodies().into_iter().map(Some);
+    for body in [None].into_iter().chain(bodies) {
+        let op = AnyDtype(BodyExt {
+            inputs: 1,
+            body: body.clone(),
+        });
+        let error = execute_fusible_body(&op, &[TensorRead::from_tensor(&x)], &mut engine);
+        assert!(error.is_err(), "{body:?}");
+        let extension = inst(ExecOp::Extension(Arc::new(op)), vec![1], 2);
         assert!(spliceable_extension_body(&extension).is_none(), "{body:?}");
         let program = program(
             vec![
@@ -236,9 +293,123 @@ fn extension_without_a_well_formed_body_stays_an_ffi_boundary() {
     }
 }
 
+/// Every public operation, run through a built body and through the directly
+/// constructed backend program, gives the same bits.
+#[test]
+fn built_bodies_match_the_direct_plans_bit_for_bit() {
+    use ElementwiseFusionOp as P;
+    use FusibleOp as F;
+    let cases = [
+        (F::Add, P::Add, 2),
+        (F::Subtract, P::Subtract, 2),
+        (F::Multiply, P::Multiply, 2),
+        (F::Negate, P::Negate, 1),
+        (F::Conj, P::Conj, 1),
+        (F::Divide, P::Divide, 2),
+        (F::Remainder, P::Remainder, 2),
+        (F::Abs, P::Abs, 1),
+        (F::Maximum, P::Maximum, 2),
+        (F::Minimum, P::Minimum, 2),
+        (F::Clamp, P::Clamp, 3),
+        (F::Exp, P::Exp, 1),
+        (F::Log, P::Log, 1),
+        (F::Sin, P::Sin, 1),
+        (F::Cos, P::Cos, 1),
+        (F::Tanh, P::Tanh, 1),
+        (F::Sqrt, P::Sqrt, 1),
+        (F::Rsqrt, P::Rsqrt, 1),
+        (F::Pow, P::Pow, 2),
+        (F::Expm1, P::Expm1, 1),
+        (F::Log1p, P::Log1p, 1),
+        (F::Erf, P::Erf, 1),
+        (F::Erfc, P::Erfc, 1),
+        (F::Xlogy, P::Xlogy, 2),
+        (F::Sigmoid, P::Sigmoid, 1),
+        (F::Silu, P::Silu, 1),
+        (F::Softplus, P::Softplus, 1),
+        (F::Gelu, P::Gelu, 1),
+        (F::GeluTanh, P::GeluTanh, 1),
+    ];
+    let mut engine = CpuEngine::serial();
+    let operands = [
+        tensor(&[0.25, 0.5, 1.5, 2.0]),
+        tensor(&[1.25, 0.75, 0.5, 3.0]),
+        tensor(&[0.5, 0.5, 1.0, 1.0]),
+    ];
+    for (public, private, arity) in cases {
+        let reads = operands[..arity]
+            .iter()
+            .map(TensorRead::from_tensor)
+            .collect::<Vec<_>>();
+        let op = BodyExt {
+            inputs: arity,
+            body: Some(one_op(public, arity)),
+        };
+        let built = execute_fusible_body(&op, &reads, &mut engine).unwrap();
+        let plan = ElementwiseFusionPlan::new(
+            DType::F64,
+            arity,
+            vec![arity],
+            vec![ElementwiseFusionInst::new(private, (0..arity).collect())],
+        );
+        let direct = evaluate_elementwise_plan(&mut engine, &reads, &plan).unwrap();
+        assert_eq!(bits(&built[0]), bits(&direct[0]), "{public:?}");
+    }
+}
+
+/// `(x + y) * x` and `tanh(x + y)`: two instructions deep, two outputs, run
+/// fused (above the CPU floor) and per op.
+#[test]
+fn multi_output_body_matches_the_direct_plan_bit_for_bit() {
+    let mut body = FusibleBody::builder(DType::F64, 2);
+    let (x, y) = (body.input(0).unwrap(), body.input(1).unwrap());
+    let sum = body.apply(FusibleOp::Add, &[x, y]).unwrap();
+    let product = body.apply(FusibleOp::Multiply, &[sum, x]).unwrap();
+    let tanh = body.apply(FusibleOp::Tanh, &[sum]).unwrap();
+    let body = body.finish(&[product, tanh]).unwrap();
+    let direct = ElementwiseFusionPlan::new(
+        DType::F64,
+        2,
+        vec![3, 4],
+        vec![
+            ElementwiseFusionInst::new(ElementwiseFusionOp::Add, vec![0, 1]),
+            ElementwiseFusionInst::new(ElementwiseFusionOp::Multiply, vec![2, 0]),
+            ElementwiseFusionInst::new(ElementwiseFusionOp::Tanh, vec![2]),
+        ],
+    );
+    assert_eq!(ElementwiseFusionPlan::from(body.clone()), direct);
+    let mut engine = CpuEngine::serial();
+    for len in [1000, 32 * 1024] {
+        let a = tensor(&(0..len).map(|i| (i % 11) as f64 * 0.3).collect::<Vec<_>>());
+        let b = tensor(&(0..len).map(|i| (i % 7) as f64 * -0.2).collect::<Vec<_>>());
+        let reads = [TensorRead::from_tensor(&a), TensorRead::from_tensor(&b)];
+        let built = evaluate_elementwise_plan(&mut engine, &reads, &body.clone().into()).unwrap();
+        let expected = evaluate_elementwise_plan(&mut engine, &reads, &direct).unwrap();
+        assert_eq!(built.len(), 2);
+        for (built, expected) in built.iter().zip(&expected) {
+            assert_eq!(bits(built), bits(expected), "len {len}");
+        }
+    }
+}
+
+/// The builder leaves dtype support to the kernels.
+#[test]
+fn unsupported_kernel_dtype_is_reported_at_execution() {
+    let mut body = FusibleBody::builder(DType::I32, 1);
+    let x = body.input(0).unwrap();
+    let y = body.apply(FusibleOp::Exp, &[x]).unwrap();
+    let op = BodyExt {
+        inputs: 1,
+        body: Some(body.finish(&[y]).unwrap()),
+    };
+    let x = Tensor::from_vec_col_major(vec![2], vec![1_i32, 2]).unwrap();
+    let mut engine = CpuEngine::serial();
+    assert!(execute_fusible_body(&op, &[TensorRead::from_tensor(&x)], &mut engine).is_err());
+}
+
 #[test]
 fn extension_reading_a_folded_view_is_not_spliced() {
-    let mut extension = ext(Some(unary_body(&[ElementwiseFusionOp::Exp])), vec![1], 2);
+    let mut extension = ext(Some(unary_fusible(&[FusibleOp::Exp])), vec![1], 2);
     extension.input_views = vec![(0, crate::exec::InputView::Transpose { perm: vec![0] })];
     assert!(spliceable_extension_body(&extension).is_none());
 }
@@ -252,7 +423,7 @@ fn execute_fusible_body_validates_its_inputs() {
     let mut engine = CpuEngine::serial();
     let op = BodyExt {
         inputs: 1,
-        body: Some(unary_body(&[ElementwiseFusionOp::Exp])),
+        body: Some(unary_fusible(&[FusibleOp::Exp])),
     };
     let x = tensor(&[0.0, 1.0]);
     let read = TensorRead::from_tensor(&x);
