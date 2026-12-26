@@ -54,6 +54,8 @@ metal = ["dep:t4a-metal-runtime", "dep:t4a-cuda-kernels"]
 # transfers over `t4a-hip-runtime` (tenferro-rs#3013 slice 1, #3030). Additive with
 # `cuda` and `metal`; no ROCm library is linked, everything is opened at run time.
 rocm = ["dep:t4a-hip-runtime"]
+# Test-only fault injection for downstream integration tests; off in every production build.
+test-hooks = []
 
 [dependencies]
 tenferro-core-ops = { path = "../tenferro-core-ops", version = "0.17.0" }

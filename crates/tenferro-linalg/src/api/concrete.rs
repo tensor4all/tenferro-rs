@@ -717,7 +717,7 @@ fn validate_dest_residency(
     op: &'static str,
     out: &TensorWrite<'_>,
 ) -> Res<()> {
-    validate_destination_residency(session, op, out, ClosingStep::Contraction)
+    validate_destination_residency(session, op, out, ClosingStep::Copy).map(|_| ())
 }
 
 /// Validates a result-shaped destination against its result and the read inputs, then copies an

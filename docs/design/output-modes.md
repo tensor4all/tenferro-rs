@@ -93,16 +93,27 @@ the triangular solve, and the contraction `(v diag(s⁺)) uᴴ`. The identity, t
 and SVD factors and the scaled products remain same-device intermediates, so a
 destination does not make these calls allocation-free. The destination's shape,
 dtype, overlap with the operands and residency on the executing engine are
-checked before the first factorization. `full_piv_lu_solve_into`
-is one provider call (`LinalgBackend::full_piv_lu_solve_read_into`). The registry
-`layout` entry of each operation states when its last step copies instead of
-writing directly.
+checked before the first factorization, as is the CUDA destination-view rank
+limit of the contraction's copy ABI for `pinv_into`. `full_piv_lu_solve_into`
+is one provider call (`LinalgBackend::full_piv_lu_solve_read_into`); its fallback
+preflights destination writability and whether the executing engine can write the
+destination before factorizing. The registry `layout` entry of each operation
+states when its last step copies instead of writing directly.
 
 | Entry | CUDA execution |
 | --- | --- |
 | `inv_into`, `lstsq_into` | The existing owned solve, then one device-local copy into the destination. |
-| `pinv_into` | The contraction hook: an owned destination is written directly, a supported destination view goes through a compact device scratch. |
+| `pinv_into` | The contraction computes into an owned temporary; one device-local copy fills the destination only after the contraction submission succeeds, so an error leaves it untouched. |
 | `full_piv_lu_solve_into` | Intentionally `Unsupported`, like the allocating entry. |
+
+On a CUDA session the `pinv_into` preflight is `CudaEngine::preflight_dot_destination`
+(`#[doc(hidden)] pub`, an owner-scoped bridge listed in `api/allowlist.txt`).
+`tenferro-linalg` cannot depend on `t4a-cuda-kernels`, which defines the rank
+limit of the CUDA dot copy ABI, so `tenferro-gpu` owns the destination admission
+check and the linalg crate calls it through the optional CUDA bridge. The
+preflight runs the dot write path's admission without writing: destination
+writability, engine health, allocation ownership, and the destination-view rank
+limit.
 
 A singular input of `inv_into` is a numerical failure on the CPU and leaves the
 destination untouched. The CUDA forward solve does not check singularity, so

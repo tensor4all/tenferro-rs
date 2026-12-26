@@ -5,7 +5,8 @@
 //! Hardware-gated (`#[ignore]`).
 
 use super::*;
-use tenferro_tensor::{Dest, Engine, TensorScalar, TensorWrite};
+use tenferro_linalg::NormOptions;
+use tenferro_tensor::{AxisVec, Dest, Engine, TensorScalar, TensorWrite};
 
 #[derive(Clone, Copy, Debug)]
 enum Op {
@@ -199,4 +200,129 @@ fn cuda_full_piv_lu_solve_into_is_unsupported_and_keeps_the_destination() {
     assert!(matches!(error, Error::Unsupported { .. }), "{error}");
     let kept = download(&gpu, &out);
     assert_eq!(kept.as_slice::<f64>().unwrap(), &[7.5; 2]);
+}
+
+/// A destination view above the dot copy ABI's rank limit is refused by `pinv_into` before the
+/// SVD, and the destination keeps its guards.
+#[test]
+#[ignore = "requires CUDA"]
+fn cuda_pinv_into_refuses_a_wide_destination_view_and_keeps_it_unchanged() {
+    assert!(gpu_available(), "CUDA test requires an available device");
+    let mut gpu = gpu_backend();
+    // One trailing batch axis past `t4a_cuda_kernels::MAX_RANK` (25): shape rank 26.
+    let mut shape = vec![2usize, 2usize];
+    shape.resize(26, 1);
+    let data: Vec<f64> = vec![4.0, 1.0, 2.0, 3.0];
+    let a = upload(&gpu, &tensor_f64(shape.clone(), data));
+    let sentinels = vec![7.5_f64; 4];
+    let mut root = upload(&gpu, &tensor_f64(vec![4], sentinels.clone()));
+    let mut strides = vec![1isize, 2];
+    strides.resize(26, 2);
+    let error = {
+        let view = root
+            .as_typed_mut::<f64>()
+            .unwrap()
+            .backend_region_view_mut(shape, strides, 0)
+            .unwrap();
+        TensorRead::from_tensor(&a)
+            .pinv_into(
+                &PinvOptions::default(),
+                &mut gpu,
+                Dest::overwrite(TensorWrite::from_view(tenferro_tensor::TensorViewMut::F64(
+                    view,
+                ))),
+            )
+            .expect_err("a destination view wider than the dot copy ABI")
+    };
+    assert!(
+        matches!(&error, Error::Unsupported { op, .. } if *op == "pinv_into"),
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("destination view rank 26"),
+        "{error}"
+    );
+    assert_eq!(
+        download(&gpu, &root).as_slice::<f64>().unwrap(),
+        sentinels.as_slice()
+    );
+}
+
+/// A copy-closing destination is not subject to the dot copy ABI's rank limit: `norm_into`
+/// writes a rank-26 destination view on CUDA, unlike `pinv_into`.
+#[test]
+#[ignore = "requires CUDA"]
+fn cuda_norm_into_accepts_a_wide_destination_view() {
+    assert!(gpu_available(), "CUDA test requires an available device");
+    let mut gpu = gpu_backend();
+    let rank = 26;
+    let mut shape = vec![1usize; rank];
+    shape[0] = 2;
+    let a = upload(&gpu, &tensor_f64(shape.clone(), vec![3.0, -4.0]));
+    let sentinels = vec![7.5_f64; 8];
+    let mut root = upload(&gpu, &tensor_f64(vec![8], sentinels.clone()));
+    let strides = vec![2isize; rank];
+    {
+        let view = root
+            .as_typed_mut::<f64>()
+            .unwrap()
+            .backend_region_view_mut(shape, strides, 1)
+            .unwrap();
+        a.norm_into(
+            &NormOptions::default().axes(Some(AxisVec::new())),
+            &mut gpu,
+            Dest::overwrite(TensorWrite::from_view(tenferro_tensor::TensorViewMut::F64(
+                view,
+            ))),
+        )
+        .expect("a copy-closing destination above the dot copy ABI's rank limit");
+    }
+    let mut expected = sentinels;
+    expected[1] = 3.0;
+    expected[3] = 4.0;
+    assert_eq!(
+        download(&gpu, &root).as_slice::<f64>().unwrap(),
+        expected.as_slice()
+    );
+}
+
+/// A contraction submission that reports a seal failure after its enqueue must leave the
+/// destination untouched: the staged product lives in the owned temporary, and the copy into
+/// `out` never runs. Without the staging, the direct write is already enqueued into `out`.
+#[test]
+#[ignore = "requires CUDA"]
+fn cuda_pinv_into_keeps_its_destination_when_the_contraction_seal_fails_after_enqueue() {
+    assert!(gpu_available(), "CUDA test requires an available device");
+    let mut gpu = gpu_backend();
+    let a = upload(
+        &gpu,
+        &tensor_f64(vec![3, 2], vec![4.0, 1.0, 0.5, 2.0, 3.0, -1.0]),
+    );
+    let sentinels = vec![7.5_f64; 6];
+    let mut out = upload(&gpu, &tensor_f64(vec![2, 3], sentinels.clone()));
+    tenferro_gpu::cuda::fail_next_contraction_seal_after_enqueue();
+    let error = TensorRead::from_tensor(&a)
+        .pinv_into(
+            &PinvOptions::default(),
+            &mut gpu,
+            Dest::overwrite(TensorWrite::from_tensor(&mut out)),
+        )
+        .expect_err("injected contraction seal failure after enqueue");
+    match &error {
+        Error::RuntimeState { op, .. } | Error::RuntimeStateSource { op, .. }
+            if *op == "dot_general_read" || *op == "dot_general_read_into" => {}
+        _ => panic!("unexpected failure: {error}"),
+    }
+    assert!(
+        error
+            .to_string()
+            .contains("injected contraction seal failure"),
+        "{error}"
+    );
+    let kept = download(&gpu, &out);
+    assert_eq!(
+        kept.as_slice::<f64>().unwrap(),
+        sentinels.as_slice(),
+        "a failed contraction submission must leave the destination untouched"
+    );
 }
