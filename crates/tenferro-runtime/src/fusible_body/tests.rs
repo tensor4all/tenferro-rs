@@ -138,7 +138,7 @@ fn extension_with_body_joins_the_elementwise_segment_and_is_spliced() {
         vec![3],
         4,
     );
-    let segments = segment_exec_program(&program);
+    let segments = segment_exec_program(&program, None);
     let [Segment::Fused {
         instructions,
         input_slots,
@@ -200,7 +200,7 @@ fn spliced_extension_output_read_later_stays_a_region_output() {
         vec![2, 3],
         4,
     );
-    let segments = segment_exec_program(&program);
+    let segments = segment_exec_program(&program, None);
     let [Segment::Fused { output_slots, .. }] = segments.as_slice() else {
         panic!("expected one fused segment, got {segments:?}");
     };
@@ -283,7 +283,7 @@ fn extension_without_a_matching_body_stays_an_ffi_boundary() {
             vec![3],
             4,
         );
-        let segments = segment_exec_program(&program);
+        let segments = segment_exec_program(&program, None);
         assert!(
             segments
                 .iter()

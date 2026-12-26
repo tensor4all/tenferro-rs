@@ -248,7 +248,7 @@ fn segmenter_isolates_consecutive_broadcast_multiply_triples() {
         shape_guards: Vec::new(),
     };
 
-    let segments = segment_exec_program(&program);
+    let segments = segment_exec_program(&program, None);
 
     assert_eq!(segments.len(), 2);
     for segment in segments {
@@ -274,7 +274,7 @@ fn segmenter_keeps_broadcast_multiply_chain_when_outputs_are_reused() {
         shape_guards: Vec::new(),
     };
 
-    let segments = segment_exec_program(&program);
+    let segments = segment_exec_program(&program, None);
 
     assert_eq!(segments.len(), 1);
     assert!(matches!(
@@ -298,7 +298,7 @@ fn segmenter_isolates_single_broadcast_multiply_pairs() {
         shape_guards: Vec::new(),
     };
 
-    let segments = segment_exec_program(&program);
+    let segments = segment_exec_program(&program, None);
 
     assert_eq!(segments.len(), 2);
     for segment in segments {
@@ -434,10 +434,125 @@ fn folded_broadcast_multiply_keeps_its_segment_boundary() {
         shape_guards: Vec::new(),
     };
 
-    let segments = segment_exec_program(&program);
+    let segments = segment_exec_program(&program, None);
 
     assert_eq!(segments.len(), 3, "{segments:?}");
     assert!(segments.iter().all(
         |segment| matches!(segment, Segment::Fused { instructions, .. } if instructions.len() == 1)
     ));
+}
+
+#[test]
+fn extension_with_mismatched_declared_shape_stays_an_ffi_boundary() {
+    use crate::fusible_body::tests::{ext, inst, unary_fusible};
+    use tenferro_tensor::fusible::{FusibleBody, FusibleOp};
+
+    // Unary extension reading an instruction output of shape [4] while
+    // declaring output shape [2, 2]: stays FFI even without program input shapes.
+    let mut bad_unary = ext(Some(unary_fusible(&[FusibleOp::Exp])), vec![1], 2);
+    bad_unary.output_shapes = vec![dim_shape(&[2, 2])].into_iter().collect();
+    bad_unary.output_extents = vec![exact_extents(&[2, 2])].into_iter().collect();
+    let program_from_inst = ExecProgram {
+        instructions: vec![
+            inst(ExecOp::Negate, vec![0], 1),
+            bad_unary.clone(),
+            inst(ExecOp::Abs, vec![2], 3),
+        ],
+        input_slots: vec![0],
+        output_slots: vec![3],
+        n_slots: 4,
+        shape_guards: Vec::new(),
+    };
+    let segments = segment_exec_program(&program_from_inst, None);
+    assert!(
+        segments.iter().any(|s| matches!(s, Segment::Ffi)),
+        "shape-mismatched extension after core op must stay Segment::Ffi, got {segments:?}"
+    );
+    assert!(
+        build_elementwise_fusion_plan(&program_from_inst.instructions, &[0], &[3]).is_none(),
+        "fusion plan builder must also reject shape-mismatched extension instructions"
+    );
+
+    // Binary extension reading direct program inputs [4] and [] while declaring []:
+    // with program input shapes provided, slot 0 ([4]) != [] keeps it Segment::Ffi.
+    let add_body = {
+        let mut builder = FusibleBody::builder(DType::F64, 2);
+        let lhs = builder.input(0).unwrap();
+        let rhs = builder.input(1).unwrap();
+        let sum = builder.apply(FusibleOp::Add, &[lhs, rhs]).unwrap();
+        builder.finish(&[sum]).unwrap()
+    };
+    let mut bad_binary = ext(Some(add_body.clone()), vec![0, 1], 2);
+    bad_binary.output_shapes = vec![dim_shape(&[])].into_iter().collect();
+    bad_binary.output_extents = vec![exact_extents(&[])].into_iter().collect();
+    let mut abs_scalar = inst(ExecOp::Abs, vec![2], 3);
+    abs_scalar.output_shapes = vec![dim_shape(&[])].into_iter().collect();
+    abs_scalar.output_extents = vec![exact_extents(&[])].into_iter().collect();
+    let program_from_inputs = ExecProgram {
+        instructions: vec![bad_binary, abs_scalar],
+        input_slots: vec![0, 1],
+        output_slots: vec![3],
+        n_slots: 4,
+        shape_guards: Vec::new(),
+    };
+    let input_shapes = vec![Some(dim_shape(&[4])), Some(dim_shape(&[]))];
+    let segments = segment_exec_program(&program_from_inputs, Some(&input_shapes));
+    assert!(
+        matches!(segments.as_slice(), [Segment::Ffi, Segment::Fused { .. }]),
+        "binary extension with unequal input/output shapes must stay FFI, got {segments:?}"
+    );
+
+    // Matching binary inputs [4] and [4] declaring [4] continue to fuse cleanly.
+    let good_binary = ext(Some(add_body), vec![0, 1], 2);
+    let good_program = ExecProgram {
+        instructions: vec![good_binary, inst(ExecOp::Abs, vec![2], 3)],
+        input_slots: vec![0, 1],
+        output_slots: vec![3],
+        n_slots: 4,
+        shape_guards: Vec::new(),
+    };
+    let matching_shapes = vec![Some(dim_shape(&[4])), Some(dim_shape(&[4]))];
+    let segments = segment_exec_program(&good_program, Some(&matching_shapes));
+    let [Segment::Fused {
+        instructions,
+        input_slots,
+        output_slots,
+        ..
+    }] = segments.as_slice()
+    else {
+        panic!("matching-shape binary extension must fuse into one segment, got {segments:?}");
+    };
+    let plan = build_elementwise_fusion_plan(instructions, input_slots, output_slots)
+        .expect("matching-shape binary extension should build a fusion plan");
+    assert_eq!(plan.ops().len(), 2);
+}
+
+#[test]
+fn unknown_program_input_refuses_extension_splice_without_poisoning_known_sibling() {
+    use crate::fusible_body::tests::{ext, inst, unary_fusible};
+    use tenferro_tensor::fusible::FusibleOp;
+
+    // Input 0 has unknown shape (`None`); input 1 has exact shape `[4]`.
+    // An extension reading input 0 must stay `Segment::Ffi` while an extension
+    // reading only input 1 (matching its declared `[4]` output) still fuses.
+    let program = ExecProgram {
+        instructions: vec![
+            ext(Some(unary_fusible(&[FusibleOp::Exp])), vec![0], 2),
+            ext(Some(unary_fusible(&[FusibleOp::Tanh])), vec![1], 3),
+            inst(ExecOp::Abs, vec![3], 4),
+        ],
+        input_slots: vec![0, 1],
+        output_slots: vec![2, 4],
+        n_slots: 5,
+        shape_guards: Vec::new(),
+    };
+    let mixed_input_shapes = vec![None, Some(dim_shape(&[4]))];
+    let segments = segment_exec_program(&program, Some(&mixed_input_shapes));
+    assert!(
+        matches!(
+            segments.as_slice(),
+            [Segment::Ffi, Segment::Fused { instructions, .. }] if instructions.len() == 2
+        ),
+        "unknown input slot must block its extension from splicing while known sibling fuses, got {segments:?}"
+    );
 }
