@@ -740,9 +740,10 @@ type AxisVec = TinyVec<[usize; 4]>;
 // Pass 0: ConjSinking
 // ============================================================================
 //
-// Move `Conj` through shape-preserving standard ops so layout passes can still
-// see through Transpose/Reshape and `dot_conj_folding` can finally fold input
-// conjugation into the GEMM backend call.
+// Move `Conj` through single-use non-contraction commuting standard ops so
+// layout passes can still see through Transpose/Reshape and `dot_conj_folding`
+// can fold input conjugation into `DotGeneralWithConj` without cloning
+// multi-use or contraction producers.
 
 /// Sink `Conj` through commuting standard ops.
 ///
@@ -783,6 +784,7 @@ fn conj_sinking_one_pass(
     input_shapes: &[Vec<DimExpr>],
 ) -> Result<bool> {
     let mut slot_meta = collect_input_slot_meta(program, input_dtypes)?;
+    let live_use_counts = live_slot_use_counts(program)?;
     let mut redirect: Vec<usize> = (0..program.n_slots).collect();
     let mut conj_cache: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
     let mut new_instructions = Vec::with_capacity(program.instructions.len());
@@ -806,8 +808,20 @@ fn conj_sinking_one_pass(
                     continue;
                 }
 
-                if let Some(commuting_inputs) =
-                    conj_commuting_input_indices(producer, producer.input_slots.len(), &slot_meta)
+                let is_live_conj = instr.effectful
+                    || instr
+                        .output_slots
+                        .iter()
+                        .any(|&slot| live_use_counts.get(slot).copied().is_some_and(|c| c > 0));
+                if is_live_conj
+                    && producer.output_slots.len() == 1
+                    && !producer.effectful
+                    && live_use_counts.get(input_slot).copied() == Some(1)
+                    && let Some(commuting_inputs) = conj_commuting_input_indices(
+                        producer,
+                        producer.input_slots.len(),
+                        &slot_meta,
+                    )
                 {
                     let mut input_slots = producer.input_slots.clone();
                     let op = producer.op.clone();
@@ -845,6 +859,46 @@ fn conj_sinking_one_pass(
     }
     program.instructions = new_instructions;
     Ok(changed)
+}
+
+fn live_slot_use_counts(program: &ExecProgram) -> Result<Vec<usize>> {
+    let mut live_slots = vec![false; program.n_slots];
+    let mut counts = vec![0usize; program.n_slots];
+    for &slot in &program.output_slots {
+        let (Some(live), Some(count)) = (live_slots.get_mut(slot), counts.get_mut(slot)) else {
+            return Err(invalid_compiled_graph(format!(
+                "live-use output slot {slot} is outside slot table of length {}",
+                program.n_slots
+            )));
+        };
+        *live = true;
+        *count += 1;
+    }
+    for instr in program.instructions.iter().rev() {
+        let mut has_live_output = instr.effectful;
+        for &slot in &instr.output_slots {
+            let Some(&is_live) = live_slots.get(slot) else {
+                return Err(invalid_compiled_graph(format!(
+                    "live-use instruction output slot {slot} is outside slot table of length {}",
+                    program.n_slots
+                )));
+            };
+            has_live_output |= is_live;
+        }
+        for &slot in &instr.input_slots {
+            let (Some(live), Some(count)) = (live_slots.get_mut(slot), counts.get_mut(slot)) else {
+                return Err(invalid_compiled_graph(format!(
+                    "live-use instruction input slot {slot} is outside slot table of length {}",
+                    program.n_slots
+                )));
+            };
+            if has_live_output {
+                *live = true;
+                *count += 1;
+            }
+        }
+    }
+    Ok(counts)
 }
 
 fn collect_input_slot_meta(
@@ -1065,10 +1119,7 @@ fn conj_commuting_input_indices(
     slot_meta: &[Option<SlotMeta>],
 ) -> Option<Vec<usize>> {
     match &producer.op {
-        ExecOp::Add | ExecOp::Multiply | ExecOp::Divide | ExecOp::DotGeneral(_) => {
-            Some((0..input_len).collect())
-        }
-        ExecOp::DotGeneralWithConj { .. } => Some((0..input_len).collect()),
+        ExecOp::Add | ExecOp::Multiply | ExecOp::Divide => Some((0..input_len).collect()),
         ExecOp::Convert { .. } => {
             let input_dtype = producer
                 .input_slots
