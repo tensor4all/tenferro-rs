@@ -159,7 +159,7 @@ assert_eq!(x.as_slice::<f64>()?, &[2.0, 3.0]);
 ```
 <!-- end-snippet-source -->
 
-### Reusing CPU destinations across a solve
+### Reusing CPU destinations across scaling, reduction and solve
 
 Run from the repository root:
 
@@ -167,15 +167,16 @@ Run from the repository root:
 cargo run -p tenferro-linalg --example reusable_solve
 ```
 
-The example uses one serial CPU engine and allocates the row-scaled matrix and
-solution buffers before the loop. `mul_into` broadcasts a column of row weights
-into the preallocated matrix; `reduce_sum_keepdims` then allocates a new RHS
-column each iteration because there is no public `reduce_sum_keepdims_into`.
-`solve_into` writes directly to the compact column-major solution buffer on
-this path. Provider LU scratch is separate from the caller's buffers, and
-other destination layouts can require a full same-device result followed by a
-copy. The example checks two different RHS inputs, NaN-poisoned initial
-buffers, and the residual against the allocating RHS.
+The example uses one serial CPU engine and allocates the row-scaled matrix,
+RHS column and solution buffers before the loop. `mul_into` broadcasts a
+column of row weights into the preallocated matrix; `reduce_sum_keepdims_into`
+reuses the RHS destination; and `solve_into` writes directly to the compact
+column-major solution buffer. The reduction is a materialize-and-copy route:
+internally it still computes into one same-device result temporary and copies
+into the caller's RHS buffer. Provider LU scratch is separate from the
+caller's buffers, and other destination layouts can require a full same-device
+result followed by a copy. The example checks two different RHS inputs,
+NaN-poisoned initial buffers, and the residual against the allocating RHS.
 
 To reproduce the isolated warm solve allocation check (not a measurement of
 all three stages), run:
@@ -186,8 +187,8 @@ cargo test -p tenferro-linalg --test cpu_linalg_allocation solve_into_and_comple
 
 For the test's warmed 16 × 16 `f64` solve, the Rust allocator observes zero
 allocation calls and thus zero newly allocated temporary bytes per measured
-call. This does not count retained provider scratch or the allocating RHS in
-the example.
+call. This does not count retained provider scratch or the reduction's
+materialize-and-copy temporary.
 
 ## Conjugated Products
 
@@ -263,6 +264,43 @@ the conjugated operand once outside a loop, see
 [Conjugated Operands](https://github.com/tensor4all/tenferro-sci-rs/blob/main/docs/guides/einsum.md#conjugated-operands). For a Hermitian rank-k
 update that writes one triangle (HERK), see
 [#2673](https://github.com/tensor4all/tenferro-rs/issues/2673).
+
+### Blocked accumulation into a destination view
+
+Run from the repository root:
+
+```sh
+cargo run -p tenferro-linalg --example blocked_accumulation
+```
+
+The example computes complex `C = A^H B` for `A` of shape `[K, M]` and `B` of
+shape `[K, N]`, with `K = 10` tiled as `4 + 4 + 2` and `C` an offset/strided
+view of a larger guard-filled parent buffer. The first tile uses
+`Dest::overwrite` on the NaN-poisoned view, later tiles use
+`Dest::accumulate`, and a separate call uses `Dest::scaled` on the same view.
+A `K = 0` input has zero tiles; the example performs one overwrite contraction
+on the empty axis so the destination becomes zero instead of keeping its
+poison. The blocked and scaled results are checked against allocating
+`dot_general_with` references within `64 * K * f64::EPSILON` relative max
+error, and the guard elements outside the view stay unchanged.
+
+To reproduce the warm allocation and temporary-byte measurements, run:
+
+```sh
+cargo test -p tenferro-cpu --test dot_into_allocations dot_into_requests_no_result_sized_temporary -- --nocapture
+```
+
+The test covers real and complex products (including complex conjugation),
+batched and strided destinations, and serial and 2-thread engines. It asserts
+zero allocator calls and zero newly allocated temporary bytes in steady state,
+checks that no result-sized temporary appears, and prints the first, second,
+warm and unretained-scratch byte counts for its odd 65 × 67, 193 × 195 and
+385 × 387 shapes. On CPU, `matmul_into` and `dot_general_into` write compact
+and strided host destinations directly for `f32`, `f64`, `c32` and `c64`.
+CUDA writes compact destinations directly and stages a strided destination
+through same-device compact scratch; providers using the trait default
+materialize a result-sized temporary. Traced and eager layers have no
+`dot_general_into`.
 
 ## Concrete Cholesky
 
