@@ -136,6 +136,28 @@ runs, and invalid modes or metadata leave the destination untouched. The
 temporary and copy path do not transfer devices. A provider or copy failure
 after validation leaves the destination contents unspecified.
 
+## Concrete indexing destinations
+
+`gather_into`, `scatter_into`, `dynamic_slice_into`,
+`dynamic_update_slice_into` and `take_along_axis_into` accept only
+`Dest::Overwrite` and are concrete-layer materialize-and-copy routes. Each
+validates destination mode, dtype, final result shape, writable storage,
+placement and non-overlap with every operand before the provider runs, computes
+the result through the same `*_read` or composite route as its allocating
+entry, and copies the complete result with the engine's validated
+`copy_read_into` path. They allocate one result-sized temporary on the same
+placement; they are not direct destination writes and do not transfer devices.
+Every defined result element is written: for `scatter_into` and
+`dynamic_update_slice_into`, untouched elements equal the allocating result
+even when the destination initially holds garbage, and the additive scatter
+inside `scatter` does not enable `Dest::Accumulate`. The existing index
+representations, dimension numbers, signed axes, range clamping, duplicate-index
+semantics and empty selections are preserved; the base input is never mutated.
+Traced and eager layers keep only the allocating forms. Unsupported destination
+modes and invalid metadata or operands fail before any destination byte is
+written. A provider or copy failure after validation leaves the destination
+contents unspecified.
+
 ## Structural Results
 
 The concrete-layer structural destinations `tril_into`, `triu_into`,

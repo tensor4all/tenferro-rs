@@ -13,7 +13,7 @@ use tenferro_tensor::{
     AsView, CompareDir, Conj, DType, Dest, DestMode, DotGeneralAccumulation, DotGeneralConfig,
     DotGeneralOptions, DynRank, Engine, Error, GatherConfig, PadConfig, Repr, ScatterConfig,
     ShapeVec, SliceConfig, Tensor, TensorLayout, TensorRead, TensorViewMut, TensorWrite,
-    TypedTensorViewMut,
+    TypedTensorViewMut, ValidationError,
 };
 
 use super::{axes, body};
@@ -163,6 +163,91 @@ fn prepare_overwrite_dest<'a>(
         validate_read_into_destination(op, std::slice::from_ref(*input), &out)?;
     }
     Ok(out)
+}
+
+/// Result shape of an XLA-style gather, computed from shapes and configuration
+/// before the provider runs so destination metadata can be validated first.
+fn gather_result_shape(
+    op: &'static str,
+    operand_shape: &[usize],
+    index_shape: &[usize],
+    config: &GatherConfig,
+) -> Res<Vec<usize>> {
+    let rank = operand_shape.len();
+    if config.slice_sizes.len() != rank {
+        return Err(Error::rank_mismatch(op, rank, config.slice_sizes.len()));
+    }
+    if config.index_vector_dim > index_shape.len() {
+        return Err(Error::validation(
+            op,
+            ValidationError::AxisOutOfBounds {
+                axis: isize::try_from(config.index_vector_dim).unwrap_or(isize::MAX),
+                rank: index_shape.len(),
+            },
+        ));
+    }
+    for (operand_dim, &slice_size) in config.slice_sizes.iter().enumerate() {
+        if slice_size > operand_shape[operand_dim] {
+            return Err(Error::shape_mismatch(
+                op,
+                vec![operand_shape[operand_dim]],
+                vec![slice_size],
+            ));
+        }
+    }
+    let window_dims: Vec<usize> = (0..rank)
+        .filter(|dim| !config.collapsed_slice_dims.contains(dim))
+        .collect();
+    if config.offset_dims.len() != window_dims.len() {
+        return Err(Error::rank_mismatch(
+            op,
+            window_dims.len(),
+            config.offset_dims.len(),
+        ));
+    }
+    let batch_shape: Vec<usize> = if config.index_vector_dim == index_shape.len() {
+        index_shape.to_vec()
+    } else {
+        index_shape
+            .iter()
+            .enumerate()
+            .filter_map(|(axis, &dim)| (axis != config.index_vector_dim).then_some(dim))
+            .collect()
+    };
+    let out_rank = batch_shape.len() + config.offset_dims.len();
+    let mut out_shape = vec![0usize; out_rank];
+    let mut mapped = vec![false; out_rank];
+    for (offset_axis, &out_axis) in config.offset_dims.iter().enumerate() {
+        if out_axis >= out_rank {
+            return Err(Error::validation(
+                op,
+                ValidationError::AxisOutOfBounds {
+                    axis: isize::try_from(out_axis).unwrap_or(isize::MAX),
+                    rank: out_rank,
+                },
+            ));
+        }
+        if mapped[out_axis] {
+            return Err(Error::validation(
+                op,
+                ValidationError::DuplicateAxis {
+                    axis: out_axis,
+                    role: "offset_dims",
+                },
+            ));
+        }
+        mapped[out_axis] = true;
+        let operand_dim = window_dims[offset_axis];
+        out_shape[out_axis] = config.slice_sizes[operand_dim];
+    }
+    let mut batch_axis = 0usize;
+    for (out_axis, slot) in out_shape.iter_mut().enumerate() {
+        if !mapped[out_axis] {
+            *slot = batch_shape[batch_axis];
+            batch_axis += 1;
+        }
+    }
+    Ok(out_shape)
 }
 
 /// Erase, then validate, an overwrite-only destination of a typed or erased
@@ -1448,6 +1533,30 @@ where
     )
 }
 
+pub(crate) fn gather_into<X: AsView + ?Sized>(
+    a: &X,
+    indices: &impl AsView,
+    config: GatherConfig,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let a = a.as_read();
+    let indices = indices.as_read();
+    let expected_shape = gather_result_shape("gather", a.shape(), indices.shape(), &config)?;
+    let out = prepare_typed_overwrite_dest::<X>(
+        "gather_into",
+        &[&a, &indices],
+        Some(&expected_shape),
+        Some(a.dtype()),
+        dest,
+    )?;
+    let result = body::gather(a, indices, &config, e)?;
+    e.copy_read_into(TensorRead::from_tensor(&result), out)
+}
+
 pub(crate) fn scatter<X: AsView + ?Sized>(
     a: &X,
     indices: &impl AsView,
@@ -1470,6 +1579,32 @@ where
     )
 }
 
+pub(crate) fn scatter_into<X: AsView + ?Sized>(
+    a: &X,
+    indices: &impl AsView,
+    updates: &impl AsView,
+    config: ScatterConfig,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let a = a.as_read();
+    let indices = indices.as_read();
+    let updates = updates.as_read();
+    let expected_shape = a.shape().to_vec();
+    let out = prepare_typed_overwrite_dest::<X>(
+        "scatter_into",
+        &[&a, &indices, &updates],
+        Some(&expected_shape),
+        Some(a.dtype()),
+        dest,
+    )?;
+    let result = body::scatter(a, indices, updates, &config, e)?;
+    e.copy_read_into(TensorRead::from_tensor(&result), out)
+}
+
 pub(crate) fn dynamic_slice<X: AsView + ?Sized>(
     a: &X,
     starts: &impl AsView,
@@ -1485,6 +1620,30 @@ where
     )
 }
 
+pub(crate) fn dynamic_slice_into<X: AsView + ?Sized>(
+    a: &X,
+    starts: &impl AsView,
+    sizes: &[usize],
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let a = a.as_read();
+    let starts = starts.as_read();
+    let expected_shape = sizes.to_vec();
+    let out = prepare_typed_overwrite_dest::<X>(
+        "dynamic_slice_into",
+        &[&a, &starts],
+        Some(&expected_shape),
+        Some(a.dtype()),
+        dest,
+    )?;
+    let result = body::dynamic_slice(a, starts, sizes, e)?;
+    e.copy_read_into(TensorRead::from_tensor(&result), out)
+}
+
 pub(crate) fn dynamic_update_slice<X: AsView + ?Sized>(
     a: &X,
     update: &impl AsView<Repr = X::Repr>,
@@ -1498,6 +1657,31 @@ where
         "dynamic_update_slice",
         body::dynamic_update_slice(a.as_read(), update.as_read(), starts.as_read(), e)?,
     )
+}
+
+pub(crate) fn dynamic_update_slice_into<X: AsView + ?Sized>(
+    a: &X,
+    update: &impl AsView<Repr = X::Repr>,
+    starts: &impl AsView,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let a = a.as_read();
+    let update = update.as_read();
+    let starts = starts.as_read();
+    let expected_shape = a.shape().to_vec();
+    let out = prepare_typed_overwrite_dest::<X>(
+        "dynamic_update_slice_into",
+        &[&a, &update, &starts],
+        Some(&expected_shape),
+        Some(a.dtype()),
+        dest,
+    )?;
+    let result = body::dynamic_update_slice(a, update, starts, e)?;
+    e.copy_read_into(TensorRead::from_tensor(&result), out)
 }
 
 pub(crate) fn convert<X: AsView + ?Sized>(a: &X, to: DType, e: &mut dyn Engine) -> Res<Tensor>
@@ -1775,6 +1959,36 @@ where
             e,
         )?,
     )
+}
+
+pub(crate) fn take_along_axis_into<X: AsView + ?Sized>(
+    a: &X,
+    indices: &impl AsView,
+    axis: isize,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let a = a.as_read();
+    let indices = indices.as_read();
+    let axis = axes::axis("take_along_axis", axis, a.shape().len())?;
+    let expected_shape = crate::composite::take_along_axis_output_shape(
+        a.shape(),
+        indices.shape(),
+        indices.dtype(),
+        axis,
+    )?;
+    let out = prepare_typed_overwrite_dest::<X>(
+        "take_along_axis_into",
+        &[&a, &indices],
+        Some(&expected_shape),
+        Some(a.dtype()),
+        dest,
+    )?;
+    let result = body::take_along_axis(a, indices, axis, e)?;
+    e.copy_read_into(TensorRead::from_tensor(&result), out)
 }
 
 pub(crate) fn layer_norm<X: AsView + ?Sized>(
