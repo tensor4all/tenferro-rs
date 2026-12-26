@@ -4301,10 +4301,10 @@ pub trait Engine: TensorBackendOps + SessionCachedDot + TensorDeviceTransfer {
 
     /// Fused real-float `NormRow` input VJP over any axis.
     ///
-    /// With `g = dy * weight` and `xhat` the normalized input,
-    /// `dx = inv * (g - mean(g) - xhat * mean(g * xhat))` for `layer_norm`
-    /// (`stats.mean` present) and `dx = inv * (g - xhat * mean(g * xhat))` for
-    /// `rms_norm`. Returning `Ok(None)` declines the fast path.
+    /// With `g = dy * weight`, `xhat` the normalized input and
+    /// `g_c = g - xhat * mean(g * xhat)`, `dx = inv * (g_c - mean(g_c))` for
+    /// `layer_norm` (`stats.mean` present) and `dx = inv * g_c` for `rms_norm`.
+    /// Returning `Ok(None)` declines the fast path.
     ///
     /// # Errors
     ///

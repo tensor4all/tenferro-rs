@@ -387,6 +387,80 @@ fn norm_row_fallback_matches_the_row_kernel() {
     }
 }
 
+/// The fallback composite centers the corrected cotangent, like the primitive
+/// backward pass, even when a large offset makes the rounded centered row sum
+/// nonzero.
+#[test]
+fn norm_row_fallback_centers_the_corrected_cotangent_on_large_offset_rows() {
+    use crate::composite::{norm_impl, norm_vjp_input};
+    use crate::composite::{NormAffine, NormResiduals};
+
+    fn read(tensor: &Tensor) -> TensorRead<'_> {
+        TensorRead::from_tensor(tensor)
+    }
+    let base = (1_u64 << 52) as f64;
+    let x = Tensor::from_vec_col_major(vec![2], vec![base, base + 1.0]).unwrap();
+    let dy = Tensor::from_vec_col_major(vec![2], vec![0.0, 1.0]).unwrap();
+    let eps = 1e-5;
+
+    // The primitive backward pass of the same row: mean, centered, variance,
+    // rsqrt and multiply, differentiated in scalar f64.
+    let mean = (base + (base + 1.0)) / 2.0;
+    let centered = [base - mean, base + 1.0 - mean];
+    let variance = (centered[0] * centered[0] + centered[1] * centered[1]) / 2.0;
+    let inv = 1.0 / (variance + eps).sqrt();
+    let mut bar_centered = [0.0 * inv, 1.0 * inv];
+    let bar_inv = 0.0 * centered[0] + 1.0 * centered[1];
+    let bar_variance = bar_inv * (-0.5 * inv * inv * inv);
+    for i in 0..2 {
+        bar_centered[i] += bar_variance * centered[i];
+    }
+    let bar_mean = -(bar_centered[0] + bar_centered[1]);
+    let want = [
+        bar_centered[0] + bar_mean / 2.0,
+        bar_centered[1] + bar_mean / 2.0,
+    ];
+    assert!(want[0] < 0.0 && want[1] > 0.0, "{want:?}");
+
+    let mut engine = CpuEngine::serial();
+    let mut ops = super::SessionComposite::new(&mut engine);
+    let input = SessionValue::borrowed(read(&x));
+    let parts = norm_impl(
+        &mut ops,
+        "layer_norm",
+        &input,
+        0,
+        NormAffine {
+            weight: None,
+            bias: None,
+        },
+        eps,
+        true,
+        true,
+    )
+    .unwrap();
+    let _output = ops.finish(parts.output).unwrap();
+    let mean_t = ops.finish(parts.mean.unwrap()).unwrap();
+    let inv_t = ops.finish(parts.inv.unwrap()).unwrap();
+    let cotangent = SessionValue::borrowed(read(&dy));
+    let mean_value = SessionValue::borrowed(read(&mean_t));
+    let inv_value = SessionValue::borrowed(read(&inv_t));
+    let saved = NormResiduals {
+        input: &input,
+        mean: Some(&mean_value),
+        inv: &inv_value,
+        cotangent: &cotangent,
+    };
+    let dx = norm_vjp_input(&mut ops, &saved, None, 0).unwrap();
+    let got = values(&ops.finish(dx).unwrap());
+    for (i, (&g, &w)) in got.iter().zip(&want).enumerate() {
+        assert!(
+            (g - w).abs() <= 1e-10 * w.abs(),
+            "composite large-offset dx[{i}]: {g} vs primitive {w}"
+        );
+    }
+}
+
 /// The untracked norm composite launches no broadcast kernel: the statistics and
 /// the borrowed `weight` and `bias` are all read as views.
 #[test]

@@ -611,6 +611,53 @@ fn lowers_empty_norm_axis_to_zero_statistics() {
                     .any(|line| line.trim() == format!("return {names} : {types}")),
                 "{text}"
             );
+
+            // The empty-axis input VJP is the dy passthrough, for both norms.
+            let mut builder = SemanticProgramBuilder::new();
+            let x = builder
+                .input(ProgramInputSpec::new(DType::F32, shape.to_vec()))
+                .unwrap();
+            let dy = builder
+                .input(ProgramInputSpec::new(DType::F32, shape.to_vec()))
+                .unwrap();
+            let reduced: Vec<_> = if axis == 0 {
+                vec![shape[1].clone()]
+            } else {
+                vec![shape[0].clone()]
+            };
+            let mut inputs = vec![x, dy];
+            if center {
+                inputs.push(
+                    builder
+                        .input(ProgramInputSpec::new(DType::F32, reduced.clone()))
+                        .unwrap(),
+                );
+            }
+            inputs.push(
+                builder
+                    .input(ProgramInputSpec::new(DType::F32, reduced))
+                    .unwrap(),
+            );
+            let outputs = builder
+                .add_op(
+                    CoreSemanticOp::NormRowVjpInput {
+                        axis,
+                        center,
+                        weight: false,
+                    },
+                    &inputs,
+                )
+                .unwrap()
+                .to_vec();
+            let program = builder.finish(&outputs).unwrap();
+            let module = lower_to_stablehlo(&program.program).unwrap();
+            let text = module.as_str();
+            assert!(
+                text.lines()
+                    .any(|line| line.trim() == format!("return %arg1 : tensor<{tensor_ty}xf32>")),
+                "{text}"
+            );
+            assert!(!text.contains("stablehlo.subtract"), "{text}");
         }
     }
 }

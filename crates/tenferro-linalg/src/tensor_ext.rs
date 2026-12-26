@@ -743,6 +743,14 @@ fn det_impl<B: LinalgBackend + ?Sized>(
     backend: &mut B,
 ) -> tenferro_tensor::Result<Tensor> {
     let magnitude = backend.exp_read(TensorRead::from_tensor(&logabsdet))?;
+    // Complex inputs yield a complex `sign` and a real `logabsdet`; `mul_read`
+    // requires matching dtypes for batched (non-scalar) outputs, so cast the
+    // real magnitude to `sign`'s dtype before multiplying.
+    let magnitude = if magnitude.dtype() == sign.dtype() {
+        magnitude
+    } else {
+        backend.convert_read(TensorRead::from_tensor(&magnitude), sign.dtype())?
+    };
     backend.mul_read(
         TensorRead::from_tensor(&sign),
         TensorRead::from_tensor(&magnitude),
@@ -788,23 +796,25 @@ fn pinv_read<B: LinalgBackend + ?Sized>(
 
 /// Which rule the closing step of a composite puts on a host destination.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ClosingStep {
+pub(crate) enum ClosingStep {
     /// A solve: the destination carries the placement the CPU engine gives its results.
     Solve,
-    /// A contraction: any host memory.
+    /// A contraction: any host memory; on CUDA the dot destination admission runs first.
     Contraction,
+    /// A copy of an allocated result: any host memory, and no dot destination admission on
+    /// CUDA (the copy path serves destination views above the dot copy ABI's rank limit).
+    Copy,
 }
 
 /// Checks a composite's destination before anything is computed: shape, dtype and writability,
 /// storage overlap with the operands, and residency on the engine that will write it.
-fn validate_composite_destination(
-    session: &mut dyn Engine,
+pub(crate) fn validate_composite_destination_metadata(
     op: &'static str,
     shape: &[usize],
     dtype: DType,
     inputs: &[TensorRead<'_>],
     out: &TensorWrite<'_>,
-    closing: ClosingStep,
+    expected_placement: Option<&Placement>,
 ) -> tenferro_tensor::Result<()> {
     if out.shape() != shape {
         return Err(tenferro_tensor::Error::shape_mismatch(
@@ -820,26 +830,60 @@ fn validate_composite_destination(
             out.dtype(),
         ));
     }
+    if let Some(expected_placement) = expected_placement
+        && out.as_read().placement() != expected_placement
+    {
+        return Err(tenferro_tensor::Error::invalid_argument(
+            op,
+            "out",
+            format!(
+                "destination placement {:?} does not match input placement {:?}",
+                out.as_read().placement(),
+                expected_placement
+            ),
+        ));
+    }
     out.ensure_writable(op)?;
-    tenferro_tensor::backend::validate_read_into_destination(op, inputs, out)?;
+    tenferro_tensor::backend::validate_read_into_destination(op, inputs, out)
+}
+
+pub(crate) fn validate_composite_destination(
+    session: &mut dyn Engine,
+    op: &'static str,
+    shape: &[usize],
+    dtype: DType,
+    inputs: &[TensorRead<'_>],
+    out: &TensorWrite<'_>,
+    closing: ClosingStep,
+) -> tenferro_tensor::Result<bool> {
+    validate_composite_destination_metadata(op, shape, dtype, inputs, out, None)?;
     validate_destination_residency(session, op, out, closing)
 }
 
 /// Refuses a destination the closing step could not write on `session`, so that no factorization
-/// runs first. A session without a linalg capability is left to [`with_linalg_backend`].
-fn validate_destination_residency(
+/// runs first. Returns whether the closing contraction must stage its result into an owned
+/// temporary: the CUDA contraction writes through a raw submission whose seal can fail after
+/// cuTENSOR has already enqueued the write, so computing into a temporary and copying only after
+/// the contraction succeeds keeps `out` untouched on every error path. A session without a linalg
+/// capability is left to [`with_linalg_backend`].
+pub(crate) fn validate_destination_residency(
     session: &mut dyn Engine,
     op: &'static str,
     out: &TensorWrite<'_>,
     closing: ClosingStep,
-) -> tenferro_tensor::Result<()> {
-    let out = out.as_read();
+) -> tenferro_tensor::Result<bool> {
     #[cfg(feature = "cuda")]
-    if let Some(checked) = with_cuda_engine(session, |backend| {
-        crate::gpu::ensure_device_resident_read(backend, op, &out)
+    if let Some(checked) = with_cuda_engine(session, |backend| -> tenferro_tensor::Result<bool> {
+        crate::gpu::ensure_device_resident_read(backend, op, &out.as_read())?;
+        let stage_contraction = closing == ClosingStep::Contraction;
+        if stage_contraction {
+            backend.preflight_dot_destination(op, out)?;
+        }
+        Ok(stage_contraction)
     }) {
         return checked;
     }
+    let out = out.as_read();
     if with_cpu_engine(session, |_| ()).is_some() {
         let placement = out.placement().clone();
         out.try_host(op)?;
@@ -854,7 +898,7 @@ fn validate_destination_residency(
             ));
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 /// [`inv_read`] into a caller-owned destination: the solve against the identity writes `out`.
@@ -899,7 +943,7 @@ pub(crate) fn pinv_read_into(
     }
     let mut shape = a.shape().to_vec();
     shape.swap(0, 1);
-    validate_composite_destination(
+    let stage_contraction = validate_composite_destination(
         session,
         OP,
         &shape,
@@ -913,12 +957,21 @@ pub(crate) fn pinv_read_into(
         let outputs = three(backend.svd_read(a)?, OP)?;
         let (vs, uh) = pinv_factors_from_svd(outputs, rtol, backend)?;
         let config = matmul_trailing_batch_config(vs.shape().len());
-        backend.dot_general_read_into(
-            TensorRead::from_tensor(&vs),
-            TensorRead::from_tensor(&uh),
-            &config,
-            out,
-        )
+        if stage_contraction {
+            let result = backend.dot_general_read(
+                TensorRead::from_tensor(&vs),
+                TensorRead::from_tensor(&uh),
+                &config,
+            )?;
+            backend.copy_read_into(TensorRead::from_tensor(&result), out)
+        } else {
+            backend.dot_general_read_into(
+                TensorRead::from_tensor(&vs),
+                TensorRead::from_tensor(&uh),
+                &config,
+                out,
+            )
+        }
     })
 }
 fn norm_from_read<B: LinalgBackend + ?Sized>(
@@ -1032,7 +1085,10 @@ fn eye_like<B: LinalgBackend + ?Sized>(
     backend.embed_diagonal_read(TensorRead::from_tensor(&diagonal), 0, 1)
 }
 
-fn ensure_float_or_complex(op: &'static str, dtype: DType) -> tenferro_tensor::Result<()> {
+pub(crate) fn ensure_float_or_complex(
+    op: &'static str,
+    dtype: DType,
+) -> tenferro_tensor::Result<()> {
     match dtype {
         DType::F32 | DType::F64 | DType::C32 | DType::C64 => Ok(()),
         _ => Err(crate::error::unsupported_dtype(op, dtype)),

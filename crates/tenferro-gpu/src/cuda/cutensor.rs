@@ -1920,6 +1920,34 @@ pub(crate) fn validate_contraction_operands(
     Ok(())
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// One-shot test hook: make the next contraction submission report a failure after its
+    /// `cutensorContract` call has been enqueued.
+    static FAIL_NEXT_CONTRACTION_SEAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test hook (feature `test-hooks`): make the next contraction submission return an error
+/// after its `cutensorContract` call has been enqueued.
+///
+/// This models the raw-scope seal failing after the vendor call was enqueued, the failure mode
+/// `pinv_into` stages its closing contraction for (#3401). The arm is one-shot and thread-local.
+///
+/// # Examples
+///
+/// ```
+/// tenferro_gpu::cuda::fail_next_contraction_seal_after_enqueue();
+/// ```
+#[cfg(feature = "test-hooks")]
+pub fn fail_next_contraction_seal_after_enqueue() {
+    FAIL_NEXT_CONTRACTION_SEAL.with(|armed| armed.set(true));
+}
+
+#[cfg(feature = "test-hooks")]
+fn take_contraction_seal_failure() -> bool {
+    FAIL_NEXT_CONTRACTION_SEAL.with(|armed| armed.replace(false))
+}
+
 /// Register every operand and any borrowed workspace in a raw scope and enqueue `cutensorContract`.
 #[allow(clippy::too_many_arguments)]
 fn launch_contraction(
@@ -1949,7 +1977,7 @@ fn launch_contraction(
     // completion; the workspace holds at least the plan's limit
     // (`run_with_workspace` checked it), or is null for a zero limit, which cuTENSOR
     // accepts; the coefficients are live stack values in host pointer mode.
-    unsafe {
+    let submitted = unsafe {
         runtime
             .with_raw_locked(resources, |raw| {
                 let address = |buffer: &DeviceBuffer| -> Result<*mut c_void, GpuError> {
@@ -1990,7 +2018,14 @@ fn launch_contraction(
             .map_err(|error| GpuError::Unavailable {
                 detail: error.to_string(),
             })?
+    };
+    #[cfg(feature = "test-hooks")]
+    if submitted.is_ok() && take_contraction_seal_failure() {
+        return Err(GpuError::Unavailable {
+            detail: "injected contraction seal failure after enqueue".to_owned(),
+        });
     }
+    submitted
 }
 
 /// The plan cache key: dtype, then every operand's modes, extents and strides.

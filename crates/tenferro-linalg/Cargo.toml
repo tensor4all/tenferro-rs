@@ -83,6 +83,9 @@ thiserror.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+# Enable the CUDA test-only fault-injection hook for this crate's integration tests
+# without adding it to any production feature set.
+tenferro-gpu = { path = "../tenferro-gpu", version = "0.17.0", default-features = false, features = ["test-hooks"] }
 # The CPU contraction engine is the oracle of tests/rocm_contract.rs.
 cpueinsum = { workspace = true, features = ["dtype-all"] }
 serde = { workspace = true, features = ["derive"] }

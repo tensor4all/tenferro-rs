@@ -90,6 +90,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Fused NormRow LayerNorm input VJP on large-offset rows** (#3411): the
+  fused CPU, composite and XLA closed forms subtracted `mean(g)` from the
+  uncorrected cotangent, assuming the rounded centered row sums to zero. It
+  affects rows whose offset is so large that the centered row no longer sums to
+  zero after rounding (for example `[2^52, 2^52 + 1]`), where it returned a
+  spurious gradient of order `1` instead of the primitive backward pass value
+  (about `[-1.414e-5, 1.414e-5]` for `dy = [0, 1]`, `eps = 1e-5`); all three now
+  center the corrected cotangent `g_c = g - xhat * mean(g * xhat)`. Affects
+  0.17.0 (#3331, commit `417b3a69`).
 - **Per-node eager `jvp` derives only the tangents the result needs** (#3338,
   #3235, #3262): for a multi-output operation the per-node forward walk derived
   and executed the tangent of every output, so `jvp` of a function of the

@@ -782,8 +782,8 @@ impl<'a> EagerSession<'a> {
     ///
     /// `(x - mean) / sqrt(var + eps) * weight + bias` with the biased variance of the
     /// centered values; `weight` and `bias` are rank-1 of length `shape[axis]`. A
-    /// zero-variance slice normalizes to `0` (then `bias`) with a finite gradient
-    /// when `eps > 0`. Real `F32`/`F64` only.
+    /// zero-variance slice normalizes to `0` (then `bias`), and has a finite gradient,
+    /// when `eps > 0`; with `eps = 0` it is `0/0 = NaN`. Real `F32`/`F64` only.
     ///
     /// # Examples
     /// ```rust
@@ -826,8 +826,9 @@ impl<'a> EagerSession<'a> {
     /// RMS normalization along `axis` with optional affine `weight` / `bias`.
     ///
     /// `x / sqrt(mean(x^2) + eps) * weight + bias`; `weight` and `bias` are rank-1 of
-    /// length `shape[axis]`. An all-zero slice normalizes to `0` (then `bias`) with
-    /// a finite gradient when `eps > 0`. Real `F32`/`F64` only.
+    /// length `shape[axis]`. An all-zero slice normalizes to `0` (then `bias`), and
+    /// has a finite gradient, when `eps > 0`; with `eps = 0` it is `0/0 = NaN`.
+    /// Real `F32`/`F64` only.
     ///
     /// # Examples
     /// ```rust

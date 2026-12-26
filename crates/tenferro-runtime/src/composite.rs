@@ -1142,7 +1142,8 @@ pub(crate) fn validate_norm<O: CompositeOps>(
 /// `var` is the biased (population) variance computed from the centered
 /// values (two passes). `weight` and `bias` are optional rank-1 tensors of
 /// length `x.shape[axis]`. A zero-variance slice normalizes to `0` (then
-/// `bias`) with a finite gradient when `eps > 0`.
+/// `bias`), and has a finite gradient, when `eps > 0`; with `eps = 0` it is
+/// `0/0 = NaN`.
 ///
 /// # Examples
 ///
@@ -1177,8 +1178,8 @@ pub fn layer_norm<O: CompositePointwiseOps>(
 /// RMS normalization along `axis`: `x / sqrt(mean(x^2) + eps) * weight + bias`.
 ///
 /// `weight` and `bias` are optional rank-1 tensors of length
-/// `x.shape[axis]`. An all-zero slice normalizes to `0` (then `bias`) with a
-/// finite gradient when `eps > 0`.
+/// `x.shape[axis]`. An all-zero slice normalizes to `0` (then `bias`), and has
+/// a finite gradient, when `eps > 0`; with `eps = 0` it is `0/0 = NaN`.
 ///
 /// # Examples
 ///
@@ -1357,7 +1358,8 @@ fn normalized_input<O: CompositeOps>(
 }
 
 /// Closed-form VJP of a normalization in its input: with `g = dy * weight`,
-/// `inv * (g - mean(g) - xhat * mean(g * xhat))`, without `mean(g)` for rms.
+/// `g_c = g - xhat * mean(g * xhat)`, `inv * (g_c - mean(g_c))`, without
+/// `mean(g_c)` for rms.
 fn norm_vjp_input<O: CompositePointwiseOps>(
     ops: &mut O,
     saved: &NormResiduals<'_, O::Value>,
@@ -1382,16 +1384,19 @@ fn norm_vjp_input<O: CompositePointwiseOps>(
     let g = weighted.as_ref().unwrap_or(saved.cotangent);
     let product = ops.binary(CompositeBinary::Mul, g, &xhat)?;
     let projection = row_mean(ops, &product, &shape, axis, &keep)?;
+    drop(product);
     let along = ops.binary(CompositeBinary::Mul, &xhat, &projection)?;
-    drop((product, projection, xhat));
-    let centered = if saved.mean.is_some() {
-        let mean = row_mean(ops, g, &shape, axis, &keep)?;
-        Some(ops.binary(CompositeBinary::Sub, g, &mean)?)
+    drop((projection, xhat));
+    let corrected = ops.binary(CompositeBinary::Sub, g, &along)?;
+    drop(along);
+    if saved.mean.is_some() {
+        let mean = row_mean(ops, &corrected, &shape, axis, &keep)?;
+        let centered = ops.binary(CompositeBinary::Sub, &corrected, &mean)?;
+        drop((corrected, mean));
+        ops.binary(CompositeBinary::Mul, &centered, &inv)
     } else {
-        None
-    };
-    let residual = ops.binary(CompositeBinary::Sub, centered.as_ref().unwrap_or(g), &along)?;
-    ops.binary(CompositeBinary::Mul, &residual, &inv)
+        ops.binary(CompositeBinary::Mul, &corrected, &inv)
+    }
 }
 
 /// Mean of `value` over `axis`, broadcast back to `shape`.

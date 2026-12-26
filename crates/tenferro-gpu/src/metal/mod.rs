@@ -34,6 +34,12 @@
 //! the following slices (design §10: U4 slices 2 and 3, then U5 and U6); each refusal
 //! says which one serves it.
 //!
+//! A contraction into a caller-owned destination (`matmul_into`, `dot_general_into`) is
+//! refused from metadata alone, for every dtype, `alpha`/`beta`, conjugation flag and
+//! destination layout: nothing is allocated, submitted or written, and no operand is
+//! conjugated first. Allocating support never implies writing support; the capability
+//! table reports the two on separate axes.
+//!
 //! # Synchronization
 //!
 //! One in-order command queue. Every submission records a `Completion` on each
@@ -85,6 +91,7 @@
 
 mod capability;
 mod context;
+mod contraction;
 mod device;
 mod domain;
 mod engine;

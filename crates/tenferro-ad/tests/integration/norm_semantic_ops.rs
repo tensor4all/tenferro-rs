@@ -10,7 +10,7 @@ use crate::support::{cpu_runtime, RunTraced};
 use tenferro_ad::{EagerRuntime, EagerTensor, TracedTensorAdExt};
 use tenferro_cpu::{cpu_norm_row_kernel_count, CpuEngine};
 use tenferro_runtime::program::{CoreSemanticOp, SemanticOpRef};
-use tenferro_runtime::{CoreOps, Runtime, Tensor, TraceContext, TracedTensor};
+use tenferro_runtime::{CoreOps, DType, Runtime, Tensor, TraceContext, TracedTensor};
 
 /// Longer than the 32 KiB on-chip row of the CPU kernel for `f64`.
 const LONG_ROW: usize = 5_000;
@@ -183,14 +183,15 @@ impl Case {
                 .enumerate()
                 .map(|(j, &k)| dy[k] * self.weight.as_ref().map_or(1.0, |w| w[j]))
                 .collect();
+            let dot = g.iter().zip(&xhat).map(|(g, h)| g * h).sum::<f64>() / n as f64;
+            let corrected: Vec<f64> = g.iter().zip(&xhat).map(|(g, h)| g - h * dot).collect();
             let mean = if self.center {
-                g.iter().sum::<f64>() / n as f64
+                corrected.iter().sum::<f64>() / n as f64
             } else {
                 0.0
             };
-            let dot = g.iter().zip(&xhat).map(|(g, h)| g * h).sum::<f64>() / n as f64;
             for (j, &k) in row.iter().enumerate() {
-                dx[k] = inv * (g[j] - mean - xhat[j] * dot);
+                dx[k] = inv * (corrected[j] - mean);
                 dw[j] += dy[k] * xhat[j];
                 db[j] += dy[k];
             }
@@ -513,6 +514,175 @@ fn eager_second_derivatives_match_the_trace() {
                 let want = run(&squared.grad(&traced[k]).unwrap());
                 assert_close(&value_of(&got), &want, 1e-9, &format!("{what}: {i} {k}"));
             }
+        }
+    }
+}
+
+/// Layer normalization built from core primitives, so AD differentiates the
+/// original primitive graph rather than the fused `NormRow` node.
+fn primitive_layer_norm(
+    trace: &TraceContext,
+    x: &TracedTensor,
+    axis: usize,
+    eps: f64,
+) -> TracedTensor {
+    let shape = x.try_concrete_shape().unwrap();
+    let n = shape[axis] as f64;
+    let keep: Vec<usize> = (0..shape.len()).filter(|&dim| dim != axis).collect();
+    let sum = x.reduce_sum(Some(&[axis as isize])).unwrap();
+    let mean = (&sum * (1.0 / n)).unwrap();
+    let mean = mean.broadcast_in_dim(&shape, &keep).unwrap();
+    let centered = x.sub(&mean).unwrap();
+    let squares = centered.reduce_sum_squares(Some(&[axis as isize])).unwrap();
+    let variance = (&squares * (1.0 / n)).unwrap();
+    let eps = trace.full(DType::F64, Vec::<usize>::new(), eps).unwrap();
+    let shifted = variance.add(&eps).unwrap();
+    let inv = shifted.rsqrt().unwrap();
+    let inv = inv.broadcast_in_dim(&shape, &keep).unwrap();
+    centered.mul(&inv).unwrap()
+}
+
+/// A large-offset row exposes the rounded centered row sum: the fused VJP must
+/// center the corrected cotangent, matching the primitive backward pass.
+#[test]
+fn large_offset_layer_norm_vjp_matches_the_primitive_backward() {
+    const EPS: f64 = 1e-5;
+    let base = (1_u64 << 52) as f64;
+    let xv = vec![base, base + 1.0];
+    let dyv = vec![0.0, 1.0];
+    let trace = TraceContext::new();
+    let x = trace.from_vec_col_major(vec![2], xv.clone()).unwrap();
+    let dy = trace.from_vec_col_major(vec![2], dyv.clone()).unwrap();
+
+    let primitive = run(&primitive_layer_norm(&trace, &x, 0, EPS)
+        .vjp(&x, &dy)
+        .unwrap());
+    assert!(primitive[0] < 0.0 && primitive[1] > 0.0, "{primitive:?}");
+
+    let fused_traced = run(&x
+        .layer_norm(0, None, None, EPS)
+        .unwrap()
+        .vjp(&x, &dy)
+        .unwrap());
+    let xe = ctx().variable_from(tensor(&[2], &xv)).unwrap();
+    let ye = ctx()
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            s.layer_norm(&xe, 0, None, None, EPS)
+        })
+        .unwrap();
+    let cotangent = ctx().constant_from(tensor(&[2], &dyv)).unwrap();
+    let fused_eager = value_of(
+        &ctx()
+            .with_eager_session(&mut CpuEngine::serial(), |s| s.vjp(&ye, &xe, &cotangent))
+            .unwrap(),
+    );
+
+    for (name, got) in [("traced", &fused_traced), ("eager", &fused_eager)] {
+        for (i, (&g, &w)) in got.iter().zip(&primitive).enumerate() {
+            assert!(
+                (g - w).abs() <= 1e-10 * w.abs(),
+                "{name} large-offset dx[{i}]: {g} vs primitive {w}"
+            );
+        }
+    }
+}
+
+/// A large-offset row also exposes the non-symmetric part of the input VJP in
+/// forward mode: the JVP must use the centered transpose form, matching the
+/// primitive graph.
+#[test]
+fn large_offset_layer_norm_jvp_matches_the_primitive_forward() {
+    const EPS: f64 = 1e-5;
+    let base = (1_u64 << 52) as f64;
+    let xv = vec![base, base + 1.0];
+    let uv = vec![0.0, 1.0];
+    let trace = TraceContext::new();
+    let x = trace.from_vec_col_major(vec![2], xv.clone()).unwrap();
+    let u = trace.from_vec_col_major(vec![2], uv.clone()).unwrap();
+
+    let primitive = run(&primitive_layer_norm(&trace, &x, 0, EPS)
+        .jvp(&x, &u)
+        .unwrap());
+
+    let fused_traced = run(&x
+        .layer_norm(0, None, None, EPS)
+        .unwrap()
+        .jvp(&x, &u)
+        .unwrap());
+    let xe = ctx().variable_from(tensor(&[2], &xv)).unwrap();
+    let ye = ctx()
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            s.layer_norm(&xe, 0, None, None, EPS)
+        })
+        .unwrap();
+    let tangent = ctx().constant_from(tensor(&[2], &uv)).unwrap();
+    let fused_eager = value_of(
+        &ctx()
+            .with_eager_session(&mut CpuEngine::serial(), |s| s.jvp(&ye, &xe, &tangent))
+            .unwrap(),
+    );
+
+    for (name, got) in [("traced", &fused_traced), ("eager", &fused_eager)] {
+        for (i, (&g, &w)) in got.iter().zip(&primitive).enumerate() {
+            assert!(
+                (g - w).abs() <= 1e-10 * w.abs(),
+                "{name} large-offset jvp[{i}]: {g} vs primitive {w}"
+            );
+        }
+    }
+}
+
+/// The derivative of the VJP in its input is the second-order path: on a
+/// large-offset row it must use the centered transpose form and centered
+/// xhat-tangent term, matching the primitive graph.
+#[test]
+fn large_offset_layer_norm_jvp_of_vjp_matches_the_primitive() {
+    const EPS: f64 = 1e-5;
+    let base = (1_u64 << 52) as f64;
+    let xv = vec![base, base + 1.0];
+    let dyv = vec![0.0, 1.0];
+    let uv = vec![0.0, 1.0];
+    let trace = TraceContext::new();
+    let x = trace.from_vec_col_major(vec![2], xv.clone()).unwrap();
+    let dy = trace.from_vec_col_major(vec![2], dyv.clone()).unwrap();
+    let u = trace.from_vec_col_major(vec![2], uv.clone()).unwrap();
+
+    let primitive = run(&primitive_layer_norm(&trace, &x, 0, EPS)
+        .vjp(&x, &dy)
+        .unwrap()
+        .jvp(&x, &u)
+        .unwrap());
+
+    let fused_traced = run(&x
+        .layer_norm(0, None, None, EPS)
+        .unwrap()
+        .vjp(&x, &dy)
+        .unwrap()
+        .jvp(&x, &u)
+        .unwrap());
+    let xe = ctx().variable_from(tensor(&[2], &xv)).unwrap();
+    let ye = ctx()
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            s.layer_norm(&xe, 0, None, None, EPS)
+        })
+        .unwrap();
+    let cotangent = ctx().constant_from(tensor(&[2], &dyv)).unwrap();
+    let tangent = ctx().constant_from(tensor(&[2], &uv)).unwrap();
+    let fused_eager = value_of(
+        &ctx()
+            .with_eager_session(&mut CpuEngine::serial(), |s| {
+                let g = s.vjp(&ye, &xe, &cotangent)?;
+                s.jvp(&g, &xe, &tangent)
+            })
+            .unwrap(),
+    );
+
+    for (name, got) in [("traced", &fused_traced), ("eager", &fused_eager)] {
+        for (i, (&g, &w)) in got.iter().zip(&primitive).enumerate() {
+            assert!(
+                (g - w).abs() <= 1e-10 * w.abs(),
+                "{name} large-offset jvp-of-vjp[{i}]: {g} vs primitive {w}"
+            );
         }
     }
 }
