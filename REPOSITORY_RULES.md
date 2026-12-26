@@ -406,12 +406,13 @@ diff-scoped review bot.
   "Local GPU validation instead of the paid gate"). The RunPod workflow then
   provisions nothing and publishes nothing for the PR; `local-gpu-gate.yml`
   publishes `CI GPU gate` on the head SHA only after verifying that
-  an admin or maintainer recorded a passing run of the GPU lane on exactly that
-  SHA (the relay also accepts the swarm App as the dispatching account since
-  #3325, but `publish` itself requires the admin or maintainer role). A
-  contributor with write access who does not hold that role asks a maintainer in
-  a PR comment with the host, the Slurm job id, the lane output and the base64
-  evidence record; the maintainer runs
+  an admin or maintainer or the swarm App recorded a passing run of the GPU lane
+  on exactly that SHA (the relay accepts the swarm App as the dispatching
+  account since #3325, and `publish` works with its token). The swarm runs the
+  gate and publishes that result. A contributor's own run is not published. A
+  contributor with write access who does not hold that role asks in one PR
+  comment with the host, the Slurm job id, the lane output and the base64
+  evidence record; the swarm or a maintainer runs
   `python3 scripts/ci/local_gpu_gate.py publish --pr <n> --sha <sha>`
   (CONTRIBUTING.md, "Local GPU validation instead of the paid gate"). A push
   invalidates it. The paid gate is the route only for a change the

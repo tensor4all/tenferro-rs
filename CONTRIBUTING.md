@@ -319,7 +319,8 @@ with a local NVIDIA GPU can satisfy it instead, with no pod at all:
 
    It posts the evidence as a PR comment and dispatches
    `.github/workflows/local-gpu-gate.yml` on `main`. That workflow verifies that
-   the dispatching account is an admin or maintainer, the PR is open, from this
+   the dispatching account is an admin or maintainer or the swarm App
+   (`agent-swarm-shinaoka[bot]`), the PR is open, from this
    repository and labelled, its head is the tested SHA, and the comment is that
    account's passing record for that SHA, then publishes `CI GPU gate` on the head
    with the evidence as the check body. A comment written by a bot or App
@@ -336,17 +337,15 @@ repository-settings decision.
 
 #### When your account cannot run `publish`
 
-`publish` requires the account running it to be an admin or maintainer. The
-relay also accepts the swarm App (`agent-swarm-shinaoka[bot]`) as the dispatching
-account since #3325, but the App cannot run `publish` itself (its installation
-token cannot read `GET /user` and it has no collaborator role), so today an admin
-or maintainer runs it on your behalf.
+The swarm runs the gate and publishes that result. A contributor's own run is
+not published. `publish` works with the swarm App
+(`agent-swarm-shinaoka[bot]`) as well as with an admin or maintainer; a human
+account still needs the admin or maintainer role.
 
-If you have write access but not that role, run steps 1 and 2 as usual and ask a
-maintainer in a PR comment. Name the tested head SHA, the host, the Slurm job id
-and the lane results, and attach the evidence record from
-`target/local-gpu-gate/<sha>.json` so the publish step is one copy-paste for the
-maintainer:
+If you have write access but not that role, ask in one PR comment: name the
+tested head SHA, the host, the Slurm job id and the lane results, and attach the
+evidence record from `target/local-gpu-gate/<sha>.json` so the publish step is
+one copy-paste for a maintainer (or the swarm):
 
 ````markdown
 @<maintainer> the local GPU gate passed for the current head `<sha>` on
@@ -360,8 +359,8 @@ maintainer:
 | CUDA tutorial | <ok / result> |
 | PJRT device | <nextest summary> |
 
-`publish` needs an admin or maintainer, which this account is not. If you
-accept this run, please publish it. The evidence record from
+This account cannot run `publish`. Please have the swarm or a maintainer publish
+this run. The evidence record from
 `target/local-gpu-gate/<sha>.json` is below.
 
 <details><summary>Evidence record (base64)</summary>
@@ -373,13 +372,13 @@ accept this run, please publish it. The evidence record from
 </details>
 ````
 
-The maintainer saves the base64 text as `evidence.b64` in a `tenferro-rs`
-checkout and runs:
+The maintainer (or the swarm) saves the base64 text as `evidence.b64` in a
+`tenferro-rs` checkout and runs:
 
 ```bash
 mkdir -p target/local-gpu-gate
 base64 -d evidence.b64 > target/local-gpu-gate/<sha>.json
-python3 scripts/ci/local_gpu_gate.py publish --pr <number> --sha <sha>
+python3 scripts/ci/local_gpu_gate.py publish --pr <n> --sha <sha>
 ```
 
 `--pr` is required; `--sha` defaults to `HEAD` (pass the tested head SHA when the

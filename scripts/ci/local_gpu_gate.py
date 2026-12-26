@@ -175,8 +175,23 @@ def gh_api(path: str, *, runner: Runner = subprocess.run, method: str = "GET",
     return json.loads(done.stdout) if done.stdout.strip() else None
 
 
+def viewer_login(runner: Runner = subprocess.run) -> str:
+    """The authenticated account's login, via GraphQL (GET /user is 403 for App tokens)."""
+
+    done = runner(
+        ["gh", "api", "graphql", "-f", "query=query { viewer { login } }"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return str(json.loads(done.stdout)["data"]["viewer"]["login"])
+
+
 def role_of(repository: str, login: str, runner: Runner = subprocess.run) -> str:
-    data = gh_api(f"repos/{repository}/collaborators/{login}/permission", runner=runner)
+    try:
+        data = gh_api(f"repos/{repository}/collaborators/{login}/permission", runner=runner)
+    except subprocess.CalledProcessError:
+        return ""
     return str((data or {}).get("role_name", "")) if isinstance(data, dict) else ""
 
 
@@ -382,14 +397,15 @@ def evidence_body(*, sha: str, passed: bool, facts: dict[str, str],
                   env: dict[str, str],
                   results: Sequence[tuple[str, Sequence[str], int, Sequence[str]]],
                   steps: Sequence[tuple[str, Sequence[str], dict[str, str]]]) -> str:
-    """The public PR comment for one run (no private paths; Host line is intended)."""
+    """The public PR comment for one run (no private paths; host and job lines are intended)."""
 
     verdict = "passed" if passed else "failed"
     lines = [
         marker_line(sha) if passed else f"<!-- {MARKER_PREFIX}:{sha}:failed -->",
         f"Local GPU gate: **{verdict}** on `{sha}`",
         "",
-        f"- Host: `{socket.gethostname()}`",
+        f"- host: `{socket.gethostname()}`",
+        f"- slurm-job-id: `{env.get('SLURM_JOB_ID', '').strip() or 'not-under-slurm'}`",
         f"- GPU: {facts['gpus']} (driver CUDA {facts['driver_cuda']}, toolkit {facts['toolkit']})",
         f"- `CUDARC_CUDA_VERSION={env['CUDARC_CUDA_VERSION']}`, "
         f"`TENFERRO_CUDA_ARTIFACT_CACHE={env['TENFERRO_CUDA_ARTIFACT_CACHE']}`",
@@ -491,10 +507,14 @@ def run(args: argparse.Namespace) -> int:
 
 def publish_errors(*, record: dict, pr: dict, labels: Sequence[str], role: str,
                    login: str, repository: str) -> list[str]:
-    """Every reason `publish` must not post this evidence to this PR."""
+    """Every reason `publish` must not post this evidence to this PR.
+
+    A human account needs the admin or maintain role; the swarm App is allowed
+    by login, as in the relay.
+    """
 
     errors = []
-    if role not in ALLOWED_ROLES:
+    if login != ALLOWED_BOT and role not in ALLOWED_ROLES:
         errors.append(f"{login} has role '{role}' (requires admin or maintain)")
     if not record.get("passed"):
         errors.append("the recorded local run did not pass")
@@ -515,12 +535,13 @@ def publish(args: argparse.Namespace, runner: Runner = subprocess.run) -> int:
     repository = args.repo
     sha = args.sha or git("rev-parse", "HEAD")
     record = json.loads((evidence_dir() / f"{sha}.json").read_text())
-    login = str(gh_api("user", runner=runner)["login"])  # type: ignore[index]
+    login = viewer_login(runner)
     pr = gh_api(f"repos/{repository}/pulls/{args.pr}", runner=runner)
     labels = [label["name"] for label in
               gh_api(f"repos/{repository}/issues/{args.pr}/labels", runner=runner)]
+    role = "" if login == ALLOWED_BOT else role_of(repository, login, runner)
     errors = publish_errors(record=record, pr=pr, labels=labels,
-                            role=role_of(repository, login, runner), login=login,
+                            role=role, login=login,
                             repository=repository)
     if errors:
         for error in errors:
