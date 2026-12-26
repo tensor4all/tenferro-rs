@@ -160,6 +160,112 @@ methods are allowed only when the aliased input/output contract is explicitly
 implemented and tested. Generic `*_into` kernels must not be assumed
 alias-safe unless their owner documents that guarantee.
 
+### Shared concrete destination validation (#3351)
+
+Every concrete overwrite destination passes one shared preflight before any
+provider work: the declared mode must be `Overwrite`, the target must be
+writable, its dtype and (where the result metadata is known before execution)
+shape must match the operation, the write view's reachable range and write
+layout must be valid, the placement must match every input, and its storage must
+be disjoint from every input. Safe view constructors already reject overlapping
+mutable layouts and out-of-range views; the preflight re-checks borrowed
+destinations and rejects cross-tensor allocation overlap through the storage
+identity check. Typed destinations enforce the result dtype statically; erased
+destinations are checked at run time. Rejected modes, metadata, placement,
+read-only storage and overlap leave the destination unchanged, and an overwrite
+never reads previous destination contents (including NaN).
+
+The existing six elementwise overwrite methods (`add_into`, `sub_into`,
+`mul_into`, `div_into`, `neg_into`, `conj_into`) use the shared preflight and
+their direct provider `elementwise_read_into` hooks. The reusable typed and
+erased sentinel cases live in
+`crates/tenferro-runtime/src/api/tests/destination_into.rs`. Provider-specific
+backend validation remains in the provider, which still owns its execution
+layout and device checks; the concrete preflight adds the public boundary checks
+above before the provider is entered.
+
+### Reduction and keepdims overwrite destinations (#3358)
+
+`reduce_sum_into`, `reduce_max_into`, `reduce_min_into`, `reduce_prod_into`,
+`reduce_sum_squares_into`, `reduce_mean_into` and the five `*_keepdims_into`
+variants declare `Dest::Overwrite` on the concrete layer only. Each normalizes
+the signed axes with the same duplicate and range rules as the allocating
+entry, computes the exact output shape from the allocating rules (including the
+retained unit axes for keepdims), and validates the destination dtype, shape,
+placement, write layout and overlap with the shared preflight before any
+provider work. The existing allocating reduction lowering then runs into one
+same-device result temporary and is copied into the destination through the
+engine's validated `copy_read_into` path; the provider exposes no reduction
+read-into hook, so these are materialize-and-copy routes. Reduction order,
+accumulator dtypes, dtype admission and empty-domain behavior are unchanged from
+the allocating entry; an invalid axis, shape, dtype or empty-domain error leaves
+the destination untouched. Accumulation and scaled updates are not declared, and
+no new keepdims operation or reduction algorithm is introduced.
+
+### Result-typed overwrite destinations (#3357)
+
+`abs_into`, `compare_into`, `where_select_into`, `convert_into` and `cast_into`
+declare `Dest::Overwrite` on the concrete layer with destination types that
+follow the result representation rather than the receiver dtype:
+
+| Entry | Result dtype | Destination type |
+|---|---|---|
+| `abs_into` | real component dtype for complex inputs (`Complex64 -> f64`, `Complex32 -> f32`), otherwise the input dtype | typed real write (`TypedTensorWrite<T::Real>`) or erased `TensorWrite` |
+| `compare_into` | `Bool` | typed `TypedTensorWrite<bool>` or erased `TensorWrite` |
+| `where_select_into` | selected branch dtype | branch representation's write type (`Y::Repr::Write`) |
+| `convert_into` | runtime-selected `to` after checked conversion | erased `TensorWrite` |
+| `cast_into` | runtime-selected `to` after explicit projection | erased `TensorWrite` |
+
+Each entry validates the destination shape, placement, overlap and result dtype
+through the shared preflight before provider work, then runs the allocating
+route into one same-device result temporary and copies it through
+`copy_read_into`; they are materialize-and-copy routes. An input-typed
+destination whose dtype differs from the result is rejected before writing.
+Checked conversion and explicit projection keep their distinct conversion
+lattice behavior: a refused checked conversion fails like the allocating entry
+without touching the destination, while `cast_into` performs the explicit
+projection requested by `to`.
+
+### Binary, clamp and scalar-scaling overwrite destinations (#3356)
+
+`add_into`, `sub_into`, `mul_into` and `div_into` keep their direct
+`elementwise_read_into` provider hooks. `rem_into`, `pow_into`, `xlogy_into`,
+`maximum_into`, `minimum_into` and `clamp_into` validate the broadcast result
+shape and destination with the shared preflight before provider work, then run
+the allocating route into one same-device result temporary and copy it through
+`copy_read_into`; they are materialize-and-copy routes. The preflight uses the
+full broadcast result shape (including unequal ranks and zero-stride broadcast
+inputs), preserves the existing no-promotion rule (all operands share the
+destination dtype), and rejects an invalid broadcast before touching the
+destination.
+
+`scale_real_into` and `scale_complex_into` validate the overwrite mode and the
+destination with the shared preflight first, then convert the factor through the
+existing `scale` helpers with the same rules as the allocating route
+(`scale_complex_into` rejects non-complex dtypes there, before any write). Each
+entry then runs the allocating `scale_real` / `scale_complex` route on the same
+device, including engines that do not override `Engine::scale_read_into`, into
+one same-device result temporary and copies it through `copy_read_into`; they
+are materialize-and-copy routes, not direct destination writes. Integer dtypes
+and the unsupported `Bool` case behave like the allocating route. All entries
+declare `Dest::Overwrite` only.
+
+### Same-dtype unary overwrite destinations (#3355)
+
+`exp_into`, `sign_into`, `log_into`, `expm1_into`, `log1p_into`, `erf_into`,
+`erfc_into`, `sin_into`, `cos_into`, `tanh_into`, `sqrt_into`, `rsqrt_into`,
+`sigmoid_into`, `silu_into`, `softplus_into`, `gelu_into` and `gelu_tanh_into`
+declare `Dest::Overwrite` on the concrete layer only, alongside the existing
+`neg_into` and `conj_into`. Each validates the destination with the shared
+preflight before provider work, then runs the same allocating `*_read` entry
+(including the exact activation approximation and dtype/domain admission) into
+one same-device result temporary and copies it into the destination through the
+engine's validated `copy_read_into` path. They are materialize-and-copy routes,
+not direct destination writes, because the provider exposes no read-into hook
+for these operations; unsupported complex or integer inputs fail exactly like
+the allocating entry and leave the destination untouched. `neg_into` and
+`conj_into` keep their existing direct provider write signatures.
+
 ## View transforms and non-concrete entries (#3359)
 
 The eight layout transformations intentionally have no `_into` spelling. Each

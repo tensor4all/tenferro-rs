@@ -12,7 +12,8 @@ use tenferro_tensor::validate::checked_shape_product;
 use tenferro_tensor::{
     AsView, CompareDir, Conj, DType, Dest, DestMode, DotGeneralAccumulation, DotGeneralConfig,
     DotGeneralOptions, DynRank, Engine, Error, GatherConfig, PadConfig, Repr, ScatterConfig,
-    SliceConfig, Tensor, TensorLayout, TensorRead, TensorViewMut, TensorWrite, TypedTensorViewMut,
+    ShapeVec, SliceConfig, Tensor, TensorLayout, TensorRead, TensorViewMut, TensorWrite,
+    TypedTensorViewMut,
 };
 
 use super::{axes, body};
@@ -75,6 +76,17 @@ fn same_dtype_as_destination(
     Ok(())
 }
 
+/// Check that two operands share a dtype before provider work.
+fn same_dtype_operands(op: &'static str, operands: &[&TensorRead<'_>]) -> Res<DType> {
+    let expected = operands[0].dtype();
+    for operand in &operands[1..] {
+        if operand.dtype() != expected {
+            return Err(Error::dtype_mismatch(op, expected, operand.dtype()));
+        }
+    }
+    Ok(expected)
+}
+
 /// Validate a mutable destination view's storage layout before any write.
 fn validate_write_view<T: 'static>(op: &'static str, view: &TypedTensorViewMut<'_, T>) -> Res<()> {
     let layout = view.layout();
@@ -92,32 +104,10 @@ fn validate_write_view<T: 'static>(op: &'static str, view: &TypedTensorViewMut<'
     .map_err(|err| Error::validation(op, err))
 }
 
-/// Validate and erase an overwrite-only destination for the composite
-/// normalization and softmax families before any provider work.
-fn prepare_composite_overwrite_dest<'a, X: AsView + ?Sized>(
-    op: &'static str,
-    inputs: &[&TensorRead<'_>],
-    expected_shape: &[usize],
-    expected_dtype: DType,
-    dest: Dest<<X::Repr as Repr>::Write<'a>>,
-) -> Res<TensorWrite<'a>>
-where
-    X::Repr: CoreRepr,
-{
-    let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
-    out.ensure_writable(op)?;
-    if out.dtype() != expected_dtype {
-        return Err(Error::dtype_mismatch(op, expected_dtype, out.dtype()));
-    }
-    if out.shape() != expected_shape {
-        return Err(Error::shape_mismatch(
-            op,
-            expected_shape.to_vec(),
-            out.shape().to_vec(),
-        ));
-    }
-    checked_shape_product(op, "shape", out.shape())?;
-    if let TensorWrite::View(view) = &out {
+/// Validate the write layout (reachable range and non-overlapping write
+/// offsets) of a borrowed destination view before any write.
+fn validate_destination_layout(op: &'static str, out: &TensorWrite<'_>) -> Res<()> {
+    if let TensorWrite::View(view) = out {
         match view {
             TensorViewMut::F32(view) => validate_write_view(op, view)?,
             TensorViewMut::F64(view) => validate_write_view(op, view)?,
@@ -128,6 +118,37 @@ where
             TensorViewMut::C64(view) => validate_write_view(op, view)?,
         }
     }
+    Ok(())
+}
+
+/// Validate an overwrite-only destination before any provider work: writable
+/// storage, optional dtype and shape contract, reachable write layout,
+/// placement compatibility with every input, and storage disjoint from every
+/// input.
+fn prepare_overwrite_dest<'a>(
+    op: &'static str,
+    inputs: &[&TensorRead<'_>],
+    expected_shape: Option<&[usize]>,
+    expected_dtype: Option<DType>,
+    out: TensorWrite<'a>,
+) -> Res<TensorWrite<'a>> {
+    out.ensure_writable(op)?;
+    if let Some(expected_dtype) = expected_dtype
+        && out.dtype() != expected_dtype
+    {
+        return Err(Error::dtype_mismatch(op, expected_dtype, out.dtype()));
+    }
+    if let Some(expected_shape) = expected_shape
+        && out.shape() != expected_shape
+    {
+        return Err(Error::shape_mismatch(
+            op,
+            expected_shape.to_vec(),
+            out.shape().to_vec(),
+        ));
+    }
+    checked_shape_product(op, "shape", out.shape())?;
+    validate_destination_layout(op, &out)?;
     let out_read = out.as_read();
     for input in inputs {
         if input.placement() != out_read.placement() {
@@ -144,12 +165,12 @@ where
     Ok(out)
 }
 
-/// Validate an overwrite-only destination for the structural materialize-and-copy
-/// routes before the structural result is computed. The result shape is checked
-/// before the copy in [`copy_structural_result`].
-fn prepare_structural_dest<'a, X: AsView + ?Sized>(
+/// Erase, then validate, an overwrite-only destination of a typed or erased
+/// writer.
+fn prepare_typed_overwrite_dest<'a, X: AsView + ?Sized>(
     op: &'static str,
-    inputs: &[TensorRead<'_>],
+    inputs: &[&TensorRead<'_>],
+    expected_shape: Option<&[usize]>,
     expected_dtype: Option<DType>,
     dest: Dest<<X::Repr as Repr>::Write<'a>>,
 ) -> Res<TensorWrite<'a>>
@@ -157,28 +178,41 @@ where
     X::Repr: CoreRepr,
 {
     let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
-    out.ensure_writable(op)?;
-    if let Some(expected_dtype) = expected_dtype
-        && out.dtype() != expected_dtype
-    {
-        return Err(Error::dtype_mismatch(op, expected_dtype, out.dtype()));
-    }
-    let out_read = out.as_read();
-    for input in inputs {
-        if input.placement() != out_read.placement() {
-            return Err(Error::invalid_argument(
-                op,
-                "placement",
-                "tensor inputs must have compatible placement",
-            ));
-        }
-    }
-    validate_read_into_destination(op, inputs, &out)?;
-    Ok(out)
+    prepare_overwrite_dest(op, inputs, expected_shape, expected_dtype, out)
 }
 
-/// Copy the materialized structural result into the validated destination.
-fn copy_structural_result(
+/// Validate and erase an overwrite-only destination for the composite
+/// normalization and softmax families before any provider work.
+fn prepare_composite_overwrite_dest<'a, X: AsView + ?Sized>(
+    op: &'static str,
+    inputs: &[&TensorRead<'_>],
+    expected_shape: &[usize],
+    expected_dtype: DType,
+    dest: Dest<<X::Repr as Repr>::Write<'a>>,
+) -> Res<TensorWrite<'a>>
+where
+    X::Repr: CoreRepr,
+{
+    prepare_typed_overwrite_dest::<X>(op, inputs, Some(expected_shape), Some(expected_dtype), dest)
+}
+
+/// Validate an overwrite-only destination for the structural materialize-and-copy
+/// routes before the structural result is computed. The result shape is checked
+/// before the copy in [`copy_result_into`].
+fn prepare_structural_dest<'a, X: AsView + ?Sized>(
+    op: &'static str,
+    inputs: &[&TensorRead<'_>],
+    expected_dtype: Option<DType>,
+    dest: Dest<<X::Repr as Repr>::Write<'a>>,
+) -> Res<TensorWrite<'a>>
+where
+    X::Repr: CoreRepr,
+{
+    prepare_typed_overwrite_dest::<X>(op, inputs, None, expected_dtype, dest)
+}
+
+/// Copy a materialized result into the validated destination.
+fn copy_result_into(
     op: &'static str,
     result: Tensor,
     out: TensorWrite<'_>,
@@ -214,6 +248,53 @@ where
     Ok((out, accumulation))
 }
 
+fn binary_result_shape(a: &TensorRead<'_>, b: &TensorRead<'_>) -> Res<ShapeVec> {
+    tenferro_ops::broadcast::broadcast_shape(a.shape(), b.shape()).map_err(|err| {
+        Error::validation(
+            "broadcast",
+            tenferro_ops::broadcast::broadcast_error_to_validation(err),
+        )
+    })
+}
+
+fn ternary_result_shape(
+    a: &TensorRead<'_>,
+    b: &TensorRead<'_>,
+    c: &TensorRead<'_>,
+) -> Res<ShapeVec> {
+    tenferro_ops::broadcast::broadcast_shapes([a.shape(), b.shape(), c.shape()]).map_err(|err| {
+        Error::validation(
+            "broadcast",
+            tenferro_ops::broadcast::broadcast_error_to_validation(err),
+        )
+    })
+}
+
+fn reduced_result_shape(shape: &[usize], axes: Option<&[usize]>) -> ShapeVec {
+    match axes {
+        Some(axes) => shape
+            .iter()
+            .enumerate()
+            .filter(|(axis, _)| !axes.contains(axis))
+            .map(|(_, &extent)| extent)
+            .collect(),
+        None => ShapeVec::new(),
+    }
+}
+
+fn keepdims_result_shape(shape: &[usize], axes: Option<&[usize]>) -> ShapeVec {
+    match axes {
+        Some(axes) => {
+            let mut out: ShapeVec = shape.iter().copied().collect();
+            for &axis in axes {
+                out[axis] = 1;
+            }
+            out
+        }
+        None => std::iter::repeat_n(1, shape.len()).collect(),
+    }
+}
+
 macro_rules! binary_into {
     ($($name:ident => $body:ident;)*) => {$(
         pub(crate) fn $name<X: AsView + ?Sized>(
@@ -225,9 +306,18 @@ macro_rules! binary_into {
         where
             X::Repr: CoreRepr,
         {
-            let out = <X::Repr as Repr>::erase_write(overwrite_target(stringify!($name), dest)?);
+            let op = stringify!($name);
             let (a, b) = (a.as_read(), b.as_read());
-            same_dtype_as_destination(stringify!($name), &[&a, &b], &out)?;
+            let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
+            same_dtype_as_destination(op, &[&a, &b], &out)?;
+            let shape = binary_result_shape(&a, &b)?;
+            let out = prepare_overwrite_dest(
+                op,
+                &[&a, &b],
+                Some(&shape[..]),
+                Some(a.dtype()),
+                out,
+            )?;
             body::$body(a, b, e, out)
         }
     )*};
@@ -250,9 +340,17 @@ macro_rules! unary_into {
         where
             X::Repr: CoreRepr,
         {
-            let out = <X::Repr as Repr>::erase_write(overwrite_target(stringify!($name), dest)?);
+            let op = stringify!($name);
             let a = a.as_read();
-            same_dtype_as_destination(stringify!($name), &[&a], &out)?;
+            let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
+            same_dtype_as_destination(op, &[&a], &out)?;
+            let out = prepare_overwrite_dest(
+                op,
+                &[&a],
+                Some(a.shape()),
+                Some(a.dtype()),
+                out,
+            )?;
             body::$body(a, e, out)
         }
     )*};
@@ -261,6 +359,182 @@ macro_rules! unary_into {
 unary_into! {
     neg_into => neg_into;
     conj_into => conj_into;
+}
+
+/// Same-dtype unary operations without a provider read-into hook: validate the
+/// destination first, evaluate the allocating `*_read` entry into one
+/// same-device result temporary, and copy it with the engine's validated copy
+/// path. The temporary is not a direct destination write.
+macro_rules! unary_copy_into {
+    ($($name:ident => $body:ident;)*) => {$(
+        pub(crate) fn $name<X: AsView + ?Sized>(
+            a: &X,
+            e: &mut dyn Engine,
+            dest: Dest<<X::Repr as Repr>::Write<'_>>,
+        ) -> Res<()>
+        where
+            X::Repr: CoreRepr,
+        {
+            let op = stringify!($name);
+            let a = a.as_read();
+            let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
+            same_dtype_as_destination(op, &[&a], &out)?;
+            let out = prepare_overwrite_dest(
+                op,
+                &[&a],
+                Some(a.shape()),
+                Some(a.dtype()),
+                out,
+            )?;
+            let result = body::$body(a, e)?;
+            copy_result_into(op, result, out, e)
+        }
+    )*};
+}
+
+unary_copy_into! {
+    exp_into => exp;
+    sign_into => sign;
+    log_into => log;
+    expm1_into => expm1;
+    log1p_into => log1p;
+    erf_into => erf;
+    erfc_into => erfc;
+    sin_into => sin;
+    cos_into => cos;
+    tanh_into => tanh;
+    sqrt_into => sqrt;
+    rsqrt_into => rsqrt;
+    sigmoid_into => sigmoid;
+    silu_into => silu;
+    softplus_into => softplus;
+    gelu_into => gelu;
+    gelu_tanh_into => gelu_tanh;
+}
+
+/// Same-dtype binary operations without a provider read-into hook: validate the
+/// broadcast result destination first, evaluate the allocating `*_read` entry
+/// into one same-device temporary, and copy it with the engine's validated copy
+/// path.
+macro_rules! binary_copy_into {
+    ($($name:ident => $body:ident;)*) => {$(
+        pub(crate) fn $name<X: AsView + ?Sized>(
+            a: &X,
+            b: &impl AsView<Repr = X::Repr>,
+            e: &mut dyn Engine,
+            dest: Dest<<X::Repr as Repr>::Write<'_>>,
+        ) -> Res<()>
+        where
+            X::Repr: CoreRepr,
+        {
+            let op = stringify!($name);
+            let (a, b) = (a.as_read(), b.as_read());
+            let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
+            same_dtype_as_destination(op, &[&a, &b], &out)?;
+            let shape = binary_result_shape(&a, &b)?;
+            let out = prepare_overwrite_dest(
+                op,
+                &[&a, &b],
+                Some(&shape[..]),
+                Some(a.dtype()),
+                out,
+            )?;
+            let result = body::$body(a, b, e)?;
+            copy_result_into(op, result, out, e)
+        }
+    )*};
+}
+
+binary_copy_into! {
+    rem_into => rem;
+    pow_into => pow;
+    xlogy_into => xlogy;
+    maximum_into => maximum;
+    minimum_into => minimum;
+}
+
+pub(crate) fn clamp_into<X: AsView + ?Sized>(
+    a: &X,
+    lower: &impl AsView<Repr = X::Repr>,
+    upper: &impl AsView<Repr = X::Repr>,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let op = "clamp_into";
+    let (a, lower, upper) = (a.as_read(), lower.as_read(), upper.as_read());
+    let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
+    same_dtype_as_destination(op, &[&a, &lower, &upper], &out)?;
+    let shape = ternary_result_shape(&a, &lower, &upper)?;
+    let out = prepare_overwrite_dest(
+        op,
+        &[&a, &lower, &upper],
+        Some(&shape[..]),
+        Some(a.dtype()),
+        out,
+    )?;
+    let result = body::clamp(a, lower, upper, e)?;
+    copy_result_into(op, result, out, e)
+}
+
+fn scale_into_with_factor<'a, X: AsView + ?Sized>(
+    op: &'static str,
+    a: &X,
+    allocate: impl FnOnce(TensorRead<'_>, &mut dyn Engine) -> Res<Tensor>,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'a>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let a = a.as_read();
+    let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
+    same_dtype_as_destination(op, &[&a], &out)?;
+    let out = prepare_overwrite_dest(op, &[&a], Some(a.shape()), Some(a.dtype()), out)?;
+    // The allocating route converts and validates the factor before any
+    // provider work, then runs on the same device; copy its temporary through
+    // the validated same-device copy path. This also covers engines that do
+    // not override `Engine::scale_read_into`.
+    let result = allocate(a, e)?;
+    copy_result_into(op, result, out, e)
+}
+
+pub(crate) fn scale_real_into<X: AsView + ?Sized>(
+    a: &X,
+    factor: f64,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    scale_into_with_factor(
+        "scale_real_into",
+        a,
+        |a, e| body::scale_real(a, factor, e),
+        e,
+        dest,
+    )
+}
+
+pub(crate) fn scale_complex_into<X: AsView + ?Sized>(
+    a: &X,
+    factor: Complex64,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    scale_into_with_factor(
+        "scale_complex_into",
+        a,
+        |a, e| body::scale_complex(a, factor, e),
+        e,
+        dest,
+    )
 }
 
 pub(crate) fn where_select<X: AsView + ?Sized, Y: SelectOperand<X::Repr> + ?Sized>(
@@ -278,6 +552,36 @@ where
         on_false.as_read(),
         e,
     )?)
+}
+
+pub(crate) fn where_select_into<X: AsView + ?Sized, Y: SelectOperand<X::Repr> + ?Sized>(
+    condition: &X,
+    on_true: &Y,
+    on_false: &impl AsView<Repr = Y::Repr>,
+    e: &mut dyn Engine,
+    dest: Dest<<Y::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let op = "where_select_into";
+    let (condition, on_true, on_false) =
+        (condition.as_read(), on_true.as_read(), on_false.as_read());
+    let out = <Y::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
+    if condition.dtype() != DType::Bool {
+        return Err(Error::dtype_mismatch(op, DType::Bool, condition.dtype()));
+    }
+    let result_dtype = same_dtype_operands(op, &[&on_true, &on_false])?;
+    let shape = ternary_result_shape(&condition, &on_true, &on_false)?;
+    let out = prepare_overwrite_dest(
+        op,
+        &[&condition, &on_true, &on_false],
+        Some(&shape[..]),
+        Some(result_dtype),
+        out,
+    )?;
+    let result = body::where_select(condition, on_true, on_false, e)?;
+    copy_result_into(op, result, out, e)
 }
 
 pub(crate) fn concatenate<X: AsView>(inputs: &[&X], axis: isize, e: &mut dyn Engine) -> Res<Val<X>>
@@ -323,10 +627,11 @@ where
         None => 0,
     };
     let reads: Vec<_> = inputs.iter().map(|x| x.as_read()).collect();
+    let read_refs: Vec<&TensorRead<'_>> = reads.iter().collect();
     let expected_dtype = reads.first().map(TensorRead::dtype);
-    let out = prepare_structural_dest::<X>("concatenate_into", &reads, expected_dtype, dest)?;
+    let out = prepare_structural_dest::<X>("concatenate_into", &read_refs, expected_dtype, dest)?;
     let result = body::concatenate(&reads, axis, e)?;
-    copy_structural_result("concatenate_into", result, out, e)
+    copy_result_into("concatenate_into", result, out, e)
 }
 
 pub(crate) fn exp<X: AsView + ?Sized>(a: &X, e: &mut dyn Engine) -> Res<Val<X>>
@@ -432,6 +737,28 @@ where
     X::Repr: CoreRepr,
 {
     re::<X>("abs", body::abs(a.as_read(), e)?)
+}
+
+pub(crate) fn abs_into<X: AsView + ?Sized>(
+    a: &X,
+    e: &mut dyn Engine,
+    dest: Dest<<<X::Repr as CoreRepr>::RealRepr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let op = "abs_into";
+    let a = a.as_read();
+    let out = <<X::Repr as CoreRepr>::RealRepr as Repr>::erase_write(overwrite_target(op, dest)?);
+    let out = prepare_overwrite_dest(
+        op,
+        &[&a],
+        Some(a.shape()),
+        Some(crate::shape_infer::real_dtype_for_abs(a.dtype())),
+        out,
+    )?;
+    let result = body::abs(a, e)?;
+    copy_result_into(op, result, out, e)
 }
 
 pub(crate) fn sigmoid<X: AsView + ?Sized>(a: &X, e: &mut dyn Engine) -> Res<Val<X>>
@@ -606,6 +933,26 @@ where
     boolean::<X>("compare", body::compare(a.as_read(), b.as_read(), dir, e)?)
 }
 
+pub(crate) fn compare_into<X: AsView + ?Sized>(
+    a: &X,
+    b: &impl AsView<Repr = X::Repr>,
+    dir: CompareDir,
+    e: &mut dyn Engine,
+    dest: Dest<<<X::Repr as CoreRepr>::BoolRepr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let op = "compare_into";
+    let (a, b) = (a.as_read(), b.as_read());
+    let out = <<X::Repr as CoreRepr>::BoolRepr as Repr>::erase_write(overwrite_target(op, dest)?);
+    let _ = same_dtype_operands(op, &[&a, &b])?;
+    let shape = binary_result_shape(&a, &b)?;
+    let out = prepare_overwrite_dest(op, &[&a, &b], Some(&shape[..]), Some(DType::Bool), out)?;
+    let result = body::compare(a, b, dir, e)?;
+    copy_result_into(op, result, out, e)
+}
+
 pub(crate) fn clamp<X: AsView + ?Sized>(
     a: &X,
     lower: &impl AsView<Repr = X::Repr>,
@@ -769,6 +1116,86 @@ where
     )
 }
 
+/// Concrete overwrite reductions: validate the exact reduced result shape and
+/// destination before running the allocating reduction, then copy the
+/// same-device result temporary through the engine's validated copy path.
+macro_rules! reduction_into {
+    ($($name:ident => $body:ident, $input_op:literal;)*) => {$(
+        pub(crate) fn $name<X: AsView + ?Sized>(
+            a: &X,
+            axes: Option<&[isize]>,
+            e: &mut dyn Engine,
+            dest: Dest<<X::Repr as Repr>::Write<'_>>,
+        ) -> Res<()>
+        where
+            X::Repr: CoreRepr,
+        {
+            let op = stringify!($name);
+            let a = a.as_read();
+            let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
+            let normalized = axes::opt_axes($input_op, axes, a.shape().len())?;
+            let shape = reduced_result_shape(a.shape(), normalized.as_deref());
+            let out = prepare_overwrite_dest(
+                op,
+                &[&a],
+                Some(&shape[..]),
+                Some(a.dtype()),
+                out,
+            )?;
+            let result = body::$body(a, normalized.as_deref(), e)?;
+            copy_result_into(op, result, out, e)
+        }
+    )*};
+}
+
+reduction_into! {
+    reduce_sum_into => reduce_sum, "reduce_sum";
+    reduce_max_into => reduce_max, "reduce_max";
+    reduce_min_into => reduce_min, "reduce_min";
+    reduce_prod_into => reduce_prod, "reduce_prod";
+    reduce_sum_squares_into => reduce_sum_squares, "reduce_sum_squares";
+    reduce_mean_into => reduce_mean, "reduce_mean";
+}
+
+/// Keepdims overwrite reductions: the output shape is the input shape with
+/// every reduced axis replaced by one (or all ones when axes are omitted).
+macro_rules! reduction_keepdims_into {
+    ($($name:ident => $body:ident, $input_op:literal;)*) => {$(
+        pub(crate) fn $name<X: AsView + ?Sized>(
+            a: &X,
+            axes: Option<&[isize]>,
+            e: &mut dyn Engine,
+            dest: Dest<<X::Repr as Repr>::Write<'_>>,
+        ) -> Res<()>
+        where
+            X::Repr: CoreRepr,
+        {
+            let op = stringify!($name);
+            let a = a.as_read();
+            let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
+            let normalized = axes::opt_axes($input_op, axes, a.shape().len())?;
+            let shape = keepdims_result_shape(a.shape(), normalized.as_deref());
+            let out = prepare_overwrite_dest(
+                op,
+                &[&a],
+                Some(&shape[..]),
+                Some(a.dtype()),
+                out,
+            )?;
+            let result = body::$body(a, axes, e)?;
+            copy_result_into(op, result, out, e)
+        }
+    )*};
+}
+
+reduction_keepdims_into! {
+    reduce_sum_keepdims_into => reduce_sum_keepdims, "reduce_sum_keepdims";
+    reduce_mean_keepdims_into => reduce_mean_keepdims, "reduce_mean_keepdims";
+    reduce_max_keepdims_into => reduce_max_keepdims, "reduce_max_keepdims";
+    reduce_min_keepdims_into => reduce_min_keepdims, "reduce_min_keepdims";
+    reduce_prod_keepdims_into => reduce_prod_keepdims, "reduce_prod_keepdims";
+}
+
 pub(crate) fn reshape<X: AsView + ?Sized>(a: &X, shape: &[usize], e: &mut dyn Engine) -> Res<Val<X>>
 where
     X::Repr: CoreRepr,
@@ -842,14 +1269,13 @@ where
     X::Repr: CoreRepr,
 {
     let input = a.as_read();
-    let out =
-        prepare_structural_dest::<X>(op, std::slice::from_ref(&input), Some(input.dtype()), dest)?;
+    let out = prepare_structural_dest::<X>(op, &[&input], Some(input.dtype()), dest)?;
     let result = if lower {
         body::tril(input, k, e)?
     } else {
         body::triu(input, k, e)?
     };
-    copy_structural_result(op, result, out, e)
+    copy_result_into(op, result, out, e)
 }
 
 pub(crate) fn tril_into<X: AsView + ?Sized>(
@@ -919,14 +1345,13 @@ where
     let rank = input.shape().len();
     let axis_a = axes::axis(op, axis_a, rank)?;
     let axis_b = axes::axis(op, axis_b, if embed { rank + 1 } else { rank })?;
-    let out =
-        prepare_structural_dest::<X>(op, std::slice::from_ref(&input), Some(input.dtype()), dest)?;
+    let out = prepare_structural_dest::<X>(op, &[&input], Some(input.dtype()), dest)?;
     let result = if embed {
         body::embed_diag(input, axis_a, axis_b, e)?
     } else {
         body::extract_diag(input, axis_a, axis_b, e)?
     };
-    copy_structural_result(op, result, out, e)
+    copy_result_into(op, result, out, e)
 }
 
 pub(crate) fn extract_diag_into<X: AsView + ?Sized>(
@@ -1003,14 +1428,9 @@ where
     X::Repr: CoreRepr,
 {
     let input = a.as_read();
-    let out = prepare_structural_dest::<X>(
-        "pad_into",
-        std::slice::from_ref(&input),
-        Some(input.dtype()),
-        dest,
-    )?;
+    let out = prepare_structural_dest::<X>("pad_into", &[&input], Some(input.dtype()), dest)?;
     let result = body::pad(input, &config, e)?;
-    copy_structural_result("pad_into", result, out, e)
+    copy_result_into("pad_into", result, out, e)
 }
 
 pub(crate) fn gather<X: AsView + ?Sized>(
@@ -1092,6 +1512,53 @@ where
     X::Repr: CoreRepr,
 {
     body::cast(a.as_read(), to, e)
+}
+
+fn conversion_into<X: AsView + ?Sized>(
+    op: &'static str,
+    a: &X,
+    to: DType,
+    e: &mut dyn Engine,
+    dest: Dest<TensorWrite<'_>>,
+    run: fn(TensorRead<'_>, DType, &mut dyn Engine) -> Res<Tensor>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    let a = a.as_read();
+    let out = prepare_overwrite_dest(
+        op,
+        &[&a],
+        Some(a.shape()),
+        Some(to),
+        overwrite_target(op, dest)?,
+    )?;
+    let result = run(a, to, e)?;
+    copy_result_into(op, result, out, e)
+}
+
+pub(crate) fn convert_into<X: AsView + ?Sized>(
+    a: &X,
+    to: DType,
+    e: &mut dyn Engine,
+    dest: Dest<TensorWrite<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    conversion_into("convert_into", a, to, e, dest, body::convert)
+}
+
+pub(crate) fn cast_into<X: AsView + ?Sized>(
+    a: &X,
+    to: DType,
+    e: &mut dyn Engine,
+    dest: Dest<TensorWrite<'_>>,
+) -> Res<()>
+where
+    X::Repr: CoreRepr,
+{
+    conversion_into("cast_into", a, to, e, dest, body::cast)
 }
 
 pub(crate) fn scale_real<X: AsView + ?Sized>(a: &X, factor: f64, e: &mut dyn Engine) -> Res<Val<X>>
