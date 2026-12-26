@@ -56,6 +56,8 @@ fn blocked_ah_b(
 ) -> Outcome<()> {
     let k = a.shape()[0];
     let options = DotGeneralOptions::default().lhs(Conj::Yes);
+    // The parent storage lives outside the loop; each call takes a fresh
+    // metadata-only view into the caller-owned C region.
     let mut first = true;
     let mut start = 0usize;
     while start < k {

@@ -34,12 +34,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         scaled.reduce_sum_keepdims_into(Some(&[1]), &mut engine, Dest::overwrite(&mut rhs))?;
         a.solve_into(&rhs, &mut engine, Dest::overwrite(&mut x))?;
 
-        // Allocating reference and independent residual; not part of the reuse path.
-        let expected_rhs = samples
-            .mul(weight, &mut engine)?
-            .reduce_sum_keepdims(Some(&[1]), &mut engine)?;
+        // Allocating references and independent residual; not part of the reuse path.
+        let expected_scaled = samples.mul(weight, &mut engine)?;
+        let expected_rhs = expected_scaled.reduce_sum_keepdims(Some(&[1]), &mut engine)?;
         let expected = a.solve(&expected_rhs, &mut engine)?;
         let ax = a.matmul(&x, &mut engine)?;
+        for (got, want) in scaled.host_data()?.iter().zip(expected_scaled.host_data()?) {
+            assert!((got - want).abs() <= 1e-12 * (1.0 + want.abs()));
+        }
+        for (got, want) in rhs.host_data()?.iter().zip(expected_rhs.host_data()?) {
+            assert!((got - want).abs() <= 1e-12 * (1.0 + want.abs()));
+        }
         for (got, want) in x.host_data()?.iter().zip(expected.host_data()?) {
             assert!((got - want).abs() <= 1e-12 * (1.0 + want.abs()));
         }
