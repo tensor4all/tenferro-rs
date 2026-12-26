@@ -1504,11 +1504,14 @@ fn abs_sum_or_fallback<T>(
 /// For `ord = ±2`, host inputs whose axes already lead are read in place
 /// (#2636): a compact column-major owner is borrowed as `&Tensor`, and any
 /// other host input on CPU goes through the SVD read hooks, so a rank-2 strided
-/// view is decomposed without a staging copy. For `ord = 2` on a nonempty CPU
-/// matrix, SVD computes only singular values. A numerical failure retries with
-/// the SVD that also computes singular vectors, which is the route for
-/// `ord = -2`, empty inputs, and other backends. Compiled-out CPU dtypes go
-/// through `svd` to keep its unsupported-operation error.
+/// view with non-negative strides is decomposed without a staging copy. A
+/// batched or negative-stride view is gathered once by the provider, and a
+/// non-leading axis order still stages through `move_axes_to_front`. For
+/// `ord = 2` on a nonempty CPU matrix, SVD computes only singular values. A
+/// numerical failure retries with the SVD that also computes singular vectors,
+/// which is the route for `ord = -2`, empty inputs, and other backends.
+/// Compiled-out CPU dtypes stay on the staged path and go through `svd` to keep
+/// their established unsupported-operation error.
 ///
 /// CUDA inputs go through `move_axes_to_front` (#2636 item 1). With leading
 /// axes, `to_contiguous_read` makes a device-to-device staging copy before the
@@ -1532,11 +1535,12 @@ fn matrix_norm<B: LinalgBackend + ?Sized>(
             Some(tensor) if host_leading_axes && tensor.is_col_major_contiguous()? => Some(tensor),
             _ => None,
         };
-        if host_leading_axes && borrowed.is_none() && with_cpu_engine(backend, |_| ()).is_some() {
-            let singular_values = if ord == Some(2.0)
-                && !input.shape().contains(&0)
-                && crate::error::disabled_dtype_feature(|| input.dtype()).is_none()
-            {
+        if host_leading_axes
+            && borrowed.is_none()
+            && crate::error::disabled_dtype_feature(|| input.dtype()).is_none()
+            && with_cpu_engine(backend, |_| ()).is_some()
+        {
+            let singular_values = if ord == Some(2.0) && !input.shape().contains(&0) {
                 match backend.svd_values_read(input.clone()) {
                     Ok(values) => values,
                     Err(error) if error.kind() == tenferro_tensor::ErrorKind::NumericalFailure => {
