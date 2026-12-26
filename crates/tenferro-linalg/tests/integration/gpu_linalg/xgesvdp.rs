@@ -166,12 +166,14 @@ fn test_cuda_svd_xgesvdp_eager() {
     let factors: Vec<_> = [&u, &s, &vt]
         .into_iter()
         .map(|x| {
-            let resident = x.to_tensor(&mut gpu).unwrap();
+            let resident = runtime
+                .with_eager_session(&mut gpu, |s| s.duplicate_value(x))
+                .unwrap();
             download(&gpu, &resident)
         })
         .collect();
     check_factors(&input, &factors);
-    for (actual, expected) in factors.iter().zip(&expected) {
+    for (actual, expected) in factors.iter().zip([&expected.u, &expected.s, &expected.vh]) {
         assert_tensor_close(actual, &download(&gpu, expected), 0.0);
     }
 }

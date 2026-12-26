@@ -15,8 +15,8 @@ use tenferro_runtime::extension::{
     ExtensionOp, ExtensionShapeContext,
 };
 use tenferro_runtime::{
-    DType, Error, ExecutionEngine, ExtensionCacheKey, ExtensionExecutionContext, GraphCompiler,
-    RecordedProgram, Runtime, SymDim, Tensor, TensorRead, TraceContext,
+    DType, Error, ErrorPhase, ExecutionEngine, ExtensionCacheKey, ExtensionExecutionContext,
+    GraphCompiler, RecordedProgram, Runtime, SymDim, Tensor, TensorRead, TraceContext,
 };
 use tenferro_tensor::{TensorView, TensorWrite, TypedTensorView, ValidationError};
 
@@ -27,7 +27,7 @@ const fn calls(times: u8) -> ExtensionCacheKey {
     ExtensionCacheKey::new(FAMILY, "calls", times as u64)
 }
 
-/// The first two variants call their sub-program; `Tally` and `Fragile` are
+/// The first three variants call their sub-program; `Tally` and `Fragile` are
 /// what the callees are made of.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum Call {
@@ -36,10 +36,23 @@ enum Call {
     /// Calls the sub-program once in a way that does not fit it, or in the one
     /// way that does when the slot is not strided.
     Misuse(Misuse),
+    /// Declares what its sub-program returns, and answers as told.
+    Forward(Answer),
     /// Returns how often it has run on this engine, in every entry.
     Tally,
     /// Returns `x`; fails on a negative first entry and panics on NaN.
     Fragile,
+}
+
+/// What the kernel of `Call::Forward` returns.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum Answer {
+    /// The outputs of the sub-program.
+    Declared,
+    /// One entry more than declared.
+    WrongShape,
+    /// `F32` of the declared shape.
+    WrongDType,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -85,7 +98,7 @@ impl ExtensionOp for Call {
 
     fn subprogram_count(&self) -> usize {
         match self {
-            Self::Iterate(_) | Self::Misuse(_) => 1,
+            Self::Iterate(_) | Self::Misuse(_) | Self::Forward(_) => 1,
             Self::Tally | Self::Fragile => 0,
         }
     }
@@ -102,7 +115,10 @@ impl ExtensionOp for Call {
         &self,
         ctx: &mut ExtensionShapeContext<'_>,
     ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
-        Ok(vec![(ctx.input_dtype(0)?, ctx.input_shape(0)?.to_vec())])
+        match self {
+            Self::Forward(_) => Ok(ctx.subprogram_outputs(0)?.to_vec()),
+            _ => Ok(vec![(ctx.input_dtype(0)?, ctx.input_shape(0)?.to_vec())]),
+        }
     }
 
     fn semantic_effects(&self) -> ExtensionEffectDeclaration<'_> {
@@ -170,6 +186,21 @@ fn execute(
             // The caller's own entries are still there after the calls.
             assert_eq!(context.parts_mut().1.get::<u8>(&calls(times)), Some(&times));
             Ok(vec![current])
+        }
+        Call::Forward(answer) => {
+            let len = values.len();
+            Ok(match answer {
+                Answer::Declared => context.run_subprogram(0, inputs)?,
+                Answer::WrongShape => {
+                    vec![Tensor::from_vec_col_major(
+                        vec![len + 1],
+                        vec![0.0_f64; len + 1],
+                    )?]
+                }
+                Answer::WrongDType => {
+                    vec![Tensor::from_vec_col_major(shape, vec![0.0_f32; len])?]
+                }
+            })
         }
         Call::Misuse(misuse) => {
             let good = inputs[0].clone();
@@ -268,6 +299,16 @@ impl Host {
         callee: &RecordedProgram,
         values: &[f64],
     ) -> tenferro_runtime::Result<Vec<f64>> {
+        let result = self.run_tensor(op, callee, values)?;
+        Ok(result.as_slice::<f64>()?.to_vec())
+    }
+
+    fn run_tensor(
+        &mut self,
+        op: Call,
+        callee: &RecordedProgram,
+        values: &[f64],
+    ) -> tenferro_runtime::Result<Tensor> {
         let trace = TraceContext::new();
         let x = trace.input_symbolic_shape(DType::F64, 1)?;
         let outputs = trace
@@ -280,12 +321,12 @@ impl Host {
         let prepared = self
             .runtime
             .prepare(&graph, &reads, &[self.engine.target()])?;
-        let results = self.runtime.run(
+        let mut results = self.runtime.run(
             &mut [&mut self.engine as &mut dyn ExecutionEngine],
             &prepared,
             &reads,
         )?;
-        Ok(results[0].read().as_slice::<f64>()?.to_vec())
+        Ok(results.remove(0).into_tensor(&mut self.engine)?)
     }
 }
 
@@ -330,6 +371,71 @@ fn captures_are_passed_on_to_the_callee() -> Result<(), Box<dyn StdError>> {
         host.run(Call::Iterate(3), &callee, &[1.0, 2.0])?,
         [31.0, 302.0]
     );
+    Ok(())
+}
+
+/// The declared output is what the callee returns, here of another dtype than
+/// the operand, at the extents of each run.
+#[test]
+fn output_metadata_taken_from_the_callee_is_checked_at_every_outer_size(
+) -> Result<(), Box<dyn StdError>> {
+    let narrowing = TraceContext::record(&[(DType::F64, 1)], |_, inputs| {
+        Ok(vec![inputs[0].cast(DType::F32)?])
+    })?;
+    let mut host = Host::new();
+    for values in [&[1.0, 2.0][..], &[3.0, 4.0, 5.0]] {
+        let result = host.run_tensor(Call::Forward(Answer::Declared), &narrowing, values)?;
+        assert_eq!(result.shape(), [values.len()]);
+        let expected: Vec<f32> = values.iter().map(|&value| value as f32).collect();
+        assert_eq!(result.as_slice::<f32>()?, expected);
+    }
+    Ok(())
+}
+
+/// The output check of an operation without sub-programs holds for one with a
+/// sub-program and a capture too.
+#[test]
+fn a_kernel_that_breaks_the_declared_output_is_rejected() -> Result<(), Box<dyn StdError>> {
+    let shifted = TraceContext::record(&[(DType::F64, 1)], |trace, inputs| {
+        let c = trace.from_vec_col_major(vec![2], vec![10.0_f64, 100.0])?;
+        Ok(vec![inputs[0].add(&c)?])
+    })?;
+    let mut host = Host::new();
+    assert_eq!(
+        host.run(Call::Forward(Answer::Declared), &shifted, &[1.0, 2.0])?,
+        [11.0, 102.0]
+    );
+    for (answer, expected) in [
+        (
+            Answer::WrongShape,
+            "output 0 shape mismatch: expected [2], got [3]",
+        ),
+        (
+            Answer::WrongDType,
+            "output 0 dtype mismatch: expected F64, got F32",
+        ),
+    ] {
+        let error = host
+            .run(Call::Forward(answer), &shifted, &[1.0, 2.0])
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::Validation {
+                    op: "extension",
+                    phase: ErrorPhase::Execution,
+                    source: ValidationError::InvalidArgument {
+                        argument: "outputs",
+                        ..
+                    },
+                }
+            ),
+            "{answer:?}: {error:?}"
+        );
+        let message = error.to_string();
+        assert!(message.contains(FAMILY), "{answer:?}: {message}");
+        assert!(message.contains(expected), "{answer:?}: {message}");
+    }
     Ok(())
 }
 

@@ -34,9 +34,77 @@ pub(crate) enum Segment {
     Host,
 }
 
+/// Resolve each slot's declared `DimExpr` shape across `program`:
+/// program inputs from `program_input_shapes` (when provided; a per-input
+/// `None` marks an unknown or upper-bound input without discarding known
+/// sibling inputs) and instruction outputs from each instruction's declared
+/// output shapes.
+pub(crate) fn program_slot_shapes<'a>(
+    program: &'a ExecProgram,
+    program_input_shapes: Option<&'a [Option<Vec<DimExpr>>]>,
+) -> Vec<Option<&'a [DimExpr]>> {
+    let mut slot_shapes: Vec<Option<&'a [DimExpr]>> = vec![None; program.n_slots];
+    if let Some(input_shapes) = program_input_shapes
+        && input_shapes.len() == program.input_slots.len()
+    {
+        for (&slot, shape) in program.input_slots.iter().zip(input_shapes) {
+            if let (Some(entry), Some(shape)) = (slot_shapes.get_mut(slot), shape.as_deref()) {
+                *entry = Some(shape);
+            }
+        }
+    }
+    for inst in &program.instructions {
+        if inst.output_shapes.is_empty()
+            && let ExecOp::BroadcastInDim { shape, .. } = &inst.op
+            && inst.output_slots.len() == 1
+            && shape.iter().all(|dim| matches!(dim, DimExpr::Const(_)))
+        {
+            if let Some(entry) = slot_shapes.get_mut(inst.output_slots[0]) {
+                *entry = Some(shape.as_slice());
+            }
+            continue;
+        }
+        for (&slot, shape) in inst.output_slots.iter().zip(inst.output_shapes.iter()) {
+            if let Some(entry) = slot_shapes.get_mut(slot) {
+                *entry = Some(shape.as_slice());
+            }
+        }
+    }
+    slot_shapes
+}
+
+/// Whether an extension instruction's declared output shape matches every one
+/// of its inputs' shapes so its fusible elementwise body may be spliced.
+///
+/// When `require_known_inputs` is `true` (used when program input shapes are
+/// available), every input slot must have a known shape equal to the declared
+/// output shape. When `false` (direct unit tests on an `ExecProgram` without
+/// program input metadata), any known input shape must equal the declared
+/// output shape.
+pub(crate) fn extension_body_matches_slot_shapes(
+    inst: &ExecInstruction,
+    slot_shapes: &[Option<&[DimExpr]>],
+    require_known_inputs: bool,
+) -> bool {
+    let [output_shape] = inst.output_shapes.as_slice() else {
+        return false;
+    };
+    inst.input_slots
+        .iter()
+        .all(|&slot| match slot_shapes.get(slot).copied().flatten() {
+            Some(input_shape) => input_shape == output_shape.as_slice(),
+            None => !require_known_inputs,
+        })
+}
+
 /// Compile an [`ExecProgram`] into execution segments.
-pub(crate) fn segment_exec_program(program: &ExecProgram) -> Vec<Segment> {
+pub(crate) fn segment_exec_program(
+    program: &ExecProgram,
+    program_input_shapes: Option<&[Option<Vec<DimExpr>>]>,
+) -> Vec<Segment> {
     let future_uses = SegmentUseSummary::new(program);
+    let slot_shapes = program_slot_shapes(program, program_input_shapes);
+    let require_known_inputs = program_input_shapes.is_some();
     let mut segments = Vec::new();
     let mut fused_start: Option<usize> = None;
     let mut idx = 0usize;
@@ -53,7 +121,10 @@ pub(crate) fn segment_exec_program(program: &ExecProgram) -> Vec<Segment> {
             );
             segments.push(Segment::Host);
             idx += 1;
-        } else if is_ffi_instruction(inst) && spliceable_extension_body(inst).is_none() {
+        } else if is_ffi_instruction(inst)
+            && !(spliceable_extension_body(inst).is_some()
+                && extension_body_matches_slot_shapes(inst, &slot_shapes, require_known_inputs))
+        {
             flush_fused_segment(
                 program,
                 &future_uses,
@@ -304,6 +375,7 @@ pub(crate) fn build_elementwise_fusion_plan(
 
     let mut ops = Vec::with_capacity(instructions.len());
     let mut next_value = input_slots.len();
+    let mut slot_shapes: HashMap<usize, &[DimExpr]> = HashMap::with_capacity(instructions.len());
     // A slot read through a folded view (#2226) and also read as it is would
     // need two layouts for one region input; such a region keeps the
     // per-instruction path, which reads views itself.
@@ -377,10 +449,15 @@ pub(crate) fn build_elementwise_fusion_plan(
             {
                 return None;
             }
-            let shape = const_dim_expr_shape(shape)?;
+            let shape_values = const_dim_expr_shape(shape)?;
             input_views[input_value] =
-                ElementwiseFusionInputView::broadcast_in_dim(shape, dims.clone());
+                ElementwiseFusionInputView::broadcast_in_dim(shape_values, dims.clone());
             slot_to_value.insert(inst.output_slots[0], input_value);
+            let output_shape = inst
+                .output_shapes
+                .first()
+                .map_or(shape.as_slice(), Vec::as_slice);
+            slot_shapes.insert(inst.output_slots[0], output_shape);
             continue;
         }
 
@@ -396,6 +473,16 @@ pub(crate) fn build_elementwise_fusion_plan(
             // post-AD execution program) or returned by the program a region
             // output. Only the body's internal values, which nothing outside
             // the extension can name, stay unmaterialized.
+            let [output_shape] = inst.output_shapes.as_slice() else {
+                return None;
+            };
+            if !inst.input_slots.iter().all(|slot| {
+                slot_shapes
+                    .get(slot)
+                    .is_none_or(|&input_shape| input_shape == output_shape.as_slice())
+            }) {
+                return None;
+            }
             let body = spliceable_extension_body(inst)?;
             let mut body_values = inst
                 .input_slots
@@ -414,6 +501,7 @@ pub(crate) fn build_elementwise_fusion_plan(
             }
             let output = *body_values.get(*body.outputs().first()?)?;
             slot_to_value.insert(inst.output_slots[0], output);
+            slot_shapes.insert(inst.output_slots[0], output_shape.as_slice());
             continue;
         }
 
@@ -425,6 +513,9 @@ pub(crate) fn build_elementwise_fusion_plan(
             .collect::<Option<Vec<_>>>()?;
         ops.push(ElementwiseFusionInst::new(op, inputs));
         slot_to_value.insert(inst.output_slots[0], next_value);
+        if let [output_shape] = inst.output_shapes.as_slice() {
+            slot_shapes.insert(inst.output_slots[0], output_shape.as_slice());
+        }
         next_value += 1;
     }
 

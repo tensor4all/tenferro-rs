@@ -198,9 +198,23 @@ pub(super) fn prepare_extension_in_snapshot(
     // binding the request asked for, or the provider
     // violated its contract. `NeedsSpecialization`/`Unsupported` are returned
     // untouched so callers fall back to the compiled path.
-    if let crate::runtime::PrepareCapability::Prepared(plan) = &capability {
-        validate_prepared_operation(plan.operation().as_ref(), &binding)?;
-    }
+    let capability = match capability {
+        crate::runtime::PrepareCapability::Prepared(plan) => {
+            validate_prepared_operation(plan.operation().as_ref(), &binding)?;
+            let wrapped = match plan.executor() {
+                Some(executor) => PreparedOperationPlan::executable(
+                    Arc::clone(plan.operation()),
+                    crate::runtime::machinery::prepared_extension::validated_extension_executor(
+                        op.clone_arc(),
+                        Arc::clone(executor),
+                    ),
+                ),
+                None => plan,
+            };
+            crate::runtime::PrepareCapability::Prepared(wrapped)
+        }
+        other => other,
+    };
     Ok(capability)
 }
 
@@ -425,11 +439,27 @@ impl PreparedProgramRoot {
             operation_locations,
             transfer_registry,
         )?);
+        let program_input_shapes: Vec<Option<Vec<DimExpr>>> = semantic
+            .inputs()
+            .iter()
+            .map(|&input| {
+                let metadata = semantic.value_metadata(input).ok()?;
+                metadata
+                    .shape()
+                    .iter()
+                    .map(|extent| match extent {
+                        ShapeExtent::Exact(expr) => Some(expr.clone()),
+                        ShapeExtent::UpperBound(_) | ShapeExtent::Unknown => None,
+                    })
+                    .collect::<Option<Vec<_>>>()
+            })
+            .collect();
         let regions: Arc<[crate::runtime::machinery::region::ElementwiseRegion]> =
             crate::runtime::machinery::region::plan_elementwise_regions(
                 &staging,
                 &schedule,
                 root_location.witness().max_fused_region_inputs(),
+                Some(program_input_shapes.as_slice()),
             )
             .into();
         let node_regions = crate::runtime::machinery::region::node_regions(&schedule, &regions);
@@ -991,6 +1021,7 @@ fn prepare_callees(
         let operand_shapes: Vec<&[usize]> = operand_shapes.iter().map(Vec::as_slice).collect();
 
         let mut plans = Vec::with_capacity(calls.len());
+        let mut output_metas = Vec::with_capacity(calls.len());
         for call in calls {
             let entries = call
                 .input_meta
@@ -1023,9 +1054,26 @@ fn prepare_callees(
                 plan,
                 signature: callee_signature,
             });
+            // What the payload's `infer_output_meta` reads when the outputs of
+            // a run are checked; constant at these extents.
+            output_metas.push(
+                call.output_meta
+                    .iter()
+                    .map(|metadata| {
+                        let shape = metadata
+                            .shape()
+                            .iter()
+                            .map(|extent| {
+                                evaluate_extent(extent, &operand_shapes).map(SymDim::from)
+                            })
+                            .collect::<PreparedProgramResult<Vec<SymDim>>>()?;
+                        Ok((metadata.dtype(), shape))
+                    })
+                    .collect::<PreparedProgramResult<CalleeOutputMetas>>()?,
+            );
         }
         callees.resize_with(index, || None);
-        callees.push(Some(PreparedSubprograms::new(plans)));
+        callees.push(Some(PreparedSubprograms::new(plans, output_metas)));
     }
     Ok(callees)
 }
@@ -1044,7 +1092,17 @@ fn prepare_callees(
 /// assert!(PreparedSubprograms::default().is_empty());
 /// ```
 #[derive(Clone, Default)]
-pub struct PreparedSubprograms(Option<Arc<[PreparedCallee]>>);
+pub struct PreparedSubprograms(Option<Arc<PreparedCallees>>);
+
+/// Output dtype and shape of one sub-program.
+pub(in crate::runtime) type CalleeOutputMetas = Vec<(DType, Vec<SymDim>)>;
+
+/// The two slices are indexed by sub-program. The metadata is apart from the
+/// plans because shape inference takes it as one slice.
+struct PreparedCallees {
+    plans: Box<[PreparedCallee]>,
+    output_metas: Box<[CalleeOutputMetas]>,
+}
 
 /// One prepared callee and the signature its inputs must have.
 pub(crate) struct PreparedCallee {
@@ -1053,8 +1111,11 @@ pub(crate) struct PreparedCallee {
 }
 
 impl PreparedSubprograms {
-    fn new(callees: Vec<PreparedCallee>) -> Self {
-        Self(Some(callees.into()))
+    fn new(plans: Vec<PreparedCallee>, output_metas: Vec<CalleeOutputMetas>) -> Self {
+        Self(Some(Arc::new(PreparedCallees {
+            plans: plans.into(),
+            output_metas: output_metas.into(),
+        })))
     }
 
     /// Number of sub-programs.
@@ -1086,15 +1147,36 @@ impl PreparedSubprograms {
     }
 
     pub(in crate::runtime) fn callees(&self) -> &[PreparedCallee] {
-        self.0.as_deref().unwrap_or_default()
+        self.0.as_deref().map_or(&[], |callees| &callees.plans)
+    }
+
+    pub(in crate::runtime) fn output_metas(&self) -> &[CalleeOutputMetas] {
+        self.0
+            .as_deref()
+            .map_or(&[], |callees| &callees.output_metas)
     }
 
     fn logical_retained_bytes(&self) -> Option<usize> {
-        checked_sum_options(self.callees().iter().map(|callee| {
+        let plans = checked_sum_options(self.callees().iter().map(|callee| {
             let signature = callee.signature.logical_retained_bytes()?;
             let plan = callee.plan.logical_retained_bytes()?;
             checked_sum([size_of::<PreparedCallee>(), signature, plan])
-        }))
+        }))?;
+        let output_metas = checked_sum_options(self.output_metas().iter().map(|outputs| {
+            let shapes = checked_sum_options(
+                outputs
+                    .iter()
+                    .map(|(_, shape)| shape.len().checked_mul(size_of::<SymDim>())),
+            )?;
+            checked_sum([
+                size_of::<CalleeOutputMetas>(),
+                outputs
+                    .len()
+                    .checked_mul(size_of::<(DType, Vec<SymDim>)>())?,
+                shapes,
+            ])
+        }))?;
+        plans.checked_add(output_metas)
     }
 }
 

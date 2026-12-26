@@ -3,8 +3,13 @@
 //! The execution IR in `exec` does not know prepared operations; the runtime
 //! executor routes `ExecOp::Extension` instructions through this module.
 
-use tenferro_ops::ext_op::ExtensionOp;
-use tenferro_tensor::{Engine, Tensor, ValidationError};
+use std::sync::Arc;
+
+use tenferro_ops::ext_op::{invoke_extension_shape_inference_with_subprograms, ExtensionOp};
+use tenferro_ops::SymDim;
+use tenferro_tensor::{
+    DType, Dest, DestMode, Engine, Tensor, TensorRead, TensorWrite, ValidationError,
+};
 
 use crate::error::{Error, ErrorPhase, Result};
 use crate::exec::{
@@ -12,7 +17,11 @@ use crate::exec::{
     ExecOp, ExecSlot,
 };
 use crate::extension_cache::ExtensionCacheStore;
-use crate::runtime::{ErasedExecutionContext, PreparedOperationPlan};
+use crate::runtime::machinery::preparation::{CalleeOutputMetas, PreparedSubprograms};
+use crate::runtime::{
+    ErasedExecutionContext, PreparedOperationExecutor, PreparedOperationExecutorHandle,
+    PreparedOperationPlan,
+};
 
 /// Only the owner entry carries sub-programs: a provider that ran the operation
 /// without them would return a wrong result.
@@ -210,7 +219,9 @@ pub(in crate::runtime) fn execute_prepared_extension_instruction_in_session<'inp
         ));
     }
     let inputs = collect_tensor_reads(slots, inst)?;
-    executor.execute_on_borrowed_engine(session, caches, &inputs)
+    let outputs = executor.execute_on_borrowed_engine(session, caches, &inputs)?;
+    validate_extension_outputs(ext, &inputs, &outputs, &[])?;
+    Ok(outputs)
 }
 
 /// Dispatch a compiled `ExecOp::Extension` instruction.
@@ -333,5 +344,207 @@ pub(in crate::runtime) fn execute_prepared_extension_instruction<'input>(
         };
         context.set_subprograms(subprograms.clone());
     }
-    executor.execute(&mut context, caches, &inputs)
+    let outputs = executor.execute(&mut context, caches, &inputs)?;
+    let subprogram_outputs = operation
+        .subprograms()
+        .map_or(&[][..], PreparedSubprograms::output_metas);
+    validate_extension_outputs(ext, &inputs, &outputs, subprogram_outputs)?;
+    Ok(outputs)
+}
+
+/// Validate that every tensor returned by an extension kernel matches
+/// [`ExtensionOp::infer_output_meta`] evaluated on the concrete input metadata.
+///
+/// Reads only host-side `dtype()` and `shape()` metadata; never triggers device
+/// access or copies.
+///
+/// For an operation with sub-programs, `subprogram_outputs` is their output
+/// metadata as prepared, and `inputs` holds the operation's own operands
+/// followed by the captures, which inference does not take. Otherwise
+/// `subprogram_outputs` is empty.
+pub(in crate::runtime) fn validate_extension_outputs(
+    ext: &dyn ExtensionOp,
+    inputs: &[TensorRead<'_>],
+    outputs: &[Tensor],
+    subprogram_outputs: &[CalleeOutputMetas],
+) -> Result<()> {
+    let expected_count = ext.output_count();
+    if outputs.len() != expected_count {
+        return Err(Error::validation(
+            "extension",
+            ErrorPhase::Execution,
+            ValidationError::InvalidArgument {
+                argument: "outputs",
+                message: format!(
+                    "family_id={:?}: extension runtime returned {} outputs for {} declared outputs",
+                    ext.family_id(),
+                    outputs.len(),
+                    expected_count,
+                ),
+            },
+        ));
+    }
+
+    let inputs = if ext.subprogram_count() > 0 {
+        &inputs[..ext.input_count().min(inputs.len())]
+    } else {
+        inputs
+    };
+    let input_dtypes: Vec<DType> = inputs.iter().map(TensorRead::dtype).collect();
+    let input_shapes: Vec<Vec<SymDim>> = inputs
+        .iter()
+        .map(|input| input.shape().iter().copied().map(SymDim::from).collect())
+        .collect();
+    let input_shape_refs: Vec<&[SymDim]> = input_shapes.iter().map(Vec::as_slice).collect();
+    let inferred = invoke_extension_shape_inference_with_subprograms(
+        ext,
+        &input_dtypes,
+        &input_shape_refs,
+        subprogram_outputs,
+    )?;
+
+    for (index, constraint) in inferred.constraints.iter().enumerate() {
+        if let (Some(lhs), Some(rhs)) = (
+            constraint.lhs().constant_value(),
+            constraint.rhs().constant_value(),
+        ) && lhs != rhs
+        {
+            return Err(Error::validation(
+                "extension",
+                ErrorPhase::Execution,
+                ValidationError::InvalidArgument {
+                    argument: "inputs",
+                    message: format!(
+                        "family_id={:?}: shape constraint {index} failed on concrete inputs: {lhs} != {rhs}",
+                        ext.family_id(),
+                    ),
+                },
+            ));
+        }
+    }
+
+    for (output_idx, ((expected_dtype, expected_shape), tensor)) in
+        inferred.output_metas.iter().zip(outputs).enumerate()
+    {
+        if tensor.dtype() != *expected_dtype {
+            return Err(Error::validation(
+                "extension",
+                ErrorPhase::Execution,
+                ValidationError::InvalidArgument {
+                    argument: "outputs",
+                    message: format!(
+                        "family_id={:?}: output {output_idx} dtype mismatch: expected {expected_dtype:?}, got {:?}",
+                        ext.family_id(),
+                        tensor.dtype(),
+                    ),
+                },
+            ));
+        }
+        let actual_shape = tensor.shape();
+        if actual_shape.len() != expected_shape.len() {
+            return Err(Error::validation(
+                "extension",
+                ErrorPhase::Execution,
+                ValidationError::InvalidArgument {
+                    argument: "outputs",
+                    message: format!(
+                        "family_id={:?}: output {output_idx} shape mismatch: expected {}, got {actual_shape:?}",
+                        ext.family_id(),
+                        format_expected_shape(expected_shape),
+                    ),
+                },
+            ));
+        }
+        for (axis, expected_dim) in expected_shape.iter().enumerate() {
+            if let Some(expected_extent) = expected_dim.constant_value()
+                && actual_shape[axis] != expected_extent
+            {
+                return Err(Error::validation(
+                    "extension",
+                    ErrorPhase::Execution,
+                    ValidationError::InvalidArgument {
+                        argument: "outputs",
+                        message: format!(
+                            "family_id={:?}: output {output_idx} shape mismatch: expected {}, got {actual_shape:?}",
+                            ext.family_id(),
+                            format_expected_shape(expected_shape),
+                        ),
+                    },
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn format_expected_shape(shape: &[SymDim]) -> String {
+    let dims: Vec<String> = shape
+        .iter()
+        .map(|dim| match dim.constant_value() {
+            Some(value) => value.to_string(),
+            None => format!("{dim:?}"),
+        })
+        .collect();
+    format!("[{}]", dims.join(", "))
+}
+
+/// Executor wrapper used by immediate extension preparation so eager and direct
+/// immediate callers share the same output metadata check as `Runtime::run`.
+/// That preparation refuses operations with sub-programs, so none reaches it.
+#[derive(Debug)]
+struct ValidatedExtensionExecutor {
+    op: Arc<dyn ExtensionOp>,
+    inner: PreparedOperationExecutorHandle,
+}
+
+pub(in crate::runtime) fn validated_extension_executor(
+    op: Arc<dyn ExtensionOp>,
+    inner: PreparedOperationExecutorHandle,
+) -> PreparedOperationExecutorHandle {
+    Arc::new(ValidatedExtensionExecutor { op, inner })
+}
+
+impl PreparedOperationExecutor for ValidatedExtensionExecutor {
+    fn execute(
+        &self,
+        context: &mut ErasedExecutionContext<'_>,
+        extension_caches: &mut ExtensionCacheStore,
+        inputs: &[TensorRead<'_>],
+    ) -> Result<Vec<Tensor>> {
+        let outputs = self.inner.execute(context, extension_caches, inputs)?;
+        validate_extension_outputs(self.op.as_ref(), inputs, &outputs, &[])?;
+        Ok(outputs)
+    }
+
+    fn destination_modes(&self) -> &[DestMode] {
+        self.inner.destination_modes()
+    }
+
+    fn execute_into(
+        &self,
+        context: &mut ErasedExecutionContext<'_>,
+        extension_caches: &mut ExtensionCacheStore,
+        inputs: &[TensorRead<'_>],
+        dest: Dest<TensorWrite<'_>>,
+    ) -> Result<()> {
+        self.inner
+            .execute_into(context, extension_caches, inputs, dest)
+    }
+
+    fn supports_borrowed_engine(&self) -> bool {
+        self.inner.supports_borrowed_engine()
+    }
+
+    fn execute_on_borrowed_engine(
+        &self,
+        session: &mut dyn Engine,
+        extension_caches: &mut ExtensionCacheStore,
+        inputs: &[TensorRead<'_>],
+    ) -> Result<Vec<Tensor>> {
+        let outputs = self
+            .inner
+            .execute_on_borrowed_engine(session, extension_caches, inputs)?;
+        validate_extension_outputs(self.op.as_ref(), inputs, &outputs, &[])?;
+        Ok(outputs)
+    }
 }

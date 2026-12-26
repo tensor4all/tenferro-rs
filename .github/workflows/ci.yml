@@ -185,6 +185,12 @@ jobs:
       - name: Compiled-out dtypes report Unsupported (reduced build)
         if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
         run: cargo test -p tenferro-cpu --no-default-features --features dtype-f64 --test reduced_dtype_features
+      # #3421: the CUDA backend loads its libraries at run time, so the `cuda,autodiff`
+      # integration tests of tenferro-linalg compile on a GPU-less runner. No GPU lane
+      # builds this feature combination, so a compile-only check here catches breakage.
+      - name: Check tenferro-linalg with cuda and autodiff (compile-only)
+        if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
+        run: cargo check -p tenferro-linalg --features cuda,autodiff --all-targets
       # Nightly only: a forgotten `cfg` arm still compiles and only leaves code behind, which no
       # `cargo check` lane can see. Too slow for PR lanes (a release cdylib build, twice).
       - name: No f32 instantiations in the f64/c64-only probe (nightly)

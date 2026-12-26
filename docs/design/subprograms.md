@@ -144,6 +144,10 @@ once and specialized for each concrete shape it is prepared at.
 - Each output is copied once, from a pooled buffer, into the caller's
   destination. Writing into the destination from the producing kernel can be
   added without changing the interface.
+- The operation's own outputs are checked like those of any extension.
+  Preparation keeps each callee's output metadata at the prepared extents, and
+  the check passes it, with the own operands only (not the captures), to
+  `infer_output_meta`.
 
 ## What rejects an operation with calls
 

@@ -174,3 +174,40 @@ fn stage_program_with_two_outputs_is_rejected() {
     let x = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap();
     assert!(executor.run(&mut cpu, TensorRead::from_tensor(&x)).is_err());
 }
+
+#[test]
+fn planner_skips_extension_whose_declared_shape_differs_from_input() {
+    use tenferro_ops::{dim_expr::DimExpr, ShapeExtent};
+
+    let shape_2x2 = vec![DimExpr::Const(2), DimExpr::Const(2)];
+    let extents_2x2: Vec<ShapeExtent<DimExpr>> =
+        shape_2x2.iter().cloned().map(ShapeExtent::exact).collect();
+
+    // Prologue extension reading slot 1 (shape [4]) while declaring [2, 2].
+    let mut bad_prologue = chain(vec![5]);
+    bad_prologue.instructions[1].output_shapes = vec![shape_2x2.clone()].into_iter().collect();
+    bad_prologue.instructions[1].output_extents = vec![extents_2x2.clone()].into_iter().collect();
+    let selection = select_row_stages(&bad_prologue, 2).unwrap();
+    assert!(
+        selection.prologue.is_empty(),
+        "shape-mismatched extension must not fold into row prologue"
+    );
+
+    // Epilogue extension reading row output slot 3 (shape [4]) while declaring [2, 2].
+    let mut bad_epilogue = program(
+        vec![
+            inst(ExecOp::Exp, vec![0], 1),
+            row(1, 2),
+            ext(Some(unary_fusible(&[FusibleOp::Tanh])), vec![2], 3),
+        ],
+        vec![3],
+        4,
+    );
+    bad_epilogue.instructions[2].output_shapes = vec![shape_2x2].into_iter().collect();
+    bad_epilogue.instructions[2].output_extents = vec![extents_2x2].into_iter().collect();
+    let selection = select_row_stages(&bad_epilogue, 1).unwrap();
+    assert!(
+        selection.epilogue.is_empty(),
+        "shape-mismatched extension must not fold into row epilogue"
+    );
+}
