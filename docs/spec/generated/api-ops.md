@@ -564,16 +564,16 @@ Classification counts: `materializing` 68, `view_transform` 8, `non_concrete` 10
 | `extract_diag` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `embed_diag` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `slice` | view_transform | metadata_view | forbidden | — | — | — | View transform: no destination spelling; concrete returns an owned copy, eager shares a retained view, and traced `Slice` folds as a metadata input view or reads a borrowed input as a view and otherwise materializes (#3359). |
-| `pad` | materializing | — | forbidden | overwrite | overwrite | overwrite | — |
-| `gather` | materializing | — | forbidden | — | overwrite | — | — |
-| `scatter` | materializing | — | forbidden | — | overwrite | — | — |
-| `dynamic_slice` | materializing | — | forbidden | — | overwrite | — | — |
-| `dynamic_update_slice` | materializing | — | forbidden | — | overwrite | — | — |
-| `concatenate` | materializing | — | forbidden | overwrite | overwrite | overwrite | — |
-| `convert` | materializing | — | forbidden | overwrite | overwrite | overwrite | — |
-| `cast` | materializing | — | forbidden | overwrite | overwrite | overwrite | — |
-| `scale_real` | materializing | — | forbidden | overwrite | overwrite | overwrite | — |
-| `scale_complex` | materializing | — | forbidden | overwrite | overwrite | overwrite | — |
+| `pad` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `gather` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `scatter` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `dynamic_slice` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `dynamic_update_slice` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `concatenate` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `convert` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `cast` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `scale_real` | materializing | — | forbidden | overwrite | overwrite | — | — |
+| `scale_complex` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `log_softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `masked_softmax` | materializing | — | forbidden | overwrite | overwrite | — | — |
