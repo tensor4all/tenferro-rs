@@ -373,7 +373,7 @@ with `CARGO_PROFILE_DEV_DEBUG=1` or `CARGO_PROFILE_TEST_DEBUG=1`.
   land: `gh pr merge --auto --merge --delete-branch`
 - A CUDA-touching change is labelled `gpu-validated-locally` and gated by a
   local A100 run: `scripts/ci/local_gpu_gate.py run` at the pushed commit, then
-  `publish --pr <n>`, which publishes the required `CI GPU gate` on that head
+  `publish --pr <n>`, which publishes `CI GPU gate` on that head
   with no pod. Spend the hosted gate only for a change this host cannot cover.
   `REPOSITORY_RULES.md` (CI Cost Discipline) is authoritative.
   The local A100 gate also runs on a Slurm GPU host: request one A100

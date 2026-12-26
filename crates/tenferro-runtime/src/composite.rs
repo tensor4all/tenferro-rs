@@ -1142,7 +1142,8 @@ pub(crate) fn validate_norm<O: CompositeOps>(
 /// `var` is the biased (population) variance computed from the centered
 /// values (two passes). `weight` and `bias` are optional rank-1 tensors of
 /// length `x.shape[axis]`. A zero-variance slice normalizes to `0` (then
-/// `bias`) with a finite gradient when `eps > 0`.
+/// `bias`), and has a finite gradient, when `eps > 0`; with `eps = 0` it is
+/// `0/0 = NaN`.
 ///
 /// # Examples
 ///
@@ -1177,8 +1178,8 @@ pub fn layer_norm<O: CompositePointwiseOps>(
 /// RMS normalization along `axis`: `x / sqrt(mean(x^2) + eps) * weight + bias`.
 ///
 /// `weight` and `bias` are optional rank-1 tensors of length
-/// `x.shape[axis]`. An all-zero slice normalizes to `0` (then `bias`) with a
-/// finite gradient when `eps > 0`.
+/// `x.shape[axis]`. An all-zero slice normalizes to `0` (then `bias`), and has
+/// a finite gradient, when `eps > 0`; with `eps = 0` it is `0/0 = NaN`.
 ///
 /// # Examples
 ///
@@ -1357,7 +1358,8 @@ fn normalized_input<O: CompositeOps>(
 }
 
 /// Closed-form VJP of a normalization in its input: with `g = dy * weight`,
-/// `inv * (g - mean(g) - xhat * mean(g * xhat))`, without `mean(g)` for rms.
+/// `g_c = g - xhat * mean(g * xhat)`, `inv * (g_c - mean(g_c))`, without
+/// `mean(g_c)` for rms.
 fn norm_vjp_input<O: CompositePointwiseOps>(
     ops: &mut O,
     saved: &NormResiduals<'_, O::Value>,
@@ -1382,16 +1384,19 @@ fn norm_vjp_input<O: CompositePointwiseOps>(
     let g = weighted.as_ref().unwrap_or(saved.cotangent);
     let product = ops.binary(CompositeBinary::Mul, g, &xhat)?;
     let projection = row_mean(ops, &product, &shape, axis, &keep)?;
+    drop(product);
     let along = ops.binary(CompositeBinary::Mul, &xhat, &projection)?;
-    drop((product, projection, xhat));
-    let centered = if saved.mean.is_some() {
-        let mean = row_mean(ops, g, &shape, axis, &keep)?;
-        Some(ops.binary(CompositeBinary::Sub, g, &mean)?)
+    drop((projection, xhat));
+    let corrected = ops.binary(CompositeBinary::Sub, g, &along)?;
+    drop(along);
+    if saved.mean.is_some() {
+        let mean = row_mean(ops, &corrected, &shape, axis, &keep)?;
+        let centered = ops.binary(CompositeBinary::Sub, &corrected, &mean)?;
+        drop((corrected, mean));
+        ops.binary(CompositeBinary::Mul, &centered, &inv)
     } else {
-        None
-    };
-    let residual = ops.binary(CompositeBinary::Sub, centered.as_ref().unwrap_or(g), &along)?;
-    ops.binary(CompositeBinary::Mul, &residual, &inv)
+        ops.binary(CompositeBinary::Mul, &corrected, &inv)
+    }
 }
 
 /// Mean of `value` over `axis`, broadcast back to `shape`.
@@ -1831,6 +1836,48 @@ fn coordinate_overflow(dtype: DType) -> Error {
     )
 }
 
+/// Validate `take_along_axis` operands and return its result shape before any
+/// provider work: `x`'s shape with `indices.shape[axis]` along `axis`.
+pub(crate) fn take_along_axis_output_shape(
+    shape: &[usize],
+    index_shape: &[usize],
+    index_dtype: DType,
+    axis: usize,
+) -> Result<Vec<usize>, Error> {
+    const OP: &str = "take_along_axis";
+    let rank = shape.len();
+    validate_axis(OP, axis, rank)?;
+    if index_shape.len() != rank {
+        return Err(Error::rank_mismatch(OP, rank, index_shape.len()));
+    }
+    if !matches!(index_dtype, DType::I32 | DType::I64) {
+        return Err(Error::unsupported_dtype(
+            OP,
+            index_dtype,
+            "indices must be I32 or I64",
+        ));
+    }
+    for dim in other_axes(rank, axis) {
+        if index_shape[dim] != shape[dim] && index_shape[dim] != 1 {
+            return Err(Error::shape_mismatch(
+                OP,
+                shape.to_vec(),
+                index_shape.to_vec(),
+            ));
+        }
+    }
+    if shape[axis] == 0 && index_shape[axis] > 0 {
+        return Err(Error::invalid_argument(
+            OP,
+            "indices",
+            format!("cannot take indices from zero-length axis {axis}"),
+        ));
+    }
+    let mut out_shape = shape.to_vec();
+    out_shape[axis] = index_shape[axis];
+    Ok(out_shape)
+}
+
 /// NumPy `take_along_axis`: `out[.., i, ..] = x[.., indices[.., i, ..], ..]` along `axis`.
 ///
 /// `indices` (I32 or I64) has the rank of `x`; every other dimension of
@@ -1865,31 +1912,11 @@ pub fn take_along_axis<O: CompositeOps>(
     indices: &O::Value,
     axis: usize,
 ) -> Result<O::Value, O::Error> {
-    const OP: &str = "take_along_axis";
     let shape = ops.shape(x)?;
     let index_shape = ops.shape(indices)?;
     let index_dtype = ops.dtype(indices);
     let rank = shape.len();
-    validate_axis(OP, axis, rank)?;
-    if index_shape.len() != rank {
-        return Err(Error::rank_mismatch(OP, rank, index_shape.len()).into());
-    }
-    if !matches!(index_dtype, DType::I32 | DType::I64) {
-        return Err(Error::unsupported_dtype(OP, index_dtype, "indices must be I32 or I64").into());
-    }
-    for dim in other_axes(rank, axis) {
-        if index_shape[dim] != shape[dim] && index_shape[dim] != 1 {
-            return Err(Error::shape_mismatch(OP, shape.clone(), index_shape.clone()).into());
-        }
-    }
-    if shape[axis] == 0 && index_shape[axis] > 0 {
-        return Err(Error::invalid_argument(
-            OP,
-            "indices",
-            format!("cannot take indices from zero-length axis {axis}"),
-        )
-        .into());
-    }
+    let _out_shape = take_along_axis_output_shape(&shape, &index_shape, index_dtype, axis)?;
 
     // Batch dimensions get an explicit coordinate in each index tuple; the
     // remaining (broadcast) dimensions are taken whole as gather windows.

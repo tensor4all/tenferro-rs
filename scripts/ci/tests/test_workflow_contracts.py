@@ -403,8 +403,8 @@ class WorkflowContractTests(unittest.TestCase):
             "ci-gate",
             ("ci-gate", "macos"),
         ),
-        # `CI GPU gate` is not a branch-protection context, and waiting again for
-        # the RunPod verdict costs up to 330 minutes, so this one skips instead.
+        # A title/body edit starts no `CI GPU gate` run; its skipped job gets a
+        # distinct check name so it is never a `CI GPU gate` check.
         ".github/workflows/CI_gpu.yml": ("cuda-gate", "cuda-gate", ()),
     }
     # `ci-gate` and `macos` keep `always()` instead of disappearing
@@ -623,15 +623,36 @@ class WorkflowContractTests(unittest.TestCase):
                     )
 
             with self.subTest(workflow=path, context="names unchanged"):
+                if path.endswith("CI_gpu.yml"):
+                    gate_name = next(
+                        line.split("name:", 1)[1].strip()
+                        for line in job_block(text, "cuda-gate").splitlines()
+                        if line.strip().startswith("name:")
+                    )
+                    for action, base_changed, event_name, expected in (
+                        ("opened", False, "pull_request", "CI GPU gate"),
+                        ("synchronize", False, "pull_request", "CI GPU gate"),
+                        ("reopened", False, "pull_request", "CI GPU gate"),
+                        ("edited", True, "pull_request", "CI GPU gate"),
+                        ("edited", False, "pull_request", "CI GPU gate (not run)"),
+                        (None, False, "workflow_dispatch", "CI GPU gate (not run)"),
+                    ):
+                        rendered = evaluate_template(
+                            gate_name,
+                            action,
+                            base_changed,
+                            event_name=event_name,
+                        ).strip('"')
+                        self.assertEqual(
+                            rendered,
+                            expected,
+                            f"{path}:cuda-gate name for {event_name}/{action}/base={base_changed}",
+                        )
+                    continue
                 for name in (
                     "CI gate (PR workspace tests)",
                     "macOS workspace tests",
-                    "CI GPU gate",
                 ):
-                    if name == "CI GPU gate" and not path.endswith("CI_gpu.yml"):
-                        continue
-                    if name != "CI GPU gate" and path.endswith("CI_gpu.yml"):
-                        continue
                     self.assertIn(f"    name: {name}\n", text)
 
             if path.endswith("ci-pr-workspace-tests.yml"):

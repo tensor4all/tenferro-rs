@@ -416,20 +416,23 @@ fn norm_row_long_axes_match_the_reference_forward_and_backward() {
             let row = |k: usize| k % inner + inner * (k / (inner * n));
             let entry = |k: usize| k / inner % n;
             let xhat = |k: usize| (xv[k] - means[row(k)]) * invs[row(k)];
-            let (mut s1, mut s2) = (vec![0.0; rows], vec![0.0; rows]);
+            let (mut s1, mut s2, mut s3) = (vec![0.0; rows], vec![0.0; rows], vec![0.0; rows]);
             let (mut dw, mut db) = (vec![0.0; n], vec![0.0; n]);
             for k in 0..len {
                 let g = dyv[k] * wv[entry(k)];
+                let h = xhat(k);
                 s1[row(k)] += g / n as f64;
-                s2[row(k)] += g * xhat(k) / n as f64;
-                dw[entry(k)] += dyv[k] * xhat(k);
+                s2[row(k)] += g * h / n as f64;
+                s3[row(k)] += h / n as f64;
+                dw[entry(k)] += dyv[k] * h;
                 db[entry(k)] += dyv[k];
             }
             let dx: Vec<f64> = (0..len)
                 .map(|k| {
                     let r = row(k);
-                    let shift = if center { s1[r] } else { 0.0 };
-                    invs[r] * (dyv[k] * wv[entry(k)] - shift - xhat(k) * s2[r])
+                    let corrected = dyv[k] * wv[entry(k)] - xhat(k) * s2[r];
+                    let shift = if center { s1[r] - s3[r] * s2[r] } else { 0.0 };
+                    invs[r] * (corrected - shift)
                 })
                 .collect();
             let stats = || NormRowStats {

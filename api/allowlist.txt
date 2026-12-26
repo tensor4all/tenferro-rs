@@ -76,3 +76,6 @@ tenferro_linalg::provider::LinalgBackend::householder_qr_apply_q_left
 # invoke_extension_shape_inference. See docs/design/subprograms.md.
 tenferro_internal_ops::ext_op::invoke_extension_shape_inference_with_subprograms
 tenferro_internal_ops::ext_op::invoke_extension_subprogram_inputs
+# Owner: tenferro-gpu, tenferro-linalg. #3401 preflight of the CUDA dot destination admission
+# (including the destination-view rank limit) before the pinv SVD. See docs/design/output-modes.md.
+tenferro_gpu::cuda::structural::CudaEngine::preflight_dot_destination

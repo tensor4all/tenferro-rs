@@ -18,7 +18,7 @@
 #![cfg(not(feature = "ledger"))]
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::cell::Cell;
 
 use num_complex::Complex64;
 use tenferro_cpu::{with_cpu_engine, CpuEngine};
@@ -26,14 +26,25 @@ use tenferro_linalg::provider::LinalgBackend;
 use tenferro_linalg::{LinalgOps, RankRevealingQrOptions, TriangularSolveOptions};
 use tenferro_tensor::{Engine, Tensor, TypedTensor};
 
-/// Counts allocations and live bytes while armed.
+#[path = "cpu_linalg_allocation/warm_into.rs"]
+mod warm_into;
+
+/// Counts allocations and live bytes made by the measuring thread while armed.
 struct CountingAllocator;
 
-static ARMED: AtomicBool = AtomicBool::new(false);
-static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-static ALLOCATED_BYTES: AtomicUsize = AtomicUsize::new(0);
-static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
-static PEAK_BYTES: AtomicUsize = AtomicUsize::new(0);
+// Per-thread so allocations made by the test harness or another test on a shared process are not
+// attributed to the measured call.
+thread_local! {
+    static ARMED: Cell<bool> = const { Cell::new(false) };
+    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    static ALLOCATED_BYTES: Cell<usize> = const { Cell::new(0) };
+    static LIVE_BYTES: Cell<usize> = const { Cell::new(0) };
+    static PEAK_BYTES: Cell<usize> = const { Cell::new(0) };
+}
+
+fn armed() -> bool {
+    ARMED.try_with(Cell::get).unwrap_or(false)
+}
 
 // SAFETY: every method forwards to the system allocator with the caller's original layout and
 // pointer; the counters only observe.
@@ -41,18 +52,15 @@ unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: `layout` is the caller's, forwarded unchanged.
         let pointer = unsafe { System.alloc(layout) };
-        if !pointer.is_null() && ARMED.load(Ordering::Relaxed) {
+        if !pointer.is_null() && armed() {
             record_allocation(layout.size());
         }
         pointer
     }
 
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        if ARMED.load(Ordering::Relaxed) {
-            LIVE_BYTES.fetch_sub(
-                layout.size().min(LIVE_BYTES.load(Ordering::Relaxed)),
-                Ordering::Relaxed,
-            );
+        if armed() {
+            let _ = LIVE_BYTES.try_with(|live| live.set(live.get().saturating_sub(layout.size())));
         }
         // SAFETY: `pointer`/`layout` are the caller's, forwarded unchanged.
         unsafe { System.dealloc(pointer, layout) }
@@ -61,7 +69,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         // SAFETY: all three arguments are the caller's, forwarded unchanged.
         let new_pointer = unsafe { System.realloc(pointer, layout, new_size) };
-        if !new_pointer.is_null() && ARMED.load(Ordering::Relaxed) && new_size > layout.size() {
+        if !new_pointer.is_null() && armed() && new_size > layout.size() {
             record_allocation(new_size - layout.size());
         }
         new_pointer
@@ -69,17 +77,23 @@ unsafe impl GlobalAlloc for CountingAllocator {
 }
 
 fn record_allocation(size: usize) {
-    ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-    ALLOCATED_BYTES.fetch_add(size, Ordering::Relaxed);
-    let live = LIVE_BYTES.fetch_add(size, Ordering::Relaxed) + size;
-    PEAK_BYTES.fetch_max(live, Ordering::Relaxed);
+    let _ = ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
+    let _ = ALLOCATED_BYTES.try_with(|bytes| bytes.set(bytes.get() + size));
+    let live = LIVE_BYTES
+        .try_with(|live| {
+            let updated = live.get() + size;
+            live.set(updated);
+            updated
+        })
+        .unwrap_or(size);
+    let _ = PEAK_BYTES.try_with(|peak| peak.set(peak.get().max(live)));
 }
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
-/// The counting allocator sees every thread, so the tests of this binary must not
-/// overlap: each holds this lock for its whole run.
+/// The tests of this binary take this lock for their whole run, so a runner that shares one
+/// process between test threads cannot interleave their measurements.
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn serial_test() -> std::sync::MutexGuard<'static, ()> {
@@ -95,22 +109,22 @@ struct AllocationReport {
     peak_live_bytes: usize,
 }
 
-/// Measure one call with the counters armed.
+/// Measure one call with the counters armed on the calling thread.
 ///
-/// Single-threaded by construction: the backends below are built with one thread, and the counters
-/// are process-wide.
+/// The backends below are built with one thread, so the call stays on the measuring thread; other
+/// threads of the process (the test harness, for one) are ignored by the per-thread counters.
 fn measure(operation: impl FnOnce()) -> AllocationReport {
-    ALLOCATIONS.store(0, Ordering::Relaxed);
-    ALLOCATED_BYTES.store(0, Ordering::Relaxed);
-    LIVE_BYTES.store(0, Ordering::Relaxed);
-    PEAK_BYTES.store(0, Ordering::Relaxed);
-    ARMED.store(true, Ordering::Relaxed);
+    let _ = ALLOCATIONS.try_with(|count| count.set(0));
+    let _ = ALLOCATED_BYTES.try_with(|bytes| bytes.set(0));
+    let _ = LIVE_BYTES.try_with(|live| live.set(0));
+    let _ = PEAK_BYTES.try_with(|peak| peak.set(0));
+    let _ = ARMED.try_with(|armed| armed.set(true));
     operation();
-    ARMED.store(false, Ordering::Relaxed);
+    let _ = ARMED.try_with(|armed| armed.set(false));
     AllocationReport {
-        allocations: ALLOCATIONS.load(Ordering::Relaxed),
-        allocated_bytes: ALLOCATED_BYTES.load(Ordering::Relaxed),
-        peak_live_bytes: PEAK_BYTES.load(Ordering::Relaxed),
+        allocations: ALLOCATIONS.try_with(Cell::get).unwrap_or(0),
+        allocated_bytes: ALLOCATED_BYTES.try_with(Cell::get).unwrap_or(0),
+        peak_live_bytes: PEAK_BYTES.try_with(Cell::get).unwrap_or(0),
     }
 }
 
@@ -737,6 +751,96 @@ fn into_entries_allocate_nothing_per_call_in_steady_state() {
         .unwrap()
     });
     assert_eq!(bits(&x), bits(&expected));
+}
+
+/// The solution-matrix destinations (#3364). `full_piv_lu_solve_into` is one provider call and
+/// allocates nothing after warm-up. The composites keep their intermediates, so they are held to
+/// their allocating entry: writing the last step into the caller's buffer must save the
+/// result-sized buffer that entry takes.
+#[test]
+fn solution_destinations_do_not_allocate_a_result_sized_buffer() {
+    use tenferro_linalg::PinvOptions;
+    use tenferro_tensor::Dest;
+
+    /// The smallest report over a few rounds, the first of which warm the pool.
+    fn warm(host: &mut CpuEngine, call: &mut dyn FnMut(&mut dyn Engine)) -> AllocationReport {
+        (0..6)
+            .map(|_| measure(|| call(&mut *host)))
+            .min_by_key(|report| report.allocated_bytes)
+            .unwrap()
+    }
+
+    let _serial = serial_test();
+    let mut host = faer_backend();
+    let n = 16;
+    let (a, b) = (f64_matrix(n), f64_spd(n));
+    let result_bytes = n * n * std::mem::size_of::<f64>();
+    let mut out = Tensor::from_vec_col_major(vec![n, n], vec![f64::NAN; n * n]).unwrap();
+
+    let report = warm(&mut host, &mut |e| {
+        a.full_piv_lu_solve_into(&b, e, Dest::overwrite(&mut out))
+            .unwrap()
+    });
+    assert_eq!(report.allocations, 0, "full_piv_lu_solve_into: {report:?}");
+
+    let rhs_storage: Vec<f64> = (0..2 * n).map(|i| i as f64).collect();
+    let rhs = tenferro_tensor::TypedTensorView::from_slice([n], [2], 1, &rhs_storage).unwrap();
+    let a_typed = a.as_typed::<f64>().unwrap();
+    let expected = a_typed.full_piv_lu_solve(&rhs, &mut host).unwrap();
+    let mut vector_out = TypedTensor::from_vec_col_major([n], vec![f64::NAN; n]).unwrap();
+    let report = warm(&mut host, &mut |e| {
+        a_typed
+            .full_piv_lu_solve_into(&rhs, e, Dest::overwrite(&mut vector_out))
+            .unwrap()
+    });
+    assert_eq!(report.allocations, 0, "full-pivot vector RHS: {report:?}");
+    assert_eq!(
+        vector_out.host_data().unwrap(),
+        expected.host_data().unwrap()
+    );
+
+    let options = PinvOptions::default();
+    type Call<'c> = Box<dyn FnMut(&mut dyn Engine) + 'c>;
+    type IntoCall<'c> = Box<dyn FnMut(&mut dyn Engine, &mut Tensor) + 'c>;
+    let cases: Vec<(&str, Call<'_>, IntoCall<'_>)> = vec![
+        (
+            "lstsq",
+            Box::new(|e| drop(a.lstsq(&b, e).unwrap())),
+            Box::new(|e, out| a.lstsq_into(&b, e, Dest::overwrite(out)).unwrap()),
+        ),
+        (
+            "inv",
+            Box::new(|e| drop(a.inv(e).unwrap())),
+            Box::new(|e, out| a.inv_into(e, Dest::overwrite(out)).unwrap()),
+        ),
+        (
+            "pinv",
+            Box::new(|e| drop(a.pinv(e).unwrap())),
+            Box::new(|e, out| a.pinv_into(&options, e, Dest::overwrite(out)).unwrap()),
+        ),
+    ];
+    // A pool that retains nothing takes every tensor-sized buffer from the allocator, so the
+    // saved result buffer shows in the byte count instead of being served by an intermediate's.
+    // The destination check may allocate the expected matrix shape: two `usize`.
+    const SHAPE_BYTES: usize = 2 * std::mem::size_of::<usize>();
+    let mut unpooled = faer_backend();
+    unpooled.set_buffer_pool_limit_bytes(0);
+    for (name, mut allocating, mut into) in cases {
+        let baseline = warm(&mut unpooled, &mut allocating);
+        let direct = warm(&mut unpooled, &mut |e| into(e, &mut out));
+        let warmed = warm(&mut host, &mut |e| into(e, &mut out));
+        eprintln!(
+            "{name}: unpooled allocating {baseline:?}, unpooled into {direct:?}, warm {warmed:?}"
+        );
+        assert!(
+            direct.allocated_bytes + result_bytes <= baseline.allocated_bytes + SHAPE_BYTES,
+            "{name}_into allocates a result-sized buffer: {direct:?} against {baseline:?}"
+        );
+        assert!(
+            warmed.allocated_bytes < result_bytes,
+            "{name}_into allocates a tensor-sized buffer per warm call: {warmed:?}"
+        );
+    }
 }
 
 /// The acceptance cases of #2770 that the test above does not cover: `solve_into` on 16x16 f64

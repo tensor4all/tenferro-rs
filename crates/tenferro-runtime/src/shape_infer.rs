@@ -252,7 +252,7 @@ fn dtype_input(
     })
 }
 
-fn real_dtype_for_abs(dtype: DType) -> DType {
+pub(crate) fn real_dtype_for_abs(dtype: DType) -> DType {
     match dtype {
         DType::C32 => DType::F32,
         DType::C64 => DType::F64,

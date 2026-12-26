@@ -290,8 +290,10 @@ The `CI GPU gate` normally needs a RunPod pod. A repository admin or maintainer
 with a local NVIDIA GPU can satisfy it instead, with no pod at all:
 
 1. Label the PR `gpu-validated-locally`. For a labelled same-repository PR the
-   RunPod workflow runs no job and publishes no `CI GPU gate`, and the
-   PR-attached gate waits for the local publication instead.
+   RunPod workflow runs no job and publishes no `CI GPU gate`. The PR-attached
+   gate checks briefly for the local publication and reports failure until it
+   arrives; `local-gpu-gate.yml` then publishes `CI GPU gate` and re-runs the
+   failed gate job so it turns green.
 2. At the exact commit you push, on the GPU host, with a clean worktree:
 
    ```bash
@@ -328,8 +330,63 @@ The gate is bound to the tested SHA: after any push, run and publish again. Fork
 PRs cannot use it; they take the approved RunPod run described above. Removing
 the label after a push leaves no publisher;
 recover through the paid gate with `scripts/ci/recover_runpod_pr.py`. The
-publication must come from an Actions run because branch protection pins
-`CI GPU gate` to the GitHub Actions app.
+publication must come from an Actions run so it carries the GitHub Actions app
+identity; whether `CI GPU gate` is a required branch-protection context is a
+repository-settings decision.
+
+#### When your account cannot run `publish`
+
+`publish` requires the account running it to be an admin or maintainer. The
+relay also accepts the swarm App (`agent-swarm-shinaoka[bot]`) as the dispatching
+account since #3325, but the App cannot run `publish` itself (its installation
+token cannot read `GET /user` and it has no collaborator role), so today an admin
+or maintainer runs it on your behalf.
+
+If you have write access but not that role, run steps 1 and 2 as usual and ask a
+maintainer in a PR comment. Name the tested head SHA, the host, the Slurm job id
+and the lane results, and attach the evidence record from
+`target/local-gpu-gate/<sha>.json` so the publish step is one copy-paste for the
+maintainer:
+
+````markdown
+@<maintainer> the local GPU gate passed for the current head `<sha>` on
+`<host>` (Slurm job `<job-id>`). The PR is labelled `gpu-validated-locally`.
+
+| lane | result |
+|---|---|
+| CUDA host | <nextest summary> |
+| PJRT host | <nextest summary> |
+| CUDA device | <nextest summary> |
+| CUDA tutorial | <ok / result> |
+| PJRT device | <nextest summary> |
+
+`publish` needs an admin or maintainer, which this account is not. If you
+accept this run, please publish it. The evidence record from
+`target/local-gpu-gate/<sha>.json` is below.
+
+<details><summary>Evidence record (base64)</summary>
+
+```text
+<base64 of target/local-gpu-gate/<sha>.json>
+```
+
+</details>
+````
+
+The maintainer saves the base64 text as `evidence.b64` in a `tenferro-rs`
+checkout and runs:
+
+```bash
+mkdir -p target/local-gpu-gate
+base64 -d evidence.b64 > target/local-gpu-gate/<sha>.json
+python3 scripts/ci/local_gpu_gate.py publish --pr <number> --sha <sha>
+```
+
+`--pr` is required; `--sha` defaults to `HEAD` (pass the tested head SHA when the
+checkout is at another commit) and `--repo` defaults to
+`tensor4all/tenferro-rs`. `publish` reads the saved record and queries the PR
+head from GitHub, so the maintainer's checkout does not need to be at the tested
+commit.
 
 ## Prototype code and provenance
 

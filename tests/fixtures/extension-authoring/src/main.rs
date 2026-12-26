@@ -8,14 +8,13 @@ use tenferro_cpu::CpuEngine;
 use tenferro_runtime::extension::{
     apply, define_extension_runtime, execute_fusible_body, ExtensionAliasDeclaration,
     ExtensionCacheStore, ExtensionEffectDeclaration, ExtensionExecutionContext, ExtensionOp,
-    ExtensionShapeContext, SymDim,
+    ExtensionShapeContext, FusibleBody, FusibleOp as BodyOp, SymDim,
 };
 use tenferro_runtime::{
     CompiledGraph, CoreCapabilityKind, DType, ErasedExecutionContext, Error,
     ExecutionContextIdentity, ExecutionContextMismatch, ExecutionEngine, GraphCompiler,
     PrepareError, ProviderContractError, Runtime, RuntimeFailureReasonRef, Tensor, TraceContext,
 };
-use tenferro_tensor::backend::{ElementwiseFusionInst, ElementwiseFusionOp, ElementwiseFusionPlan};
 use tenferro_tensor::{
     BackendStorageHandle, Engine, Placement, StorageBuffer, TensorRead, TensorView, TypedTensor,
     TypedTensorView,
@@ -124,16 +123,12 @@ identity_op!(WrongFamilyOp, IDENTITY_FAMILY, 1);
 /// `x * tanh(x)`: the one constructor of the fusible op's body, used by both
 /// the standalone kernel (through `execute_fusible_body`) and the planner's splice
 /// (tenferro-rs#3181 D4, `docs/spec/extension-op.md` §4).
-fn fusible_body(dtype: DType) -> ElementwiseFusionPlan {
-    ElementwiseFusionPlan::new(
-        dtype,
-        1,
-        vec![2],
-        vec![
-            ElementwiseFusionInst::new(ElementwiseFusionOp::Tanh, vec![0]),
-            ElementwiseFusionInst::new(ElementwiseFusionOp::Multiply, vec![0, 1]),
-        ],
-    )
+fn fusible_body(dtype: DType) -> tenferro_tensor::Result<FusibleBody> {
+    let mut body = FusibleBody::builder(dtype, 1);
+    let x = body.input(0)?;
+    let tanh = body.apply(BodyOp::Tanh, &[x])?;
+    let y = body.apply(BodyOp::Multiply, &[x, tanh])?;
+    body.finish(&[y])
 }
 
 #[derive(Clone, Debug)]
@@ -186,8 +181,10 @@ impl ExtensionOp for FusibleOp {
         )])
     }
 
-    fn fusible_elementwise_body(&self, dtype: DType) -> Option<ElementwiseFusionPlan> {
-        (dtype == DType::F64).then(|| fusible_body(dtype))
+    fn fusible_elementwise_body(&self, dtype: DType) -> Option<FusibleBody> {
+        (dtype == DType::F64)
+            .then(|| fusible_body(dtype).ok())
+            .flatten()
     }
 }
 

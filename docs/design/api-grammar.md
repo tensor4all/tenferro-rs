@@ -94,6 +94,45 @@ to another module or re-exporting it under a new path does not evade the check.
 `scripts/test-check-api-registry-conformance.py` reintroduces both shapes as
 negative fixtures.
 
+**Destination API conformance (#3371).** `scripts/check-api-registry-conformance.py`
+also closes the loop between `destination_policy;` registries, the generated
+reference page (`docs/spec/generated/api-ops.md`), and the compiled concrete,
+traced, and eager surfaces across every compiled profile:
+
+- **Classification (rule 6).** Every operation in a `destination_policy;`
+  registry must declare `target_into` using only `overwrite`, `accumulate`, or
+  `scaled`; every declared `into:` mode must belong to `target_into`; and an
+  empty `target_into: []` requires a non-blank `into_rationale`. Registries
+  that omit `destination_policy;` (including external `api_ops!` consumers)
+  remain source-compatible.
+- **Compiled concrete destination methods (rule 7).** For every generating
+  layer that accepts a destination (`dest:`, i.e. `CoreOps` and `LinalgOps`),
+  every op declaring non-empty `into:` must compile a
+  `<Trait>::<op>_into(...) -> Result<()>` method taking `Dest<...>` in every
+  profile of its crate, and no unadvertised `<Trait>::*_into` method may be
+  compiled onto that trait.
+- **No accidental eager or traced mutation (rule 8).** Public functions taking
+  `&mut TracedTensor` or `&mut EagerTensor`, `&mut self` methods on
+  `TracedTensor` or `EagerTensor`, and `*_into`, `*_in_place`, or `Dest<...>`
+  methods on traced receivers/traits or eager receivers/traits fail unless
+  explicitly declared (an exact signature/exception, or the six explicitly
+  documented #2701 untracked `EagerSession::*_into` caller-`TensorWrite`
+  entries).
+- **Generated reference agreement (rule 9).** When `docs/spec/generated/api-ops.md`
+  is present, each `destination_policy;` family's summary `Suffixes` column and
+  `### Destination policy` matrix must match the registries.
+- **Unresolved target reporting.** `--destination-report` prints implemented
+  versus planned `target_into` counts and flags unresolved targets so `#3349`
+  stays open while agreed implementations remain, keeping target declarations
+  explicitly distinct from per-backend execution evidence; `--fail-on-unresolved-targets`
+  turns remaining planned modes into a non-zero exit.
+
+`scripts/test-check-api-registry-conformance.py` carries device-independent
+negative fixtures for an advertised mode without a compiled method, wrong
+`_into` signatures, unadvertised compiled `_into` methods, accidental eager or
+traced mutation, unclassified operations, stale generated docs, and external
+`api_ops!` source compatibility.
+
 **New public names (#3017).** The checks above cover the eager scope and the
 tombstones; the grammar of every other public name was protected only by
 `api_ops!` generating it. On a pull request the `api-surface` job therefore

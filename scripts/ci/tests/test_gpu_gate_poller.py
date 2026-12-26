@@ -1,8 +1,8 @@
 """The CI GPU gate's wait loop must survive a transient checks-API failure.
 
 `CI_gpu.yml`'s "Require the RunPod gate (fork PRs after maintainer approval)" step waits
-up to 90 minutes for the RunPod workflow to publish the `CI GPU gate` check, and
-that check is required by branch protection. Two defects made it conclude a gate
+up to 90 minutes for the RunPod workflow to publish the `CI GPU gate` check,
+which repository branch protection may require. Two defects made it conclude a gate
 that had no verdict:
 
 * it ran `gh api ... --jq .` straight into `jq` under `set -euo pipefail`, so one

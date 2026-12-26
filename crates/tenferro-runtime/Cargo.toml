@@ -92,6 +92,10 @@ path = "tests/eager_dot_plan_reuse.rs"
 name = "typed_elementwise_allocations"
 path = "tests/typed_elementwise_allocations.rs"
 
+[[test]]
+name = "normalization_into_allocations"
+path = "tests/normalization_into_allocations.rs"
+
 [[bench]]
 name = "run_entry"
 harness = false

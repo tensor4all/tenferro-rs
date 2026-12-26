@@ -7,6 +7,7 @@ use tenferro_cpu::CpuEngine;
 use tenferro_runtime::extension::{
     self, define_extension_runtime, ExtensionAliasDeclaration, ExtensionEffect,
     ExtensionEffectAccess, ExtensionEffectDeclaration, ExtensionOp, ExtensionShapeContext,
+    FusibleBody, FusibleOp,
 };
 use tenferro_runtime::program::{
     ProgramBuildError, ProgramImport, ProgramInputSpec, ProgramValue, SemanticProgramBuilder,
@@ -16,7 +17,6 @@ use tenferro_runtime::{
     DType, DimExpr, ExecutionEngine, ExtensionExecutionContext, GraphCompiler, InputSignature,
     PrepareCapability, RecordedProgram, Runtime, SymDim, Tensor, TensorRead, TraceContext,
 };
-use tenferro_tensor::backend::{ElementwiseFusionInst, ElementwiseFusionOp, ElementwiseFusionPlan};
 use tenferro_tensor::Engine;
 
 const FAMILY: &str = "tenferro-tests.apply.v1";
@@ -120,23 +120,22 @@ impl ExtensionOp for Apply {
         }
     }
 
-    fn fusible_elementwise_body(&self, dtype: DType) -> Option<ElementwiseFusionPlan> {
-        (*self == Self::Fusible).then(|| {
-            ElementwiseFusionPlan::new(
-                dtype,
-                1,
-                vec![1],
-                vec![ElementwiseFusionInst::new(
-                    ElementwiseFusionOp::Negate,
-                    vec![0],
-                )],
-            )
-        })
+    fn fusible_elementwise_body(&self, dtype: DType) -> Option<FusibleBody> {
+        (*self == Self::Fusible)
+            .then(|| negation(dtype).ok())
+            .flatten()
     }
 
     fn semantic_aliases(&self) -> ExtensionAliasDeclaration<'_> {
         ExtensionAliasDeclaration::AllFresh
     }
+}
+
+fn negation(dtype: DType) -> tenferro_tensor::Result<FusibleBody> {
+    let mut body = FusibleBody::builder(dtype, 1);
+    let x = body.input(0)?;
+    let y = body.apply(FusibleOp::Negate, &[x])?;
+    body.finish(&[y])
 }
 
 define_extension_runtime!(

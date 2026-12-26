@@ -614,18 +614,20 @@ jobs:
               -E 'test(pjrt_execution)'
 
   cuda-gate:
-    name: CI GPU gate
-    # `CI GPU gate` is not a branch-protection context, and re-waiting for the
-    # RunPod verdict would cost the whole 90/330-minute wait, so this job skips
-    # an unrelated edit instead of reporting a no-op. The other jobs of this
-    # workflow are manual fallbacks and never start a pull_request run.
+    # Only a real pull_request event publishes the `CI GPU gate` check. A
+    # title/body edit (or a manual dispatch) skips this job, and GitHub still
+    # publishes a check run for a skipped job, so its name is distinct there: a
+    # skipped check must not be readable as a pass of the gate. Whether
+    # `CI GPU gate` is a branch-protection context is a repository-settings
+    # decision.
+    name: "${{ (github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base != null)) && 'CI GPU gate' || 'CI GPU gate (not run)' }}"
     if: >-
       always() &&
       !cancelled() &&
       github.event_name == 'pull_request' &&
       (github.event.action != 'edited' || github.event.changes.base != null)
     runs-on: ubuntu-24.04
-    # Covers the labelled PR's 330-minute wait for the local GPU gate.
+    # Covers the fork PR's 330-minute wait for an approved RunPod verdict.
     timeout-minutes: 340
     steps:
       # The classification that decides whether a pod is needed must not come
@@ -718,11 +720,12 @@ jobs:
           if grep -Fxq "gpu-validated-locally" <<<"${labels}"; then
             local_external_id="local-gpu-gate:v1:${HEAD_SHA}"
             verdict="local GPU gate"
-            # The local run is started by a person and may land well after this
-            # job; polling a public repository's hosted runner costs nothing,
-            # so wait up to the job's own 6-hour limit.
-            wait_minutes=330
-            echo "Labelled gpu-validated-locally: waiting for the local GPU gate on ${HEAD_SHA}"
+            # A local GPU run can land long after this job. Check briefly so a
+            # publication already on the head passes, then fail honestly; the
+            # local-gpu-gate relay re-runs this failed job after publishing the
+            # local verdict.
+            wait_minutes=1
+            echo "Labelled gpu-validated-locally: checking for the local GPU gate on ${HEAD_SHA}"
             echo "(scripts/ci/local_gpu_gate.py publish)."
           fi
 

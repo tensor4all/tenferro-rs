@@ -55,12 +55,15 @@ const fn dot_native(dtype: DType) -> OperationCapability {
         dtype,
         output_dtype: dtype,
         result: N,
-        // A borrowed operand reaches cuBLAS through a compact copy: cuBLAS takes no strides.
+        // Compact owned operands and flat compact views reach cuTENSOR in place; a borrowed
+        // operand with another layout is staged into a compact device copy.
         read_inputs: F,
+        // An owned compact destination is written directly by cuTENSOR.
         write_output: N,
-        // The dotted result is written into an owned output only; a strided destination region
-        // is refused by both `dot_general_read_into` entries.
-        strided_output: U,
+        // A strided or offset destination view contracts into a compact device scratch and is
+        // copied into the view once; the copy is same-device, never a host fallback.
+        strided_output: F,
+        // Owned destinations carry conjugation flags and scalar coefficients natively.
         accumulation: N,
     }
 }

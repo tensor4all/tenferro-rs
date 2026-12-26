@@ -1,13 +1,16 @@
 name: Local GPU gate relay
 
-# Publishes the branch-protection-required `CI GPU gate` check for a same-repo
-# PR labelled `gpu-validated-locally`, from a maintainer's recorded local GPU run
+# Publishes the `CI GPU gate` check for a same-repo PR labelled
+# `gpu-validated-locally`, from a maintainer's recorded local GPU run
 # (REPOSITORY_RULES.md, CI Cost Discipline). No pod, no secret, no PR code:
 # `scripts/ci/local_gpu_gate.py publish` posts the SHA-bound evidence comment and
 # dispatches this workflow on trusted `main`, and the `relay` step re-verifies
 # the dispatching account's role, the PR, its label and head SHA, and the comment
-# before it publishes. Branch protection pins `CI GPU gate` to the GitHub
-# Actions app, which is why the publication runs here and not on the GPU host.
+# before it publishes. If repository branch protection requires `CI GPU gate`, it
+# only accepts a check run from the GitHub Actions app, which is why the
+# publication runs here and not on the GPU host. After publishing, this workflow
+# re-runs the PR's failed `CI_gpu.yml` gate so a local run published after that
+# gate gave up still settles it.
 
 on:
   workflow_dispatch:
@@ -26,6 +29,7 @@ on:
         type: number
 
 permissions:
+  actions: write
   checks: write
   contents: read
   issues: read
@@ -41,7 +45,7 @@ jobs:
     # Only the copy on trusted main may publish; the relay checks this again.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Checkout trusted relay
         uses: actions/checkout@v5
@@ -58,3 +62,49 @@ jobs:
           COMMENT_ID: ${{ inputs.comment_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: python3 scripts/ci/local_gpu_gate.py relay
+
+      - name: Re-run the PR's failed CI GPU gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+        run: |
+          set -euo pipefail
+          # The PR-attached gate reports failure once its brief wait for a local
+          # publication ends. Find the newest CI_gpu run on this head that has a
+          # real `CI GPU gate` job (a title/body-edit run only has the distinct
+          # no-op name) and re-run its failed jobs; the new attempt reads the
+          # published local verdict.
+          runs="$(gh run list \
+            --repo "${GITHUB_REPOSITORY}" --workflow CI_gpu.yml \
+            --commit "${HEAD_SHA}" --limit 20 \
+            --json databaseId,status,createdAt \
+            --jq 'sort_by(.createdAt // "") | reverse | .[] | "\(.databaseId)\t\(.status)"' \
+            2>/dev/null || true)"
+          while IFS=$'\t' read -r run_id status; do
+            [ -n "${run_id}" ] || continue
+            deadline=$((SECONDS + 180))
+            while [ "${status}" != completed ] && [ "${SECONDS}" -lt "${deadline}" ]; do
+              sleep 10
+              status="$(gh run view "${run_id}" --repo "${GITHUB_REPOSITORY}" \
+                --json status --jq .status 2>/dev/null || echo "${status}")"
+            done
+            jobs="$(gh run view "${run_id}" --repo "${GITHUB_REPOSITORY}" \
+              --json jobs \
+              --jq '.jobs[] | select(.name == "CI GPU gate") | "\(.status)\t\(.conclusion // "")"' \
+              2>/dev/null || true)"
+            [ -n "${jobs}" ] || continue
+            job_status="${jobs%%$'\t'*}"
+            job_conclusion="${jobs#*$'\t'}"
+            if [ "${job_status}" != completed ]; then
+              echo "CI_gpu run ${run_id} is still ${job_status}; it will find the verdict."
+              break
+            fi
+            if [ "${job_conclusion}" = success ]; then
+              echo "CI_gpu run ${run_id} already passed."
+              break
+            fi
+            echo "Re-running the failed CI GPU gate of CI_gpu run ${run_id}."
+            gh run rerun "${run_id}" --failed --repo "${GITHUB_REPOSITORY}"
+            break
+          done <<<"${runs}"

@@ -380,6 +380,74 @@ fn norm(
     Ok(composite::norm_row_read(e, a, weight, bias, params)?.output)
 }
 
+pub(crate) fn softmax_into(
+    a: R<'_>,
+    axis: usize,
+    e: &mut dyn Engine,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    let result = softmax(a, axis, e)?;
+    e.copy_read_into(TensorRead::from_tensor(&result), out)
+}
+
+pub(crate) fn log_softmax_into(
+    a: R<'_>,
+    axis: usize,
+    e: &mut dyn Engine,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    let result = log_softmax(a, axis, e)?;
+    e.copy_read_into(TensorRead::from_tensor(&result), out)
+}
+
+pub(crate) fn masked_softmax_into(
+    a: R<'_>,
+    mask: R<'_>,
+    axis: usize,
+    e: &mut dyn Engine,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    let result = masked_softmax(a, mask, axis, e)?;
+    e.copy_read_into(TensorRead::from_tensor(&result), out)
+}
+
+pub(crate) fn masked_log_softmax_into(
+    a: R<'_>,
+    mask: R<'_>,
+    axis: usize,
+    e: &mut dyn Engine,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    let result = masked_log_softmax(a, mask, axis, e)?;
+    e.copy_read_into(TensorRead::from_tensor(&result), out)
+}
+
+pub(crate) fn layer_norm_into(
+    a: R<'_>,
+    axis: usize,
+    weight: Option<R<'_>>,
+    bias: Option<R<'_>>,
+    eps: f64,
+    e: &mut dyn Engine,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    let result = layer_norm(a, axis, weight, bias, eps, e)?;
+    e.copy_read_into(TensorRead::from_tensor(&result), out)
+}
+
+pub(crate) fn rms_norm_into(
+    a: R<'_>,
+    axis: usize,
+    weight: Option<R<'_>>,
+    bias: Option<R<'_>>,
+    eps: f64,
+    e: &mut dyn Engine,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    let result = rms_norm(a, axis, weight, bias, eps, e)?;
+    e.copy_read_into(TensorRead::from_tensor(&result), out)
+}
+
 pub(crate) fn take_along_axis(
     a: R<'_>,
     indices: R<'_>,

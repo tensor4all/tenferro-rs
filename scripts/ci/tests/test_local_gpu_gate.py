@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -345,8 +347,13 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertNotIn("workflow_run", text)
         self.assertNotIn("secrets.", text)
         self.assertNotIn("RUNPOD", text)
+        self.assertIn("actions: write", text)
         self.assertIn("checks: write", text)
         self.assertIn("python3 scripts/ci/local_gpu_gate.py relay", text)
+        # A late local publication re-runs the PR-attached gate that gave up,
+        # selecting a run with the real gate job and skipping edit-only runs.
+        self.assertIn('select(.name == "CI GPU gate")', text)
+        self.assertIn('gh run rerun "${run_id}" --failed', text)
         # A branch copy of the relay must never run with `checks: write`.
         self.assertIn("if: github.ref == 'refs/heads/main'", text)
         self.assertIn("ref: main", text)
@@ -366,6 +373,93 @@ class WorkflowShapeTests(unittest.TestCase):
             with self.subTest(workflow):
                 text = (ROOT / ".github/workflows" / workflow).read_text()
                 self.assertNotIn("Local GPU validation:", text)
+
+
+class RerunGateStepTests(unittest.TestCase):
+    """The relay re-runs the failed real gate, skipping edit-only runs."""
+
+    STEP = "Re-run the PR's failed CI GPU gate"
+
+    def run_step(self, runs: str, run_jobs: dict[str, str]) -> tuple[int, str]:
+        text = (ROOT / ".github/workflows/local-gpu-gate.yml").read_text()
+        lines = text.splitlines()
+        start = next(
+            index for index, line in enumerate(lines)
+            if line.strip() == f"- name: {self.STEP}"
+        )
+        run_at = next(
+            index for index in range(start, len(lines))
+            if lines[index].strip() == "run: |"
+        )
+        body = []
+        for line in lines[run_at + 1 :]:
+            if line.strip() and not line.startswith(" " * 10):
+                break
+            body.append(line[10:])
+        script = textwrap.dedent("\n".join(body)) + "\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / "gh.log"
+            gh = root / "gh"
+            gh.write_text(textwrap.dedent("""\
+                #!/usr/bin/env python3
+                import os
+                import sys
+
+                args = sys.argv[1:]
+                with open(os.environ["GH_LOG"], "a") as sink:
+                    sink.write(" ".join(args) + "\\n")
+                if args[:2] == ["run", "list"]:
+                    sys.stdout.write(os.environ.get("GH_RUNS", ""))
+                elif args[:2] == ["run", "view"]:
+                    run_id = args[2]
+                    if "jobs" in args:
+                        sys.stdout.write(os.environ.get(f"RUN_{run_id}_JOBS", ""))
+                    elif "status" in args:
+                        sys.stdout.write(
+                            os.environ.get(f"RUN_{run_id}_STATUS", "completed") + "\\n"
+                        )
+                    else:
+                        sys.exit(1)
+                elif args[:2] == ["run", "rerun"]:
+                    pass
+                else:
+                    sys.exit(1)
+            """))
+            gh.chmod(0o755)
+            env = dict(os.environ)
+            env.update(
+                PATH=f"{root}{os.pathsep}{env['PATH']}",
+                GH_LOG=str(log),
+                GH_RUNS=runs,
+                GITHUB_REPOSITORY="tensor4all/tenferro-rs",
+                PR_NUMBER="7",
+                HEAD_SHA="a" * 40,
+            )
+            for run_id, jobs in run_jobs.items():
+                env[f"RUN_{run_id}_JOBS"] = jobs
+            done = subprocess.run(
+                ["bash", "-c", script], env=env, capture_output=True, text=True
+            )
+            return done.returncode, (log.read_text() if log.exists() else "")
+
+    def test_an_edit_only_run_does_not_hide_the_failed_gate(self) -> None:
+        code, log = self.run_step(
+            "2\tcompleted\n1\tcompleted\n",
+            {"2": "", "1": "completed\tfailure"},
+        )
+        self.assertEqual(code, 0, log)
+        self.assertIn("run rerun 1 --failed", log)
+        self.assertNotIn("run rerun 2", log)
+
+    def test_a_passed_real_gate_is_not_rerun(self) -> None:
+        code, log = self.run_step(
+            "2\tcompleted\n1\tcompleted\n",
+            {"2": "completed\tsuccess"},
+        )
+        self.assertEqual(code, 0, log)
+        self.assertNotIn("run rerun", log)
+
 
 class EvidenceBodyTests(unittest.TestCase):
     def test_body_has_no_absolute_home_path(self) -> None:

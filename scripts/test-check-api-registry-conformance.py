@@ -72,23 +72,96 @@ REINTRODUCED = {
 RETIRED_LINALG = "tenferro_linalg::svd_with_exec"
 
 
-def baseline_surface(tmp: pathlib.Path) -> pathlib.Path:
+DEFAULT_CONCRETE_DEST = (
+    "tenferro_tensor::dest::Dest<<Self::Repr as tenferro_tensor::Repr>::Write<'_>>"
+)
+
+
+def _synthesize_dest_type(
+    expr: str,
+    layer: CHECKER.LayerSpec,
+    crate: str,
+    seen: frozenset[str] = frozenset(),
+) -> str:
+    """Synthesize a compiled destination parameter type from registry metadata."""
+    raw = expr.strip().rstrip(";").strip()
+    if raw in seen:
+        return re.sub(r"\bcrate::", f"{crate}::", raw)
+    next_seen = seen | ({raw} if raw in layer.types else set())
+    resolved = CHECKER._resolve_type_alias(raw, layer.types, seen)
+    parsed = CHECKER._parse_type_expr(resolved)
+    if parsed is None:
+        return re.sub(r"\bcrate::", f"{crate}::", resolved)
+    path, args, rest = parsed
+    if rest.strip():
+        return re.sub(r"\bcrate::", f"{crate}::", resolved)
+    canonical = CHECKER._canonical_dest_path(path, crate)
+    if args is None:
+        return canonical
+    rendered_args = [
+        _synthesize_dest_type(arg, layer, crate, next_seen) for arg in args
+    ]
+    return f"{canonical}<{', '.join(rendered_args)}>"
+
+
+def _concrete_into_sig(
+    crate: str,
+    trait: str,
+    op_name: str,
+    dest: str = DEFAULT_CONCRETE_DEST,
+) -> str:
+    return (
+        f"pub fn {crate}::{trait}::{op_name}_into(&self, {ENGINE}, {dest}) "
+        f"-> {TR}<()> where Self::Repr: {crate}::Repr"
+    )
+
+
+def _registry_dest_type(
+    crate: str,
+    trait: str,
+    op_name: str,
+    root: pathlib.Path = ROOT,
+) -> str:
+    reg = CHECKER.parse_registries(root)
+    for fam in reg.families:
+        if fam.crate != crate:
+            continue
+        for layer in fam.layers.values():
+            if not (layer.has_dest and layer.trait_name == trait):
+                continue
+            for op in fam.ops:
+                if op.name == op_name:
+                    expected_expr = op.dest or layer.dest_expr or ""
+                    assert expected_expr, (
+                        f"missing dest expression for {crate}::{trait}::{op_name}"
+                    )
+                    return _synthesize_dest_type(expected_expr, layer, fam.crate)
+    raise AssertionError(f"op not found in registries: {crate}::{trait}::{op_name}")
+
+
+def _eager_session_into_sig(op_name: str) -> str:
+    return (
+        f"{SESSION}{op_name}(&mut self, "
+        + f"&{ET}, " * (1 if op_name in ("neg_into", "conj_into") else 2)
+        + "tenferro_tensor::dest::Dest<tenferro_tensor::types::TensorWrite<'_>>) "
+        f"-> {R}<()>"
+    )
+
+
+def baseline_surface(tmp: pathlib.Path, root: pathlib.Path = ROOT) -> pathlib.Path:
     """A conforming surface synthesized from the parsed registries.
 
     Rule 1 applies per profile, so every declared signature of a crate goes
     into each profile of that crate; rule 4 requires every `tenferro_ad`
-    exception line in every `tenferro-ad*.txt` profile. `tenferro-linalg.txt`
-    carries the declared `tenferro_linalg::` signatures in both of its profiles,
-    and the extension-trait case below edits it.
+    exception line in every `tenferro-ad*.txt` profile; rule 7 requires every
+    declared concrete `into:` method on its layer trait in every profile of the
+    owning crate.
     """
-    reg = CHECKER.parse_registries(ROOT)
+    reg = CHECKER.parse_registries(root)
     surface = tmp / "surface"
     surface.mkdir()
-    # Empty profiles for the crates whose retired entries the negative fixtures
-    # reintroduce. No registry declares a `tenferro_linalg::` compiled
-    # signature, so the files would otherwise not exist; `tenferro-linalg` also
-    # has a second (autodiff+cuda) profile.
     profiles: dict[str, list[str]] = {
+        "tenferro-runtime.txt": [],
         "tenferro-linalg.txt": [],
         "tenferro-linalg+autodiff-cuda.txt": [],
     }
@@ -96,21 +169,40 @@ def baseline_surface(tmp: pathlib.Path) -> pathlib.Path:
         crate = CHECKER.fn_crate(sig)
         assert crate is not None, f"unparsed registry signature: {sig}"
         profiles.setdefault(f"{crate.replace('_', '-')}.txt", []).append(sig)
+    for fam in reg.families:
+        profile_name = f"{fam.crate.replace('_', '-')}.txt"
+        for layer in fam.layers.values():
+            if not (layer.has_dest and layer.trait_name):
+                continue
+            for op in fam.ops:
+                if layer.name in op.layers and op.into:
+                    expected_expr = op.dest or layer.dest_expr or ""
+                    assert expected_expr, (
+                        f"missing dest expression for {fam.crate}::{layer.trait_name}::{op.name}"
+                    )
+                    dest = _synthesize_dest_type(expected_expr, layer, fam.crate)
+                    profiles.setdefault(profile_name, []).append(
+                        _concrete_into_sig(fam.crate, layer.trait_name, op.name, dest)
+                    )
     ad = sorted(
         s
         for s in list(reg.signatures) + list(reg.exception_lines)
-        if CHECKER.fn_crate(s) == "tenferro_ad"
+        if CHECKER.fn_crate(s) == "tenferro_ad" or "::TracedTensor::checkpoint(" in s
     )
     # Any bare-path `tenferro_ad` exception symbol must be a public function of
     # each profile.
     ad += sorted(f"pub fn {s}(&self)" for s in reg.exceptions if s.startswith("tenferro_ad::"))
+    # The six explicitly documented #2701 untracked EagerSession::*_into methods
+    # writing caller-owned `TensorWrite` destinations.
+    ad += [_eager_session_into_sig(f"{op}_into") for op in ("add", "sub", "mul", "div", "neg", "conj")]
     for profile in ("tenferro-ad.txt", "tenferro-ad+cuda.txt"):
         profiles[profile] = list(ad)
-    # Rule 1 applies per profile: the autodiff+cuda profile of `tenferro-linalg` carries the same
-    # declared signatures as its default profile.
+    # Rule 1 and rule 7 apply per profile: the autodiff+cuda profile of
+    # `tenferro-linalg` carries the same declared signatures and concrete `_into`
+    # methods as its default profile.
     profiles["tenferro-linalg+autodiff-cuda.txt"] = list(profiles["tenferro-linalg.txt"])
     for name, lines in profiles.items():
-        (surface / name).write_text("\n".join(sorted(lines)) + "\n", encoding="utf-8")
+        (surface / name).write_text("\n".join(sorted(set(lines))) + "\n", encoding="utf-8")
     return surface
 
 
@@ -727,6 +819,613 @@ def test_snapshot_profiles_cover_every_published_crate() -> None:
     assert missing == [], f"scripts/api-snapshot.sh COMBOS has no row for: {missing}"
     uncovered = sorted(c for c in NAMES.USER_CRATES if c.replace("_", "-") not in profiles)
     assert uncovered == [], f"check-api-added-names.py lists crates without a profile: {uncovered}"
+
+
+# --- destination API conformance gate (#3371) -------------------------------
+
+
+def _dest_fixture_run(
+    registry_text: str,
+    surface_files: dict[str, list[str]],
+    *,
+    crate_dir: str = "tenferro-fixture",
+    api_ops_md: str | None = None,
+) -> list[str]:
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = pathlib.Path(tmp)
+        root = tmp_path / "root"
+        reg_path = root / "crates" / crate_dir / "src/api/registry.rs"
+        reg_path.parent.mkdir(parents=True)
+        reg_path.write_text(registry_text, encoding="utf-8")
+        if api_ops_md is not None:
+            doc = root / "docs/spec/generated/api-ops.md"
+            doc.parent.mkdir(parents=True)
+            doc.write_text(api_ops_md, encoding="utf-8")
+        surface = tmp_path / "surface"
+        surface.mkdir()
+        for name, lines in surface_files.items():
+            (surface / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return CHECKER.check(surface, root)
+
+
+def test_destination_advertised_mode_without_compiled_method_fails() -> None:
+    # Missing compiled concrete CoreOps::add_into in tenferro-runtime.txt fails rule 7.
+    add_dest = _registry_dest_type("tenferro_runtime", "CoreOps", "add")
+    add_sig = _concrete_into_sig("tenferro_runtime", "CoreOps", "add", add_dest)
+    errors = errors_after(remove=[add_sig], file="tenferro-runtime.txt")
+    assert any(
+        "advertised destination mode(s) [overwrite] for `add`" in e
+        and "tenferro_runtime::CoreOps::add_into" in e
+        for e in errors
+    ), errors
+
+    # Missing compiled concrete LinalgOps::svd_into in either profile fails rule 7.
+    svd_dest = _registry_dest_type("tenferro_linalg", "LinalgOps", "svd")
+    svd_sig = _concrete_into_sig("tenferro_linalg", "LinalgOps", "svd", svd_dest)
+    for profile in ("tenferro-linalg.txt", "tenferro-linalg+autodiff-cuda.txt"):
+        errors = errors_after(remove=[svd_sig], file=profile)
+        assert any(
+            profile in e
+            and "advertised destination mode(s) [overwrite] for `svd`" in e
+            and "tenferro_linalg::LinalgOps::svd_into" in e
+            for e in errors
+        ), (profile, errors)
+
+
+def test_destination_compiled_method_with_wrong_signature_fails() -> None:
+    # A compiled `*_into` method missing `Dest<...>` or returning a tensor fails rule 7.
+    dest = _registry_dest_type("tenferro_runtime", "CoreOps", "add")
+    add_sig = _concrete_into_sig("tenferro_runtime", "CoreOps", "add", dest)
+    bad_no_dest = f"pub fn tenferro_runtime::CoreOps::add_into(&self, {ENGINE}) -> {TR}<()>"
+    errors = errors_after(add=[bad_no_dest], remove=[add_sig], file="tenferro-runtime.txt")
+    assert any("does not take `Dest<...>` and return `Result<()>`" in e for e in errors), errors
+
+    for replacement in (
+        f"core::option::Option<{dest}>",
+        f"{dest}, u8",
+        f"&{dest}",
+        f"{dest}::Assoc",
+        f"{dest} + Send",
+        "other_crate::Dest<u8>",
+    ):
+        bad_dest = add_sig.replace(dest, replacement)
+        assert bad_dest != add_sig
+        errors = errors_after(add=[bad_dest], remove=[add_sig], file="tenferro-runtime.txt")
+        assert any("does not take `Dest<...>` and return `Result<()>`" in e for e in errors), errors
+
+    bad_return = (
+        f"pub fn tenferro_runtime::CoreOps::add_into(&self, {ENGINE}, "
+        "tenferro_tensor::dest::Dest<tenferro_tensor::TensorWrite<'_>>) "
+        f"-> {TR}<{T}>"
+    )
+    errors = errors_after(add=[bad_return], remove=[add_sig], file="tenferro-runtime.txt")
+    assert any("does not take `Dest<...>` and return `Result<()>`" in e for e in errors), errors
+
+    # Composite destination containers must carry `Dest<...>` at every
+    # destination payload position.
+    svd_dest = _registry_dest_type("tenferro_linalg", "LinalgOps", "svd")
+    svd_sig = _concrete_into_sig("tenferro_linalg", "LinalgOps", "svd", svd_dest)
+    assert svd_dest.startswith("tenferro_linalg::Svd<") and svd_dest in svd_sig
+    for replacement in (
+        "tenferro_linalg::Svd<u8, u8>",
+        f"tenferro_linalg::Svd<{dest}, u8>",
+        f"tenferro_linalg::Svd<{dest}>",
+    ):
+        bad_dest = svd_sig.replace(svd_dest, replacement)
+        assert bad_dest != svd_sig
+        errors = errors_after(add=[bad_dest], remove=[svd_sig], file="tenferro-linalg.txt")
+        assert any("does not take `Svd<...>` and return `Result<()>`" in e for e in errors), errors
+
+
+def test_baseline_surface_synthesizes_arbitrary_composite_dest_containers() -> None:
+    # Regression guard: baseline_surface() must synthesize destination types
+    # directly from op.dest / layer.dest_expr + layer.types rather than a
+    # hardcoded op-name table (such as only svd/qr/eigh).
+    linalg_registry = """\
+api_ops! {
+    family: linalg;
+    destination_policy;
+
+    layer concrete {
+        trait_def: pub trait LinalgOps: tenferro_tensor::AsView;
+        dest: tenferro_tensor::Dest<<Self::Repr as tenferro_tensor::Repr>::Write<'_>>;
+        types {
+            WV = tenferro_tensor::Dest<<Self::Repr as tenferro_tensor::Repr>::Write<'_>>,
+            WR = tenferro_tensor::Dest<<Self::Repr as crate::LinalgRepr>::RealWrite<'_>>,
+            WI = tenferro_tensor::Dest<<<Self::Repr as crate::LinalgRepr>::IndexRepr as tenferro_tensor::Repr>::Write<'_>>
+        }
+    }
+
+    op rank_revealing_qr {
+        options: none;
+        layers: [concrete];
+        into: [overwrite];
+        target_into: [overwrite];
+        dest: crate::RankRevealingQrResult<WV, WI>;
+    }
+    op lu {
+        options: none;
+        layers: [concrete];
+        into: [overwrite];
+        target_into: [overwrite];
+        dest: crate::Lu<WV>;
+    }
+    op full_piv_lu {
+        options: none;
+        layers: [concrete];
+        into: [overwrite];
+        target_into: [overwrite];
+        dest: crate::FullPivLu<WV, WR>;
+    }
+    op full_piv_lu_truncated {
+        options: none;
+        layers: [concrete];
+        into: [overwrite];
+        target_into: [overwrite];
+        dest: crate::FullPivLuTruncated<WV, WR, WI>;
+    }
+    op svdvals {
+        options: none;
+        layers: [concrete];
+        into: [overwrite];
+        target_into: [overwrite];
+        dest: WR;
+    }
+    op cholesky {
+        options: none;
+        layers: [concrete];
+        into: [overwrite];
+        target_into: [overwrite];
+    }
+}
+"""
+    fixture_registry = """\
+api_ops! {
+    family: fixture;
+    destination_policy;
+
+    layer concrete {
+        trait_def: pub trait FixtureOps;
+        dest: tenferro_tensor::Dest<<Self::Repr as tenferro_tensor::Repr>::Write<'_>>;
+        types {
+            WV = tenferro_tensor::Dest<<Self::Repr as tenferro_tensor::Repr>::Write<'_>>,
+            WR = tenferro_tensor::Dest<<Self::Repr as crate::FixtureRepr>::RealWrite<'_>>
+        }
+    }
+
+    op decompose {
+        options: none;
+        layers: [concrete];
+        into: [overwrite];
+        target_into: [overwrite];
+        dest: crate::FactorPair<WV, WR>;
+    }
+}
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = pathlib.Path(tmp)
+        root = tmp_path / "root"
+        for rel, text in (
+            ("crates/tenferro-linalg/src/api/registry.rs", linalg_registry),
+            ("crates/tenferro-fixture/src/api/registry.rs", fixture_registry),
+        ):
+            reg_path = root / rel
+            reg_path.parent.mkdir(parents=True)
+            reg_path.write_text(text, encoding="utf-8")
+
+        surface = baseline_surface(tmp_path, root=root)
+        assert CHECKER.check(surface, root) == []
+
+        linalg_lines = (surface / "tenferro-linalg.txt").read_text(encoding="utf-8").splitlines()
+        cuda_lines = (
+            (surface / "tenferro-linalg+autodiff-cuda.txt")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        )
+        assert linalg_lines == cuda_lines
+        for op_name, expected_container in (
+            ("rank_revealing_qr", "tenferro_linalg::RankRevealingQrResult<"),
+            ("lu", "tenferro_linalg::Lu<"),
+            ("full_piv_lu", "tenferro_linalg::FullPivLu<"),
+            ("full_piv_lu_truncated", "tenferro_linalg::FullPivLuTruncated<"),
+        ):
+            matching = [line for line in linalg_lines if f"::{op_name}_into(" in line]
+            assert len(matching) == 1 and expected_container in matching[0], matching
+
+        fixture_lines = (surface / "tenferro-fixture.txt").read_text(encoding="utf-8").splitlines()
+        decompose_lines = [line for line in fixture_lines if "::decompose_into(" in line]
+        assert len(decompose_lines) == 1 and "tenferro_fixture::FactorPair<" in decompose_lines[0]
+
+        # Replacing a composite destination with the plain fallback Dest<...>
+        # (what a hardcoded op-name table emits) must fail rule 7.
+        rrqr_sig = next(line for line in linalg_lines if "::rank_revealing_qr_into(" in line)
+        fallback_rrqr = _concrete_into_sig("tenferro_linalg", "LinalgOps", "rank_revealing_qr")
+        edit(surface / "tenferro-linalg.txt", add=[fallback_rrqr], remove=[rrqr_sig])
+        errors = CHECKER.check(surface, root)
+        assert any(
+            "tenferro_linalg::LinalgOps::rank_revealing_qr_into" in e
+            and "does not take `RankRevealingQrResult<...>` and return `Result<()>`" in e
+            for e in errors
+        ), errors
+
+        fallback_decompose = _concrete_into_sig("tenferro_fixture", "FixtureOps", "decompose")
+        edit(
+            surface / "tenferro-fixture.txt",
+            add=[fallback_decompose],
+            remove=[decompose_lines[0]],
+        )
+        errors = CHECKER.check(surface, root)
+        assert any(
+            "tenferro_fixture::FixtureOps::decompose_into" in e
+            and "does not take `FactorPair<...>` and return `Result<()>`" in e
+            for e in errors
+        ), errors
+
+
+def test_destination_trait_identity_includes_full_path() -> None:
+    registry = """\
+api_ops! {
+    family: fixture;
+    destination_policy;
+
+    layer concrete {
+        trait_def: pub trait FixtureOps;
+        dest: tenferro_tensor::Dest<W>;
+    }
+
+    op add {
+        options: none;
+        layers: [concrete];
+        into: [overwrite];
+        target_into: [overwrite];
+    }
+}
+"""
+    good = _concrete_into_sig("tenferro_fixture", "FixtureOps", "add")
+    decoy = good.replace(
+        "tenferro_fixture::FixtureOps::", "tenferro_fixture::decoy::FixtureOps::"
+    )
+    errors = _dest_fixture_run(registry, {"tenferro-fixture.txt": [decoy]})
+    assert any(
+        "has no compiled method `tenferro_fixture::FixtureOps::add_into`" in e for e in errors
+    ), errors
+    # A same-named trait in another module is not the registered concrete trait.
+    other = good.replace(
+        "tenferro_fixture::FixtureOps::add_into",
+        "tenferro_fixture::other::FixtureOps::helper_into",
+    )
+    errors = _dest_fixture_run(registry, {"tenferro-fixture.txt": [good, other]})
+    assert errors == [], errors
+
+
+def test_destination_unadvertised_compiled_into_method_fails() -> None:
+    # A concrete `*_into` compiled when the registry says `into: []` fails rule 7.
+    # `zeros_like` declares `into: []` (its `target_into: [overwrite]` is policy
+    # metadata and does not generate an `_into` method); `exp` used to be the
+    # unadvertised example, but #3355 declared `exp` with `into: [overwrite]`.
+    extra = _concrete_into_sig("tenferro_runtime", "CoreOps", "zeros_like")
+    errors = errors_after(add=[extra], file="tenferro-runtime.txt")
+    assert any(
+        "compiled destination method `tenferro_runtime::CoreOps::zeros_like_into` is not declared in `into:`"
+        in e
+        for e in errors
+    ), errors
+
+
+def test_destination_accidental_eager_and_traced_mutation_fails() -> None:
+    traced = "tenferro_runtime::traced::TracedTensor"
+    dest_arg = "tenferro_tensor::dest::Dest<tenferro_tensor::types::erased::read_write::TensorWrite<'_>>"
+    cases = {
+        "traced tensor _into": (
+            "tenferro-runtime.txt",
+            [f"pub fn {traced}::add_into(&self, &{traced}, {dest_arg}) -> {R}<()>"],
+            "accidental traced mutation",
+        ),
+        "traced tensor _in_place": (
+            "tenferro-runtime.txt",
+            [f"pub fn {traced}::neg_in_place(&self) -> {R}<()>"],
+            "accidental traced mutation",
+        ),
+        "traced tensor &mut self": (
+            "tenferro-runtime.txt",
+            [f"pub fn {traced}::overwrite(&mut self, &{traced}) -> {R}<()>"],
+            "accidental eager/traced mutation",
+        ),
+        "free fn taking &mut TracedTensor": (
+            "tenferro-runtime.txt",
+            [f"pub fn tenferro_runtime::traced::mutate(&mut {traced}) -> {R}<()>"],
+            "accidental eager/traced mutation",
+        ),
+        "free fn taking &'a mut TracedTensor": (
+            "tenferro-runtime.txt",
+            [f"pub fn tenferro_runtime::traced::mutate<'a>(&'a mut {traced}) -> {R}<()>"],
+            "accidental eager/traced mutation",
+        ),
+        "eager tensor &'a mut self": (
+            "tenferro-ad.txt",
+            [f"pub fn {ET}::zero_out<'a>(&'a mut self) -> {R}<()>"],
+            "accidental eager/traced mutation",
+        ),
+        "traced linalg trait _into": (
+            "tenferro-linalg.txt",
+            [f"pub fn tenferro_linalg::TracedLinalgOps::svd_into(&self, {dest_arg}) -> {R}<()>"],
+            "accidental traced mutation",
+        ),
+        "eager tensor _into": (
+            "tenferro-ad.txt",
+            [f"pub fn {ET}::add_into(&self, &{ET}, {dest_arg}) -> {R}<()>"],
+            "accidental eager mutation",
+        ),
+        "eager tensor &mut self": (
+            "tenferro-ad.txt",
+            [f"pub fn {ET}::zero_out(&mut self) -> {R}<()>"],
+            "accidental eager/traced mutation",
+        ),
+        "eager session mutating &mut EagerTensor": (
+            "tenferro-ad.txt",
+            [f"{SESSION}add_into(&mut self, &{ET}, &{ET}, &mut {ET}) -> {R}<()>"],
+            "accidental eager/traced mutation",
+        ),
+        "undeclared eager session _into": (
+            "tenferro-ad.txt",
+            [f"{SESSION}exp_into(&mut self, &{ET}, {dest_arg}) -> {R}<()>"],
+            "accidental eager mutation",
+        ),
+        "eager session _in_place": (
+            "tenferro-ad.txt",
+            [f"{SESSION}neg_in_place(&mut self, &{ET}) -> {R}<()>"],
+            "accidental eager mutation",
+        ),
+        "eager linalg trait _into": (
+            "tenferro-linalg+autodiff-cuda.txt",
+            [f"pub fn tenferro_linalg::EagerLinalgOps::svd_into(&mut self, &{ET}, {dest_arg}) -> {R}<()>"],
+            "accidental eager mutation",
+        ),
+    }
+    for label, (profile, lines, expected) in cases.items():
+        errors = errors_after(add=lines, file=profile)
+        assert any(expected in e for e in errors), (label, profile, errors)
+
+
+def test_destination_legacy_eager_signature_must_match_exactly() -> None:
+    good = _eager_session_into_sig("add_into")
+    dest = "tenferro_tensor::dest::Dest<tenferro_tensor::types::TensorWrite<'_>>"
+    for bad in (
+        good.replace(dest, f"core::option::Option<{dest}>"),
+        good.replace(f"&{ET}, &{ET},", f"&{ET},"),
+    ):
+        assert bad != good
+        errors = errors_after(add=[bad], remove=[good], file="tenferro-ad.txt")
+        assert any("accidental eager mutation method `EagerSession::add_into`" in e for e in errors), errors
+
+
+def test_destination_registry_prose_does_not_extend_legacy_allowlist() -> None:
+    registry = """\
+api_ops! {
+    family: fixture;
+    destination_policy;
+
+    layer concrete {
+        trait_def: pub trait FixtureOps;
+        dest: tenferro_tensor::Dest<W>;
+    }
+
+    op mystery {
+        options: none;
+        layers: [concrete];
+        into: [overwrite];
+        target_into: [overwrite];
+        omissions: ["eager: `EagerSession::mystery_into`"];
+    }
+}
+"""
+    errors = _dest_fixture_run(
+        registry,
+        {
+            "tenferro-fixture.txt": [_concrete_into_sig("tenferro_fixture", "FixtureOps", "mystery")],
+            "tenferro-ad.txt": [_eager_session_into_sig("add_into").replace("add_into", "mystery_into")],
+        },
+    )
+    assert any("accidental eager mutation method `EagerSession::mystery_into`" in e for e in errors), errors
+
+
+def test_destination_unclassified_new_operation_fails() -> None:
+    registry = """\
+api_ops! {
+    family: fixture;
+    destination_policy;
+
+    layer concrete {
+        trait_def: pub trait FixtureOps;
+        dest: tenferro_tensor::Dest<W>;
+    }
+
+    op mystery {
+        options: none;
+        layers: [concrete];
+        into: [];
+    }
+}
+"""
+    errors = _dest_fixture_run(registry, {"tenferro-fixture.txt": []})
+    assert any("op `mystery` is unclassified (missing `target_into` decision)" in e for e in errors), errors
+
+    # Empty target without rationale fails too.
+    no_rationale = registry.replace("into: [];", "into: [];\n        target_into: [];")
+    errors = _dest_fixture_run(no_rationale, {"tenferro-fixture.txt": []})
+    assert any("empty `target_into` without `into_rationale`" in e for e in errors), errors
+
+    # Declared mode outside target_into fails too.
+    outside = registry.replace(
+        "into: [];",
+        "into: [accumulate];\n        target_into: [overwrite];",
+    )
+    errors = _dest_fixture_run(
+        outside,
+        {
+            "tenferro-fixture.txt": [
+                _concrete_into_sig("tenferro_fixture", "FixtureOps", "mystery")
+            ]
+        },
+    )
+    assert any("declares `into` mode `accumulate` outside `target_into`" in e for e in errors), errors
+
+
+def test_destination_external_api_ops_without_policy_stays_compatible() -> None:
+    # An external api_ops! invocation omitting `destination_policy;` and
+    # `target_into:` remains valid and source-compatible.
+    registry = """\
+api_ops! {
+    family: external_ext;
+
+    layer concrete {
+        trait_def: pub trait ExternalOps;
+        dest: tenferro_tensor::Dest<W>;
+    }
+
+    op custom_op {
+        options: none;
+        layers: [concrete];
+        into: [overwrite];
+    }
+}
+"""
+    errors = _dest_fixture_run(
+        registry,
+        {
+            "tenferro-fixture.txt": [
+                _concrete_into_sig("tenferro_fixture", "ExternalOps", "custom_op")
+            ]
+        },
+    )
+    assert errors == [], errors
+
+
+def test_destination_generated_docs_drift_fails() -> None:
+    registry = """\
+api_ops! {
+    family: fixture;
+    destination_policy;
+
+    layer concrete {
+        trait_def: pub trait FixtureOps;
+        dest: tenferro_tensor::Dest<W>;
+    }
+
+    op foo {
+        options: none;
+        layers: [concrete];
+        into: [];
+        target_into: [overwrite];
+        destination_class: materializing;
+        destructive_aliasing: forbidden;
+    }
+}
+"""
+    # Docs falsely advertise `foo_into (overwrite)` when `into: []` and no method compiles.
+    stale_doc = """\
+<!-- api-ops:fixture:begin -->
+## fixture
+
+| Op | concrete | Suffixes |
+|---|---|---|
+| `foo` | FixtureOps | `foo`, `foo_into` (overwrite) |
+
+### Destination policy
+
+| Op | Class | View route | Aliasing | Current | Target | Planned | Rationale |
+|---|---|---|---|---|---|---|---|
+| `foo` | materializing | — | forbidden | overwrite | overwrite | overwrite | — |
+<!-- api-ops:fixture:end -->
+"""
+    errors = _dest_fixture_run(registry, {"tenferro-fixture.txt": []}, api_ops_md=stale_doc)
+    assert any("summary suffixes for `foo` drift" in e for e in errors), errors
+    assert any("destination policy row for `foo` drifts" in e for e in errors), errors
+
+    # A dedicated 8-column row drift fails even when the summary suffixes agree.
+    row_drift_doc = """\
+<!-- api-ops:fixture:begin -->
+## fixture
+
+| Op | concrete | Suffixes |
+|---|---|---|
+| `foo` | FixtureOps | `foo` |
+
+### Destination policy
+
+| Op | Class | View route | Aliasing | Current | Target | Planned | Rationale |
+|---|---|---|---|---|---|---|---|
+| `foo` | materializing | — | allowed | — | overwrite | overwrite | — |
+<!-- api-ops:fixture:end -->
+"""
+    errors = _dest_fixture_run(registry, {"tenferro-fixture.txt": []}, api_ops_md=row_drift_doc)
+    assert not any("summary suffixes" in e for e in errors), errors
+    assert any("destination policy row for `foo` drifts" in e for e in errors), errors
+
+
+def test_destination_report_flags_unresolved_targets_and_matches_repo() -> None:
+    report_text, unresolved = CHECKER.destination_report(ROOT)
+    reg = CHECKER.parse_registries(ROOT)
+    expected_unresolved = 0
+    policy_families = [fam for fam in reg.families if fam.destination_policy]
+    assert policy_families, "no destination_policy registries parsed"
+    for fam in policy_families:
+        implemented = family_unresolved = omissions = 0
+        for op in fam.ops:
+            if op.target_into is None or op.planned_into:
+                family_unresolved += 1
+            elif not op.target_into:
+                omissions += 1
+            else:
+                implemented += 1
+        expected_unresolved += family_unresolved
+        row = (
+            f"| `{fam.family}` | {len(fam.ops)} | {implemented} | "
+            f"{family_unresolved} | {omissions} |"
+        )
+        assert row in report_text, report_text
+    assert unresolved == expected_unresolved, unresolved
+    if expected_unresolved:
+        assert "UNRESOLVED TARGETS" in report_text and "#3349" in report_text, report_text
+    else:
+        assert "ALL TARGETS IMPLEMENTED" in report_text, report_text
+    assert "do not certify per-backend" in report_text, report_text
+
+    # An all-implemented fixture reports 0 unresolved targets.
+    complete_reg = """\
+api_ops! {
+    family: complete;
+    destination_policy;
+
+    layer concrete {
+        trait_def: pub trait CompleteOps;
+        dest: tenferro_tensor::Dest<W>;
+    }
+
+    op alpha {
+        options: none;
+        layers: [concrete];
+        into: [overwrite];
+        target_into: [overwrite];
+    }
+    op view_only {
+        options: none;
+        layers: [concrete];
+        into: [];
+        target_into: [];
+        into_rationale: "Metadata-only view.";
+    }
+}
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp) / "root"
+        reg_path = root / "crates/tenferro-complete/src/api/registry.rs"
+        reg_path.parent.mkdir(parents=True)
+        reg_path.write_text(complete_reg, encoding="utf-8")
+        done_report, done_unresolved = CHECKER.destination_report(root)
+        assert done_unresolved == 0, done_report
+        assert "ALL TARGETS IMPLEMENTED" in done_report, done_report
+        assert "| `complete` | 2 | 1 | 0 | 1 |" in done_report, done_report
 
 
 def main() -> int:

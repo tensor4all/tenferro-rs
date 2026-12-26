@@ -29,6 +29,13 @@ pub trait CoreRepr: Repr {
     type Real;
     /// The predicate result type (`Tensor` or `TypedTensor<bool>`).
     type Bool;
+    /// The representation of real-valued results (`Erased` or
+    /// `Typed<T::Real>`), whose [`Repr::Write`] is the writable target of
+    /// `abs_into`.
+    type RealRepr: Repr<Value = Self::Real>;
+    /// The representation of predicate results (`Erased` or `Typed<bool>`),
+    /// whose [`Repr::Write`] is the writable target of `compare_into`.
+    type BoolRepr: Repr<Value = Self::Bool>;
 
     /// Wrap the erased result of `op` in this representation's value type;
     /// typed representations check the dtype.
@@ -98,6 +105,8 @@ pub trait CoreRepr: Repr {
 impl CoreRepr for Erased {
     type Real = Tensor;
     type Bool = Tensor;
+    type RealRepr = Erased;
+    type BoolRepr = Erased;
 
     fn wrap_value_of(_op: &'static str, t: Tensor) -> tenferro_tensor::Result<Tensor> {
         Ok(t)
@@ -115,6 +124,8 @@ impl CoreRepr for Erased {
 impl<T: TensorScalar> CoreRepr for Typed<T> {
     type Real = TypedTensor<<T as TensorScalar>::Real>;
     type Bool = TypedTensor<bool>;
+    type RealRepr = Typed<<T as TensorScalar>::Real>;
+    type BoolRepr = Typed<bool>;
 
     fn wrap_value_of(op: &'static str, t: Tensor) -> tenferro_tensor::Result<TypedTensor<T>> {
         typed_result::<T>(op, t)

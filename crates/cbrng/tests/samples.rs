@@ -322,16 +322,16 @@ fn check_samples<R: CounterRng>(expected: &Expected) {
             z, expected.normal_complex_f32[at],
             "{name} normal complex f32 {i}"
         );
-        for part in 0..2 {
-            assert!(ulps_f32(z[part], expected.normal_complex_f32_mpmath[at][part]) <= 1);
+        for (part, &value) in z.iter().enumerate() {
+            assert!(ulps_f32(value, expected.normal_complex_f32_mpmath[at][part]) <= 1);
         }
         let z = normal_complex::<R, f64>(key, i).map(f64::to_bits);
         assert_eq!(
             z, expected.normal_complex_f64[at],
             "{name} normal complex f64 {i}"
         );
-        for part in 0..2 {
-            assert!(ulps_f64(z[part], expected.normal_complex_f64_mpmath[at][part]) <= 1);
+        for (part, &value) in z.iter().enumerate() {
+            assert!(ulps_f64(value, expected.normal_complex_f64_mpmath[at][part]) <= 1);
         }
     }
 }

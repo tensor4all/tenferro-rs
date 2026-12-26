@@ -23,7 +23,7 @@ use tenferro_ad::AdContext;
 use tenferro_cpu::CpuEngine;
 use tenferro_runtime::extension::{
     apply, define_extension_runtime, execute_fusible_body, ExtensionAliasDeclaration,
-    ExtensionEffectDeclaration, ExtensionOp, ExtensionShapeContext,
+    ExtensionEffectDeclaration, ExtensionOp, ExtensionShapeContext, FusibleBody, FusibleOp,
 };
 use tenferro_runtime::program::{
     CoreSemanticOp, ProgramImport, ProgramInputSpec, ProgramValue, SemanticProgramBuilder,
@@ -32,7 +32,6 @@ use tenferro_runtime::{
     DType, ExecutionEngine, ExtensionExecutionContext, GraphCompiler, Runtime, SymDim, Tensor,
     TensorRead, TraceContext, TracedTensor,
 };
-use tenferro_tensor::backend::{ElementwiseFusionInst, ElementwiseFusionOp, ElementwiseFusionPlan};
 use tenferro_tensor::Engine;
 
 const NEG: &str = "tenferro-ad.test.f4-neg.v1";
@@ -89,35 +88,26 @@ macro_rules! elementwise_op {
                 Ok(vec![(ctx.input_dtype(0)?, ctx.input_shape(0)?.to_vec())])
             }
 
-            fn fusible_elementwise_body(&self, dtype: DType) -> Option<ElementwiseFusionPlan> {
-                Some($body(dtype))
+            fn fusible_elementwise_body(&self, dtype: DType) -> Option<FusibleBody> {
+                $body(dtype).ok()
             }
         }
     };
 }
 
-fn neg_body(dtype: DType) -> ElementwiseFusionPlan {
-    ElementwiseFusionPlan::new(
-        dtype,
-        1,
-        vec![1],
-        vec![ElementwiseFusionInst::new(
-            ElementwiseFusionOp::Negate,
-            vec![0],
-        )],
-    )
+fn neg_body(dtype: DType) -> tenferro_tensor::Result<FusibleBody> {
+    let mut body = FusibleBody::builder(dtype, 1);
+    let x = body.input(0)?;
+    let y = body.apply(FusibleOp::Negate, &[x])?;
+    body.finish(&[y])
 }
 
-fn negmul_body(dtype: DType) -> ElementwiseFusionPlan {
-    ElementwiseFusionPlan::new(
-        dtype,
-        2,
-        vec![3],
-        vec![
-            ElementwiseFusionInst::new(ElementwiseFusionOp::Multiply, vec![0, 1]),
-            ElementwiseFusionInst::new(ElementwiseFusionOp::Negate, vec![2]),
-        ],
-    )
+fn negmul_body(dtype: DType) -> tenferro_tensor::Result<FusibleBody> {
+    let mut body = FusibleBody::builder(dtype, 2);
+    let (a, b) = (body.input(0)?, body.input(1)?);
+    let product = body.apply(FusibleOp::Multiply, &[a, b])?;
+    let y = body.apply(FusibleOp::Negate, &[product])?;
+    body.finish(&[y])
 }
 
 elementwise_op!(NegOp, NEG, 1, neg_body);

@@ -17,6 +17,7 @@
 
 use tenferro_ops::ext_op::ExtensionOp;
 use tenferro_tensor::backend::{ElementwiseFusionOp, ElementwiseFusionPlan};
+use tenferro_tensor::fusible::FusibleBody;
 use tenferro_tensor::{ActivationOp, Engine, Tensor, TensorRead};
 
 use crate::exec::{ExecInstruction, ExecOp};
@@ -41,33 +42,23 @@ pub(crate) fn spliceable_extension_body(inst: &ExecInstruction) -> Option<Elemen
         return None;
     }
     let body = op.fusible_elementwise_body(inst.dtype)?;
-    body_is_well_formed(&body, op.as_ref(), inst.dtype).then_some(body)
+    body_matches_op(&body, op.as_ref(), inst.dtype).then(|| body.into())
 }
 
-/// Whether `body` satisfies the shape the hook promises for `op` and `dtype`.
+/// Whether `body` has the dtype and arity the hook promises for `op`.
 ///
 /// A body that does not is ignored by the planner (the extension keeps its own
-/// command) and rejected by [`execute_fusible_body`], so a malformed body never
-/// reaches a backend kernel through either path.
-fn body_is_well_formed(
-    body: &ElementwiseFusionPlan,
+/// command) and rejected by [`execute_fusible_body`], so it never reaches a
+/// backend kernel through either path. The rest of the program is well formed
+/// by construction ([`FusibleBody`] comes from its builder).
+fn body_matches_op(
+    body: &FusibleBody,
     op: &dyn ExtensionOp,
     dtype: tenferro_tensor::DType,
 ) -> bool {
-    let inputs = op.input_count();
     body.dtype() == dtype
-        && body.input_count() == inputs
-        && body.outputs().len() == op.output_count()
-        && body.input_views().iter().all(|view| view.is_identity())
-        && body
-            .ops()
-            .iter()
-            .enumerate()
-            .all(|(index, inst)| inst.inputs().iter().all(|&value| value < inputs + index))
-        && body
-            .outputs()
-            .iter()
-            .all(|&value| value < inputs + body.ops().len())
+        && body.input_count() == op.input_count()
+        && body.output_count() == op.output_count()
 }
 
 /// Run an extension's fusible elementwise body as its standalone kernel.
@@ -90,9 +81,17 @@ fn body_is_well_formed(
 /// use std::any::Any;
 /// use std::sync::Arc;
 /// use tenferro_cpu::CpuEngine;
-/// use tenferro_runtime::extension::{execute_fusible_body, ExtensionOp, ExtensionShapeContext, SymDim};
-/// use tenferro_tensor::backend::{ElementwiseFusionInst, ElementwiseFusionOp, ElementwiseFusionPlan};
+/// use tenferro_runtime::extension::{
+///     execute_fusible_body, ExtensionOp, ExtensionShapeContext, FusibleBody, FusibleOp, SymDim,
+/// };
 /// use tenferro_tensor::{DType, Tensor, TensorRead};
+///
+/// fn square(dtype: DType) -> tenferro_tensor::Result<FusibleBody> {
+///     let mut body = FusibleBody::builder(dtype, 1);
+///     let x = body.input(0)?;
+///     let y = body.apply(FusibleOp::Multiply, &[x, x])?;
+///     body.finish(&[y])
+/// }
 ///
 /// #[derive(Clone, Debug)]
 /// struct Square;
@@ -111,13 +110,8 @@ fn body_is_well_formed(
 ///     ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
 ///         Ok(vec![(ctx.input_dtype(0)?, ctx.input_shape(0)?.to_vec())])
 ///     }
-///     fn fusible_elementwise_body(&self, dtype: DType) -> Option<ElementwiseFusionPlan> {
-///         Some(ElementwiseFusionPlan::new(
-///             dtype,
-///             1,
-///             vec![1],
-///             vec![ElementwiseFusionInst::new(ElementwiseFusionOp::Multiply, vec![0, 0])],
-///         ))
+///     fn fusible_elementwise_body(&self, dtype: DType) -> Option<FusibleBody> {
+///         square(dtype).ok()
 ///     }
 /// }
 ///
@@ -159,7 +153,7 @@ pub fn execute_fusible_body<B: Engine + ?Sized>(
     }
     let body = op
         .fusible_elementwise_body(dtype)
-        .filter(|body| body_is_well_formed(body, op, dtype))
+        .filter(|body| body_matches_op(body, op, dtype))
         .ok_or_else(|| {
             tenferro_tensor::Error::unsupported_dtype(
                 EXECUTE_FUSIBLE_BODY,
@@ -170,7 +164,7 @@ pub fn execute_fusible_body<B: Engine + ?Sized>(
                 ),
             )
         })?;
-    evaluate_elementwise_plan(engine, inputs, &body)
+    evaluate_elementwise_plan(engine, inputs, &body.into())
 }
 
 /// Evaluate an elementwise program on `engine`: fused when the engine accepts

@@ -3787,6 +3787,48 @@ fn an_engine_without_in_place_view_reads_keeps_metadata_commands() -> Result<(),
     Ok(())
 }
 
+#[test]
+fn prepared_complex_dot_chain_matches_explicit_conjugation() -> Result<(), Box<dyn StdError>> {
+    use num_complex::Complex64 as C;
+    use tenferro_runtime::CoreOps;
+
+    let x = Tensor::from_vec_col_major(
+        [2, 2],
+        vec![
+            C::new(1.0, 0.5),
+            C::new(-0.25, 2.0),
+            C::new(0.0, -1.5),
+            C::new(0.75, 0.25),
+        ],
+    )?;
+    let trace = TraceContext::new();
+    let input = trace.input_concrete_shape(DType::C64, x.shape())?;
+    let prefix = input.matmul(&input)?;
+    let product = prefix.conj()?.matmul(&prefix)?;
+    let program = GraphCompiler::new().compile(&[&product], &[])?;
+    let runtime = runtime_with_production_cpu()?;
+    let mut engine = CpuEngine::serial();
+    let outputs = run_compiled(&mut [&mut engine], &runtime, &program, &[&x])?;
+
+    let square = x.matmul(&x, &mut engine)?;
+    let expected = square.conj(&mut engine)?.matmul(&square, &mut engine)?;
+    assert_eq!(outputs.len(), 1);
+    assert_eq!(outputs[0].shape(), expected.shape());
+    for (i, (actual, reference)) in outputs[0]
+        .as_slice::<C>()?
+        .iter()
+        .zip(expected.as_slice::<C>()?)
+        .enumerate()
+    {
+        let error = (actual - reference).norm();
+        assert!(
+            error < 1e-13,
+            "conjugated square product at column-major offset {i} has error {error:e}"
+        );
+    }
+    Ok(())
+}
+
 /// Outer products through the production prepare/run path.
 ///
 /// `Runtime::prepare` runs the placement-aware metadata-view folding, so these also

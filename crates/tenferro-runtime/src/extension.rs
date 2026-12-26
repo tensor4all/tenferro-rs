@@ -69,6 +69,7 @@ pub use crate::extension_cache::{
 pub use crate::extension_execution_context::ExtensionExecutionContext;
 pub use crate::fusible_body::execute_fusible_body;
 pub use crate::runtime::{ExtensionModule, ExtensionModuleId, ExtensionModuleRegistrar};
+pub use tenferro_tensor::fusible::{FusibleBody, FusibleBodyBuilder, FusibleOp, FusibleValue};
 
 /// Apply an extension op in the traced graph.
 ///

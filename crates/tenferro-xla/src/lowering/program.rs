@@ -1310,8 +1310,8 @@ impl NormLowering<'_> {
             .collect())
     }
 
-    /// `inv * (g - mean(g) - xhat * mean(g * xhat))` with `g = dy * weight`,
-    /// without `mean(g)` for `rms_norm`.
+    /// `inv * (g_c - mean(g_c))` with `g = dy * weight` and
+    /// `g_c = g - xhat * mean(g * xhat)`, without `mean(g_c)` for `rms_norm`.
     fn vjp_input(
         &mut self,
         x: &Value,
@@ -1335,14 +1335,14 @@ impl NormLowering<'_> {
         let projection = self.row_mean(&product)?;
         let projection = self.wide(&projection)?;
         let along = self.mul(&xhat, &projection)?;
-        let centered = if mean.is_some() {
-            let mean = self.row_mean(&g)?;
+        let corrected = self.sub(&g, &along)?;
+        let residual = if mean.is_some() {
+            let mean = self.row_mean(&corrected)?;
             let mean = self.wide(&mean)?;
-            self.sub(&g, &mean)?
+            self.sub(&corrected, &mean)?
         } else {
-            g
+            corrected
         };
-        let residual = self.sub(&centered, &along)?;
         self.mul(&residual, &inv)
     }
 }

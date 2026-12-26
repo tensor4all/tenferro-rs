@@ -635,8 +635,21 @@ pub(crate) fn check_own_domain(
     tensor: &Tensor,
     op: &'static str,
 ) -> Result<(), Error> {
-    match allocation_domain_of(tensor) {
-        Some(domain) if domain == context.allocation_domain() => Ok(()),
+    check_domain(
+        context.allocation_domain(),
+        allocation_domain_of(tensor),
+        op,
+    )
+}
+
+/// Refuse storage whose domain is not `own`; `None` is storage outside any shared domain.
+pub(crate) fn check_domain(
+    own: AllocationDomainId,
+    found: Option<AllocationDomainId>,
+    op: &'static str,
+) -> Result<(), Error> {
+    match found {
+        Some(domain) if domain == own => Ok(()),
         Some(_) => Err(Error::runtime_state(
             op,
             "the tensor belongs to another Metal context's allocation domain",

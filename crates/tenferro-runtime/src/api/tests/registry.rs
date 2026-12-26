@@ -1,11 +1,13 @@
 //! The guards of the generated core grammar (#2552 §4.4), signed axes
 //! (§3.2), the E05 no-copy contract and the generated documentation (§4.5).
 
+use std::collections::BTreeMap;
+
 use num_complex::Complex64;
 use tenferro_cpu::CpuEngine;
 use tenferro_tensor::{
     AsView, Conj, DType, Dest, DotGeneralConfig, DotGeneralOptions, ErrorKind, StridedSliceSpec,
-    Tensor, TensorRead, TypedTensor,
+    Tensor, TensorRead, TensorView, TypedTensor,
 };
 
 use crate::api::registry::{api_docs_sync, API_EXCEPTIONS, API_OPS};
@@ -163,14 +165,72 @@ fn declared_into_modes_match_core_registry() {
     assert_eq!(
         names,
         [
+            "abs",
             "add",
+            "cast",
+            "clamp",
+            "compare",
+            "concatenate",
             "conj",
+            "convert",
+            "cos",
             "div",
             "dot_general",
+            "dynamic_slice",
+            "dynamic_update_slice",
+            "embed_diag",
+            "erf",
+            "erfc",
+            "exp",
+            "expm1",
+            "extract_diag",
+            "gather",
+            "gelu",
+            "gelu_tanh",
+            "layer_norm",
+            "log",
+            "log1p",
+            "log_softmax",
+            "masked_log_softmax",
+            "masked_softmax",
             "matmul",
+            "maximum",
+            "minimum",
             "mul",
             "neg",
+            "pad",
+            "pow",
+            "reduce_max",
+            "reduce_max_keepdims",
+            "reduce_mean",
+            "reduce_mean_keepdims",
+            "reduce_min",
+            "reduce_min_keepdims",
+            "reduce_prod",
+            "reduce_prod_keepdims",
+            "reduce_sum",
+            "reduce_sum_keepdims",
+            "reduce_sum_squares",
+            "rem",
+            "rms_norm",
+            "rsqrt",
+            "scale_complex",
+            "scale_real",
+            "scatter",
+            "sigmoid",
+            "sign",
+            "silu",
+            "sin",
+            "softmax",
+            "softplus",
+            "sqrt",
             "sub",
+            "take_along_axis",
+            "tanh",
+            "tril",
+            "triu",
+            "where_select",
+            "xlogy",
         ]
     );
     for (name, modes) in into {
@@ -370,7 +430,7 @@ fn exception_table_lists_concrete_symbols() {
         [
             "E04", "E05", "E06", "E09", "E10", "E16", "E17", "E18", "E19", "E24", "E25", "E26",
             "E27", "E28", "E29", "E30", "E31", "E32", "E33", "E34", "E35", "E36", "E37", "E38",
-            "E39", "E40", "E41", "E42", "E43", "E44", "E45"
+            "E39", "E40", "E41", "E42", "E43", "E44", "E45", "E46"
         ]
     );
     let allowlist = include_str!("../../../../../api/allowlist.txt");
@@ -502,5 +562,174 @@ fn integer_div_into_by_zero_is_a_numerical_failure() -> TR<()> {
         .div_into(&rhs, &mut e, Dest::overwrite(&mut out))
         .expect_err("div_into by zero");
     assert_eq!(err.kind(), ErrorKind::NumericalFailure, "{err}");
+    Ok(())
+}
+
+// ------------------------------------- destination classification (#3359)
+
+const VIEW_TRANSFORMS: [(&str, &str); 8] = [
+    ("reshape", "conditional_view"),
+    ("broadcast_in_dim", "metadata_view"),
+    ("transpose", "metadata_view"),
+    ("reverse", "materializing"),
+    ("slice", "metadata_view"),
+    ("expand_dims", "conditional_view"),
+    ("squeeze", "conditional_view"),
+    ("moveaxis", "metadata_view"),
+];
+
+const NON_CONCRETE: [(&str, &[&str]); 10] = [
+    ("select", &["traced", "eager"]),
+    ("stack", &["traced", "eager"]),
+    ("index_select", &["traced", "eager"]),
+    ("slice_axis", &["traced", "eager"]),
+    ("take_axis", &["traced", "eager"]),
+    ("take_rows", &["eager"]),
+    ("take_cols", &["eager"]),
+    ("take_block", &["eager"]),
+    ("dynamic_truncate", &["traced"]),
+    ("pad_to_match", &["traced"]),
+];
+
+#[test]
+fn destination_classification_covers_every_core_entry() {
+    let mut counts = BTreeMap::new();
+    for op in API_OPS {
+        assert_ne!(
+            op.destination_class, "unclassified",
+            "{} has no destination_class",
+            op.name
+        );
+        assert_ne!(
+            op.destructive_aliasing, "unclassified",
+            "{} has no destructive_aliasing decision",
+            op.name
+        );
+        *counts.entry(op.destination_class).or_insert(0usize) += 1;
+        match op.destination_class {
+            "materializing" => {
+                assert!(!op.target_into.is_empty(), "{}", op.name);
+                assert!(op.view_route.is_empty(), "{}", op.name);
+            }
+            "view_transform" => {
+                assert!(op.into.is_empty(), "{}", op.name);
+                assert!(op.target_into.is_empty(), "{}", op.name);
+                assert!(!op.into_rationale.is_empty(), "{}", op.name);
+                assert!(matches!(
+                    op.view_route,
+                    "metadata_view" | "conditional_view" | "materializing"
+                ));
+            }
+            "non_concrete" => {
+                assert!(op.into.is_empty(), "{}", op.name);
+                assert!(op.target_into.is_empty(), "{}", op.name);
+                assert!(!op.into_rationale.is_empty(), "{}", op.name);
+                assert!(op.view_route.is_empty(), "{}", op.name);
+                assert!(!op.layers.contains(&"concrete"), "{}", op.name);
+            }
+            other => panic!("{} has unexpected class {other}", op.name),
+        }
+    }
+    assert_eq!(counts.get("materializing"), Some(&68));
+    assert_eq!(counts.get("view_transform"), Some(&8));
+    assert_eq!(counts.get("non_concrete"), Some(&10));
+    assert_eq!(counts.get("opaque_state"), None);
+    assert_eq!(API_OPS.len(), 86);
+}
+
+#[test]
+fn view_transforms_and_non_concrete_entries_keep_their_surface_and_routes() {
+    for (name, route) in VIEW_TRANSFORMS {
+        let op = API_OPS
+            .iter()
+            .find(|op| op.name == name)
+            .unwrap_or_else(|| panic!("missing view transform {name}"));
+        assert_eq!(op.destination_class, "view_transform", "{name}");
+        assert_eq!(op.view_route, route, "{name}");
+        assert!(op.into.is_empty(), "{name} must not declare an _into mode");
+        assert!(op.target_into.is_empty(), "{name} must not target _into");
+        assert_eq!(op.layers, ["concrete", "traced", "eager"], "{name} layers");
+        assert!(
+            op.into_rationale.contains("no destination spelling"),
+            "{name}"
+        );
+        assert_eq!(op.destructive_aliasing, "forbidden", "{name}");
+    }
+    for (name, layers) in NON_CONCRETE {
+        let op = API_OPS
+            .iter()
+            .find(|op| op.name == name)
+            .unwrap_or_else(|| panic!("missing non-concrete entry {name}"));
+        assert_eq!(op.destination_class, "non_concrete", "{name}");
+        assert!(op.into.is_empty(), "{name} must not declare an _into mode");
+        assert!(op.target_into.is_empty(), "{name} must not target _into");
+        assert_eq!(op.layers, layers, "{name} layers");
+        assert!(op.view_route.is_empty(), "{name}");
+        assert!(!op.into_rationale.is_empty(), "{name}");
+        assert_eq!(op.destructive_aliasing, "forbidden", "{name}");
+    }
+    assert!(
+        API_OPS
+            .iter()
+            .all(|op| op.destructive_aliasing == "forbidden"),
+        "a registered core entry allowing destructive aliasing needs an explicit exception"
+    );
+}
+
+#[test]
+fn view_transform_semantics_stay_unchanged() -> TR<()> {
+    let mut e = CpuEngine::serial();
+    let a = base()?;
+
+    // A compact reshape returns the column-major element order in distinct storage.
+    let reshaped = Tensor::from_typed(a.reshape(&[6], &mut e)?);
+    assert_eq!(reshaped.shape(), &[6]);
+    assert_eq!(
+        reshaped.as_slice::<f64>()?,
+        &[0.5, -1.25, 2.0, 0.75, 3.5, -0.25]
+    );
+    assert_ne!(
+        reshaped.as_slice::<f64>()?.as_ptr(),
+        a.host_data()?.as_ptr(),
+        "compact reshape must return an owned result, not alias the input"
+    );
+
+    // A noncompact transform materializes the logical order of the strided view.
+    let transposed = a.as_view().transpose_view([1, 0])?;
+    let logical = compact(&transposed)?;
+    assert_eq!(
+        bits(&Tensor::from_typed(transposed.reshape(&[6], &mut e)?))?,
+        bits(&logical.reshape(&[6], &mut e)?)?
+    );
+    assert_eq!(
+        bits(&Tensor::from_typed(transposed.reverse(&[0], &mut e)?))?,
+        bits(&logical.reverse(&[0], &mut e)?)?
+    );
+    // The supported explicit copy of a strided view into distinct storage.
+    let copied = transposed.to_col_major()?;
+    assert_eq!(bits(&Tensor::from_typed(copied))?, bits(&logical)?);
+
+    // A zero-stride broadcast view reads the same values as the concrete call.
+    let vector = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
+    let read = vector.as_read();
+    let broadcast_view = read.clone().broadcast_in_dim_view(&[2, 3], &[0])?;
+    let TensorView::F64(typed_broadcast) = broadcast_view.tensor_view().ok_or("host view")? else {
+        return Err("expected f64 broadcast view".into());
+    };
+    assert_eq!(typed_broadcast.shape(), &[2, 3]);
+    assert_eq!(typed_broadcast.strides(), &[1, 0]);
+    assert_eq!(
+        bits(&read.broadcast_in_dim(&[2, 3], &[0], &mut e)?)?,
+        bits(&Tensor::from_vec_col_major(
+            vec![2, 3],
+            vec![1.0, 2.0, 1.0, 2.0, 1.0, 2.0]
+        )?)?
+    );
+
+    // Signed-axis moveaxis keeps the transpose semantics.
+    assert_eq!(
+        bits(&Tensor::from_typed(a.moveaxis(&[-1], &[0], &mut e)?))?,
+        bits(&Tensor::from_typed(a.transpose(&[1, 0], &mut e)?))?
+    );
     Ok(())
 }
