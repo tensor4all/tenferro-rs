@@ -6,8 +6,11 @@ use std::collections::HashSet;
 use num_complex::{Complex32, Complex64};
 use tenferro_cpu::CpuEngine;
 use tenferro_tensor::{
-    AsView, Dest, ErrorKind, Tensor, TensorRead, TensorViewMut, TensorWrite, TypedTensor,
-    TypedTensorViewMut, TypedTensorWrite,
+    AsView, CompareDir, DType, Dest, DotGeneralConfig, ElementwiseReadOp, Engine, ErrorKind,
+    GatherConfig, PadConfig, ScatterConfig, SliceConfig, Tensor, TensorAnalytic, TensorBuffer,
+    TensorDeviceTransfer, TensorDot, TensorElementwise, TensorFusion, TensorIndexing, TensorRead,
+    TensorReduction, TensorStructural, TensorViewMut, TensorWrite, TypedTensor, TypedTensorViewMut,
+    TypedTensorWrite,
 };
 
 use crate::CoreOps;
@@ -167,6 +170,47 @@ fn with_guarded_f64_dest(
     for (physical, &value) in storage.iter().enumerate() {
         if !logical_set.contains(&physical) {
             assert_eq!(value, GUARD, "guard element {physical} was modified");
+        }
+    }
+    Ok(())
+}
+
+fn with_guarded_c64_dest(
+    shape: &[usize],
+    expected: &Tensor,
+    run: impl FnOnce(TensorViewMut<'_>) -> tenferro_tensor::Result<()>,
+) -> TR<()> {
+    let (strides, offset, len) = guarded_layout(shape);
+    let guard = Complex64::new(GUARD, GUARD);
+    let mut storage = vec![guard; len];
+    let mut logical = Vec::new();
+    visit_col_major(shape, &mut |index| {
+        let mut physical = offset;
+        for (&i, &stride) in index.iter().zip(&strides) {
+            physical += i as isize * stride;
+        }
+        storage[physical as usize] = Complex64::new(f64::NAN, f64::NAN);
+        logical.push(physical as usize);
+    });
+    {
+        let view =
+            TypedTensorViewMut::<Complex64>::from_slice(shape, strides, offset, &mut storage)?;
+        run(TensorViewMut::C64(view))?;
+    }
+    let want = expected.as_slice::<Complex64>()?;
+    for (k, &physical) in logical.iter().enumerate() {
+        let got = storage[physical];
+        let want = want[k];
+        assert_eq!(
+            (got.re.to_bits(), got.im.to_bits()),
+            (want.re.to_bits(), want.im.to_bits()),
+            "destination element {k} differs"
+        );
+    }
+    let logical_set: HashSet<usize> = logical.into_iter().collect();
+    for (physical, &value) in storage.iter().enumerate() {
+        if !logical_set.contains(&physical) {
+            assert_eq!(value, guard, "guard element {physical} was modified");
         }
     }
     Ok(())
@@ -605,6 +649,236 @@ fn invalid_broadcast_coefficient_and_destination_leave_contents_unchanged() -> T
         let err = a.scale_real_into(2.0, &mut e, dest).expect_err(label);
         assert_eq!(err.kind(), ErrorKind::Unsupported, "scale_real {label}");
         assert_eq!(out.as_slice::<f64>()?, before.as_slice());
+
+        let c = tensor_for_scale(DType::C64)?;
+        let mut out = Tensor::from_vec_col_major(vec![2, 2], vec![Complex64::new(7.5, 7.5); 4])?;
+        let before = out.as_slice::<Complex64>()?.to_vec();
+        let dest = if label == "accumulate" {
+            Dest::accumulate(&mut out)
+        } else {
+            Dest::scaled(&mut out, Complex64::new(2.0, 0.0), Complex64::new(0.0, 0.0))
+        };
+        let err = c
+            .scale_complex_into(Complex64::new(1.25, -2.5), &mut e, dest)
+            .expect_err(label);
+        assert_eq!(err.kind(), ErrorKind::Unsupported, "scale_complex {label}");
+        assert_eq!(out.as_slice::<Complex64>()?, before.as_slice());
     }
+
+    // Undeclared modes are rejected before factor conversion or dtype checks.
+    let mut out = Tensor::from_vec_col_major(vec![2, 3], sentinel.clone())?;
+    let before = out.as_slice::<f64>()?.to_vec();
+    let err = a
+        .scale_complex_into(Complex64::new(1.0, 2.0), &mut e, Dest::accumulate(&mut out))
+        .expect_err("scale_complex accumulate on f64");
+    assert_eq!(err.kind(), ErrorKind::Unsupported, "{err}");
+    assert_eq!(out.as_slice::<f64>()?, before.as_slice());
+
+    let ints = Tensor::from_vec_col_major(vec![2], vec![1_i32, 2])?;
+    let mut out = Tensor::from_vec_col_major(vec![2], vec![99_i32, 98])?;
+    let err = ints
+        .scale_real_into(f64::NAN, &mut e, Dest::accumulate(&mut out))
+        .expect_err("scale_real accumulate with bad factor");
+    assert_eq!(err.kind(), ErrorKind::Unsupported, "{err}");
+    assert_eq!(out.as_slice::<i32>()?, &[99, 98]);
+
+    // Wrong destination shapes leave contents unchanged for both scaling entries.
+    let mut out = Tensor::from_vec_col_major(vec![3, 2], sentinel.clone())?;
+    let before = out.as_slice::<f64>()?.to_vec();
+    let err = a
+        .scale_real_into(2.0, &mut e, Dest::overwrite(&mut out))
+        .expect_err("scale_real wrong shape");
+    assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
+    assert_eq!(out.as_slice::<f64>()?, before.as_slice());
+
+    let c = tensor_for_scale(DType::C64)?;
+    let mut out = Tensor::from_vec_col_major(vec![4, 1], vec![Complex64::new(7.5, 7.5); 4])?;
+    let before = out.as_slice::<Complex64>()?.to_vec();
+    let err = c
+        .scale_complex_into(
+            Complex64::new(1.25, -2.5),
+            &mut e,
+            Dest::overwrite(&mut out),
+        )
+        .expect_err("scale_complex wrong shape");
+    assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
+    assert_eq!(out.as_slice::<Complex64>()?, before.as_slice());
+
     Ok(())
 }
+
+#[test]
+fn scale_into_handles_guarded_destinations_and_engines_without_scale_hook() -> TR<()> {
+    let mut e = CpuEngine::serial();
+    let a = Tensor::from_vec_col_major(vec![2, 3], vec![f64::NAN, -0.0, 0.0, 2.5, -3.0, 4.0])?;
+    let factor = 2.5;
+    let want = a.scale_real(factor, &mut e)?;
+    with_guarded_f64_dest(&[2, 3], &want, |view| {
+        a.scale_real_into(factor, &mut e, Dest::overwrite(view))
+    })?;
+
+    let c = Tensor::from_vec_col_major(
+        vec![2, 3],
+        vec![
+            Complex64::new(f64::NAN, 0.0),
+            Complex64::new(-0.0, 0.0),
+            Complex64::new(0.5, -1.0),
+            Complex64::new(-2.0, 3.0),
+            Complex64::new(1.0, 2.0),
+            Complex64::new(-0.25, 0.75),
+        ],
+    )?;
+    let cfactor = Complex64::new(1.25, -2.5);
+    let want_c = c.scale_complex(cfactor, &mut e)?;
+    with_guarded_c64_dest(&[2, 3], &want_c, |view| {
+        c.scale_complex_into(cfactor, &mut e, Dest::overwrite(view))
+    })?;
+
+    // An engine that does not override `Engine::scale_read_into` still writes
+    // float and complex destinations through the same-device fallback.
+    let mut engine = NoScaleHookEngine {
+        inner: CpuEngine::serial(),
+    };
+    let mut out = Tensor::from_vec_col_major(vec![2, 3], vec![f64::NAN; 6])?;
+    a.scale_real_into(factor, &mut engine, Dest::overwrite(&mut out))?;
+    assert_tensor_bits(&out, &want, "fallback scale_real_into")?;
+    let mut out_c =
+        Tensor::from_vec_col_major(vec![2, 3], vec![Complex64::new(f64::NAN, f64::NAN); 6])?;
+    c.scale_complex_into(cfactor, &mut engine, Dest::overwrite(&mut out_c))?;
+    assert_tensor_bits(&out_c, &want_c, "fallback scale_complex_into")?;
+    Ok(())
+}
+
+struct NoScaleHookEngine {
+    inner: CpuEngine,
+}
+
+macro_rules! unused_engine_methods {
+    ($(fn $name:ident($($arg:ident: $ty:ty),*) -> $ret:ty;)+) => {
+        $(
+            fn $name(&mut self, $($arg: $ty),*) -> $ret {
+                $(let _ = &$arg;)*
+                unreachable!(concat!(stringify!($name), " is not used by NoScaleHookEngine"))
+            }
+        )+
+    };
+}
+
+impl TensorStructural for NoScaleHookEngine {
+    fn copy_read_into(
+        &mut self,
+        src: TensorRead<'_>,
+        dst: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        self.inner.copy_read_into(src, dst)
+    }
+
+    unused_engine_methods! {
+        fn cast_read(input: TensorRead<'_>, to: DType) -> tenferro_tensor::Result<Tensor>;
+        fn extract_diagonal_read(input: TensorRead<'_>, axis_a: usize, axis_b: usize) -> tenferro_tensor::Result<Tensor>;
+        fn embed_diagonal_read(input: TensorRead<'_>, axis_a: usize, axis_b: usize) -> tenferro_tensor::Result<Tensor>;
+        fn tril_read(input: TensorRead<'_>, k: i64) -> tenferro_tensor::Result<Tensor>;
+        fn triu_read(input: TensorRead<'_>, k: i64) -> tenferro_tensor::Result<Tensor>;
+        fn transpose_read(input: TensorRead<'_>, perm: &[usize]) -> tenferro_tensor::Result<Tensor>;
+        fn reshape_read(input: TensorRead<'_>, shape: &[usize]) -> tenferro_tensor::Result<Tensor>;
+        fn broadcast_in_dim_read(input: TensorRead<'_>, shape: &[usize], dims: &[usize]) -> tenferro_tensor::Result<Tensor>;
+    }
+}
+
+impl TensorElementwise for NoScaleHookEngine {
+    fn elementwise_read_into(
+        &mut self,
+        op: ElementwiseReadOp,
+        inputs: &[TensorRead<'_>],
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        self.inner.elementwise_read_into(op, inputs, out)
+    }
+
+    fn mul_read(
+        &mut self,
+        lhs: TensorRead<'_>,
+        rhs: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        self.inner.mul_read(lhs, rhs)
+    }
+
+    unused_engine_methods! {
+        fn add_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn sub_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn div_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn maximum_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn minimum_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn neg_read(input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn conj_read(input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn abs_read(input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn sign_read(input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn compare_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>, dir: &CompareDir) -> tenferro_tensor::Result<Tensor>;
+        fn select_read(pred: TensorRead<'_>, on_true: TensorRead<'_>, on_false: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn clamp_read(input: TensorRead<'_>, lower: TensorRead<'_>, upper: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+    }
+}
+
+impl tenferro_tensor::TensorRandom for NoScaleHookEngine {}
+
+impl TensorAnalytic for NoScaleHookEngine {
+    unused_engine_methods! {
+        fn exp_read(input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn log_read(input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn sin_read(input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn cos_read(input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn tanh_read(input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn sqrt_read(input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn rsqrt_read(input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn pow_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn expm1_read(input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn log1p_read(input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn erf_read(input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn erfc_read(input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn xlogy_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+    }
+}
+
+impl TensorReduction for NoScaleHookEngine {
+    unused_engine_methods! {
+        fn reduce_sum_read(input: TensorRead<'_>, axes: &[usize]) -> tenferro_tensor::Result<Tensor>;
+        fn reduce_prod_read(input: TensorRead<'_>, axes: &[usize]) -> tenferro_tensor::Result<Tensor>;
+        fn reduce_max_read(input: TensorRead<'_>, axes: &[usize]) -> tenferro_tensor::Result<Tensor>;
+        fn reduce_min_read(input: TensorRead<'_>, axes: &[usize]) -> tenferro_tensor::Result<Tensor>;
+    }
+}
+
+impl TensorIndexing for NoScaleHookEngine {
+    unused_engine_methods! {
+        fn gather_read(operand: TensorRead<'_>, start_indices: TensorRead<'_>, config: &GatherConfig) -> tenferro_tensor::Result<Tensor>;
+        fn scatter_read(operand: TensorRead<'_>, scatter_indices: TensorRead<'_>, updates: TensorRead<'_>, config: &ScatterConfig) -> tenferro_tensor::Result<Tensor>;
+        fn slice_read(input: TensorRead<'_>, config: &SliceConfig) -> tenferro_tensor::Result<Tensor>;
+        fn dynamic_slice_read(input: TensorRead<'_>, starts: TensorRead<'_>, sizes: &[usize]) -> tenferro_tensor::Result<Tensor>;
+        fn dynamic_update_slice_read(input: TensorRead<'_>, update: TensorRead<'_>, starts: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        fn pad_read(input: TensorRead<'_>, config: &PadConfig) -> tenferro_tensor::Result<Tensor>;
+        fn concatenate_read(inputs: &[TensorRead<'_>], axis: usize) -> tenferro_tensor::Result<Tensor>;
+        fn reverse_read(input: TensorRead<'_>, axes: &[usize]) -> tenferro_tensor::Result<Tensor>;
+    }
+}
+
+impl TensorDot for NoScaleHookEngine {
+    unused_engine_methods! {
+        fn dot_general_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>, config: &DotGeneralConfig) -> tenferro_tensor::Result<Tensor>;
+    }
+}
+
+impl tenferro_tensor::SessionCachedDot for NoScaleHookEngine {}
+impl TensorFusion for NoScaleHookEngine {}
+impl TensorBuffer for NoScaleHookEngine {}
+
+impl TensorDeviceTransfer for NoScaleHookEngine {
+    fn upload_host_tensor(&mut self, tensor: TensorRead<'_>) -> tenferro_tensor::Result<Tensor> {
+        self.inner.upload_host_tensor(tensor)
+    }
+
+    unused_engine_methods! {
+        fn download_to_host(tensor: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+    }
+}
+
+impl Engine for NoScaleHookEngine {}

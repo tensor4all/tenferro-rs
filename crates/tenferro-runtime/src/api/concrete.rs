@@ -482,8 +482,7 @@ where
 fn scale_into_with_factor<'a, X: AsView + ?Sized>(
     op: &'static str,
     a: &X,
-    scalar: Tensor,
-    fallback: impl FnOnce(TensorRead<'_>, &mut dyn Engine) -> Res<Tensor>,
+    allocate: impl FnOnce(TensorRead<'_>, &mut dyn Engine) -> Res<Tensor>,
     e: &mut dyn Engine,
     dest: Dest<<X::Repr as Repr>::Write<'a>>,
 ) -> Res<()>
@@ -494,10 +493,11 @@ where
     let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
     same_dtype_as_destination(op, &[&a], &out)?;
     let out = prepare_overwrite_dest(op, &[&a], Some(a.shape()), Some(a.dtype()), out)?;
-    if let Some(alpha) = crate::scale::contraction_scalar(&scalar)? {
-        return e.scale_read_into(alpha, a, out);
-    }
-    let result = fallback(a, e)?;
+    // The allocating route converts and validates the factor before any
+    // provider work, then runs on the same device; copy its temporary through
+    // the validated same-device copy path. This also covers engines that do
+    // not override `Engine::scale_read_into`.
+    let result = allocate(a, e)?;
     copy_result_into(op, result, out, e)
 }
 
@@ -510,11 +510,9 @@ pub(crate) fn scale_real_into<X: AsView + ?Sized>(
 where
     X::Repr: CoreRepr,
 {
-    let scalar = crate::scale::real_scale_scalar(a.as_read().dtype(), factor)?;
     scale_into_with_factor(
         "scale_real_into",
         a,
-        scalar,
         |a, e| body::scale_real(a, factor, e),
         e,
         dest,
@@ -530,11 +528,9 @@ pub(crate) fn scale_complex_into<X: AsView + ?Sized>(
 where
     X::Repr: CoreRepr,
 {
-    let scalar = crate::scale::complex_scale_scalar(a.as_read().dtype(), factor)?;
     scale_into_with_factor(
         "scale_complex_into",
         a,
-        scalar,
         |a, e| body::scale_complex(a, factor, e),
         e,
         dest,
@@ -746,14 +742,14 @@ where
 pub(crate) fn abs_into<X: AsView + ?Sized>(
     a: &X,
     e: &mut dyn Engine,
-    dest: Dest<<X::Repr as CoreRepr>::RealWrite<'_>>,
+    dest: Dest<<<X::Repr as CoreRepr>::RealRepr as Repr>::Write<'_>>,
 ) -> Res<()>
 where
     X::Repr: CoreRepr,
 {
     let op = "abs_into";
     let a = a.as_read();
-    let out = <X::Repr as CoreRepr>::erase_real_write(overwrite_target(op, dest)?);
+    let out = <<X::Repr as CoreRepr>::RealRepr as Repr>::erase_write(overwrite_target(op, dest)?);
     let out = prepare_overwrite_dest(
         op,
         &[&a],
@@ -942,14 +938,14 @@ pub(crate) fn compare_into<X: AsView + ?Sized>(
     b: &impl AsView<Repr = X::Repr>,
     dir: CompareDir,
     e: &mut dyn Engine,
-    dest: Dest<<X::Repr as CoreRepr>::BoolWrite<'_>>,
+    dest: Dest<<<X::Repr as CoreRepr>::BoolRepr as Repr>::Write<'_>>,
 ) -> Res<()>
 where
     X::Repr: CoreRepr,
 {
     let op = "compare_into";
     let (a, b) = (a.as_read(), b.as_read());
-    let out = <X::Repr as CoreRepr>::erase_bool_write(overwrite_target(op, dest)?);
+    let out = <<X::Repr as CoreRepr>::BoolRepr as Repr>::erase_write(overwrite_target(op, dest)?);
     let _ = same_dtype_operands(op, &[&a, &b])?;
     let shape = binary_result_shape(&a, &b)?;
     let out = prepare_overwrite_dest(op, &[&a, &b], Some(&shape[..]), Some(DType::Bool), out)?;
@@ -1136,9 +1132,9 @@ macro_rules! reduction_into {
         {
             let op = stringify!($name);
             let a = a.as_read();
+            let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
             let normalized = axes::opt_axes($input_op, axes, a.shape().len())?;
             let shape = reduced_result_shape(a.shape(), normalized.as_deref());
-            let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
             let out = prepare_overwrite_dest(
                 op,
                 &[&a],
@@ -1176,9 +1172,9 @@ macro_rules! reduction_keepdims_into {
         {
             let op = stringify!($name);
             let a = a.as_read();
+            let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
             let normalized = axes::opt_axes($input_op, axes, a.shape().len())?;
             let shape = keepdims_result_shape(a.shape(), normalized.as_deref());
-            let out = <X::Repr as Repr>::erase_write(overwrite_target(op, dest)?);
             let out = prepare_overwrite_dest(
                 op,
                 &[&a],

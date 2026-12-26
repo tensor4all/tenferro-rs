@@ -232,27 +232,52 @@ fn guarded_strided_offset_and_signed_destinations_for_all_six() -> TR<()> {
     let b_erased = Tensor::from_typed(b.duplicate()?);
     let shape = [2usize, 3];
     let (strided, offset, len) = guarded_layout(&shape);
-    // Transposed signed-stride layout: logical [2, 3] maps into 12 elements.
     let signed = [1isize, -2];
     let signed_offset = 6isize;
+    // Genuinely transposed layouts (`|s0| > |s1|`) for logical shape [2, 3],
+    // both dense and signed, with guard elements around the mapped region.
+    let transposed = [3isize, 1];
+    let transposed_signed = [3isize, -1];
+    let layouts: [(&str, &[isize], isize, usize); 4] = [
+        ("strided", &strided, offset, len),
+        ("signed", &signed, signed_offset, 12),
+        ("transposed", &transposed, 1, 8),
+        ("transposed signed", &transposed_signed, 3, 8),
+    ];
     for op in OPS {
         let want = op.want_erased(&a_erased, &b_erased, &mut e)?;
         let expected = want.as_slice::<f64>()?.to_vec();
-        let a = &a;
-        let b = &b;
-        with_guarded_dest(&shape, &strided, offset, len, &expected, |view| {
-            op.run_typed(a, b, &mut e, Dest::overwrite(view))
-        })?;
-        let a_erased = &a_erased;
-        let b_erased = &b_erased;
-        with_guarded_dest(&shape, &signed, signed_offset, 12, &expected, |view| {
-            op.run_erased(
-                a_erased,
-                b_erased,
-                &mut e,
-                Dest::overwrite(TensorWrite::from_view(TensorViewMut::F64(view))),
+        for &(label, strides, layout_offset, storage_len) in &layouts {
+            let a = &a;
+            let b = &b;
+            with_guarded_dest(
+                &shape,
+                strides,
+                layout_offset,
+                storage_len,
+                &expected,
+                |view| op.run_typed(a, b, &mut e, Dest::overwrite(view)),
             )
-        })?;
+            .map_err(|err| format!("{} typed {label}: {err}", op.name()))?;
+            let a_erased = &a_erased;
+            let b_erased = &b_erased;
+            with_guarded_dest(
+                &shape,
+                strides,
+                layout_offset,
+                storage_len,
+                &expected,
+                |view| {
+                    op.run_erased(
+                        a_erased,
+                        b_erased,
+                        &mut e,
+                        Dest::overwrite(TensorWrite::from_view(TensorViewMut::F64(view))),
+                    )
+                },
+            )
+            .map_err(|err| format!("{} erased {label}: {err}", op.name()))?;
+        }
     }
     Ok(())
 }

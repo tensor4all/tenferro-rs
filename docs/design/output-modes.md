@@ -228,14 +228,16 @@ inputs), preserves the existing no-promotion rule (all operands share the
 destination dtype), and rejects an invalid broadcast before touching the
 destination.
 
-`scale_real_into` and `scale_complex_into` validate the destination and the
-converted coefficient through the existing `scale` helpers. Floating and complex
-dtypes write directly through `Engine::scale_read_into` with the converted
-scalar, keeping the operation factor distinct from destination coefficients.
-`scale_real_into` on integer dtypes (and the unsupported `Bool` case, which
-fails like the allocating route) uses the allocating route and copies its
-same-device temporary through `copy_read_into`. `scale_complex_into` rejects
-non-complex dtypes before any write. All entries declare `Dest::Overwrite` only.
+`scale_real_into` and `scale_complex_into` validate the overwrite mode and the
+destination with the shared preflight first, then convert the factor through the
+existing `scale` helpers with the same rules as the allocating route
+(`scale_complex_into` rejects non-complex dtypes there, before any write). Each
+entry then runs the allocating `scale_real` / `scale_complex` route on the same
+device, including engines that do not override `Engine::scale_read_into`, into
+one same-device result temporary and copies it through `copy_read_into`; they
+are materialize-and-copy routes, not direct destination writes. Integer dtypes
+and the unsupported `Bool` case behave like the allocating route. All entries
+declare `Dest::Overwrite` only.
 
 ### Same-dtype unary overwrite destinations (#3355)
 

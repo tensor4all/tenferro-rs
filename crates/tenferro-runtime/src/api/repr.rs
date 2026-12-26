@@ -1,8 +1,7 @@
 //! Result types of the core grammar per input representation.
 
 use tenferro_tensor::{
-    AsView, DType, Erased, Error, Repr, Tensor, TensorScalar, TensorWrite, Typed, TypedTensor,
-    TypedTensorWrite, ValidationError,
+    AsView, DType, Erased, Error, Repr, Tensor, TensorScalar, Typed, TypedTensor, ValidationError,
 };
 
 /// The core result types for an input representation.
@@ -30,10 +29,13 @@ pub trait CoreRepr: Repr {
     type Real;
     /// The predicate result type (`Tensor` or `TypedTensor<bool>`).
     type Bool;
-    /// The writable target type for a real-valued result.
-    type RealWrite<'a>;
-    /// The writable target type for a predicate result.
-    type BoolWrite<'a>;
+    /// The representation of real-valued results (`Erased` or
+    /// `Typed<T::Real>`), whose [`Repr::Write`] is the writable target of
+    /// `abs_into`.
+    type RealRepr: Repr<Value = Self::Real>;
+    /// The representation of predicate results (`Erased` or `Typed<bool>`),
+    /// whose [`Repr::Write`] is the writable target of `compare_into`.
+    type BoolRepr: Repr<Value = Self::Bool>;
 
     /// Wrap the erased result of `op` in this representation's value type;
     /// typed representations check the dtype.
@@ -98,43 +100,13 @@ pub trait CoreRepr: Repr {
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     fn wrap_bool(op: &'static str, t: Tensor) -> tenferro_tensor::Result<Self::Bool>;
-
-    /// Erase a real-result writable target to [`TensorWrite`]. Metadata only.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use tenferro_runtime::CoreRepr;
-    /// use tenferro_tensor::{Erased, Tensor, TensorWrite};
-    ///
-    /// let mut t = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
-    /// let erased = <Erased as CoreRepr>::erase_real_write(TensorWrite::from_tensor(&mut t));
-    /// assert_eq!(erased.shape(), &[2]);
-    /// # Ok::<(), tenferro_tensor::Error>(())
-    /// ```
-    fn erase_real_write<'a>(w: Self::RealWrite<'a>) -> TensorWrite<'a>;
-
-    /// Erase a predicate-result writable target to [`TensorWrite`]. Metadata only.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use tenferro_runtime::CoreRepr;
-    /// use tenferro_tensor::{Erased, Tensor, TensorWrite};
-    ///
-    /// let mut t = Tensor::from_vec_col_major(vec![2], vec![true, false])?;
-    /// let erased = <Erased as CoreRepr>::erase_bool_write(TensorWrite::from_tensor(&mut t));
-    /// assert_eq!(erased.shape(), &[2]);
-    /// # Ok::<(), tenferro_tensor::Error>(())
-    /// ```
-    fn erase_bool_write<'a>(w: Self::BoolWrite<'a>) -> TensorWrite<'a>;
 }
 
 impl CoreRepr for Erased {
     type Real = Tensor;
     type Bool = Tensor;
-    type RealWrite<'a> = TensorWrite<'a>;
-    type BoolWrite<'a> = TensorWrite<'a>;
+    type RealRepr = Erased;
+    type BoolRepr = Erased;
 
     fn wrap_value_of(_op: &'static str, t: Tensor) -> tenferro_tensor::Result<Tensor> {
         Ok(t)
@@ -147,21 +119,13 @@ impl CoreRepr for Erased {
     fn wrap_bool(_op: &'static str, t: Tensor) -> tenferro_tensor::Result<Tensor> {
         Ok(t)
     }
-
-    fn erase_real_write<'a>(w: Self::RealWrite<'a>) -> TensorWrite<'a> {
-        w
-    }
-
-    fn erase_bool_write<'a>(w: Self::BoolWrite<'a>) -> TensorWrite<'a> {
-        w
-    }
 }
 
 impl<T: TensorScalar> CoreRepr for Typed<T> {
     type Real = TypedTensor<<T as TensorScalar>::Real>;
     type Bool = TypedTensor<bool>;
-    type RealWrite<'a> = TypedTensorWrite<'a, <T as TensorScalar>::Real>;
-    type BoolWrite<'a> = TypedTensorWrite<'a, bool>;
+    type RealRepr = Typed<<T as TensorScalar>::Real>;
+    type BoolRepr = Typed<bool>;
 
     fn wrap_value_of(op: &'static str, t: Tensor) -> tenferro_tensor::Result<TypedTensor<T>> {
         typed_result::<T>(op, t)
@@ -173,14 +137,6 @@ impl<T: TensorScalar> CoreRepr for Typed<T> {
 
     fn wrap_bool(op: &'static str, t: Tensor) -> tenferro_tensor::Result<Self::Bool> {
         typed_result::<bool>(op, t)
-    }
-
-    fn erase_real_write<'a>(w: Self::RealWrite<'a>) -> TensorWrite<'a> {
-        w.into_tensor_write()
-    }
-
-    fn erase_bool_write<'a>(w: Self::BoolWrite<'a>) -> TensorWrite<'a> {
-        w.into_tensor_write()
     }
 }
 

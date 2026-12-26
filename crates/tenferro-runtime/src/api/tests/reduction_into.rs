@@ -88,15 +88,11 @@ fn visit_col_major(shape: &[usize], f: &mut impl FnMut(&[usize])) {
 fn guarded_layout(shape: &[usize]) -> (Vec<isize>, isize, usize) {
     let mut strides = Vec::with_capacity(shape.len());
     let mut next = 2isize;
-    for (axis, &dim) in shape.iter().enumerate() {
+    for &dim in shape {
         strides.push(next);
-        if axis == 0 {
-            next = next.saturating_mul(dim.max(1) as isize).saturating_add(1);
-        } else {
-            next = next
-                .saturating_add(shape[axis - 1].max(1) as isize * strides[axis - 1])
-                .saturating_add(1);
-        }
+        next = next
+            .saturating_add(dim.max(1) as isize * next)
+            .saturating_add(1);
     }
     let offset = 1isize;
     let mut max_offset = offset;
@@ -145,6 +141,41 @@ fn with_guarded_f64_dest(
         }
     }
     Ok(())
+}
+
+fn with_guarded_f64_dest_unchanged(
+    shape: &[usize],
+    run: impl FnOnce(TensorViewMut<'_>) -> tenferro_tensor::Result<()>,
+) -> TR<tenferro_tensor::Error> {
+    const LOGICAL_SENTINEL: f64 = 123.25;
+    let (strides, offset, len) = guarded_layout(shape);
+    let mut storage = vec![GUARD; len];
+    let mut logical = Vec::new();
+    visit_col_major(shape, &mut |index| {
+        let mut physical = offset;
+        for (&i, &stride) in index.iter().zip(&strides) {
+            physical += i as isize * stride;
+        }
+        storage[physical as usize] = LOGICAL_SENTINEL;
+        logical.push(physical as usize);
+    });
+    let result = {
+        let view = TypedTensorViewMut::<f64>::from_slice(shape, strides, offset, &mut storage)?;
+        run(TensorViewMut::F64(view))
+    };
+    let err = result.expect_err("expected rejection");
+    let logical_set: HashSet<usize> = logical.into_iter().collect();
+    for (physical, &value) in storage.iter().enumerate() {
+        if logical_set.contains(&physical) {
+            assert_eq!(
+                value, LOGICAL_SENTINEL,
+                "destination element {physical} was modified"
+            );
+        } else {
+            assert_eq!(value, GUARD, "guard element {physical} was modified");
+        }
+    }
+    Ok(err)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -597,6 +628,36 @@ fn reductions_into_reject_invalid_axes_shapes_and_modes_without_writing() -> TR<
             );
             assert_tensor_bits(&out, &before, &format!("{} {mode}", op.name()))?;
         }
+
+        // Rejections preserve guards around a non-contiguous destination too.
+        let result_shape = expected_shape(op, &shape, Some(&[0]));
+        let err = with_guarded_f64_dest_unchanged(&result_shape, |view| {
+            op.run_into_erased(
+                &a_read,
+                Some(&[1, -2]),
+                &mut e,
+                Dest::overwrite(TensorWrite::from_view(view)),
+            )
+        })?;
+        assert!(
+            matches!(err.kind(), ErrorKind::Validation(_)),
+            "{} guarded duplicate axes: {err}",
+            op.name()
+        );
+        let err = with_guarded_f64_dest_unchanged(&result_shape, |view| {
+            op.run_into_erased(
+                &a_read,
+                Some(&[0]),
+                &mut e,
+                Dest::accumulate(TensorWrite::from_view(view)),
+            )
+        })?;
+        assert_eq!(
+            err.kind(),
+            ErrorKind::Unsupported,
+            "{} guarded accumulate: {err}",
+            op.name()
+        );
     }
     Ok(())
 }
