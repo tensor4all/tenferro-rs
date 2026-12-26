@@ -750,6 +750,36 @@ fn semantic_core_analytic_unary_rules_support_real_and_complex_jvp_vjp() {
 }
 
 #[test]
+fn semantic_core_div_f32_denominator_derivatives_avoid_squaring_extreme_values() {
+    let shape = [DimExpr::Const(3)];
+    let source = binary_core_program(
+        DType::F32,
+        shape.clone(),
+        DType::F32,
+        shape,
+        CoreSemanticOp::Div,
+    );
+    let ad = ad_context();
+    let small = 2.0_f32.powi(-80);
+    let large = 2.0_f32.powi(80);
+    let a = Tensor::from_vec_col_major([3], vec![0.0, small, large]).unwrap();
+    let b = Tensor::from_vec_col_major([3], vec![small, small, large]).unwrap();
+    let seed = Tensor::from_vec_col_major([3], vec![1.0_f32; 3]).unwrap();
+    let jvp = ad.jvp_program(&source, &[false, true]).unwrap();
+    let vjp = ad.vjp_program(&source, &[false, true], &[true]).unwrap();
+    let runtime = cpu_runtime();
+    for program in [jvp.frozen(), vjp.frozen()] {
+        let compiled = GraphCompiler::new()
+            .compile_frozen_program(program)
+            .unwrap();
+        let result = runtime
+            .run_compiled_one_output(&compiled, &[&a, &b, &seed])
+            .unwrap();
+        assert_eq!(result.as_slice::<f32>().unwrap(), &[0.0, -large, -small]);
+    }
+}
+
+#[test]
 fn semantic_core_div_jvp_vjp_handle_broadcast_and_hermitian_coefficients() {
     let source = binary_core_program(
         DType::F64,
