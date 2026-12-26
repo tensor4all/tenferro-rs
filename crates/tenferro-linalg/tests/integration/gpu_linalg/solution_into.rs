@@ -5,7 +5,8 @@
 //! Hardware-gated (`#[ignore]`).
 
 use super::*;
-use tenferro_tensor::{Dest, Engine, TensorScalar, TensorWrite};
+use tenferro_linalg::NormOptions;
+use tenferro_tensor::{AxisVec, Dest, Engine, TensorScalar, TensorWrite};
 
 #[derive(Clone, Copy, Debug)]
 enum Op {
@@ -244,6 +245,44 @@ fn cuda_pinv_into_refuses_a_wide_destination_view_and_keeps_it_unchanged() {
     assert_eq!(
         download(&gpu, &root).as_slice::<f64>().unwrap(),
         sentinels.as_slice()
+    );
+}
+
+/// A copy-closing destination is not subject to the dot copy ABI's rank limit: `norm_into`
+/// writes a rank-26 destination view on CUDA, unlike `pinv_into`.
+#[test]
+#[ignore = "requires CUDA"]
+fn cuda_norm_into_accepts_a_wide_destination_view() {
+    assert!(gpu_available(), "CUDA test requires an available device");
+    let mut gpu = gpu_backend();
+    let rank = 26;
+    let mut shape = vec![1usize; rank];
+    shape[0] = 2;
+    let a = upload(&gpu, &tensor_f64(shape.clone(), vec![3.0, -4.0]));
+    let sentinels = vec![7.5_f64; 8];
+    let mut root = upload(&gpu, &tensor_f64(vec![8], sentinels.clone()));
+    let strides = vec![2isize; rank];
+    {
+        let view = root
+            .as_typed_mut::<f64>()
+            .unwrap()
+            .backend_region_view_mut(shape, strides, 1)
+            .unwrap();
+        a.norm_into(
+            &NormOptions::default().axes(Some(AxisVec::new())),
+            &mut gpu,
+            Dest::overwrite(TensorWrite::from_view(tenferro_tensor::TensorViewMut::F64(
+                view,
+            ))),
+        )
+        .expect("a copy-closing destination above the dot copy ABI's rank limit");
+    }
+    let mut expected = sentinels;
+    expected[1] = 3.0;
+    expected[3] = 4.0;
+    assert_eq!(
+        download(&gpu, &root).as_slice::<f64>().unwrap(),
+        expected.as_slice()
     );
 }
 

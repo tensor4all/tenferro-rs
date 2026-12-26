@@ -799,8 +799,11 @@ fn pinv_read<B: LinalgBackend + ?Sized>(
 pub(crate) enum ClosingStep {
     /// A solve: the destination carries the placement the CPU engine gives its results.
     Solve,
-    /// A contraction: any host memory.
+    /// A contraction: any host memory; on CUDA the dot destination admission runs first.
     Contraction,
+    /// A copy of an allocated result: any host memory, and no dot destination admission on
+    /// CUDA (the copy path serves destination views above the dot copy ABI's rank limit).
+    Copy,
 }
 
 /// Checks a composite's destination before anything is computed: shape, dtype and writability,

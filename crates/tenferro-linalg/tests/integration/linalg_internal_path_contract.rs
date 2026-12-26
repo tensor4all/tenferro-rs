@@ -649,3 +649,43 @@ fn matrix_one_and_inf_norms_use_fused_abs_sum_hook_with_fallback() {
         "backends without the fused hook should keep the abs_read + reduce_sum fallback"
     );
 }
+
+#[test]
+fn copy_closing_composites_skip_the_contraction_destination_preflight() {
+    let concrete = crate_source("src/api/concrete.rs");
+    let validate_dest_residency = source_section(
+        &concrete,
+        "fn validate_dest_residency(",
+        "/// Validates a result-shaped destination",
+    );
+    assert!(
+        validate_dest_residency.contains("ClosingStep::Copy"),
+        "the result-copying `_into` entries must classify their destination as copy-closing"
+    );
+    assert!(
+        !validate_dest_residency.contains("ClosingStep::Contraction"),
+        "only `pinv_into` closes on a contraction"
+    );
+
+    let tensor_ext = crate_source("src/tensor_ext.rs");
+    let pinv = source_section(
+        &tensor_ext,
+        "pub(crate) fn pinv_read_into(",
+        "fn norm_from_read",
+    );
+    assert!(
+        pinv.contains("ClosingStep::Contraction"),
+        "`pinv_into` must keep the contraction-closing destination rule"
+    );
+    let residency = source_section(
+        &tensor_ext,
+        "pub(crate) fn validate_destination_residency(",
+        "/// [`inv_read`] into",
+    );
+    assert!(
+        residency.contains("let stage_contraction = closing == ClosingStep::Contraction;")
+            && residency.contains("if stage_contraction {")
+            && residency.contains("backend.preflight_dot_destination(op, out)?;"),
+        "the CUDA dot destination preflight must stay scoped to contraction-closing destinations"
+    );
+}

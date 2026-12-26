@@ -867,6 +867,35 @@ fn norm_into_handles_real_and_complex_inputs_with_axis_order_and_keep_dims() -> 
     Ok(())
 }
 
+/// `norm_into` closes by copying its result, not by the dot contraction path, so a destination
+/// view above the dot copy ABI's rank limit is a valid copy-closing destination.
+#[test]
+fn norm_into_accepts_a_destination_view_above_the_dot_copy_rank_limit() -> TestResult<()> {
+    let mut e = CpuEngine::serial();
+    let rank = 26;
+    let mut shape = vec![1usize; rank];
+    shape[0] = 2;
+    let input = Tensor::from_vec_col_major(shape.clone(), vec![3.0_f64, -4.0])?;
+    let mut root = vec![7.5_f64; 8];
+    let strides = vec![2isize; rank];
+    {
+        let view = TypedTensorViewMut::from_slice(shape, strides, 1, &mut root)?;
+        input.norm_into(
+            &NormOptions::default().axes(Some(AxisVec::new())),
+            &mut e,
+            Dest::overwrite(TensorWrite::from_view(TensorViewMut::F64(view))),
+        )?;
+    }
+    assert_eq!(root[1], 3.0);
+    assert_eq!(root[3], 4.0);
+    for (index, &value) in root.iter().enumerate() {
+        if index != 1 && index != 3 {
+            assert_eq!(value, 7.5, "guard at {index} changed");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn eig_eigvals_det_slogdet_norm_into_preserve_sentinels_on_invalid_final_field_and_modes(
 ) -> TestResult<()> {
