@@ -303,6 +303,7 @@ fn write_view_flavours() -> Vec<(&'static str, Vec<usize>, Vec<isize>, isize)> {
     vec![
         ("transposed", vec![2, 3], vec![5, 1], 2),
         ("offset", vec![2, 3], vec![1, 6], 7),
+        ("compact_offset", vec![2, 3], vec![1, 2], 6),
         ("negative", vec![2, 3], vec![-1, 6], 5),
     ]
 }
@@ -776,4 +777,135 @@ fn an_empty_contraction_keeps_the_beta_semantics_on_a_destination_view() {
             "the {flavour} destination"
         );
     }
+}
+
+/// The concrete `matmul_into` / `dot_general_into` surface writes alternating owned
+/// destinations through cuTENSOR with no upload or stream wait in the measured region, and
+/// `beta == 0` overwrites a NaN destination without reading it.
+#[test]
+#[ignore = "requires CUDA"]
+fn concrete_destination_contractions_alternate_buffers_without_transfers() {
+    use tenferro_runtime::CoreOps;
+    use tenferro_tensor::{Conj, Dest, DotGeneralOptions};
+
+    let Some(mut engine) = engine() else { return };
+    let a = device(&engine, vec![2, 2], vec![1.0, 2.0, 3.0, 4.0]);
+    let b = device(&engine, vec![2, 2], vec![1.0, 0.0, 0.0, 1.0]);
+    let nan = vec![f64::NAN; 4];
+    let mut outs = [
+        device(&engine, vec![2, 2], nan.clone()),
+        device(&engine, vec![2, 2], nan),
+    ];
+    let config = plain(&[1], &[0], &[], &[]);
+    let expected = vec![1.0, 2.0, 3.0, 4.0];
+
+    // Warm the cuTENSOR handle and plan outside the measured region.
+    let warm = a.matmul(&b, &mut engine).expect("warm-up matmul");
+    assert_eq!(read(&engine, &warm), expected);
+    drop(warm);
+    engine.runtime().synchronize().expect("warm-up synchronize");
+
+    let uploads = engine.runtime().host_uploads();
+    let waits = engine.runtime().stream_waits();
+    let before = engine.runtime().stats().expect("runtime stats");
+
+    a.matmul_into(&b, &mut engine, Dest::overwrite(&mut outs[0]))
+        .expect("concrete overwrite");
+    a.dot_general_into(
+        &b,
+        config,
+        &DotGeneralOptions::default().lhs(Conj::No).rhs(Conj::No),
+        &mut engine,
+        Dest::scaled(&mut outs[1], 2.0_f64, 0.0_f64),
+    )
+    .expect("concrete scaled beta=0");
+    a.matmul_into(&b, &mut engine, Dest::accumulate(&mut outs[0]))
+        .expect("concrete accumulate");
+
+    assert_eq!(
+        engine.runtime().host_uploads(),
+        uploads,
+        "a destination contraction must not upload"
+    );
+    assert_eq!(
+        engine.runtime().stream_waits(),
+        waits,
+        "a destination contraction must not synchronize"
+    );
+    engine
+        .runtime()
+        .synchronize()
+        .expect("post-measurement synchronize");
+    let after = engine.runtime().stats().expect("runtime stats");
+    assert_eq!(
+        after.live_allocations, before.live_allocations,
+        "no temporary is retained after the call completes"
+    );
+    assert_eq!(
+        after.live_bytes, before.live_bytes,
+        "no device bytes are retained after the call completes"
+    );
+    assert_eq!(read(&engine, &outs[0]), vec![2.0, 4.0, 6.0, 8.0]);
+    assert_eq!(read(&engine, &outs[1]), vec![2.0, 4.0, 6.0, 8.0]);
+}
+
+/// A conjugated complex concrete `dot_general_into` matches the allocating result on an owned
+/// destination without any host transfer.
+#[test]
+#[ignore = "requires CUDA"]
+fn concrete_complex_destination_contraction_matches_allocating() {
+    use tenferro_runtime::CoreOps;
+    use tenferro_tensor::{Conj, Dest, DotGeneralOptions};
+
+    let Some(mut engine) = engine() else { return };
+    let a_host = Tensor::from_vec_col_major(
+        vec![2, 2],
+        vec![
+            Complex64::new(1.0, 1.0),
+            Complex64::new(2.0, -1.0),
+            Complex64::new(-1.0, 0.5),
+            Complex64::new(0.25, 2.0),
+        ],
+    )
+    .expect("lhs");
+    let b_host = Tensor::from_vec_col_major(
+        vec![2, 2],
+        vec![
+            Complex64::new(1.0, 0.0),
+            Complex64::new(0.5, -1.0),
+            Complex64::new(0.0, 1.0),
+            Complex64::new(2.0, 0.25),
+        ],
+    )
+    .expect("rhs");
+    let a = upload_tensor(engine.runtime(), &a_host).expect("upload lhs");
+    let b = upload_tensor(engine.runtime(), &b_host).expect("upload rhs");
+    let mut out = upload_tensor(
+        engine.runtime(),
+        &Tensor::from_vec_col_major(vec![2, 2], vec![Complex64::new(0.0, 0.0); 4]).expect("out"),
+    )
+    .expect("upload out");
+    let config = plain(&[1], &[0], &[], &[]);
+    let options = DotGeneralOptions::default().lhs(Conj::Yes).rhs(Conj::Yes);
+
+    let reference = a
+        .dot_general_with(&b, config.clone(), &options, &mut engine)
+        .expect("allocating conjugated dot");
+    let expected = download_tensor(engine.runtime(), &reference)
+        .expect("download")
+        .as_slice::<Complex64>()
+        .expect("c64 payload")
+        .to_vec();
+    let uploads = engine.runtime().host_uploads();
+    let waits = engine.runtime().stream_waits();
+    a.dot_general_into(&b, config, &options, &mut engine, Dest::overwrite(&mut out))
+        .expect("concrete complex destination");
+    assert_eq!(engine.runtime().host_uploads(), uploads);
+    assert_eq!(engine.runtime().stream_waits(), waits);
+    let observed = download_tensor(engine.runtime(), &out)
+        .expect("download")
+        .as_slice::<Complex64>()
+        .expect("c64 payload")
+        .to_vec();
+    assert_eq!(observed, expected);
 }

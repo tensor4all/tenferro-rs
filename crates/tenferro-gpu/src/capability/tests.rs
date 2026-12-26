@@ -30,8 +30,25 @@ fn the_descriptor_helpers_set_the_axes_and_output_dtypes() {
     assert_eq!(dot.result, N);
     assert_eq!(dot.read_inputs, F);
     assert_eq!(dot.write_output, N);
-    assert_eq!(dot.strided_output, U);
+    assert_eq!(dot.strided_output, F);
     assert_eq!(dot.accumulation, N);
+}
+
+#[test]
+fn contraction_destination_axes_separate_direct_writes_from_the_view_scratch() {
+    for dtype in [DType::F32, DType::F64, DType::C32, DType::C64] {
+        let dot = cuda_capability_table()
+            .iter()
+            .find(|entry| entry.op == PrimitiveOpKind::DotGeneral && entry.dtype == dtype)
+            .unwrap_or_else(|| panic!("no dot_general row for {dtype:?}"));
+        assert_eq!(dot.result, N, "{dtype:?}");
+        assert_eq!(dot.write_output, N, "{dtype:?} direct owned write");
+        assert_eq!(
+            dot.strided_output, F,
+            "{dtype:?} strided view uses the same-device scratch copy"
+        );
+        assert_eq!(dot.accumulation, N, "{dtype:?} native coefficients");
+    }
 }
 
 const GUIDE: &str = "../../docs/guides/devices-and-gpu.md";

@@ -3494,8 +3494,231 @@ fn rank_26_gather_and_concatenate_read_the_merged_view() {
     }
 }
 
+/// Contraction destinations keep host transfers out of the measured region and retire every
+/// temporary: an owned destination writes directly, a view destination uses one compact
+/// same-device scratch and copies once.
+#[test]
+#[ignore = "requires CUDA"]
+fn contraction_destinations_stay_on_device_and_retire_temporaries() {
+    use tenferro_tensor::{DotGeneralConfig, TensorDot as _};
+
+    let Some(mut engine) = engine() else { return };
+    let lhs = device(
+        &engine,
+        vec![2, 2],
+        (0..4).map(|index| index as f64 + 1.0).collect(),
+    );
+    let rhs = device(&engine, vec![2, 2], vec![1.0, 0.0, 0.0, 1.0]);
+    let mut owned = device(&engine, vec![2, 2], vec![0.0; 4]);
+    let mut root = device(&engine, vec![6, 5], vec![100.0; 30]);
+    let config = DotGeneralConfig {
+        lhs_contracting_dims: [1].into_iter().collect(),
+        rhs_contracting_dims: [0].into_iter().collect(),
+        lhs_batch_dims: Default::default(),
+        rhs_batch_dims: Default::default(),
+    };
+    // Warm the cuTENSOR handle and plan outside the measured region.
+    engine
+        .dot_general_read_into(
+            TensorRead::from_tensor(&lhs),
+            TensorRead::from_tensor(&rhs),
+            &config,
+            TensorWrite::from_tensor(&mut owned),
+        )
+        .expect("warm-up contraction");
+    engine.runtime().synchronize().expect("warm-up synchronize");
+
+    let staged = engine.staged_reads();
+    let uploads = engine.runtime().host_uploads();
+    let waits = engine.runtime().stream_waits();
+    let before = engine.runtime().stats().expect("runtime stats");
+
+    engine
+        .dot_general_read_into(
+            TensorRead::from_tensor(&lhs),
+            TensorRead::from_tensor(&rhs),
+            &config,
+            TensorWrite::from_tensor(&mut owned),
+        )
+        .expect("direct owned destination");
+    assert_eq!(
+        engine.staged_reads(),
+        staged,
+        "compact operands need no staging"
+    );
+    assert_eq!(
+        engine.runtime().host_uploads(),
+        uploads,
+        "an owned destination must not upload"
+    );
+    assert_eq!(
+        engine.runtime().stream_waits(),
+        waits,
+        "an owned destination must not synchronize"
+    );
+
+    {
+        let view = root
+            .as_typed_mut::<f64>()
+            .expect("f64 payload")
+            .backend_region_view_mut(vec![2, 2], vec![2, 4], 1)
+            .expect("strided destination view");
+        engine
+            .dot_general_read_into(
+                TensorRead::from_tensor(&lhs),
+                TensorRead::from_tensor(&rhs),
+                &config,
+                TensorWrite::from_view(TensorViewMut::F64(view)),
+            )
+            .expect("view destination");
+    }
+    assert_eq!(
+        engine.staged_reads(),
+        staged,
+        "compact operands need no staging on the view route"
+    );
+    assert_eq!(
+        engine.runtime().host_uploads(),
+        uploads,
+        "a destination view must not upload"
+    );
+    assert_eq!(
+        engine.runtime().stream_waits(),
+        waits,
+        "a destination view must not synchronize"
+    );
+    engine
+        .runtime()
+        .synchronize()
+        .expect("post-measurement synchronize");
+    let after = engine.runtime().stats().expect("runtime stats");
+    assert_eq!(
+        after.live_allocations, before.live_allocations,
+        "no contraction destination temporary is retained"
+    );
+    assert_eq!(
+        after.live_bytes, before.live_bytes,
+        "no contraction destination device bytes are retained"
+    );
+}
+
+/// A host destination and an unsupported owned destination dtype are refused before a
+/// non-compact operand is staged, and the destination sentinel survives.
+#[test]
+#[ignore = "requires CUDA"]
+fn contraction_destination_refusals_precede_staging_and_writes() {
+    use tenferro_tensor::{DotGeneralConfig, TensorDot as _};
+
+    let Some(mut engine) = engine() else { return };
+    let lhs = device(
+        &engine,
+        vec![2, 2],
+        (0..4).map(|index| index as f64 + 1.0).collect(),
+    );
+    let rhs = device(&engine, vec![2, 2], vec![1.0, 0.0, 0.0, 1.0]);
+    let config = DotGeneralConfig {
+        lhs_contracting_dims: [1].into_iter().collect(),
+        rhs_contracting_dims: [0].into_iter().collect(),
+        lhs_batch_dims: Default::default(),
+        rhs_batch_dims: Default::default(),
+    };
+    let transposed = lhs
+        .as_typed::<f64>()
+        .expect("f64 payload")
+        .backend_region_view(vec![2, 2], vec![2, 1], 0)
+        .expect("non-compact lhs view");
+    let mut host_out = Tensor::from_vec_col_major(vec![2, 2], vec![7.0_f64; 4]).expect("host out");
+    let before_staged = engine.staged_reads();
+    let before = engine.runtime().stats().expect("runtime stats");
+    let error = engine
+        .dot_general_read_into(
+            TensorRead::from_view(TensorView::F64(transposed)),
+            TensorRead::from_tensor(&rhs),
+            &config,
+            TensorWrite::from_tensor(&mut host_out),
+        )
+        .expect_err("a host destination must be refused");
+    assert!(
+        matches!(error, tenferro_tensor::Error::Unsupported { .. }),
+        "got {error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("a host tensor would need an implicit transfer"),
+        "got {error}"
+    );
+    assert_eq!(host_out.as_slice::<f64>().expect("f64"), &[7.0; 4]);
+    assert_eq!(
+        engine.staged_reads(),
+        before_staged,
+        "a refused destination must not stage an operand"
+    );
+    let after = engine.runtime().stats().expect("runtime stats");
+    assert_eq!(
+        after.live_allocations, before.live_allocations,
+        "a refused destination must not allocate"
+    );
+
+    let lhs_i32 = upload_tensor(
+        engine.runtime(),
+        &Tensor::from_vec_col_major(vec![2, 2], vec![1_i32, 2, 3, 4]).expect("i32 lhs"),
+    )
+    .expect("upload lhs");
+    let rhs_i32 = upload_tensor(
+        engine.runtime(),
+        &Tensor::from_vec_col_major(vec![2, 2], vec![1_i32, 0, 0, 1]).expect("i32 rhs"),
+    )
+    .expect("upload rhs");
+    let mut out_i32 = upload_tensor(
+        engine.runtime(),
+        &Tensor::from_vec_col_major(vec![2, 2], vec![9_i32; 4]).expect("i32 out"),
+    )
+    .expect("upload out");
+    let transposed_i32 = lhs_i32
+        .as_typed::<i32>()
+        .expect("i32 payload")
+        .backend_region_view(vec![2, 2], vec![2, 1], 0)
+        .expect("non-compact i32 lhs view");
+    let before_staged = engine.staged_reads();
+    let before = engine.runtime().stats().expect("runtime stats");
+    let error = engine
+        .dot_general_read_into(
+            TensorRead::from_view(TensorView::I32(transposed_i32)),
+            TensorRead::from_tensor(&rhs_i32),
+            &config,
+            TensorWrite::from_tensor(&mut out_i32),
+        )
+        .expect_err("an integer owned destination must be refused");
+    assert!(
+        matches!(error, tenferro_tensor::Error::Unsupported { .. }),
+        "got {error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("a contraction serves F32, F64, C32 and C64"),
+        "got {error}"
+    );
+    assert_eq!(
+        engine.staged_reads(),
+        before_staged,
+        "a refused contraction dtype must not stage an operand"
+    );
+    let after = engine.runtime().stats().expect("runtime stats");
+    assert_eq!(
+        after.live_allocations, before.live_allocations,
+        "a refused contraction dtype must not allocate"
+    );
+    let observed = download_tensor(engine.runtime(), &out_i32).expect("download");
+    assert_eq!(observed.as_slice::<i32>().expect("i32 payload"), &[9; 4]);
+}
+
 #[path = "tests/allocating_dot_order.rs"]
 mod allocating_dot_order;
+
+#[path = "tests/dot_destination.rs"]
+mod dot_destination;
 
 /// A read-only destination is refused by the linalg auxiliary admission before any launch.
 #[test]
