@@ -112,6 +112,19 @@ fn c_values(
 }
 
 fn assert_close(got: &[Complex64], want: &[Complex64], k: usize, label: &str) -> Outcome<f64> {
+    assert_eq!(got.len(), want.len(), "{label}: length mismatch");
+    for (i, value) in got.iter().enumerate() {
+        assert!(
+            value.re.is_finite() && value.im.is_finite(),
+            "{label}: got[{i}] is not finite: {value}"
+        );
+    }
+    for (i, value) in want.iter().enumerate() {
+        assert!(
+            value.re.is_finite() && value.im.is_finite(),
+            "{label}: want[{i}] is not finite: {value}"
+        );
+    }
     let scale = want
         .iter()
         .map(|value| value.norm())
@@ -121,7 +134,13 @@ fn assert_close(got: &[Complex64], want: &[Complex64], k: usize, label: &str) ->
         .iter()
         .zip(want)
         .map(|(g, w)| (g - w).norm())
-        .fold(0.0_f64, f64::max);
+        .fold(0.0_f64, |worst, diff| {
+            if !diff.is_finite() || diff > worst {
+                diff
+            } else {
+                worst
+            }
+        });
     let relative = worst / scale;
     let tolerance = 64.0 * k.max(1) as f64 * f64::EPSILON;
     assert!(
@@ -242,7 +261,7 @@ fn main() -> Outcome<()> {
     )?;
     let zeroed = c_values(&zero_parent, &out_specs, m, n)?;
     let zeros = vec![Complex64::new(0.0, 0.0); m * n];
-    assert_close(&zeroed, &zeros, k, "zero tiles")?;
+    assert_close(&zeroed, &zeros, 0, "zero tiles")?;
     assert_guards(&zero_parent, m, n, guard)?;
 
     println!(
