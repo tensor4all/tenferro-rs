@@ -411,8 +411,9 @@ diff-scoped review bot.
   account since #3325, and `publish` works with its token). The swarm runs the
   gate and publishes that result. A contributor's own run is not published. A
   contributor with write access who does not hold that role asks in one PR
-  comment with the host, the Slurm job id, the lane output and the base64
-  evidence record; the swarm or a maintainer runs
+  comment with supporting evidence (the host, the Slurm job id, the lane output
+  and the base64 evidence record); the swarm runs the gate at that head and
+  publishes its own record with
   `python3 scripts/ci/local_gpu_gate.py publish --pr <n> --sha <sha>`
   (CONTRIBUTING.md, "Local GPU validation instead of the paid gate"). A push
   invalidates it. The paid gate is the route only for a change the
