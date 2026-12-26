@@ -2572,12 +2572,24 @@ fn cuda_borrowed_householder_qr_append_preserves_residency() {
         })
         .unwrap();
     assert_eq!(
-        q.to_tensor(&mut backend).unwrap().placement(),
-        first.to_tensor(&mut backend).unwrap().placement()
+        runtime
+            .with_eager_session(&mut backend, |s| s.duplicate_value(&q))
+            .unwrap()
+            .placement(),
+        runtime
+            .with_eager_session(&mut backend, |s| s.duplicate_value(&first))
+            .unwrap()
+            .placement()
     );
     assert_eq!(
-        r.to_tensor(&mut backend).unwrap().placement(),
-        first.to_tensor(&mut backend).unwrap().placement()
+        runtime
+            .with_eager_session(&mut backend, |s| s.duplicate_value(&r))
+            .unwrap()
+            .placement(),
+        runtime
+            .with_eager_session(&mut backend, |s| s.duplicate_value(&first))
+            .unwrap()
+            .placement()
     );
     let q = download_resident(&mut backend, &q);
     let r = download_resident(&mut backend, &r);
@@ -2658,8 +2670,14 @@ fn cuda_borrowed_norm_preserves_residency_and_value() {
         })
         .unwrap();
     assert_eq!(
-        result.to_tensor(&mut backend).unwrap().placement(),
-        input.to_tensor(&mut backend).unwrap().placement()
+        runtime
+            .with_eager_session(&mut backend, |s| s.duplicate_value(&result))
+            .unwrap()
+            .placement(),
+        runtime
+            .with_eager_session(&mut backend, |s| s.duplicate_value(&input))
+            .unwrap()
+            .placement()
     );
     let output = download_resident(&mut backend, &result);
     assert_close_slice(f64_data(&output), &[5.0], 1e-10);
@@ -2753,19 +2771,17 @@ fn cuda_eager_qr_and_svd_f64_stay_resident_and_reconstruct() {
         .unwrap();
     for output in [&q, &r, &rrqr.q, &rrqr.r, &u, &s, &vt] {
         assert_eq!(output.runtime().id(), runtime.id());
-        assert!(output
-            .to_tensor(&mut backend)
-            .unwrap()
-            .as_slice::<f64>()
-            .is_err());
+        let resident = runtime
+            .with_eager_session(&mut backend, |s| s.duplicate_value(output))
+            .unwrap();
+        assert!(resident.as_slice::<f64>().is_err());
     }
     for output in [&rrqr.column_permutation, &rrqr.rank] {
         assert_eq!(output.runtime().id(), runtime.id());
-        assert!(output
-            .to_tensor(&mut backend)
-            .unwrap()
-            .as_slice::<i64>()
-            .is_err());
+        let resident = runtime
+            .with_eager_session(&mut backend, |s| s.duplicate_value(output))
+            .unwrap();
+        assert!(resident.as_slice::<i64>().is_err());
     }
 
     let q = download_resident(&mut backend, &q);
@@ -2793,7 +2809,10 @@ fn cuda_eager_qr_and_svd_f64_stay_resident_and_reconstruct() {
 
 #[cfg(feature = "cuda")]
 fn download_resident(backend: &mut CudaEngine, tensor: &EagerTensor) -> Tensor {
-    let resident = tensor.to_tensor(backend).unwrap();
+    let resident = tensor
+        .runtime()
+        .with_eager_session(backend, |s| s.duplicate_value(tensor))
+        .unwrap();
     let runtime = backend.runtime().clone();
     download_tensor(&runtime, &resident).unwrap()
 }
@@ -2838,7 +2857,9 @@ fn cuda_eager_qr_and_svd_c64_stay_resident_and_reconstruct() {
         .unwrap();
     for output in [&q, &r, &u, &s, &vt] {
         assert_eq!(output.runtime().id(), runtime.id());
-        let resident = output.to_tensor(&mut backend).unwrap();
+        let resident = runtime
+            .with_eager_session(&mut backend, |s| s.duplicate_value(output))
+            .unwrap();
         assert!(match output.dtype() {
             tenferro_tensor::DType::C64 => resident.as_slice::<Complex64>().is_err(),
             tenferro_tensor::DType::F64 => resident.as_slice::<f64>().is_err(),
