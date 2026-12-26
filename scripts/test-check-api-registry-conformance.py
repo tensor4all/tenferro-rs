@@ -1100,10 +1100,13 @@ api_ops! {
 
 def test_destination_unadvertised_compiled_into_method_fails() -> None:
     # A concrete `*_into` compiled when the registry says `into: []` fails rule 7.
-    extra = _concrete_into_sig("tenferro_runtime", "CoreOps", "exp")
+    # `zeros_like` declares `into: []` (its `target_into: [overwrite]` is policy
+    # metadata and does not generate an `_into` method); `exp` used to be the
+    # unadvertised example, but #3355 declared `exp` with `into: [overwrite]`.
+    extra = _concrete_into_sig("tenferro_runtime", "CoreOps", "zeros_like")
     errors = errors_after(add=[extra], file="tenferro-runtime.txt")
     assert any(
-        "compiled destination method `tenferro_runtime::CoreOps::exp_into` is not declared in `into:`"
+        "compiled destination method `tenferro_runtime::CoreOps::zeros_like_into` is not declared in `into:`"
         in e
         for e in errors
     ), errors
