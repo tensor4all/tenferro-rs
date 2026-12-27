@@ -8,7 +8,9 @@ use tenferro_ad::AdContext;
 use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{FullPivLu, Lu, Qr, QrGauge, QrOptions, TracedLinalgOps};
 use tenferro_runtime::program::{CoreSemanticOp, SemanticOpRef};
-use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext, TracedTensor};
+use tenferro_runtime::{
+    CompiledGraph, DimExpr, ExecutionEngine, GraphCompiler, Runtime, TraceContext, TracedTensor,
+};
 use tenferro_tensor::{DType, Tensor, TensorRead};
 
 fn ad_context() -> AdContext {
@@ -40,6 +42,14 @@ fn eval_with_inputs(
     placeholders: &[&TracedTensor],
     concrete_inputs: &[&Tensor],
 ) -> Tensor {
+    eval_with_graph(output, placeholders, concrete_inputs).0
+}
+
+fn eval_with_graph(
+    output: &TracedTensor,
+    placeholders: &[&TracedTensor],
+    concrete_inputs: &[&Tensor],
+) -> (Tensor, CompiledGraph) {
     let mut engine = CpuEngine::serial();
     let runtime = cpu_runtime(&engine);
     let compiled = GraphCompiler::new()
@@ -56,7 +66,10 @@ fn eval_with_inputs(
         let mut engines: [&mut dyn ExecutionEngine; 1] = [&mut engine];
         runtime.run(&mut engines, &prepared, &reads).unwrap()
     };
-    outputs.remove(0).into_tensor(&mut engine).unwrap()
+    (
+        outputs.remove(0).into_tensor(&mut engine).unwrap(),
+        compiled,
+    )
 }
 
 fn make_matrix(shape: &[usize], complex: bool, seed: f64) -> Tensor {
@@ -185,8 +198,9 @@ fn traced_from_host(trace: &TraceContext, tensor: &Tensor) -> TracedTensor {
 
 fn real_weighted_loss(value: &TracedTensor, weight_seed: f64, rank: usize) -> TracedTensor {
     let axes: Vec<isize> = (0..rank).map(|a| a as isize).collect();
-    // Use `v * v` (and `Re(v * conj(v))` + `Re(v * v)`) so the loss depends on
-    // every entry non-trivially without requiring a concrete shape for symbolic tests.
+    // Use `sum(v * v)` (plus `sum(v)` when `weight_seed > 0.0`, and `z + conj(z)`
+    // for complex values) so the loss depends on every entry non-trivially
+    // without requiring a concrete shape for symbolic tests.
     let sq = value.mul(value).unwrap();
     let summed = sq.reduce_sum(Some(&axes)).unwrap();
     let shifted = if weight_seed > 0.0 {
@@ -213,7 +227,7 @@ fn verify_jvp_vjp_and_fd(
     complex: bool,
     symbolic: bool,
     loss_fn: impl Fn(&TracedTensor) -> TracedTensor,
-) {
+) -> (CompiledGraph, CompiledGraph) {
     let ad = ad_context();
     let trace = TraceContext::new();
     let a_val = make_matrix(shape, complex, 0.3);
@@ -246,15 +260,15 @@ fn verify_jvp_vjp_and_fd(
     let grad = ad.grad(&loss, &x).unwrap();
     let jvp = ad.jvp(&loss, &x, &dx).unwrap();
 
-    let grad_val = if symbolic {
-        eval_with_inputs(&grad, &[&placeholders[0]], &inputs_for_vjp)
+    let (grad_val, vjp_graph) = if symbolic {
+        eval_with_graph(&grad, &[&placeholders[0]], &inputs_for_vjp)
     } else {
-        eval_with_inputs(&grad, &[], &[])
+        eval_with_graph(&grad, &[], &[])
     };
-    let jvp_val = if symbolic {
-        eval_with_inputs(&jvp, &[&placeholders[0], &placeholders[1]], &inputs_for_jvp)
+    let (jvp_val, jvp_graph) = if symbolic {
+        eval_with_graph(&jvp, &[&placeholders[0], &placeholders[1]], &inputs_for_jvp)
     } else {
-        eval_with_inputs(&jvp, &[], &[])
+        eval_with_graph(&jvp, &[], &[])
     };
 
     let directional_jvp = scalar_f64(&jvp_val);
@@ -285,6 +299,7 @@ fn verify_jvp_vjp_and_fd(
         fd_err < tol,
         "{label}: VJP vs central FD mismatch vjp={directional_vjp:.12e}, fd={fd:.12e}, err={fd_err:e}"
     );
+    (jvp_graph, vjp_graph)
 }
 
 #[test]
@@ -407,6 +422,7 @@ fn zero_column_lu_preserves_row_permutations_and_empty_tangents() {
     assert_eq!(scalar_f64(&eval_with_inputs(&jvp, &[], &[])), 0.0);
 }
 
+#[derive(Default)]
 struct OpCensus {
     dot_general: usize,
     slice: usize,
@@ -416,13 +432,12 @@ struct OpCensus {
 
 fn count_core_ops(tensor: &TracedTensor) -> OpCensus {
     let compiled = GraphCompiler::new().compile(&[tensor], &[]).unwrap();
-    let mut census = OpCensus {
-        dot_general: 0,
-        slice: 0,
-        pad: 0,
-        concatenate: 0,
-    };
-    for op in compiled.program().operations() {
+    census(&compiled)
+}
+
+fn census(graph: &CompiledGraph) -> OpCensus {
+    let mut census = OpCensus::default();
+    for op in graph.program().operations() {
         match op.op() {
             SemanticOpRef::Core(CoreSemanticOp::DotGeneral { .. }) => census.dot_general += 1,
             SemanticOpRef::Core(CoreSemanticOp::Slice(_)) => census.slice += 1,
@@ -432,6 +447,56 @@ fn count_core_ops(tensor: &TracedTensor) -> OpCensus {
         }
     }
     census
+}
+
+#[test]
+fn wide_householder_qr_q_columns_slices_the_tangent_and_matches_fd() {
+    let loss = |a: &TracedTensor| {
+        let q = a
+            .householder_qr()
+            .unwrap()
+            .q_columns(1..3, QrOptions::default().gauge(QrGauge::PositiveDiagonal))
+            .unwrap();
+        real_weighted_loss(&q, 1.0, 2)
+    };
+    let (jvp, vjp) = verify_jvp_vjp_and_fd("wide_q_columns", &[3, 5], false, false, loss);
+    let (jvp, vjp) = (census(&jvp), census(&vjp));
+    // Only Q^H @ dx_rinv and Q @ dr_leading_hat need products. Slice
+    // the leading dA and R blocks, then select the requested dQ columns.
+    assert_eq!((jvp.dot_general, jvp.slice), (2, 3));
+    assert_eq!((vjp.dot_general, vjp.pad), (2, 2));
+}
+
+#[test]
+fn wide_qr_symbolic_batch_uses_leading_column_selector_and_matches_fd() {
+    let loss = |input: &TracedTensor| {
+        let a = input
+            .reshape_sym(&[3.into(), 5.into(), input.sym_size(2).unwrap()])
+            .unwrap();
+        let q = a
+            .qr_with(&QrOptions::default().gauge(QrGauge::PositiveDiagonal))
+            .unwrap()
+            .q;
+        real_weighted_loss(&q, 1.0, 3)
+    };
+    let (jvp, vjp) = verify_jvp_vjp_and_fd("wide_qr_symbolic_batch", &[3, 5, 2], false, true, loss);
+    // The selector [I | 0] is applied to both dA and R.
+    for graph in [&jvp, &vjp] {
+        let mixed_selector = graph.program().operations().any(|op| {
+            let SemanticOpRef::Core(CoreSemanticOp::BroadcastInDim { shape, .. }) = op.op() else {
+                return false;
+            };
+            matches!(shape.as_slice(), [m, n, DimExpr::InputDim { axis: 2, .. }]
+                if m.eval(&[]) == Ok(3) && n.eval(&[]) == Ok(2))
+        });
+        assert!(
+            mixed_selector,
+            "selector must broadcast its zero block to [3, 2, B]"
+        );
+        let census = census(graph);
+        assert_eq!((census.dot_general, census.concatenate), (4, 1));
+        assert_eq!((census.slice, census.pad), (0, 0));
+    }
 }
 
 #[test]

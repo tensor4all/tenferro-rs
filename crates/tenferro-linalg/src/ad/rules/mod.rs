@@ -59,36 +59,28 @@ use support::*;
 ///
 /// Category C `input_shape` snapshots have been removed from the linalg op
 /// variants; instead, AD rules resolve the primal input's shape through the
-/// [`ShapeGuardContext`] metadata surface. Concrete shapes collapse to
-/// `DimExpr::Const`; non-constant exact shapes and rank-known bounded metadata
-/// fall back to `DimExpr::input_shape(0, rank)` so graph-emitting rules that only
-/// need rank can preserve runtime shape sources.
+/// [`ShapeGuardContext`] metadata surface. Keep exact constant axes even when
+/// the batch is symbolic. Other axes reference the input at runtime.
 fn primal_input_shape(
     ctx: &mut ShapeGuardContext,
     primal_in: &[ValueKey<StdTensorOp>],
 ) -> ADRuleResult<Option<Vec<DimExpr>>> {
     let input = ValueRef::External(primal_in[0].clone());
     if let Some(exact_shape) = ctx.shape_if_available(&input) {
-        return if let Some(concrete) = exact_shape
-            .iter()
-            .map(|dim| dim.constant_value())
-            .collect::<Option<Vec<_>>>()
-        {
-            Ok(Some(DimExpr::from_concrete(&concrete)))
-        } else {
-            let mut shape = Vec::<DimExpr>::with_capacity(exact_shape.len());
-            for (axis, dim) in exact_shape.iter().enumerate() {
-                if let Some(equal_axis) = exact_shape[..axis]
-                    .iter()
-                    .position(|candidate| candidate == dim)
-                {
-                    shape.push(shape[equal_axis].clone());
-                } else {
-                    shape.push(DimExpr::InputDim { input_idx: 0, axis });
-                }
+        let mut shape = Vec::<DimExpr>::with_capacity(exact_shape.len());
+        for (axis, dim) in exact_shape.iter().enumerate() {
+            if let Some(extent) = dim.constant_value() {
+                shape.push(DimExpr::Const(extent));
+            } else if let Some(equal_axis) = exact_shape[..axis]
+                .iter()
+                .position(|candidate| candidate == dim)
+            {
+                shape.push(shape[equal_axis].clone());
+            } else {
+                shape.push(DimExpr::InputDim { input_idx: 0, axis });
             }
-            Ok(Some(shape))
-        };
+        }
+        return Ok(Some(shape));
     }
 
     let rank = ctx.rank_of(&input)?;
