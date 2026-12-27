@@ -777,20 +777,22 @@ pub(crate) fn linearize_svd(
         ValueRef::Local(ones_mat),
         matrix_rank,
     );
+    let s_ones = one_like_fixed(builder, s_dtype, s.clone(), matrix_rank - 1);
     let s_sum = fixed_add(builder, ValueRef::Local(s_dim), ValueRef::Local(s_dim_t));
     let s_diff = fixed_sub(builder, ValueRef::Local(s_dim), ValueRef::Local(s_dim_t));
     let s_gap = fixed_mul(builder, ValueRef::Local(s_sum), ValueRef::Local(s_diff));
-    let s_gap_sq = fixed_mul(builder, ValueRef::Local(s_gap), ValueRef::Local(s_gap));
-    let eps_sq = fixed_scale_with_dtype(
+    let f = regularized_offdiag_reciprocal(
         builder,
-        ValueRef::Local(ones_mat),
-        eps * eps,
-        matrix_shape(k.clone(), k.clone(), batch_shape),
-        s_dtype,
-        "linearize_svd",
+        s_gap,
+        ones_mat,
+        s_ones,
+        OffdiagReciprocalSpec {
+            eps,
+            shape: matrix_shape(k.clone(), k.clone(), batch_shape),
+            dtype: s_dtype,
+            op: "linearize_svd",
+        },
     )?;
-    let safe_gap = fixed_add(builder, ValueRef::Local(s_gap_sq), ValueRef::Local(eps_sq));
-    let f = fixed_div(builder, ValueRef::Local(s_gap), ValueRef::Local(safe_gap));
     let s_dim_linear_dtype =
         convert_fixed_ref_to_dtype(builder, ValueRef::Local(s_dim), s_dtype, dtype);
     let s_dim_t_linear_dtype =
@@ -798,7 +800,6 @@ pub(crate) fn linearize_svd(
     let f_linear_dtype = convert_fixed_ref_to_dtype(builder, ValueRef::Local(f), s_dtype, dtype);
 
     let du = if u_active {
-        let s_ones = one_like_fixed(builder, s_dtype, s.clone(), matrix_rank - 1);
         let s_sq = fixed_mul(builder, s.clone(), s.clone());
         let s_eps_sq = fixed_scale_with_dtype(
             builder,
@@ -1070,18 +1071,20 @@ pub(crate) fn linearize_eigh(
         ValueRef::Local(diag_w),
         matrix_rank,
     );
+    let w_ones = one_like_fixed(builder, w_dtype, w.clone(), matrix_rank - 1);
     let diff = fixed_sub(builder, ValueRef::Local(w_row), ValueRef::Local(w_col));
-    let diff_sq = fixed_mul(builder, ValueRef::Local(diff), ValueRef::Local(diff));
-    let eps_sq = fixed_scale_with_dtype(
+    let f = regularized_offdiag_reciprocal(
         builder,
-        ValueRef::Local(ones_mat),
-        eps * eps,
-        matrix_shape(n.clone(), n.clone(), batch_shape),
-        w_dtype,
-        "linearize_eigh",
+        diff,
+        ones_mat,
+        w_ones,
+        OffdiagReciprocalSpec {
+            eps,
+            shape: matrix_shape(n.clone(), n.clone(), batch_shape),
+            dtype: w_dtype,
+            op: "linearize_eigh",
+        },
     )?;
-    let safe_diff = fixed_add(builder, ValueRef::Local(diff_sq), ValueRef::Local(eps_sq));
-    let f = fixed_div(builder, ValueRef::Local(diff), ValueRef::Local(safe_diff));
     let f = convert_fixed_ref_to_dtype(builder, ValueRef::Local(f), w_dtype, dtype);
     let fm = hadamard_fixed_linear(builder, f, projected);
     let dv = matmul_linear(
@@ -1093,6 +1096,62 @@ pub(crate) fn linearize_eigh(
     );
 
     Ok(vec![dw, Some(dv)])
+}
+
+struct OffdiagReciprocalSpec {
+    eps: f64,
+    shape: Vec<DimExpr>,
+    dtype: DType,
+    op: &'static str,
+}
+
+/// Regularized off-diagonal Cauchy reciprocal `F_ij = gap_ij / (gap_ij^2 + eps^2)`
+/// for `i != j` and `F_ii = 0`.
+///
+/// The diagonal of `gap` is identically zero (`w_i - w_i` or `s_i^2 - s_i^2`).
+/// Adding `I` to the denominator before dividing keeps `safe_denom_ii = 1 + eps^2`
+/// instead of `eps^2`, avoiding `(eps^2)^2` underflow to `0` (`NaN`) in `F32`/`C32`
+/// second derivatives. Selecting a constant zero on the diagonal projects
+/// cotangents before division, avoiding cancellation of `+/- 1/eps^2` terms
+/// in the eigenvalue or singular-value cotangents.
+fn regularized_offdiag_reciprocal(
+    builder: &mut dyn PrimitiveRuleBuilder,
+    gap: LocalValueId,
+    ones_mat: LocalValueId,
+    diag_ones: LocalValueId,
+    spec: OffdiagReciprocalSpec,
+) -> ADRuleResult<LocalValueId> {
+    let gap_sq = fixed_mul(builder, ValueRef::Local(gap), ValueRef::Local(gap));
+    let eps_sq = fixed_scale_with_dtype(
+        builder,
+        ValueRef::Local(ones_mat),
+        spec.eps * spec.eps,
+        spec.shape,
+        spec.dtype,
+        spec.op,
+    )?;
+    let safe_gap = fixed_add(builder, ValueRef::Local(gap_sq), ValueRef::Local(eps_sq));
+    let eye = embed_diag_fixed(builder, ValueRef::Local(diag_ones));
+    let safe_denom = fixed_add(builder, ValueRef::Local(safe_gap), ValueRef::Local(eye));
+    let raw = fixed_div(builder, ValueRef::Local(gap), ValueRef::Local(safe_denom));
+    // Reuse I to form the mask. Select preserves even an off-diagonal -0
+    // that adding the two strict triangles of the quotient would turn into +0.
+    let mask = fixed_sub(builder, ValueRef::Local(ones_mat), ValueRef::Local(eye));
+    let offdiag = fixed_binary(
+        builder,
+        StdTensorOp::Compare(tenferro_runtime::CompareDir::Eq),
+        ValueRef::Local(mask),
+        ValueRef::Local(ones_mat),
+    );
+    Ok(builder.add_operation(
+        StdTensorOp::Select,
+        vec![
+            ValueRef::Local(offdiag),
+            ValueRef::Local(raw),
+            ValueRef::Local(mask),
+        ],
+        OperationRole::Primary,
+    )[0])
 }
 
 pub(crate) fn linearize_eigh_values(
