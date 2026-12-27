@@ -15,6 +15,27 @@ use crate::{LinalgOps, Svd, SvdGauge, SvdOptions, SvdShape, Uplo};
 // ------------------------------------------------------------ 1. forwarding
 
 #[test]
+fn linalg_traits_sealed_methods_are_implemented_in_crate() -> TestResult<()> {
+    let concrete = tensor::<f64>(tall::<f64>())?;
+    // In-crate code can construct the private token; outside crates cannot.
+    crate::LinalgOps::__sealed(&concrete, crate::private::Token);
+
+    let trace = tenferro_runtime::TraceContext::new();
+    let traced = trace.from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
+    crate::TracedLinalgOps::__sealed(&traced, crate::private::Token);
+
+    #[cfg(feature = "autodiff")]
+    {
+        let runtime = tenferro_ad::EagerRuntime::new()?;
+        runtime.with_eager_session(&mut CpuEngine::serial(), |session| {
+            crate::EagerLinalgOps::__sealed(&*session, crate::private::Token);
+            Ok::<_, tenferro_ad::Error>(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
 fn every_registry_entry_has_a_forwarding_case() {
     let cases = cases::all();
     for op in API_OPS {

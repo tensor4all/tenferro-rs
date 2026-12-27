@@ -29,6 +29,14 @@ api_ops! {
             B = <Self::Repr as crate::CoreRepr>::Bool
         }
         forward: crate::api::concrete;
+        extra_decls {
+            #[doc(hidden)]
+            fn __sealed(&self, _: crate::private::Token);
+        }
+        extra_impls {
+            #[doc(hidden)]
+            fn __sealed(&self, _: crate::private::Token) {}
+        }
     }
     layer traced { describe_only; }
     layer eager { describe_only; }

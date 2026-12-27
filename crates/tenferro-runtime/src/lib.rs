@@ -81,6 +81,9 @@ pub mod graph;
 mod metadata;
 pub mod prelude;
 mod prepare_counters;
+mod private {
+    pub struct Token;
+}
 pub mod program;
 mod row_stages;
 pub mod runtime;

@@ -192,6 +192,9 @@ mod householder;
 mod lane;
 mod options;
 pub mod prelude;
+mod private {
+    pub struct Token;
+}
 pub mod provider;
 mod rank_revealing_qr;
 mod results;

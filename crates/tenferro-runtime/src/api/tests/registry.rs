@@ -40,6 +40,14 @@ fn base() -> TR<TypedTensor<f64>> {
 // ------------------------------------------------------------ 1. forwarding
 
 #[test]
+fn core_ops_sealed_method_is_implemented_in_crate() -> TR<()> {
+    let value = base()?;
+    // In-crate code can construct the private token; outside crates cannot.
+    crate::CoreOps::__sealed(&value, crate::private::Token);
+    Ok(())
+}
+
+#[test]
 fn ops_with_options_forward_to_op_with_default_options() -> TR<()> {
     let with_options: Vec<&str> = API_OPS
         .iter()
