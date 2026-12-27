@@ -623,10 +623,12 @@ pub(crate) fn linearize_core<E: AdEmitter>(
         }
         CoreSemanticOp::Div => {
             let lhs = divide_ad_value(builder, tangent_inputs[0], primal_inputs[1])?;
-            let rhs_numerator = multiply_ad_value(builder, tangent_inputs[1], primal_inputs[0])?;
-            let denominator =
-                builder.add_op(CoreSemanticOp::Mul, &[primal_inputs[1], primal_inputs[1]])?[0];
-            let rhs = divide_ad_value(builder, rhs_numerator, denominator)?;
+            let rhs = div_denominator_term(
+                builder,
+                tangent_inputs[1],
+                primal_inputs[0],
+                primal_inputs[1],
+            )?;
             sub_ad_values(builder, lhs, rhs)?
         }
         CoreSemanticOp::Pow => {
@@ -906,10 +908,8 @@ pub(crate) fn vjp_core<E: AdEmitter>(
             };
             let rhs = if active_inputs[1] {
                 let lhs_coefficient = conjugate_if_complex(builder, primal_inputs[0])?;
-                let denominator =
-                    builder.add_op(CoreSemanticOp::Mul, &[rhs_coefficient, rhs_coefficient])?[0];
-                let rhs = multiply_ad_value(builder, cotangent, lhs_coefficient)?;
-                let rhs = divide_ad_value(builder, rhs, denominator)?;
+                let rhs =
+                    div_denominator_term(builder, cotangent, lhs_coefficient, rhs_coefficient)?;
                 let rhs = unary_ad_value(builder, CoreSemanticOp::Neg, rhs)?;
                 normalize_ad_value(builder, rhs, true, primal_inputs[1])?
             } else {
@@ -1826,6 +1826,29 @@ fn multiply_ad_value<E: AdEmitter>(
             builder.add_op(CoreSemanticOp::Mul, &[value, coefficient])?[0],
         )),
     }
+}
+
+// The unsigned denominator contribution to d(a/b), with conjugated
+// coefficients supplied by the reverse rule.
+fn div_denominator_term<E: AdEmitter>(
+    builder: &mut E,
+    seed: AdValue<E::Value>,
+    a: E::Value,
+    b: E::Value,
+) -> Result<AdValue<E::Value>, ProgramBuildError> {
+    if matches!(seed, AdValue::Absent) {
+        return Ok(AdValue::Absent);
+    }
+    if builder.value_metadata(b)?.dtype() == DType::F32 {
+        // A real f32 spectrum gap has b = eps² on the diagonal. Squaring
+        // 1e-24 underflows to zero, turning a zero contribution into 0/0.
+        let numerator = multiply_ad_value(builder, seed, a)?;
+        let scaled = divide_ad_value(builder, numerator, b)?;
+        return divide_ad_value(builder, scaled, b);
+    }
+    let square = builder.add_op(CoreSemanticOp::Mul, &[b, b])?[0];
+    let numerator = multiply_ad_value(builder, seed, a)?;
+    divide_ad_value(builder, numerator, square)
 }
 
 fn divide_ad_value<E: AdEmitter>(
