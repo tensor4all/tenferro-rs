@@ -775,10 +775,7 @@ fn pinv_owned<B: LinalgBackend + ?Sized>(
     rtol: Option<f64>,
     backend: &mut B,
 ) -> tenferro_tensor::Result<Tensor> {
-    ensure_float_or_complex("pinv", a.dtype())?;
-    let rtol = crate::options::validate_pinv_rtol(
-        rtol.unwrap_or_else(|| default_pinv_rtol(a.dtype(), a.shape())),
-    )?;
+    let rtol = resolve_pinv_rtol("pinv", a.dtype(), a.shape(), rtol)?;
     let outputs = three(backend.svd(a)?, "pinv")?;
     pinv_from_svd(outputs, rtol, backend)
 }
@@ -787,10 +784,7 @@ fn pinv_read<B: LinalgBackend + ?Sized>(
     rtol: Option<f64>,
     backend: &mut B,
 ) -> tenferro_tensor::Result<Tensor> {
-    ensure_float_or_complex("pinv", a.dtype())?;
-    let rtol = crate::options::validate_pinv_rtol(
-        rtol.unwrap_or_else(|| default_pinv_rtol(a.dtype(), a.shape())),
-    )?;
+    let rtol = resolve_pinv_rtol("pinv", a.dtype(), a.shape(), rtol)?;
     let outputs = three(backend.svd_read(a)?, "pinv_read")?;
     pinv_from_svd(outputs, rtol, backend)
 }
@@ -934,10 +928,7 @@ pub(crate) fn pinv_read_into(
     session: &mut dyn Engine,
 ) -> tenferro_tensor::Result<()> {
     const OP: &str = "pinv_into";
-    ensure_float_or_complex(OP, a.dtype())?;
-    let rtol = crate::options::validate_pinv_rtol(
-        rtol.unwrap_or_else(|| default_pinv_rtol(a.dtype(), a.shape())),
-    )?;
+    let rtol = resolve_pinv_rtol(OP, a.dtype(), a.shape(), rtol)?;
     if a.shape().len() < 2 {
         return Err(tenferro_tensor::Error::rank_mismatch(
             OP,
@@ -1105,6 +1096,16 @@ fn can_square_without_abs(dtype: DType, axes_len: usize, ord: Option<f64>) -> bo
 
 fn validate_axes(op: &'static str, rank: usize, axes: &[usize]) -> tenferro_tensor::Result<()> {
     tenferro_tensor::validate::validate_unique_axes(op, "dim", rank, axes)
+}
+
+fn resolve_pinv_rtol(
+    op: &'static str,
+    dtype: DType,
+    shape: &[usize],
+    rtol: Option<f64>,
+) -> tenferro_tensor::Result<f64> {
+    ensure_float_or_complex(op, dtype)?;
+    crate::options::validate_pinv_rtol(rtol.unwrap_or_else(|| default_pinv_rtol(dtype, shape)))
 }
 
 fn default_pinv_rtol(dtype: DType, shape: &[usize]) -> f64 {
