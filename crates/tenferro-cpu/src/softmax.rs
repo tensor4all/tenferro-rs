@@ -487,6 +487,9 @@ impl SoftmaxFloat for f64 {
 /// none, so entry `j = 0` tells the two apart. Without such a row this sequential pass reads
 /// `inner * outer` entries, one per row, and not the tensor.
 fn restore_masked_in_nan_rows(shape: AxisShape, mask: &MaskRef<'_>, log: bool, y: &mut [f64]) {
+    if y.is_empty() {
+        return;
+    }
     let masked_out = if log { f64::NEG_INFINITY } else { 0.0 };
     let inner = shape.inner;
     for (o, slab) in y.chunks_exact_mut(inner * shape.axis_len).enumerate() {

@@ -903,6 +903,65 @@ fn softmax_row_masked_f64_nan_rows_keep_masked_entries_and_other_rows() {
 }
 
 #[test]
+fn softmax_row_masked_f64_nan_row_restores_j0_and_other_masked_entries() {
+    // `restore_masked_in_nan_rows` walks `j` from high to low so `j = 0` (the NaN marker of the
+    // row) is still `NaN` when the other masked entries are tested. A row with both `j = 0`
+    // masked and a masked `j > 0` must restore both to exact `0` / `-inf`.
+    let mut engine = cpu_engine(1).unwrap();
+    for (shape, axis) in [([4_usize, 2], 0_usize), ([2_usize, 4], 1_usize)] {
+        let inner: usize = shape[..axis].iter().product();
+        let axis_len = shape[axis];
+        let outer: usize = shape[axis + 1..].iter().product();
+        let n: usize = shape.iter().product();
+        let idx = |i: usize, j: usize, o: usize| i + inner * (j + axis_len * o);
+        let mut mask = vec![true; n];
+        mask[idx(0, 0, 0)] = false;
+        mask[idx(0, 2, 0)] = false;
+        let mut x = vec![0.5_f64; n];
+        x[idx(0, 1, 0)] = f64::NAN;
+        let xt = Tensor::from_vec_col_major(shape.to_vec(), x).unwrap();
+        let mt = Tensor::from_vec_col_major(shape.to_vec(), mask).unwrap();
+        for log in [false, true] {
+            let y = engine
+                .softmax_row_read(
+                    TensorRead::from_tensor(&xt),
+                    Some(TensorRead::from_tensor(&mt)),
+                    axis,
+                    log,
+                )
+                .unwrap()
+                .unwrap();
+            let y = y.as_slice::<f64>().unwrap();
+            let masked_out = if log { f64::NEG_INFINITY } else { 0.0 };
+            let case = format!("shape={shape:?} axis={axis} log={log}");
+            for j in [0, 2] {
+                assert_eq!(
+                    y[idx(0, j, 0)].to_bits(),
+                    masked_out.to_bits(),
+                    "{case} masked j={j}"
+                );
+            }
+            for j in [1, 3] {
+                assert!(y[idx(0, j, 0)].is_nan(), "{case} kept j={j}");
+            }
+            for o in 0..outer {
+                for i in 0..inner {
+                    if i == 0 && o == 0 {
+                        continue;
+                    }
+                    for j in 0..axis_len {
+                        assert!(
+                            y[idx(i, j, o)].is_finite(),
+                            "{case} other row i={i} o={o} j={j}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn softmax_row_short_row_forward_propagates_error_and_uses_uninit_pool_scratch() {
     // `PooledScratch::acquire_with_capacity` reuses a pooled allocation with `len == 0`
     // without zero-filling, and returns it to the pool on drop.
