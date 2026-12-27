@@ -28,8 +28,14 @@ fn download(engine: &mut dyn ExecutionEngine, tensor: &Tensor) -> Tensor {
         .unwrap()
 }
 
-fn host_f64(tensor: &Tensor) -> Vec<f64> {
-    match tensor.dtype() {
+fn host_f64(tensor: &Tensor, expected: DType) -> Vec<f64> {
+    assert_eq!(
+        tensor.dtype(),
+        expected,
+        "unexpected dtype {:?}, expected {expected:?}",
+        tensor.dtype()
+    );
+    match expected {
         DType::F64 => tensor.as_slice::<f64>().unwrap().to_vec(),
         DType::F32 => tensor
             .as_slice::<f32>()
@@ -220,7 +226,7 @@ fn eager_value_and_grad(
             .runtime()
             .with_eager_session(&mut *engine, |s| s.duplicate_value(&y))
             .unwrap();
-        host_f64(&download(&mut *engine, &t))
+        host_f64(&download(&mut *engine, &t), host.x.dtype())
     };
     let weights: Vec<f64> = value
         .iter()
@@ -252,7 +258,7 @@ fn eager_value_and_grad(
             .runtime()
             .with_eager_session(&mut *engine, |s| s.duplicate_value(&grad))
             .unwrap();
-        host_f64(&download(&mut *engine, &t))
+        host_f64(&download(&mut *engine, &t), host.x.dtype())
     };
     (value, grad)
 }
@@ -263,9 +269,7 @@ fn eager_value_and_grad(
 /// inputs are O(1), so F32 parity is checked against an O(1) scale.
 fn scale(dtype: DType) -> f64 {
     if dtype == DType::F64 {
-        // LayerNorm's VJP cancels O(1) terms to ~1e-7. A 5e-16 floor
-        // allows a few O(1) rounding errors but still rejects a lost gradient.
-        5e-4
+        1e-6
     } else {
         1.0
     }
@@ -300,11 +304,18 @@ fn test_gpu_composites_eager_values_and_gradients_match_cpu() {
                 scale(dtype),
                 &format!("{op:?} {dtype:?} value"),
             );
+            // LayerNorm's VJP cancels O(1) terms to ~1e-7; only that F64
+            // gradient keeps the wider 5e-4 floor.
+            let grad_scale = if dtype == DType::F64 && matches!(op, Op::LayerNorm) {
+                5e-4
+            } else {
+                scale(dtype)
+            };
             assert_parity(
                 &gpu_grad,
                 &cpu_grad,
                 tol,
-                scale(dtype),
+                grad_scale,
                 &format!("{op:?} {dtype:?} grad"),
             );
             assert!(
@@ -370,7 +381,7 @@ fn test_gpu_softmax_nan_and_infinity_policy_matches_cpu() {
                     .runtime()
                     .with_eager_session(&mut *engine, |s| s.duplicate_value(&y))
                     .unwrap();
-                host_f64(&download(&mut *engine, &t))
+                host_f64(&download(&mut *engine, &t), DType::F64)
             }
         };
         let cpu_value = run(&cpu, &mut cpu_engine);
@@ -468,13 +479,13 @@ fn test_gpu_composites_traced_values_match_cpu() {
         let host = inputs(dtype);
         for op in OPS {
             let (y, bindings) = traced_op(&trace, op, &host);
-            let cpu_value = host_f64(&run_traced(&cpu, &mut cpu_engine, &y, &bindings));
+            let cpu_value = host_f64(&run_traced(&cpu, &mut cpu_engine, &y, &bindings), dtype);
             let device_bindings: Vec<(TracedTensor, Tensor)> = bindings
                 .iter()
                 .map(|(p, t)| (p.clone(), upload_tensor(backend.runtime(), t).unwrap()))
                 .collect();
             let out = run_traced(&gpu, &mut backend, &y, &device_bindings);
-            let gpu_value = host_f64(&download_tensor(backend.runtime(), &out).unwrap());
+            let gpu_value = host_f64(&download_tensor(backend.runtime(), &out).unwrap(), dtype);
             assert_parity(
                 &gpu_value,
                 &cpu_value,
@@ -552,7 +563,14 @@ fn test_gpu_composites_concrete_session_matches_cpu() {
         }
         .unwrap();
         let out = download_tensor(gpu.runtime(), &out).unwrap();
-        assert_parity(&host_f64(&out), &host_f64(&expected), 1e-12, 1e-6, name);
+        let dtype = host.x.dtype();
+        assert_parity(
+            &host_f64(&out, dtype),
+            &host_f64(&expected, dtype),
+            1e-12,
+            1e-6,
+            name,
+        );
     }
 }
 
