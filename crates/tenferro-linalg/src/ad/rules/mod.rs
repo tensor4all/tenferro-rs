@@ -117,6 +117,16 @@ fn invalid_dim_expr(op: &'static str, err: impl std::fmt::Display) -> ADRuleErro
     )
 }
 
+fn concrete_batch_dims(batch_shape: &[DimExpr]) -> Option<Vec<usize>> {
+    batch_shape
+        .iter()
+        .map(|dim| match dim {
+            DimExpr::Const(value) => Some(*value),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Resolve concrete rectangular dimensions, or recognize a structurally
 /// square symbolic matrix without inventing concrete extent values.
 fn concrete_rectangular_dims(
@@ -228,8 +238,13 @@ fn lu_factor_tangents(
         rank,
     } = shape;
     let k = DimExpr::min(m.clone(), n.clone());
+    let concrete_all = concrete_dims.and_then(|(m_size, n_size)| {
+        concrete_batch_dims(batch_shape).map(|batch_sizes| (m_size, n_size, batch_sizes))
+    });
     let (l_square, u_square, symbolic_l_selector, symbolic_u_selector_t) =
-        if let Some((m_size, n_size)) = concrete_dims {
+        if let Some((m_size, n_size, _)) = &concrete_all {
+            let m_size = *m_size;
+            let n_size = *n_size;
             let l_square = if m_size > n_size {
                 ValueRef::Local(augment_unit_lower_to_square_fixed(
                     builder,
@@ -354,12 +369,10 @@ fn lu_factor_tangents(
             vec![false, true],
             rank,
         );
-        Some(match (concrete_dims, symbolic_u_selector_t) {
-            (Some((m_size, n_size)), _) if n_size > m_size => take_leading_cols_linear(
-                builder,
-                dl_full,
-                LeadingMatrixSlice::new(m_size, n_size, dtype, batch_shape, l.clone(), rank),
-            ),
+        Some(match (&concrete_all, symbolic_u_selector_t) {
+            (Some((m_size, n_size, batch_sizes)), _) if *n_size > *m_size => {
+                slice_cols_linear(builder, dl_full, *m_size, 0, *m_size, batch_sizes)
+            }
             (None, Some(selector_t)) => matmul_linear(
                 builder,
                 ValueRef::Local(dl_full),
@@ -381,12 +394,10 @@ fn lu_factor_tangents(
             vec![true, false],
             rank,
         );
-        Some(match (concrete_dims, symbolic_l_selector) {
-            (Some((m_size, n_size)), _) if m_size > n_size => take_leading_rows_linear(
-                builder,
-                du_full,
-                LeadingMatrixSlice::new(n_size, m_size, dtype, batch_shape, u.clone(), rank),
-            ),
+        Some(match (&concrete_all, symbolic_l_selector) {
+            (Some((m_size, n_size, batch_sizes)), _) if *m_size > *n_size => {
+                slice_rows_linear(builder, du_full, 0, *n_size, *n_size, batch_sizes)
+            }
             (None, Some(selector)) => matmul_linear(
                 builder,
                 ValueRef::Local(selector),
@@ -1517,25 +1528,14 @@ fn linearize_qr_with_factors(
     let matrix_rank = input_shape.len();
     let dtype = ctx.dtype_of(&ValueRef::External(primal_in[0].clone()))?;
 
-    if let Some((m_size, n_size)) = concrete_dims.filter(|(m_size, n_size)| n_size > m_size) {
+    let concrete_batch = concrete_batch_dims(batch_shape);
+    if let (Some((m_size, n_size)), Some(batch_sizes)) = (
+        concrete_dims.filter(|(m_size, n_size)| n_size > m_size),
+        concrete_batch.as_deref(),
+    ) {
         let qh = adjoint_matrix_fixed(builder, q.clone(), matrix_rank, dtype);
-        let leading_selector =
-            leading_column_selector_fixed(builder, dtype, m_size, n_size, batch_shape, r.clone());
-        let leading_selector_t =
-            transpose_matrix_fixed(builder, ValueRef::Local(leading_selector), matrix_rank);
-        let da_leading = matmul_linear(
-            builder,
-            ValueRef::Local(da),
-            ValueRef::Local(leading_selector_t),
-            vec![true, false],
-            matrix_rank,
-        );
-        let r_leading = matmul_fixed(
-            builder,
-            r.clone(),
-            ValueRef::Local(leading_selector_t),
-            matrix_rank,
-        );
+        let da_leading = slice_cols_linear(builder, da, m_size, 0, m_size, batch_sizes);
+        let r_leading = slice_cols_fixed(builder, r.clone(), m_size, 0, m_size, batch_sizes);
         let r_leading_h =
             adjoint_matrix_fixed(builder, ValueRef::Local(r_leading), matrix_rank, dtype);
         let da_leading_h = adjoint_matrix_linear(builder, da_leading, matrix_rank, dtype);
@@ -1593,7 +1593,7 @@ fn linearize_qr_with_factors(
             None
         };
 
-        let mut dr = if r_active {
+        let dr = if r_active {
             let dr_leading = matmul_linear(
                 builder,
                 ValueRef::Local(dr_leading_hat),
@@ -1601,42 +1601,9 @@ fn linearize_qr_with_factors(
                 vec![true, false],
                 matrix_rank,
             );
-            Some(matmul_linear(
-                builder,
-                ValueRef::Local(dr_leading),
-                ValueRef::Local(leading_selector),
-                vec![true, false],
-                matrix_rank,
-            ))
-        } else {
-            None
-        };
-
-        let trailing_cols = n_size - m_size;
-        if r_active && trailing_cols > 0 {
-            let trailing_selector = trailing_column_selector_fixed(
-                builder,
-                dtype,
-                m_size,
-                trailing_cols,
-                batch_shape,
-                r.clone(),
-            );
-            let trailing_selector_t =
-                transpose_matrix_fixed(builder, ValueRef::Local(trailing_selector), matrix_rank);
-            let da_trailing = matmul_linear(
-                builder,
-                ValueRef::Local(da),
-                ValueRef::Local(trailing_selector_t),
-                vec![true, false],
-                matrix_rank,
-            );
-            let r_trailing = matmul_fixed(
-                builder,
-                r.clone(),
-                ValueRef::Local(trailing_selector_t),
-                matrix_rank,
-            );
+            let da_trailing = slice_cols_linear(builder, da, m_size, m_size, n_size, batch_sizes);
+            let r_trailing =
+                slice_cols_fixed(builder, r.clone(), m_size, m_size, n_size, batch_sizes);
             let qt_da_trailing = matmul_linear(
                 builder,
                 ValueRef::Local(qh),
@@ -1653,22 +1620,17 @@ fn linearize_qr_with_factors(
                 matrix_rank,
             );
             let dr_trailing = linear_sub(builder, qt_da_trailing, omega_r_trailing);
-            let dr_trailing_full = matmul_linear(
-                builder,
-                ValueRef::Local(dr_trailing),
-                ValueRef::Local(trailing_selector),
-                vec![true, false],
-                matrix_rank,
-            );
-            if let Some(current_dr) = dr {
-                dr = Some(linear_add(builder, current_dr, dr_trailing_full));
-            }
-        }
+            Some(concat_cols_linear(builder, dr_leading, dr_trailing))
+        } else {
+            None
+        };
 
         return Ok(vec![dq, dr]);
     }
 
-    if concrete_dims.is_none() {
+    if concrete_dims.is_none()
+        || concrete_dims.is_some_and(|(m_size, n_size)| n_size > m_size && concrete_batch.is_none())
+    {
         let k = DimExpr::min(m.clone(), n.clone());
         let qh = adjoint_matrix_fixed(builder, q.clone(), matrix_rank, dtype);
         let leading_selector = leading_column_selector_symbolic(

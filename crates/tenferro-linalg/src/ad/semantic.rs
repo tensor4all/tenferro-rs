@@ -22,6 +22,7 @@ use tenferro_runtime::ShapeExtent;
 use tenferro_runtime::StdTensorOp;
 use tenferro_runtime::SymDim;
 use tenferro_runtime::TensorInputKey;
+use tenferro_tensor::{PadConfig, SliceConfig};
 
 use super::LinalgAdRule;
 use crate::extension::{LinalgExtensionOp, LinalgOp};
@@ -1437,6 +1438,23 @@ fn transpose_semantic_linear_fragment_operation(
             let value = builder.add_op(CoreSemanticOp::Triu { k: *k }, &[cotangent])?[0];
             unary(value)
         }
+        SemanticLinearFragmentOp::Core(CoreSemanticOp::Slice(config)) => {
+            transpose_slice(context, operation, cotangent, config, active_mask, builder)
+        }
+        SemanticLinearFragmentOp::Core(CoreSemanticOp::Pad(config)) => {
+            transpose_pad(context, operation, cotangent, config, active_mask, builder)
+        }
+        SemanticLinearFragmentOp::Core(CoreSemanticOp::Concatenate { axis, input_count }) => {
+            transpose_concatenate(
+                context,
+                operation,
+                cotangent,
+                *axis,
+                *input_count,
+                active_mask,
+                builder,
+            )
+        }
         SemanticLinearFragmentOp::Extension(extension) => transpose_linalg_extension(
             extension.as_ref(),
             operation,
@@ -1454,6 +1472,352 @@ fn transpose_semantic_linear_fragment_operation(
             context.role,
             format!("unsupported linear linalg fragment operation {other:?}"),
         )),
+    }
+}
+
+fn transpose_slice(
+    context: &SemanticLinearFragmentTransposeContext<'_>,
+    operation: &SemanticLinearFragmentOperation,
+    cotangent: ProgramValue,
+    config: &SliceConfig,
+    active_mask: &[bool],
+    builder: &mut SemanticProgramBuilder,
+) -> Result<Vec<Option<ProgramValue>>, SemanticAdError> {
+    if operation.inputs.len() != 1 || active_mask.len() != 1 {
+        return Err(semantic_internal(
+            context.role,
+            "linear slice fragment has malformed arity",
+        ));
+    }
+    if !active_mask[0] {
+        return Ok(vec![None]);
+    }
+    let input_shape = resolve_fragment_concrete_shape(
+        context,
+        &operation.inputs[0],
+        builder,
+        "linear slice fragment requires a concrete input shape",
+    )?;
+    let rank = input_shape.len();
+    if config.starts.len() != rank || config.limits.len() != rank || config.strides.len() != rank {
+        return Err(semantic_internal(
+            context.role,
+            "linear slice config rank does not match its input rank",
+        ));
+    }
+    let mut edge_padding_low = Vec::with_capacity(rank);
+    let mut edge_padding_high = Vec::with_capacity(rank);
+    let mut interior_padding = Vec::with_capacity(rank);
+    for (axis, input_extent) in input_shape.iter().copied().enumerate() {
+        let start = config.starts[axis];
+        let limit = config.limits[axis];
+        let stride = config.strides[axis];
+        if stride == 0 || start > limit || limit > input_extent {
+            return Err(semantic_internal(
+                context.role,
+                "linear slice config is invalid for its concrete input shape",
+            ));
+        }
+        let selected_len = if limit == start {
+            0
+        } else {
+            (limit - start).div_ceil(stride)
+        };
+        let covered = if selected_len == 0 {
+            0
+        } else {
+            (selected_len - 1)
+                .checked_mul(stride)
+                .and_then(|value| value.checked_add(1))
+                .ok_or_else(|| {
+                    semantic_internal(context.role, "linear slice inverse padding overflowed")
+                })?
+        };
+        edge_padding_low.push(i64::try_from(start).map_err(|_| {
+            semantic_internal(context.role, "linear slice start does not fit in i64")
+        })?);
+        edge_padding_high.push(i64::try_from(input_extent - start - covered).map_err(|_| {
+            semantic_internal(
+                context.role,
+                "linear slice high padding does not fit in i64",
+            )
+        })?);
+        interior_padding.push(i64::try_from(stride - 1).map_err(|_| {
+            semantic_internal(
+                context.role,
+                "linear slice interior padding does not fit in i64",
+            )
+        })?);
+    }
+    let value = builder.add_op(
+        CoreSemanticOp::Pad(PadConfig {
+            edge_padding_low,
+            edge_padding_high,
+            interior_padding,
+        }),
+        &[cotangent],
+    )?[0];
+    Ok(vec![Some(value)])
+}
+
+fn transpose_pad(
+    context: &SemanticLinearFragmentTransposeContext<'_>,
+    operation: &SemanticLinearFragmentOperation,
+    cotangent: ProgramValue,
+    config: &PadConfig,
+    active_mask: &[bool],
+    builder: &mut SemanticProgramBuilder,
+) -> Result<Vec<Option<ProgramValue>>, SemanticAdError> {
+    if operation.inputs.len() != 1 || active_mask.len() != 1 {
+        return Err(semantic_internal(
+            context.role,
+            "linear pad fragment has malformed arity",
+        ));
+    }
+    if !active_mask[0] {
+        return Ok(vec![None]);
+    }
+    let input_shape = resolve_fragment_concrete_shape(
+        context,
+        &operation.inputs[0],
+        builder,
+        "linear pad fragment requires a concrete input shape",
+    )?;
+    let rank = input_shape.len();
+    if config.edge_padding_low.len() != rank
+        || config.edge_padding_high.len() != rank
+        || config.interior_padding.len() != rank
+    {
+        return Err(semantic_internal(
+            context.role,
+            "linear pad config rank does not match its input rank",
+        ));
+    }
+    let mut starts = Vec::with_capacity(rank);
+    let mut limits = Vec::with_capacity(rank);
+    let mut strides = Vec::with_capacity(rank);
+    let mut edge_padding_low = Vec::with_capacity(rank);
+    let mut edge_padding_high = Vec::with_capacity(rank);
+    for (axis, input_extent) in input_shape.iter().copied().enumerate() {
+        let input_extent_i = input_extent as i128;
+        let low = i128::from(config.edge_padding_low[axis]);
+        let high = i128::from(config.edge_padding_high[axis]);
+        let interior = i128::from(config.interior_padding[axis]);
+        if interior < 0 {
+            return Err(semantic_internal(
+                context.role,
+                "negative interior padding has no linear transpose",
+            ));
+        }
+        let stride = interior + 1;
+        let base = if input_extent == 0 {
+            0
+        } else {
+            (input_extent_i - 1) * stride + 1
+        };
+        let output_extent = low + high + base;
+        if output_extent < 0 {
+            return Err(semantic_internal(
+                context.role,
+                "linear pad output extent is negative",
+            ));
+        }
+        let ceil_div =
+            |num: i128, den: i128| num.div_euclid(den) + i128::from(num.rem_euclid(den) != 0);
+        let first_kept = if low < 0 { ceil_div(-low, stride) } else { 0 };
+        let first_dropped_after = ceil_div(output_extent - low, stride);
+        let start_index = first_kept.clamp(0, input_extent_i);
+        let end_index = first_dropped_after
+            .clamp(0, input_extent_i)
+            .max(start_index);
+        let (slice_start, slice_limit) = if end_index > start_index {
+            (
+                low + start_index * stride,
+                low + (end_index - 1) * stride + 1,
+            )
+        } else {
+            let empty = (low + start_index * stride).clamp(0, output_extent);
+            (empty, empty)
+        };
+        if !(0 <= slice_start && slice_start <= slice_limit && slice_limit <= output_extent) {
+            return Err(semantic_internal(
+                context.role,
+                "linear pad transpose produced an invalid slice",
+            ));
+        }
+        starts.push(usize::try_from(slice_start).map_err(|_| {
+            semantic_internal(context.role, "linear pad slice start does not fit in usize")
+        })?);
+        limits.push(usize::try_from(slice_limit).map_err(|_| {
+            semantic_internal(context.role, "linear pad slice limit does not fit in usize")
+        })?);
+        strides.push(usize::try_from(stride).map_err(|_| {
+            semantic_internal(
+                context.role,
+                "linear pad slice stride does not fit in usize",
+            )
+        })?);
+        edge_padding_low.push(i64::try_from(start_index).map_err(|_| {
+            semantic_internal(context.role, "linear pad low padding does not fit in i64")
+        })?);
+        edge_padding_high.push(i64::try_from(input_extent_i - end_index).map_err(|_| {
+            semantic_internal(context.role, "linear pad high padding does not fit in i64")
+        })?);
+    }
+    let sliced = builder.add_op(
+        CoreSemanticOp::Slice(SliceConfig {
+            starts,
+            limits,
+            strides,
+        }),
+        &[cotangent],
+    )?[0];
+    let value = if edge_padding_low.iter().all(|padding| *padding == 0)
+        && edge_padding_high.iter().all(|padding| *padding == 0)
+    {
+        sliced
+    } else {
+        builder.add_op(
+            CoreSemanticOp::Pad(PadConfig {
+                edge_padding_low,
+                edge_padding_high,
+                interior_padding: vec![0; rank],
+            }),
+            &[sliced],
+        )?[0]
+    };
+    Ok(vec![Some(value)])
+}
+
+fn transpose_concatenate(
+    context: &SemanticLinearFragmentTransposeContext<'_>,
+    operation: &SemanticLinearFragmentOperation,
+    cotangent: ProgramValue,
+    axis: usize,
+    input_count: usize,
+    active_mask: &[bool],
+    builder: &mut SemanticProgramBuilder,
+) -> Result<Vec<Option<ProgramValue>>, SemanticAdError> {
+    if operation.inputs.len() != input_count || active_mask.len() != input_count {
+        return Err(semantic_internal(
+            context.role,
+            "linear concatenate fragment has malformed arity",
+        ));
+    }
+    let mut result = vec![None; input_count];
+    let mut axis_offset = 0_usize;
+    for input_index in 0..input_count {
+        let input_shape = resolve_fragment_concrete_shape(
+            context,
+            &operation.inputs[input_index],
+            builder,
+            "linear concatenate fragment requires concrete input shapes",
+        )?;
+        if axis >= input_shape.len() {
+            return Err(semantic_internal(
+                context.role,
+                "linear concatenate axis is outside its input rank",
+            ));
+        }
+        let next_axis_offset = axis_offset.checked_add(input_shape[axis]).ok_or_else(|| {
+            semantic_internal(
+                context.role,
+                "linear concatenate cotangent offset overflowed",
+            )
+        })?;
+        if active_mask[input_index] {
+            let mut starts = vec![0; input_shape.len()];
+            starts[axis] = axis_offset;
+            let mut limits = input_shape;
+            limits[axis] = next_axis_offset;
+            let strides = vec![1; limits.len()];
+            let sliced = builder.add_op(
+                CoreSemanticOp::Slice(SliceConfig {
+                    starts,
+                    limits,
+                    strides,
+                }),
+                &[cotangent],
+            )?[0];
+            result[input_index] = Some(sliced);
+        }
+        axis_offset = next_axis_offset;
+    }
+    Ok(result)
+}
+
+fn resolve_fragment_concrete_shape(
+    context: &SemanticLinearFragmentTransposeContext<'_>,
+    value: &SemanticLinearFragmentInput,
+    builder: &SemanticProgramBuilder,
+    missing_message: &'static str,
+) -> Result<Vec<usize>, SemanticAdError> {
+    let mut cache = HashMap::new();
+    let dims = semantic_linear_fragment_value_shape(
+        context.fragment,
+        value,
+        context.external_values,
+        context.shape_sources,
+        builder,
+        context.role,
+        &mut cache,
+    )?
+    .ok_or_else(|| semantic_internal(context.role, missing_message))?;
+    dims.iter()
+        .map(|dim| eval_concrete_fragment_dim(dim, context.shape_sources, builder))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| semantic_internal(context.role, missing_message))
+}
+
+fn eval_static_dim(dim: &DimExpr) -> Option<usize> {
+    match dim {
+        DimExpr::Const(value) => Some(*value),
+        DimExpr::InputDim { .. } => None,
+        DimExpr::Add(lhs, rhs) => eval_static_dim(lhs)?.checked_add(eval_static_dim(rhs)?),
+        DimExpr::Sub(lhs, rhs) => eval_static_dim(lhs)?.checked_sub(eval_static_dim(rhs)?),
+        DimExpr::Mul(lhs, rhs) => eval_static_dim(lhs)?.checked_mul(eval_static_dim(rhs)?),
+        DimExpr::FloorDiv(lhs, rhs) => {
+            let rhs = eval_static_dim(rhs)?;
+            eval_static_dim(lhs)?.checked_div(rhs)
+        }
+        DimExpr::Min(lhs, rhs) => Some(eval_static_dim(lhs)?.min(eval_static_dim(rhs)?)),
+        DimExpr::Max(lhs, rhs) => Some(eval_static_dim(lhs)?.max(eval_static_dim(rhs)?)),
+    }
+}
+
+fn eval_concrete_fragment_dim(
+    dim: &DimExpr,
+    shape_sources: &[ProgramValue],
+    builder: &SemanticProgramBuilder,
+) -> Option<usize> {
+    match dim {
+        DimExpr::Const(value) => Some(*value),
+        DimExpr::InputDim { input_idx, axis } => {
+            let source = *shape_sources.get(*input_idx)?;
+            let meta = builder.value_metadata(source).ok()?;
+            match meta.shape().get(*axis)? {
+                ShapeExtent::Exact(expr) => eval_static_dim(expr),
+                _ => None,
+            }
+        }
+        DimExpr::Add(lhs, rhs) => eval_concrete_fragment_dim(lhs, shape_sources, builder)?
+            .checked_add(eval_concrete_fragment_dim(rhs, shape_sources, builder)?),
+        DimExpr::Sub(lhs, rhs) => eval_concrete_fragment_dim(lhs, shape_sources, builder)?
+            .checked_sub(eval_concrete_fragment_dim(rhs, shape_sources, builder)?),
+        DimExpr::Mul(lhs, rhs) => eval_concrete_fragment_dim(lhs, shape_sources, builder)?
+            .checked_mul(eval_concrete_fragment_dim(rhs, shape_sources, builder)?),
+        DimExpr::FloorDiv(lhs, rhs) => {
+            let rhs = eval_concrete_fragment_dim(rhs, shape_sources, builder)?;
+            eval_concrete_fragment_dim(lhs, shape_sources, builder)?.checked_div(rhs)
+        }
+        DimExpr::Min(lhs, rhs) => Some(
+            eval_concrete_fragment_dim(lhs, shape_sources, builder)?
+                .min(eval_concrete_fragment_dim(rhs, shape_sources, builder)?),
+        ),
+        DimExpr::Max(lhs, rhs) => Some(
+            eval_concrete_fragment_dim(lhs, shape_sources, builder)?
+                .max(eval_concrete_fragment_dim(rhs, shape_sources, builder)?),
+        ),
     }
 }
 
@@ -1666,6 +2030,27 @@ fn semantic_linear_fragment_operation_output_shape(
                     _ => Ok(None),
                 },
                 LinalgOp::LuSolvePrepared { .. } => input_shape(3, cache),
+                LinalgOp::TriangularSolve { .. }
+                | LinalgOp::Solve
+                | LinalgOp::FullPivLuSolve { .. } => input_shape(1, cache),
+                LinalgOp::HouseholderQrThinQ { .. } => Ok(input_shape(0, cache)?.map(|shape| {
+                    let (rows, cols, batch) = semantic_linear_fragment_matrix_shape_parts(&shape);
+                    let mut out = vec![
+                        rows.clone(),
+                        DimExpr::Min(Box::new(rows.clone()), Box::new(cols.clone())),
+                    ];
+                    out.extend_from_slice(batch);
+                    out
+                })),
+                LinalgOp::HouseholderQrR { .. } => Ok(input_shape(0, cache)?.map(|shape| {
+                    let (rows, cols, batch) = semantic_linear_fragment_matrix_shape_parts(&shape);
+                    let mut out = vec![
+                        DimExpr::Min(Box::new(rows.clone()), Box::new(cols.clone())),
+                        cols.clone(),
+                    ];
+                    out.extend_from_slice(batch);
+                    out
+                })),
                 // The eigenvalue-value rule re-emits `Eigh` inside the linear
                 // fragment to reach the eigenvectors, so the fragment shape
                 // resolver must describe both outputs: the eigenvector matrix
@@ -1701,6 +2086,9 @@ fn semantic_linear_fragment_operation_output_shape(
         }
         SemanticLinearFragmentOp::Core(
             CoreSemanticOp::Convert { .. }
+            | CoreSemanticOp::Add
+            | CoreSemanticOp::Sub
+            | CoreSemanticOp::Div
             | CoreSemanticOp::Neg
             | CoreSemanticOp::Conj
             // Hadamard products in a linalg linear fragment keep the operand
@@ -1710,6 +2098,89 @@ fn semantic_linear_fragment_operation_output_shape(
             | CoreSemanticOp::Tril { .. }
             | CoreSemanticOp::Triu { .. },
         ) => input_shape(0, cache),
+        SemanticLinearFragmentOp::Core(CoreSemanticOp::DotGeneral { config }) => {
+            if config.lhs_contracting_dims.as_slice() != [1]
+                || config.rhs_contracting_dims.as_slice() != [0]
+            {
+                return Ok(None);
+            }
+            match (input_shape(0, cache)?, input_shape(1, cache)?) {
+                (Some(lhs), Some(rhs)) if lhs.len() >= 2 && rhs.len() >= 2 => {
+                    let mut out = Vec::with_capacity(lhs.len());
+                    out.push(lhs[0].clone());
+                    out.push(rhs[1].clone());
+                    out.extend_from_slice(&lhs[2..]);
+                    Ok(Some(out))
+                }
+                _ => Ok(None),
+            }
+        }
+        SemanticLinearFragmentOp::Core(CoreSemanticOp::Slice(config)) => {
+            let mut out = Vec::with_capacity(config.starts.len());
+            for ((&start, &limit), &stride) in config
+                .starts
+                .iter()
+                .zip(&config.limits)
+                .zip(&config.strides)
+            {
+                if stride == 0 || start > limit {
+                    return Ok(None);
+                }
+                let len = if limit == start {
+                    0
+                } else {
+                    (limit - start).div_ceil(stride)
+                };
+                out.push(DimExpr::Const(len));
+            }
+            Ok(Some(out))
+        }
+        SemanticLinearFragmentOp::Core(CoreSemanticOp::Concatenate { axis, input_count }) => {
+            if *input_count == 0 {
+                return Ok(None);
+            }
+            let Some(mut out) = input_shape(0, cache)? else {
+                return Ok(None);
+            };
+            if *axis >= out.len() {
+                return Ok(None);
+            }
+            for idx in 1..*input_count {
+                let Some(part) = input_shape(idx, cache)? else {
+                    return Ok(None);
+                };
+                if *axis >= part.len() {
+                    return Ok(None);
+                }
+                out[*axis] = DimExpr::add(out[*axis].clone(), part[*axis].clone());
+            }
+            Ok(Some(out))
+        }
+        SemanticLinearFragmentOp::Core(CoreSemanticOp::EmbedDiag { axis_a, axis_b }) => {
+            Ok(input_shape(0, cache)?.and_then(|shape| {
+                let out_rank = shape.len() + 1;
+                if *axis_a >= out_rank || *axis_b >= out_rank || axis_a == axis_b {
+                    return None;
+                }
+                let diag_axis = if *axis_a < *axis_b {
+                    *axis_a
+                } else {
+                    *axis_a - 1
+                };
+                let diag_dim = shape.get(diag_axis)?.clone();
+                let mut out = Vec::with_capacity(out_rank);
+                let mut in_idx = 0;
+                for out_axis in 0..out_rank {
+                    if out_axis == *axis_b {
+                        out.push(diag_dim.clone());
+                    } else {
+                        out.push(shape.get(in_idx)?.clone());
+                        in_idx += 1;
+                    }
+                }
+                Some(out)
+            }))
+        }
         SemanticLinearFragmentOp::Core(CoreSemanticOp::Transpose { perm }) => {
             Ok(input_shape(0, cache)?
                 .map(|shape| perm.iter().map(|axis| shape[*axis].clone()).collect()))

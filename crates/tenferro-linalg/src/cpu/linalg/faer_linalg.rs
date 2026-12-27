@@ -603,8 +603,9 @@ fn lu_impl<T: FaerLinalg>(
     let u_shape = matrix_with_batch_shape(k, n, batch_shape);
     let batch = checked_product(OP, "batch shape", batch_shape)?;
     if has_zero_dim(view.shape()) {
+        // With no columns there are no row swaps, but P still has m rows and m columns.
         return Ok([
-            tensor_from_vec_with_template(p_shape, Vec::new(), placement)?,
+            with_exec::pooled_identity(buffers, OP, "permutation matrix", &p_shape, placement)?,
             tensor_from_vec_with_template(l_shape, Vec::new(), placement)?,
             tensor_from_vec_with_template(u_shape, Vec::new(), placement)?,
             tensor_from_vec_with_template(

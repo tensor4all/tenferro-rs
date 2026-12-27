@@ -199,6 +199,16 @@ pub(crate) fn linearize_q_columns(
     if start == 0 && concrete_k == Some(end) {
         return Ok(vec![Some(dq)]);
     }
+    if let (DimExpr::Const(m), DimExpr::Const(_)) = (&input_shape[0], &input_shape[1]) {
+        return Ok(vec![Some(slice_cols_linear(
+            builder,
+            dq,
+            *m,
+            start,
+            end,
+            &[],
+        ))]);
+    }
     let selector = column_range_selector_symbolic(
         builder,
         dtype,

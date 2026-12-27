@@ -86,7 +86,7 @@ pub(crate) fn svd_typed<T: FaerLinalg>(
 }
 
 /// A pooled stack of identity matrices of `shape = [dim, dim, b..]`, carrying `placement`.
-fn pooled_identity<T: FaerLinalg>(
+pub(super) fn pooled_identity<T: FaerLinalg>(
     buffers: &BufferPool,
     op: &'static str,
     role: &'static str,
