@@ -53,14 +53,48 @@ api_ops! {
     layer traced {
         trait_doc: r#"Linear algebra on traced tensors: each call records graph nodes and returns traced results; execution happens when the graph is prepared and run. Shape and dtype problems that are known at record time are reported by the call; the rest surface when the graph is compiled or run.
 
-The trait is sealed: an implementation outside `tenferro-linalg` is rejected.
+The trait is sealed: an implementation outside `tenferro-linalg` is rejected even when every ordinary method is provided.
 
 ```compile_fail
-use tenferro_linalg::TracedLinalgOps;
+use tenferro_linalg::*;
 
 struct Outside;
 
-impl TracedLinalgOps for Outside {}
+impl TracedLinalgOps for Outside {
+    // Every ordinary method is implemented; the sealed one cannot be.
+#    fn svd(&self) -> tenferro_runtime::Result<Svd<tenferro_runtime::TracedTensor, tenferro_runtime::TracedTensor>> { unimplemented!() }
+#    fn svd_with(&self, options: &SvdOptions) -> tenferro_runtime::Result<Svd<tenferro_runtime::TracedTensor, tenferro_runtime::TracedTensor>> { unimplemented!() }
+#    fn svdvals(&self) -> tenferro_runtime::Result<tenferro_runtime::TracedTensor> { unimplemented!() }
+#    fn svdvals_with(&self, options: &SvdvalsOptions) -> tenferro_runtime::Result<tenferro_runtime::TracedTensor> { unimplemented!() }
+#    fn qr(&self) -> tenferro_runtime::Result<Qr<tenferro_runtime::TracedTensor>> { unimplemented!() }
+#    fn qr_with(&self, options: &QrOptions) -> tenferro_runtime::Result<Qr<tenferro_runtime::TracedTensor>> { unimplemented!() }
+#    fn householder_qr(&self) -> tenferro_runtime::Result<HouseholderQr<tenferro_runtime::TracedTensor>> { unimplemented!() }
+#    fn rank_revealing_qr(&self) -> tenferro_runtime::Result<RankRevealingQrResult<tenferro_runtime::TracedTensor, tenferro_runtime::TracedTensor>> { unimplemented!() }
+#    fn rank_revealing_qr_with(&self, options: &RankRevealingQrOptions) -> tenferro_runtime::Result<RankRevealingQrResult<tenferro_runtime::TracedTensor, tenferro_runtime::TracedTensor>> { unimplemented!() }
+#    fn lu(&self) -> tenferro_runtime::Result<Lu<tenferro_runtime::TracedTensor>> { unimplemented!() }
+#    fn full_piv_lu(&self) -> tenferro_runtime::Result<FullPivLu<tenferro_runtime::TracedTensor, tenferro_runtime::TracedTensor>> { unimplemented!() }
+#    fn full_piv_lu_solve(&self, b: &tenferro_runtime::TracedTensor) -> tenferro_runtime::Result<tenferro_runtime::TracedTensor> { unimplemented!() }
+#    fn solve(&self, b: &tenferro_runtime::TracedTensor) -> tenferro_runtime::Result<tenferro_runtime::TracedTensor> { unimplemented!() }
+#    fn lstsq(&self, b: &tenferro_runtime::TracedTensor) -> tenferro_runtime::Result<tenferro_runtime::TracedTensor> { unimplemented!() }
+#    fn triangular_solve(&self, b: &tenferro_runtime::TracedTensor) -> tenferro_runtime::Result<tenferro_runtime::TracedTensor> { unimplemented!() }
+#    fn triangular_solve_with(&self, b: &tenferro_runtime::TracedTensor, options: &TriangularSolveOptions) -> tenferro_runtime::Result<tenferro_runtime::TracedTensor> { unimplemented!() }
+#    fn cholesky(&self) -> tenferro_runtime::Result<tenferro_runtime::TracedTensor> { unimplemented!() }
+#    fn cholesky_with(&self, options: &CholeskyOptions) -> tenferro_runtime::Result<tenferro_runtime::TracedTensor> { unimplemented!() }
+#    fn eig(&self) -> tenferro_runtime::Result<Eig<tenferro_runtime::TracedTensor>> { unimplemented!() }
+#    fn eigvals(&self) -> tenferro_runtime::Result<tenferro_runtime::TracedTensor> { unimplemented!() }
+#    fn eigh(&self) -> tenferro_runtime::Result<Eigh<tenferro_runtime::TracedTensor, tenferro_runtime::TracedTensor>> { unimplemented!() }
+#    fn eigh_with(&self, options: &EighOptions) -> tenferro_runtime::Result<Eigh<tenferro_runtime::TracedTensor, tenferro_runtime::TracedTensor>> { unimplemented!() }
+#    fn eigvalsh(&self) -> tenferro_runtime::Result<tenferro_runtime::TracedTensor> { unimplemented!() }
+#    fn eigvalsh_with(&self, options: &EigvalshOptions) -> tenferro_runtime::Result<tenferro_runtime::TracedTensor> { unimplemented!() }
+#    fn slogdet(&self) -> tenferro_runtime::Result<Slogdet<tenferro_runtime::TracedTensor, tenferro_runtime::TracedTensor>> { unimplemented!() }
+#    fn det(&self) -> tenferro_runtime::Result<tenferro_runtime::TracedTensor> { unimplemented!() }
+#    fn inv(&self) -> tenferro_runtime::Result<tenferro_runtime::TracedTensor> { unimplemented!() }
+#    fn pinv(&self) -> tenferro_runtime::Result<tenferro_runtime::TracedTensor> { unimplemented!() }
+#    fn pinv_with(&self, options: &PinvOptions) -> tenferro_runtime::Result<tenferro_runtime::TracedTensor> { unimplemented!() }
+#    fn norm(&self) -> tenferro_runtime::Result<tenferro_runtime::TracedTensor> { unimplemented!() }
+#    fn norm_with(&self, options: &NormOptions) -> tenferro_runtime::Result<tenferro_runtime::TracedTensor> { unimplemented!() }
+#    fn outer(&self, b: &tenferro_runtime::TracedTensor) -> tenferro_runtime::Result<tenferro_runtime::TracedTensor> { unimplemented!() }
+}
 ```"#;
         trait_def: pub trait TracedLinalgOps;
         impl_def: impl TracedLinalgOps for tenferro_runtime::TracedTensor;
