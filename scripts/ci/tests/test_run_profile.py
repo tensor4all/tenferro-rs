@@ -139,6 +139,18 @@ class RunProfileTests(unittest.TestCase):
                     "--cargo-profile ci" in joined or "--profile ci" in joined
                 )
 
+    def test_macos_profile_runs_device_free_metal_lib_tests(self) -> None:
+        commands = commands_for("macos")
+        self.assertIn(
+            "cargo test -p tenferro-gpu --features metal --profile ci --lib",
+            commands,
+        )
+        self.assertIn(
+            "TENFERRO_REQUIRE_METAL=1 cargo nextest run -p tenferro-gpu --features metal "
+            "--cargo-profile ci --test metal_engine --no-fail-fast",
+            commands,
+        )
+
     def test_docs_profile_checks_dependency_footprint_generator(self) -> None:
         commands = commands_for("docs")
 
@@ -183,9 +195,20 @@ class RunProfileTests(unittest.TestCase):
 
     def test_api_registry_self_test_is_in_the_ci_config_profile(self) -> None:
         """#2685: a CI-only change to the checker still runs its only guard."""
+        commands = commands_for("ci-config")
         self.assertIn(
             "python3 scripts/test-check-api-registry-conformance.py",
-            commands_for("ci-config"),
+            commands,
+        )
+        self.assertIn(
+            "python3 scripts/check-api-registry-conformance.py --destination-report",
+            commands,
+        )
+        self.assertLess(
+            commands.index("python3 scripts/test-check-api-registry-conformance.py"),
+            commands.index(
+                "python3 scripts/check-api-registry-conformance.py --destination-report"
+            ),
         )
 
     def test_ci_config_runs_release_publication_checks(self) -> None:

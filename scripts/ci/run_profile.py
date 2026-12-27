@@ -115,6 +115,8 @@ PROFILE_COMMANDS: dict[str, tuple[str, ...]] = {
         # `TENFERRO_REQUIRE_METAL=1` turns a missing device into a failure, so this step
         # cannot pass on a host without one; the second step proves nothing links Metal,
         # MetalPerformanceShaders or Accelerate at build time (both are opened with dlopen).
+        # The device-free Metal capability/refusal tests run in the same metal-feature build.
+        f"cargo test -p tenferro-gpu --features metal {_CARGO_TEST_PROFILE} --lib",
         "TENFERRO_REQUIRE_METAL=1 cargo nextest run -p tenferro-gpu --features metal "
         f"{_NEXTEST_PROFILE} --test metal_engine --no-fail-fast",
         "scripts/check-macos-no-framework-link.sh",
@@ -219,6 +221,7 @@ PROFILE_COMMANDS: dict[str, tuple[str, ...]] = {
         "python3 scripts/check-isa-rules.py --self-test",
         "python3 scripts/check-isa-rules.py",
         "python3 scripts/test-check-api-registry-conformance.py",
+        "python3 scripts/check-api-registry-conformance.py --destination-report",
         "python3 scripts/ci/check-duplicate-test-messages.py",
         "python3 scripts/ci/check-twin-paths.py --check",
         "python3 scripts/ci/check_hidden_pub.py --check",

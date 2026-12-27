@@ -155,9 +155,17 @@ lanes) whose fixtures also cover the extra arguments of `clamp`, `select`,
   and CUDA tables cover the same operations.
 
 The other four axes (`read_inputs`, `write_output`, `strided_output`,
-`accumulation`) are **declared only**. No test holds them to an engine, because
-the observable difference is whether an internal copy happened, which the
-operation's return value does not show.
+`accumulation`) are **declared only** for the general primitive table: no
+shared conformance test holds them to an engine, because the observable
+difference is whether an internal copy happened, which the operation's return
+value does not show. The CUDA `dot_general` destination rows added by `#3368`
+have focused evidence: device-free admission/refusal tests in
+`tenferro-gpu/src/cuda/structural/tests/dot_destination.rs`, the GPU-lane
+`seam_dot.rs` tests (`#[ignore = "requires CUDA"]`), and the device-free Metal
+refusal tests in `tenferro-gpu/src/metal/contraction/tests.rs`; the CUDA device
+half remains unverified without a CUDA device. The CPU/CUDA/Metal/ROCm
+destination behavior summary and its evidence are kept in
+[`output-modes.md`](./output-modes.md#verified-scope-and-limitations).
 
 A pair outside the catalog's dtype policy is outside the descriptor: the tables
 name none, which both conformance tests assert. An engine that serves such a

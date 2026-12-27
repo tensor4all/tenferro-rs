@@ -101,10 +101,12 @@ traced, and eager surfaces across every compiled profile:
 
 - **Classification (rule 6).** Every operation in a `destination_policy;`
   registry must declare `target_into` using only `overwrite`, `accumulate`, or
-  `scaled`; every declared `into:` mode must belong to `target_into`; and an
-  empty `target_into: []` requires a non-blank `into_rationale`. Registries
-  that omit `destination_policy;` (including external `api_ops!` consumers)
-  remain source-compatible.
+  `scaled`; every declared `into:` mode must belong to `target_into`; an empty
+  `target_into: []` requires a non-blank `into_rationale`; and any unresolved
+  target (planned modes not yet in `into:`) requires a non-blank
+  `into_rationale` naming a linked issue (`#<issue>`) and the explicit remaining
+  scope. Registries that omit `destination_policy;` (including external
+  `api_ops!` consumers) remain source-compatible.
 - **Compiled concrete destination methods (rule 7).** For every generating
   layer that accepts a destination (`dest:`, i.e. `CoreOps` and `LinalgOps`),
   every op declaring non-empty `into:` must compile a
@@ -122,10 +124,13 @@ traced, and eager surfaces across every compiled profile:
   is present, each `destination_policy;` family's summary `Suffixes` column and
   `### Destination policy` matrix must match the registries.
 - **Unresolved target reporting.** `--destination-report` prints implemented
-  versus planned `target_into` counts and flags unresolved targets so `#3349`
-  stays open while agreed implementations remain, keeping target declarations
+  versus planned `target_into` counts, names each unresolved target's linked
+  blocker and remaining scope, and flags unresolved targets so `#3349` stays
+  open while agreed implementations remain, keeping target declarations
   explicitly distinct from per-backend execution evidence; `--fail-on-unresolved-targets`
-  turns remaining planned modes into a non-zero exit.
+  turns remaining planned modes into a non-zero exit. The `ci-config` lane runs
+  the checker and its fixture suite; the `api-surface` lane runs the same
+  checker on compiled snapshots and publishes the destination report.
 
 `scripts/test-check-api-registry-conformance.py` carries device-independent
 negative fixtures for an advertised mode without a compiled method, wrong
