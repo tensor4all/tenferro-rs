@@ -46,6 +46,18 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   differentiates through `dot_general`. On the traced surface shapes may be
   symbolic, except that a listed `squeeze` axis must be known to be 1 at trace
   time. Only CPU execution is verified.
+- **Extension operations can call sub-programs** (#3345, #3395): in traced
+  execution on CPU engines, `TraceContext::add_extension_with_subprograms` and
+  `SemanticProgramBuilder::add_extension_with_subprograms` attach recorded
+  programs to an operation; preparation prepares the callees with the outer
+  program, and `define_extension_runtime!` gains the opt-in
+  `execute_with_subprograms` key whose context runs them with
+  `run_subprogram_into` on the engine and extension caches the command already
+  holds. A program with calls is specialized on the rank and every extent of
+  its inputs. Eager execution and AD through calls are not supported and return
+  typed errors. `ExtensionOp` gains defaulted `subprogram_count` and
+  `infer_subprogram_inputs`, and `PreparedOperationExecutor` a defaulted
+  `supports_subprograms`.
 - **Destination mode matrix** (#3372, #3350): the API registry now carries a
   generated destination mode matrix (current/target/planned modes and
   intentional omissions) for every core and linalg entry, with a workspace
