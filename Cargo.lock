@@ -220,9 +220,9 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "colmat"
-version = "0.37.0"
+version = "0.37.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab37946e336534e5a399dd6936f01ed59bd82b0ec8e63a0c91bb0d6b4aaf4a8d"
+checksum = "d9ee99c851ebcc0628604fcdb54a2697ec07c6ad6ad2fb84405a6800da6af101"
 dependencies = [
  "bytemuck",
  "colmat-traits",
@@ -2304,9 +2304,9 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tlinalg"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0fd0964aee44f8d664a2aac490c8d78610b14707be73ffcb58a0f87b993d642"
+checksum = "66e62eca57bb311d67eea2626f49d48094dbf4784015d7cc3b8d62b703864126"
 dependencies = [
  "colmat",
  "num-complex",
