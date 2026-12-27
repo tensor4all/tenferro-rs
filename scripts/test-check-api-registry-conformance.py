@@ -1271,6 +1271,54 @@ api_ops! {
     assert any("declares `into` mode `accumulate` outside `target_into`" in e for e in errors), errors
 
 
+def test_destination_unresolved_target_requires_linked_blocker_and_scope() -> None:
+    registry = """\
+api_ops! {
+    family: fixture;
+    destination_policy;
+
+    layer concrete {
+        trait_def: pub trait FixtureOps;
+        dest: tenferro_tensor::Dest<W>;
+    }
+
+    op pending {
+        options: none;
+        layers: [concrete];
+        into: [];
+        target_into: [overwrite];
+        destination_class: materializing;
+        destructive_aliasing: forbidden;
+    }
+}
+"""
+    errors = _dest_fixture_run(registry, {"tenferro-fixture.txt": []})
+    assert any(
+        "op `pending` has unresolved `target_into` mode(s) [overwrite]" in e
+        and "without an `into_rationale`" in e
+        for e in errors
+    ), errors
+
+    unlinked = registry.replace(
+        "        destination_class: materializing;",
+        '        into_rationale: "Remaining scope: add the overwrite destination.";\n'
+        "        destination_class: materializing;",
+    )
+    errors = _dest_fixture_run(unlinked, {"tenferro-fixture.txt": []})
+    assert any(
+        "op `pending` has unresolved `target_into` mode(s) [overwrite]" in e
+        and "no linked issue" in e
+        for e in errors
+    ), errors
+
+    linked = unlinked.replace(
+        "Remaining scope: add the overwrite destination.",
+        "Remaining scope: add the overwrite destination, tracked in #3349.",
+    )
+    errors = _dest_fixture_run(linked, {"tenferro-fixture.txt": []})
+    assert errors == [], errors
+
+
 def test_destination_external_api_ops_without_policy_stays_compatible() -> None:
     # An external api_ops! invocation omitting `destination_policy;` and
     # `target_into:` remains valid and source-compatible.
@@ -1385,8 +1433,15 @@ def test_destination_report_flags_unresolved_targets_and_matches_repo() -> None:
         )
         assert row in report_text, report_text
     assert unresolved == expected_unresolved, unresolved
+    assert "UNLINKED" not in report_text, report_text
     if expected_unresolved:
         assert "UNRESOLVED TARGETS" in report_text and "#3349" in report_text, report_text
+        for fam in policy_families:
+            for op in fam.ops:
+                if op.target_into is None or op.planned_into:
+                    assert f"`{op.name}`" in report_text, report_text
+                    if op.into_rationale:
+                        assert op.into_rationale in report_text, report_text
     else:
         assert "ALL TARGETS IMPLEMENTED" in report_text, report_text
     assert "do not certify per-backend" in report_text, report_text

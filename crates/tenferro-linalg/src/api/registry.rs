@@ -2076,6 +2076,7 @@ assert!((wt.as_slice::<f64>()?[0] - 6.0).abs() < 1e-12);
         layers: [concrete, traced, eager];
         into: [];
         target_into: [overwrite, accumulate, scaled];
+        into_rationale: "Overwrite, accumulate and scaled destinations not yet implemented; remaining scope is the concrete `outer_into` composed from `dot_general_into`, tracked in #3349.";
         destination_class: materializing;
         destructive_aliasing: forbidden;
         layout: "Composed from `dot_general` with no contracting and no batch dimensions; operands stay on their device and are read through `TensorRead`. Symbolic extents of both rank-1 operands are carried into the traced `[m, n]` result.";

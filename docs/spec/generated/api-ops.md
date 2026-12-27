@@ -99,7 +99,7 @@ Classification counts: `materializing` 22, `view_transform` 0, `non_concrete` 0,
 | `inv` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `pinv` | materializing | — | forbidden | overwrite | overwrite | — | — |
 | `norm` | materializing | — | forbidden | overwrite | overwrite | — | — |
-| `outer` | materializing | — | forbidden | — | overwrite, accumulate, scaled | overwrite, accumulate, scaled | — |
+| `outer` | materializing | — | forbidden | — | overwrite, accumulate, scaled | overwrite, accumulate, scaled | Overwrite, accumulate and scaled destinations not yet implemented; remaining scope is the concrete `outer_into` composed from `dot_general_into`, tracked in #3349. |
 
 ### svd
 
@@ -599,8 +599,8 @@ Classification counts: `materializing` 68, `view_transform` 8, `non_concrete` 10
 | `expand_dims` | view_transform | conditional_view | forbidden | — | — | — | Conditional view transform: no destination spelling; composed from `reshape`, so concrete copies, eager shares a retained view only when the layout is expressible, and traced follows the conditional reshape route (#3359). |
 | `squeeze` | view_transform | conditional_view | forbidden | — | — | — | Conditional view transform: no destination spelling; composed from `reshape`, so concrete copies, eager shares a retained view only when the layout is expressible, and traced follows the conditional reshape route (#3359). |
 | `moveaxis` | view_transform | metadata_view | forbidden | — | — | — | View transform: no destination spelling; composed from `transpose`, so concrete copies, eager shares a retained view, and traced follows the metadata transpose view route and otherwise materializes (#3359). |
-| `zeros_like` | materializing | — | forbidden | — | overwrite | overwrite | — |
-| `ones_like` | materializing | — | forbidden | — | overwrite | overwrite | — |
+| `zeros_like` | materializing | — | forbidden | — | overwrite | overwrite | Overwrite destination not yet implemented; remaining scope is the concrete `zeros_like_into` with the shared destination validation, tracked in #3349. |
+| `ones_like` | materializing | — | forbidden | — | overwrite | overwrite | Overwrite destination not yet implemented; remaining scope is the concrete `ones_like_into` with the shared destination validation, tracked in #3349. |
 
 ### exp
 

@@ -347,32 +347,47 @@ rejects tracked operands or active trace capture before touching storage.
 `scripts/check-api-registry-conformance.py` enforces agreement between the
 `destination_policy;` registries, `docs/spec/generated/api-ops.md`, and the
 compiled concrete, eager, and traced public surfaces. The `api-surface` lane
-runs the checker on freshly compiled snapshots; `ci-config` runs the fixture
-suite. Neither requires physical GPU hardware. Run
+runs the checker on freshly compiled snapshots; the `ci-config` lane runs the
+fixture suite and the policy/report check. Neither requires physical GPU
+hardware. Run
 `python3 scripts/check-api-registry-conformance.py --destination-report` to
-inspect current versus target progress.
+inspect current versus target progress, including each unresolved target's
+linked blocker and remaining scope.
 
-The registry target matrix tracks public concrete method declarations only; it
-does not certify backend execution behavior. At the current baseline (109
-registered core and linalg operations: 20 implemented targets, 70 planned
-targets remaining under `#3349`, and 19 intentional omissions), the original 14
-concrete elementwise and factorization `*_into` methods behave across backends
-as follows; contractions (`matmul_into`, `dot_general_into`) and composite
-solution matrices are described in the sections above:
+At this revision there are 109 registered core and linalg operations: 87
+implemented targets (66 core — 64 overwrite-only entries plus `matmul_into` and
+`dot_general_into` with overwrite, accumulate and scaled — and 21 linalg
+overwrite entries), 3 unresolved targets (`outer`, `zeros_like`, `ones_like`,
+each carrying an `into_rationale` linked to `#3349`), and 19 intentional
+omissions (8 view transforms, 10 non-concrete core entries and opaque
+`householder_qr`). Registry targets are distinct from backend behavior. The
+`#3294` capability descriptor currently covers core primitives for CPU and CUDA
+only; its destination axes (`write_output`, `strided_output`, `accumulation`)
+are declared-only except for the CUDA `dot_general` rows verified by `#3368`'s
+admission and device tests. The table below summarizes behavior evidence from
+the implementation and test suites, not a claim derived from `target_into`.
 
-| Backend | Core elementwise (`add`/`sub`/`mul`/`div`/`neg`/`conj`) | Linalg (`svd`/`svdvals`/`qr`/`solve`/`triangular_solve`/`cholesky`/`eigh`/`eigvalsh`) | Verification boundary |
-| --- | --- | --- | --- |
-| CPU (`CpuEngine`) | Direct write (`TensorElementwise::elementwise_read_into`). | Direct write for default options and compact column-major destinations (`LinalgBackend::*_read_into`); same-device temporary + `copy_read_into` fallback for non-default options (`Uplo::Upper`, gauges, `SvdShape::Full`, complex adjoint triangular solve) or non-compact destinations. | Verified by CPU `tenferro-runtime`, `tenferro-linalg`, and `tenferro-ad` unit/integration tests. |
-| CUDA (`CudaEngine`) | Direct device write (`CudaEngine::elementwise_read_into`), with same-device staging when layout requires. | Same-device fallback via `LinalgBackend::*_read_into_default` (allocates same-device result and calls `copy_read_into`). | Device-only; unverified on CPU-only runners (covered by `#[ignore]` CUDA suites in `tenferro-gpu` and `tenferro-ad`). |
-| Metal (`MetalEngine`) | Direct write for Metal-supported dtypes via `MetalEngine::elementwise_read_into`; unsupported dtypes/ops return `Unsupported`. | Unsupported (`MetalEngine` provides no `LinalgBackend` implementation). | macOS-only; unverified on Linux runners (covered by macOS `metal_engine` tests). |
-| ROCm (`RocmEngine`) | Unsupported (no tensor op dispatches to `RocmEngine` yet). | Unsupported (no tensor op dispatches to `RocmEngine` yet). | Device-only; unverified without ROCm hardware. |
+| Backend | Direct | Same-device fallback | Unsupported | Unverified / evidence |
+| --- | --- | --- | --- | --- |
+| CPU (`CpuEngine`) | `matmul_into`/`dot_general_into` (all three modes, compact and strided host destinations); the six core elementwise overwrite entries (`add`/`sub`/`mul`/`div`/`neg`/`conj`) through `elementwise_read_into`; 15 linalg overwrite entries on compact column-major host destinations with default options where applicable (`cholesky`, `eigh`, `eigvalsh`, `svd`, `svdvals`, `qr`, `triangular_solve`, `lu`, `full_piv_lu`, `full_piv_lu_truncated`, `rank_revealing_qr`, `full_piv_lu_solve`, `solve`, `eig`, `eigvals`). | The other 58 core overwrite entries materialize one same-placement result and copy through `copy_read_into`; linalg `lstsq`, `det`, `slogdet`, `inv`, `pinv`, `norm` and non-default option or non-compact destination cases of direct-capable entries use the materialize-and-copy/composite routes. | Modes outside `into:` (for example `accumulate`/`scaled` on overwrite-only entries), invalid metadata, read-only or overlapping destinations, and existing dtype/rank restrictions are rejected before any write. | Verified in normal CPU CI by the runtime, CPU, linalg and eager AD suites (`tenferro-runtime/src/api/tests/*_into.rs`, `tenferro-linalg/src/api/tests/{into_entries,solution_into,destination_validation}.rs`, `tenferro-linalg/src/cpu/tests/read_into_fallbacks.rs`, `tenferro-linalg/tests/cpu_linalg_allocation/warm_into.rs`, `tenferro-cpu/tests/integration/dot_conj_destinations.rs`, `tenferro-cpu/tests/dot_into_allocations.rs`, `tenferro-ad/tests/integration/eager_elementwise_into.rs`). No CPU destination behavior is left unverified; `#3294` destination axes remain declared-only. |
+| CUDA (`CudaEngine`) | `matmul_into`/`dot_general_into` write owned compact device destinations directly through cuTENSOR for `F32`/`F64`/`C32`/`C64`, including accumulate/scaled modes and conjugation flags; the six core elementwise overwrite entries use `elementwise_read_into` for owned compact destinations and the direct layout kernel or a same-device scratch for strided/offset views. | Supported linalg overwrite entries (all except complete-pivot LU and general `eig`/`eigvals`) compute into an owned same-device result and copy with `copy_read_into`; `pinv_into` stages the closing contraction temporary before copying. Other core materialize-and-copy entries use the same same-device result-and-copy route for dtypes their allocating route serves. | Contraction destinations that are host-owned, foreign, read-only, wider than the copy-ABI rank limit, or a non-contraction dtype are refused before staging or writing; complete-pivot LU (`full_piv_lu`, `full_piv_lu_truncated`, `full_piv_lu_solve`) and general `eig`/`eigvals` are `Unsupported`; unsupported dtypes/ops leave the destination untouched. | Device-free admission/refusal tests run in CPU CI (`cuda/structural/tests/dot_destination.rs`, capability tests). Device behavior is covered by the GPU lane's `seam_dot.rs`, `seam_structural`, `gpu_linalg/{destinations,solution_into}.rs` and `seam_capability.rs`. `#3368`'s CUDA device half (owned/strided writes, conjugation, zero-beta poison, batched contraction, alternating buffers, transfer counters and refusal-before-staging on hardware) remains unverified without a CUDA device and is recorded as a blocker under `#3349`/`#3368`. |
+| Metal (`MetalEngine`) | None for destination writes; the capability table declares `write_output`, `strided_output` and `accumulation` `Unsupported` for every row. | The six core elementwise overwrite entries accept compact owned destinations of the same context for Metal-supported dtypes through a result-sized shared-allocation temporary copied by the CPU, with no device transfer. | Every contraction destination is refused from metadata before allocation, submission or writing for all dtypes, modes, conjugation flags and layouts; all linalg destinations are unsupported (no `LinalgBackend` implementation); other core destinations fail at the unsupported allocating entry or the default `copy_read_into` refusal. | Device-free capability/refusal tests live in `metal/capability/tests.rs` and `metal/contraction/tests.rs` (macOS profile with the `metal` feature); device behavior in `tests/metal_engine.rs` runs in the macOS profile with `TENFERRO_REQUIRE_METAL=1`. Unverified on Linux CPU workers. |
+| ROCm (`RocmEngine`) | None. | None. | All core and linalg destinations are unsupported: no tensor operation dispatches to `RocmEngine`; the `rocm` features serve discovery, storage and explicit transfers only. | Skeleton/contract tests in `rocm_engine.rs` and `rocm_contract.rs`; the `rocm-device` profile runs on dispatch. Unverified without ROCm hardware. |
 
 Limitations:
 
-- 70 target operations remain planned under `#3349`; keep `#3349` open until
-  every agreed `target_into` mode is implemented and verified.
+- Three target operations remain planned and linked to `#3349`:
+  `outer` (overwrite, accumulate, scaled) and `zeros_like`/`ones_like`
+  (overwrite). Keep `#3349` open until they and any other agreed target are
+  implemented and verified.
+- `#3368`'s CUDA device half is unverified without CUDA hardware; the existing
+  GPU test job carries the `#[ignore = "requires CUDA"]` tests for the hardware
+  run.
 - Traced tensors remain strictly functional (`TracedTensor`, `TraceContext`,
   and `TracedLinalgOps` expose no `*_into`, `*_in_place`, or `Dest<...>`
   surface). Eager `EagerSession::{add,sub,mul,div,neg,conj}_into` (#2701) write
   only to a caller-owned `TensorWrite` and reject tracked operands or active
   trace capture before touching the destination.
+- CPU jobs do not require a physical GPU; accelerator behavior is exercised only
+  by the existing device jobs (macOS for Metal, the GPU partition for CUDA, and
+  `rocm-device` on dispatch).

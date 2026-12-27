@@ -52,8 +52,10 @@ Rules, over every snapshot profile in the directory (default and CUDA):
    registry (or any op using `target_into`/`into_rationale`), every operation
    must declare `target_into` with valid modes (`overwrite`, `accumulate`,
    `scaled`), every declared `into:` mode must be inside `target_into`, and an
-   empty `target_into: []` requires a non-blank `into_rationale`. Registries
-   without `destination_policy;` remain source-compatible;
+   empty `target_into: []` requires a non-blank `into_rationale`, and any
+   unresolved target (planned modes not yet in `into:`) requires a non-blank
+   `into_rationale` naming a linked issue (`#<n>`) and the remaining scope.
+   Registries without `destination_policy;` remain source-compatible;
 7. compiled concrete destination methods (#3371): for every generating layer
    that accepts a destination (`dest:` in `layer concrete { ... }`, e.g.
    `CoreOps` and `LinalgOps`), every op declaring non-empty `into:` must have a
@@ -166,6 +168,7 @@ STATUS_RE = re.compile(r"^\s+status: (retained|retired);$")
 SYMBOL_RE = re.compile(r'^\s+"(.+)",?$')
 FN_PREFIX = re.compile(r'^pub (?:(?:const|unsafe|async|extern(?: "[^"]*")?) )*fn ')
 QUOTED_STR_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
+ISSUE_REF_RE = re.compile(r"(?:#|/issues/)\d+\b")
 
 
 def _unescape_rust_str(s: str) -> str:
@@ -775,6 +778,21 @@ def check_destination_policy(reg: Registry) -> list[str]:
                     )
             if op.into_rationale is not None and not op.into_rationale.strip():
                 errors.append(f"{fam.where}: op `{op.name}` has a blank `into_rationale`")
+            planned = op.planned_into
+            if planned:
+                rationale = op.into_rationale
+                if rationale is None or not rationale.strip():
+                    errors.append(
+                        f"{fam.where}: op `{op.name}` has unresolved `target_into` mode(s) "
+                        f"[{', '.join(planned)}] without an `into_rationale` naming the linked "
+                        "blocker and remaining scope"
+                    )
+                elif not ISSUE_REF_RE.search(rationale):
+                    errors.append(
+                        f"{fam.where}: op `{op.name}` has unresolved `target_into` mode(s) "
+                        f"[{', '.join(planned)}] but its `into_rationale` has no linked issue "
+                        "(expected `#<issue>` with the remaining scope)"
+                    )
             if op.into and dest_layers and not (set(op.layers) & dest_layers):
                 errors.append(
                     f"{fam.where}: op `{op.name}` declares `into: [{', '.join(op.into)}]` "
@@ -1183,7 +1201,8 @@ def destination_report(root: pathlib.Path) -> tuple[str, int]:
     if unresolved_rows:
         lines.append(
             f"Status: UNRESOLVED TARGETS ({len(unresolved_rows)} operations still have planned "
-            "modes) — keep #3349 open until every agreed `target_into` mode is implemented and verified."
+            "modes) — every unresolved target names its linked blocker and remaining scope below; "
+            "keep #3349 open until every agreed `target_into` mode is implemented and verified."
         )
         lines.append("")
         lines.append("| Family | Op | Current | Target | Planned | Remaining scope / tracker |")
@@ -1192,7 +1211,11 @@ def destination_report(root: pathlib.Path) -> tuple[str, int]:
             current = _mode_list(op.into)
             target = _mode_list(op.target_into) if op.target_into is not None else "Undecided"
             planned = _mode_list(op.planned_into) if op.target_into is not None else "unclassified"
-            scope = _esc_md(op.into_rationale) if op.into_rationale else "Planned under #3349"
+            scope = (
+                _esc_md(op.into_rationale)
+                if op.into_rationale
+                else "UNLINKED — add `into_rationale` naming the linked blocker and remaining scope"
+            )
             lines.append(f"| `{family}` | `{op.name}` | {current} | {target} | {planned} | {scope} |")
     else:
         lines.append("Status: ALL TARGETS IMPLEMENTED (0 unresolved targets).")

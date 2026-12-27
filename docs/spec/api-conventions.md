@@ -137,10 +137,11 @@ The script is not run in CI; the generated public API surface
 depends on) is the CI gate for public-surface changes. The same job runs
 `scripts/check-api-registry-conformance.py` on the freshly compiled surface, so
 an eager entry point the registry does not declare, a retired symbol, an
-unclassified operation in a `destination_policy;` registry, an advertised
-destination mode without a compiled concrete `*_into` method, an accidental
-eager or traced mutation method, or drift in `docs/spec/generated/api-ops.md`
-fails (#2602, #2685, #3371). The release-freeze convention gate is:
+unclassified operation in a `destination_policy;` registry, an unresolved
+target without a linked blocker and remaining scope, an advertised destination
+mode without a compiled concrete `*_into` method, an accidental eager or traced
+mutation method, or drift in `docs/spec/generated/api-ops.md` fails (#2602,
+#2685, #3371). The release-freeze convention gate is:
 
 ```bash
 python3 scripts/check-api-consistency.py --fail-on-findings
