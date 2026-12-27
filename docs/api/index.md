@@ -49,7 +49,7 @@ build contains no MPI or HDF5 edge.
   transport to a communicator an MPI.jl or mpi4py host already owns (unpublished; empty
   without its `runtime` feature)
 - [tenferro-hdf5](./tenferro_hdf5/index.html): HDF5 payload adapter behind the
-  `hdf5` feature (unpublished until `hdf5-rt` is on crates.io)
+  `hdf5` feature (published on crates.io at 0.19.0)
 
 ## Extension and Consumer Crates
 

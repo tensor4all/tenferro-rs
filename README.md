@@ -334,8 +334,8 @@ The crates `tenferro-tensor-core`, `tenferro-core-ops`,
 algorithms and sample transforms, meant to be the building block of the
 random primitives (in progress, #2714), are published building blocks for the
 crates above; most users never depend on them directly.
-The workspace also holds two adapters that are not on crates.io yet:
-`tenferro-mpi` (point-to-point MPI transport for host tensors) and
+The workspace also holds two optional adapters, published on crates.io at
+0.19.0: `tenferro-mpi` (point-to-point MPI transport for host tensors) and
 `tenferro-hdf5` (HDF5 payloads).
 The CPU ownership split is documented in
 [`docs/design/cpu-kernel-boundaries.md`](docs/design/cpu-kernel-boundaries.md).
