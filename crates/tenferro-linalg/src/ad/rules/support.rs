@@ -180,7 +180,7 @@ pub(super) fn fixed_scale_with_dtype(
     )[0])
 }
 
-fn broadcast_scalar_constant_with_dtype(
+pub(super) fn broadcast_scalar_constant_with_dtype(
     builder: &mut dyn PrimitiveRuleBuilder,
     factor: f64,
     shape: Vec<DimExpr>,
@@ -298,20 +298,6 @@ pub(super) fn linear_sub(
 ) -> LocalValueId {
     let neg_rhs = linear_neg(builder, rhs);
     linear_add(builder, lhs, neg_rhs)
-}
-
-pub(super) fn linear_div_fixed(
-    builder: &mut dyn PrimitiveRuleBuilder,
-    lhs: LocalValueId,
-    rhs: ValueRef<StdTensorOp>,
-) -> LocalValueId {
-    builder.add_operation(
-        StdTensorOp::Div,
-        vec![ValueRef::Local(lhs), rhs],
-        OperationRole::Linearized {
-            active_mask: vec![true, false],
-        },
-    )[0]
 }
 
 pub(super) fn convert_linear_to_dtype(

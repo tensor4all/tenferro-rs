@@ -2539,3 +2539,704 @@ fn symbolic_batched_spectral_hvps_cover_empty_singleton_and_rectangular_inputs()
         }
     }
 }
+
+fn make_exact_rank2_f64(m: usize, n: usize) -> Vec<f64> {
+    let mut data = vec![0.0; m * n];
+    for col in 0..n {
+        for row in 0..m {
+            let val = if (m > n && col == n - 1) || (n > m && row == m - 1) {
+                0.0
+            } else {
+                (row + 1) as f64 * 0.7 - (col + 1) as f64 * 0.3 + if row == col { 1.5 } else { 0.0 }
+            };
+            data[row + m * col] = val;
+        }
+    }
+    data
+}
+
+fn make_exact_rank2_c64(m: usize, n: usize) -> Vec<num_complex::Complex64> {
+    use num_complex::Complex64;
+    let mut data = vec![Complex64::new(0.0, 0.0); m * n];
+    for col in 0..n {
+        for row in 0..m {
+            let val = if (m > n && col == n - 1) || (n > m && row == m - 1) {
+                Complex64::new(0.0, 0.0)
+            } else {
+                let re = (row + 1) as f64 * 0.7 - (col + 1) as f64 * 0.3
+                    + if row == col { 1.5 } else { 0.0 };
+                let sign = if (row + col) % 2 == 0 { 1.0 } else { -1.0 };
+                let im = (row + 2) as f64 * 0.25 * sign;
+                Complex64::new(re, im)
+            };
+            data[row + m * col] = val;
+        }
+    }
+    data
+}
+
+fn make_trig_weights(rows: usize, cols: usize, offset: f64) -> Vec<f64> {
+    let mut data = vec![0.0; rows * cols];
+    for col in 0..cols {
+        for row in 0..rows {
+            data[row + rows * col] =
+                (0.7 * (row + 1) as f64 + 1.3 * (col + 1) as f64 + offset).sin();
+        }
+    }
+    data
+}
+
+fn batched_matmul(lhs: &TracedTensor, rhs: &TracedTensor) -> TracedTensor {
+    let rank = lhs.rank();
+    let batch_dims: Vec<usize> = (2..rank).collect();
+    lhs.dot_general(
+        rhs,
+        tenferro_tensor::DotGeneralConfig {
+            lhs_contracting_dims: [1].as_slice().into(),
+            rhs_contracting_dims: [0].as_slice().into(),
+            lhs_batch_dims: batch_dims.as_slice().into(),
+            rhs_batch_dims: batch_dims.as_slice().into(),
+        },
+    )
+    .unwrap()
+}
+
+fn adjoint_traced(t: &TracedTensor) -> TracedTensor {
+    let rank = t.rank();
+    let mut perm: Vec<isize> = (0..rank as isize).collect();
+    perm.swap(0, 1);
+    let transposed = t.transpose(&perm).unwrap();
+    if matches!(t.dtype(), DType::C32 | DType::C64) {
+        transposed.conj().unwrap()
+    } else {
+        transposed
+    }
+}
+
+fn truncated_svd_loss_f64(
+    a: &TracedTensor,
+    m: usize,
+    n: usize,
+    r: usize,
+    batch: &[usize],
+    include_u: bool,
+    include_vh: bool,
+) -> TracedTensor {
+    let Svd { u, s, vh } = a.svd().unwrap();
+    let trace = a.context();
+    let batch_count: usize = batch.iter().product::<usize>();
+    let sr = s.slice_axis(0, 0..r).unwrap();
+    let mut ws_shape = vec![r];
+    ws_shape.extend_from_slice(batch);
+    let ws_data: Vec<f64> = (0..r * batch_count)
+        .map(|i| 1.3 - 0.65 * (i % r) as f64 + 0.1 * (i / r) as f64)
+        .collect();
+    let ws = trace
+        .from_tensor_concrete_shape(f64_tensor(ws_shape, ws_data))
+        .unwrap();
+    let mut loss = reduce_all(&(&sr * &ws).unwrap());
+
+    if include_u {
+        let ur = u.slice_axis(1, 0..r).unwrap();
+        let pu = batched_matmul(&ur, &adjoint_traced(&ur));
+        let mut wu_shape = vec![m, m];
+        wu_shape.extend_from_slice(batch);
+        let mut wu_data = Vec::with_capacity(m * m * batch_count);
+        for b in 0..batch_count {
+            wu_data.extend(make_trig_weights(m, m, 0.1 + 0.3 * b as f64));
+        }
+        let wu = trace
+            .from_tensor_concrete_shape(f64_tensor(wu_shape, wu_data))
+            .unwrap();
+        let u_term = reduce_all(&(&pu * &wu).unwrap());
+        loss = (&loss + &u_term).unwrap();
+    }
+
+    if include_vh {
+        let vhr = vh.slice_axis(0, 0..r).unwrap();
+        let pv = batched_matmul(&adjoint_traced(&vhr), &vhr);
+        let mut wv_shape = vec![n, n];
+        wv_shape.extend_from_slice(batch);
+        let mut wv_data = Vec::with_capacity(n * n * batch_count);
+        for b in 0..batch_count {
+            wv_data.extend(make_trig_weights(n, n, 2.3 + 0.4 * b as f64));
+        }
+        let wv = trace
+            .from_tensor_concrete_shape(f64_tensor(wv_shape, wv_data))
+            .unwrap();
+        let v_term = reduce_all(&(&pv * &wv).unwrap());
+        loss = (&loss + &v_term).unwrap();
+    }
+
+    loss
+}
+
+fn truncated_svd_loss_c64(
+    a: &TracedTensor,
+    m: usize,
+    n: usize,
+    r: usize,
+    include_u: bool,
+    include_vh: bool,
+) -> TracedTensor {
+    use num_complex::Complex64;
+    let Svd { u, s, vh } = a.svd().unwrap();
+    let trace = a.context();
+    let sr = s.slice_axis(0, 0..r).unwrap();
+    let ws = trace
+        .from_tensor_concrete_shape(f64_tensor(vec![r], vec![1.3, -0.7][..r].to_vec()))
+        .unwrap();
+    let s_term = reduce_all(&(&sr * &ws).unwrap())
+        .convert(DType::C64)
+        .unwrap();
+    let half = trace
+        .from_tensor_concrete_shape(c64_tensor(vec![], vec![Complex64::new(0.5, 0.0)]))
+        .unwrap();
+    let mut loss = s_term;
+
+    if include_u {
+        let ur = u.slice_axis(1, 0..r).unwrap();
+        let pu = batched_matmul(&ur, &adjoint_traced(&ur));
+        let pu_real = (&pu + &pu.conj().unwrap()).unwrap();
+        let wu_data: Vec<Complex64> = make_trig_weights(m, m, 0.1)
+            .into_iter()
+            .map(|x| Complex64::new(x, 0.0))
+            .collect();
+        let wu = trace
+            .from_tensor_concrete_shape(c64_tensor(vec![m, m], wu_data))
+            .unwrap();
+        let u_term = (&reduce_all(&(&pu_real * &wu).unwrap()) * &half).unwrap();
+        loss = (&loss + &u_term).unwrap();
+    }
+
+    if include_vh {
+        let vhr = vh.slice_axis(0, 0..r).unwrap();
+        let pv = batched_matmul(&adjoint_traced(&vhr), &vhr);
+        let pv_real = (&pv + &pv.conj().unwrap()).unwrap();
+        let wv_data: Vec<Complex64> = make_trig_weights(n, n, 2.3)
+            .into_iter()
+            .map(|x| Complex64::new(x, 0.0))
+            .collect();
+        let wv = trace
+            .from_tensor_concrete_shape(c64_tensor(vec![n, n], wv_data))
+            .unwrap();
+        let v_term = (&reduce_all(&(&pv_real * &wv).unwrap()) * &half).unwrap();
+        loss = (&loss + &v_term).unwrap();
+    }
+
+    loss
+}
+
+#[test]
+fn rectangular_rank_deficient_truncated_svd_f64_vjp_and_jvp_match_finite_diff() {
+    let ad = ad_context();
+    let trace = TraceContext::new();
+    for (label, m, n, include_u, include_vh) in [
+        ("tall 5x3 both", 5, 3, true, true),
+        ("tall 5x3 u-only", 5, 3, true, false),
+        ("wide 3x5 both", 3, 5, true, true),
+        ("wide 3x5 vh-only", 3, 5, false, true),
+    ] {
+        let base = make_exact_rank2_f64(m, n);
+        let direction: Vec<f64> = (0..m * n)
+            .map(|i| ((i * 7 + 3) % 11) as f64 * 0.04 - 0.2)
+            .collect();
+
+        let a = trace
+            .from_tensor_concrete_shape(f64_tensor(vec![m, n], base.clone()))
+            .unwrap();
+        let da = trace
+            .from_tensor_concrete_shape(f64_tensor(vec![m, n], direction.clone()))
+            .unwrap();
+        let loss = truncated_svd_loss_f64(&a, m, n, 2, &[], include_u, include_vh);
+
+        let grad = eval(&ad.grad(&loss, &a).unwrap());
+        let jvp = eval(&ad.jvp(&loss, &a, &da).unwrap());
+        assert_finite_tensor(&grad);
+        assert_finite_tensor(&jvp);
+
+        let eval_loss = |xs: &[f64]| {
+            let x = trace
+                .from_tensor_concrete_shape(f64_tensor(vec![m, n], xs.to_vec()))
+                .unwrap();
+            let l = truncated_svd_loss_f64(&x, m, n, 2, &[], include_u, include_vh);
+            get_f64_data(&eval(&l))[0]
+        };
+
+        let grad_slice = get_f64_data(&grad);
+        for (idx, &grad_val) in grad_slice.iter().enumerate() {
+            let fd = finite_diff_scalar(eval_loss, &base, idx, 1.0e-6);
+            assert_close_scalar(
+                &format!("truncated svd f64 VJP {label} idx {idx}"),
+                grad_val,
+                fd,
+                1.0e-6,
+            );
+        }
+
+        let fd_dir = finite_diff_directional_scalar(eval_loss, &base, &direction, 1.0e-6);
+        assert_close_scalar(
+            &format!("truncated svd f64 JVP {label}"),
+            get_f64_data(&jvp)[0],
+            fd_dir,
+            1.0e-6,
+        );
+    }
+}
+
+#[test]
+fn rectangular_rank_deficient_truncated_svd_c64_vjp_and_jvp_match_finite_diff() {
+    use num_complex::Complex64;
+    let ad = ad_context();
+    let trace = TraceContext::new();
+    let pack = |v: &[Complex64]| v.iter().flat_map(|z| [z.re, z.im]).collect::<Vec<f64>>();
+    let unpack = |v: &[f64]| {
+        v.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[re, im]| Complex64::new(re, im))
+            .collect::<Vec<_>>()
+    };
+
+    for (label, m, n, include_u, include_vh) in [
+        ("tall 5x3 both", 5, 3, true, true),
+        ("tall 5x3 u-only", 5, 3, true, false),
+        ("wide 3x5 both", 3, 5, true, true),
+        ("wide 3x5 vh-only", 3, 5, false, true),
+    ] {
+        let base = make_exact_rank2_c64(m, n);
+        let dir_packed: Vec<f64> = (0..2 * m * n)
+            .map(|i| ((i * 5 + 1) % 9) as f64 * 0.04 - 0.16)
+            .collect();
+        let dir = unpack(&dir_packed);
+
+        let a = trace
+            .from_tensor_concrete_shape(c64_tensor(vec![m, n], base.clone()))
+            .unwrap();
+        let da = trace
+            .from_tensor_concrete_shape(c64_tensor(vec![m, n], dir.clone()))
+            .unwrap();
+        let loss = truncated_svd_loss_c64(&a, m, n, 2, include_u, include_vh);
+
+        let grad = eval(&ad.grad(&loss, &a).unwrap());
+        let jvp = eval(&ad.jvp(&loss, &a, &da).unwrap());
+        assert_finite_tensor(&grad);
+        assert_finite_tensor(&jvp);
+
+        let eval_loss = |xs: &[f64]| {
+            let x = trace
+                .from_tensor_concrete_shape(c64_tensor(vec![m, n], unpack(xs)))
+                .unwrap();
+            let l = truncated_svd_loss_c64(&x, m, n, 2, include_u, include_vh);
+            get_c64_data(&eval(&l))[0].re
+        };
+
+        let base_packed = pack(&base);
+        let grad_slice = get_c64_data(&grad);
+        for (idx, &grad_val) in grad_slice.iter().enumerate() {
+            let fd_re = finite_diff_scalar(eval_loss, &base_packed, 2 * idx, 1.0e-6);
+            let fd_im = finite_diff_scalar(eval_loss, &base_packed, 2 * idx + 1, 1.0e-6);
+            assert_close_complex_scalar(
+                &format!("truncated svd c64 VJP {label} idx {idx}"),
+                grad_val,
+                Complex64::new(fd_re, fd_im),
+                1.0e-6,
+            );
+        }
+
+        let fd_dir = finite_diff_directional_scalar(eval_loss, &base_packed, &dir_packed, 1.0e-6);
+        let jvp_val = get_c64_data(&jvp)[0];
+        assert_close_scalar(
+            &format!("truncated svd c64 JVP real {label}"),
+            jvp_val.re,
+            fd_dir,
+            1.0e-6,
+        );
+        assert_close_scalar(
+            &format!("truncated svd c64 JVP imag {label}"),
+            jvp_val.im,
+            0.0,
+            1.0e-6,
+        );
+    }
+}
+
+#[test]
+fn rectangular_rank_deficient_pinv_f64_and_c64_vjp_and_jvp_match_finite_diff() {
+    use num_complex::Complex64;
+    use tenferro_linalg::PinvOptions;
+    let ad = ad_context();
+    let trace = TraceContext::new();
+    let opts = PinvOptions::default().rtol(Some(1.0e-3));
+
+    for (label, m, n) in [("tall 5x3", 5, 3), ("wide 3x5", 3, 5)] {
+        let base = make_exact_rank2_f64(m, n);
+        let direction: Vec<f64> = (0..m * n)
+            .map(|i| ((i * 5 + 2) % 9) as f64 * 0.03 - 0.12)
+            .collect();
+        let wp_data = make_trig_weights(n, m, 4.7);
+
+        let loss_fn = |xs: &[f64]| {
+            let x = trace
+                .from_tensor_concrete_shape(f64_tensor(vec![m, n], xs.to_vec()))
+                .unwrap();
+            let ap = x.pinv_with(&opts).unwrap();
+            let wp = trace
+                .from_tensor_concrete_shape(f64_tensor(vec![n, m], wp_data.clone()))
+                .unwrap();
+            let l = reduce_all(&(&(&ap * &ap).unwrap() * &wp).unwrap());
+            (x, l)
+        };
+
+        let (a, loss) = loss_fn(&base);
+        let da = trace
+            .from_tensor_concrete_shape(f64_tensor(vec![m, n], direction.clone()))
+            .unwrap();
+        let grad = eval(&ad.grad(&loss, &a).unwrap());
+        let jvp = eval(&ad.jvp(&loss, &a, &da).unwrap());
+        assert_finite_tensor(&grad);
+        assert_finite_tensor(&jvp);
+
+        let grad_slice = get_f64_data(&grad);
+        for (idx, &grad_val) in grad_slice.iter().enumerate() {
+            let fd = finite_diff_scalar(
+                |xs| get_f64_data(&eval(&loss_fn(xs).1))[0],
+                &base,
+                idx,
+                1.0e-6,
+            );
+            assert_close_scalar(
+                &format!("pinv f64 VJP {label} idx {idx}"),
+                grad_val,
+                fd,
+                1.0e-6,
+            );
+        }
+        let fd_dir = finite_diff_directional_scalar(
+            |xs| get_f64_data(&eval(&loss_fn(xs).1))[0],
+            &base,
+            &direction,
+            1.0e-6,
+        );
+        assert_close_scalar(
+            &format!("pinv f64 JVP {label}"),
+            get_f64_data(&jvp)[0],
+            fd_dir,
+            1.0e-6,
+        );
+    }
+
+    let pack = |v: &[Complex64]| v.iter().flat_map(|z| [z.re, z.im]).collect::<Vec<f64>>();
+    let unpack = |v: &[f64]| {
+        v.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[re, im]| Complex64::new(re, im))
+            .collect::<Vec<_>>()
+    };
+
+    for (label, m, n) in [("tall 5x3", 5, 3), ("wide 3x5", 3, 5)] {
+        let base = make_exact_rank2_c64(m, n);
+        let dir_packed: Vec<f64> = (0..2 * m * n)
+            .map(|i| ((i * 3 + 1) % 7) as f64 * 0.03 - 0.09)
+            .collect();
+        let dir = unpack(&dir_packed);
+        let wp_data: Vec<Complex64> = make_trig_weights(n, m, 4.7)
+            .into_iter()
+            .map(|x| Complex64::new(x, 0.0))
+            .collect();
+
+        let loss_fn = |xs: &[f64]| {
+            let x = trace
+                .from_tensor_concrete_shape(c64_tensor(vec![m, n], unpack(xs)))
+                .unwrap();
+            let ap = x.pinv_with(&opts).unwrap();
+            let wp = trace
+                .from_tensor_concrete_shape(c64_tensor(vec![n, m], wp_data.clone()))
+                .unwrap();
+            let sq = (&ap.conj().unwrap() * &ap).unwrap();
+            let l = reduce_all(&(&sq * &wp).unwrap());
+            (x, l)
+        };
+
+        let base_packed = pack(&base);
+        let (a, loss) = loss_fn(&base_packed);
+        let da = trace
+            .from_tensor_concrete_shape(c64_tensor(vec![m, n], dir.clone()))
+            .unwrap();
+        let grad = eval(&ad.grad(&loss, &a).unwrap());
+        let jvp = eval(&ad.jvp(&loss, &a, &da).unwrap());
+        assert_finite_tensor(&grad);
+        assert_finite_tensor(&jvp);
+
+        let grad_slice = get_c64_data(&grad);
+        for (idx, &grad_val) in grad_slice.iter().enumerate() {
+            let fd_re = finite_diff_scalar(
+                |xs| get_c64_data(&eval(&loss_fn(xs).1))[0].re,
+                &base_packed,
+                2 * idx,
+                1.0e-6,
+            );
+            let fd_im = finite_diff_scalar(
+                |xs| get_c64_data(&eval(&loss_fn(xs).1))[0].re,
+                &base_packed,
+                2 * idx + 1,
+                1.0e-6,
+            );
+            assert_close_complex_scalar(
+                &format!("pinv c64 VJP {label} idx {idx}"),
+                grad_val,
+                Complex64::new(fd_re, fd_im),
+                1.0e-6,
+            );
+        }
+        let fd_dir = finite_diff_directional_scalar(
+            |xs| get_c64_data(&eval(&loss_fn(xs).1))[0].re,
+            &base_packed,
+            &dir_packed,
+            1.0e-6,
+        );
+        let jvp_val = get_c64_data(&jvp)[0];
+        assert_close_scalar(
+            &format!("pinv c64 JVP real {label}"),
+            jvp_val.re,
+            fd_dir,
+            1.0e-6,
+        );
+        assert_close_scalar(
+            &format!("pinv c64 JVP imag {label}"),
+            jvp_val.im,
+            0.0,
+            1.0e-6,
+        );
+    }
+}
+
+#[test]
+fn batched_rectangular_rank_deficient_svd_vjp_and_jvp_match_finite_diff() {
+    let ad = ad_context();
+    let trace = TraceContext::new();
+    for (label, m, n) in [("batched tall 5x3x2", 5, 3), ("batched wide 3x5x2", 3, 5)] {
+        let mut base = make_exact_rank2_f64(m, n);
+        let second: Vec<f64> = make_exact_rank2_f64(m, n)
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| {
+                if v == 0.0 {
+                    0.0
+                } else {
+                    v * 1.15 + 0.05 * (i % 3) as f64
+                }
+            })
+            .collect();
+        base.extend(second);
+        let direction: Vec<f64> = (0..2 * m * n)
+            .map(|i| ((i * 7 + 5) % 13) as f64 * 0.03 - 0.18)
+            .collect();
+
+        let a = trace
+            .from_tensor_concrete_shape(f64_tensor(vec![m, n, 2], base.clone()))
+            .unwrap();
+        let da = trace
+            .from_tensor_concrete_shape(f64_tensor(vec![m, n, 2], direction.clone()))
+            .unwrap();
+        let loss = truncated_svd_loss_f64(&a, m, n, 2, &[2], true, true);
+
+        let grad = eval(&ad.grad(&loss, &a).unwrap());
+        let jvp = eval(&ad.jvp(&loss, &a, &da).unwrap());
+        assert_finite_tensor(&grad);
+        assert_finite_tensor(&jvp);
+
+        let eval_loss = |xs: &[f64]| {
+            let x = trace
+                .from_tensor_concrete_shape(f64_tensor(vec![m, n, 2], xs.to_vec()))
+                .unwrap();
+            let l = truncated_svd_loss_f64(&x, m, n, 2, &[2], true, true);
+            get_f64_data(&eval(&l))[0]
+        };
+
+        let dot: f64 = get_f64_data(&grad)
+            .iter()
+            .zip(&direction)
+            .map(|(g, d)| g * d)
+            .sum();
+        // Halving the central-difference step should quarter the truncation
+        // error before roundoff dominates. Check both modes independently.
+        let steps = [0.02, 0.01, 0.005, 0.0025];
+        let estimates =
+            steps.map(|h| finite_diff_directional_scalar(eval_loss, &base, &direction, h));
+        for (mode, derivative) in [("VJP", dot), ("JVP", get_f64_data(&jvp)[0])] {
+            let errors = estimates.map(|fd| (derivative - fd).abs());
+            for pair in errors.windows(2) {
+                assert!(
+                    (3.0..5.0).contains(&(pair[0] / pair[1])),
+                    "{label} {mode} central differences at {steps:?}, errors {errors:?}"
+                );
+            }
+        }
+        let fd_dir = finite_diff_directional_scalar(eval_loss, &base, &direction, 1.0e-6);
+        assert_close_scalar(&format!("batched svd VJP {label}"), dot, fd_dir, 1.0e-6);
+        assert_close_scalar(
+            &format!("batched svd JVP {label}"),
+            get_f64_data(&jvp)[0],
+            fd_dir,
+            1.0e-6,
+        );
+    }
+}
+
+#[test]
+fn rectangular_svd_f32_preserves_representable_derivatives_at_extreme_scales() {
+    let ad = ad_context();
+    for (s, eps) in [(1e30_f32, 1e-12), (1.0, 1e-30)] {
+        let trace = TraceContext::new();
+        let a = trace
+            .from_vec_col_major([3, 2], vec![s, 0., 0., 0., 0., 0.])
+            .unwrap();
+        let da = trace
+            .from_vec_col_major([3, 2], vec![0_f32, 1., 1., 0., 0., 0.])
+            .unwrap();
+        let Svd { u, vh, .. } = a
+            .svd_with(&tenferro_linalg::SvdOptions::default().derivative_eps(eps))
+            .unwrap();
+        let du = ad.jvp(&u, &a, &da).unwrap();
+        let values = eval_many(&[&du, &vh]);
+        let du = values[0].as_slice::<f32>().unwrap();
+        let sign = values[1].as_slice::<f32>().unwrap()[0];
+        // dA perturbs the leading column both inside and outside span(U).
+        // Multiplying by Vh[0,0] cancels the arbitrary singular-vector sign.
+        for row in [1, 2] {
+            let residual = (s * du[row] * sign - 1.).abs();
+            assert!(
+                residual <= 4. * f32::EPSILON,
+                "F32 s={s:e} eps={eps:e} row={row} residual={residual:e} du={du:?}"
+            );
+        }
+        assert!(
+            du.iter().all(|x| x.is_finite()),
+            "F32 null column at s={s:e} eps={eps:e}: {du:?}"
+        );
+    }
+}
+
+#[test]
+fn symbolic_rectangular_svd_c32_uses_configured_broadening() {
+    use num_complex::Complex32;
+    let ad = ad_context();
+    for shape in [[2, 1], [1, 2]] {
+        let trace = TraceContext::new();
+        let input = |data| {
+            trace
+                .from_tensor_symbolic_shape(Tensor::from_vec_col_major(shape, data).unwrap())
+                .unwrap()
+        };
+        let a = input(vec![Complex32::new(0., 2.), Complex32::ZERO]);
+        let da = input(vec![Complex32::ZERO, Complex32::new(1., 1.)]);
+        let Svd { u, vh, .. } = a
+            .svd_with(&tenferro_linalg::SvdOptions::default().derivative_eps(2.))
+            .unwrap();
+        let (factor, other) = if shape[0] > shape[1] {
+            (&u, &vh)
+        } else {
+            (&vh, &u)
+        };
+        let d = ad.jvp(factor, &a, &da).unwrap();
+        let values = eval_many(&[&d, other]);
+        let actual = values[0].as_slice::<Complex32>().unwrap()[1]
+            * values[1].as_slice::<Complex32>().unwrap()[0];
+        // The phase cancels and s/(s^2 + eps^2) = 2/8 on the complement.
+        let residual = (actual - Complex32::new(0.25, 0.25)).norm();
+        assert!(
+            residual <= 4. * f32::EPSILON,
+            "C32 symbolic {shape:?} complement {actual:?}, residual={residual:e}"
+        );
+    }
+}
+
+#[test]
+fn rectangular_svd_rejects_invalid_widths_and_pinv_cutoffs() {
+    use tenferro_linalg::{LinalgOps, PinvOptions, SvdOptions};
+    use tenferro_tensor::{Dest, ValidationError};
+    let trace = TraceContext::new();
+    let matrix = Tensor::from_vec_col_major([2, 1], vec![2_f32, 0.]).unwrap();
+    let a = trace.from_vec_col_major([2, 1], vec![2_f32, 0.]).unwrap();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    for eps in [0., -1., f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(
+            matches!(
+                a.svd_with(&SvdOptions::default().derivative_eps(eps)),
+                Err(Error::TensorRuntime(TensorError::Validation {
+                    source: ValidationError::InvalidArgument {
+                        argument: "derivative_eps",
+                        ..
+                    },
+                    ..
+                }))
+            ),
+            "invalid SVD width {eps} must fail at tracing"
+        );
+    }
+    let ad = ad_context();
+    for eps in [1e-50, 1e50] {
+        let svd = a
+            .svd_with(&SvdOptions::default().derivative_eps(eps))
+            .unwrap();
+        let result = catch_unwind(AssertUnwindSafe(|| ad.jvp(&svd.u, &a, &a)));
+        assert_invalid_ad_graph_build(
+            result,
+            "jvp",
+            "tenferro-linalg.linearize_svd",
+            "derivative_eps",
+        );
+    }
+    let eager = tenferro_ad::EagerRuntime::with_ad_context(&ad).unwrap();
+    let input = eager
+        .constant_from(Tensor::from_vec_col_major([2, 1], vec![2_f32, 0.]).unwrap())
+        .unwrap();
+    for rtol in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let opts = PinvOptions::default().rtol(Some(rtol));
+        let invalid_cutoff = |err: &TensorError| {
+            matches!(
+                err,
+                TensorError::Validation {
+                    source: ValidationError::InvalidArgument {
+                        argument: "rtol",
+                        ..
+                    },
+                    ..
+                }
+            )
+        };
+        assert!(
+            matches!(a.pinv_with(&opts), Err(Error::TensorRuntime(e)) if invalid_cutoff(&e)),
+            "traced pinv must reject {rtol}"
+        );
+        assert!(
+            matches!(matrix.pinv_with(&opts, &mut engine), Err(e) if invalid_cutoff(&e)),
+            "concrete pinv must reject {rtol}"
+        );
+        let mut out = Tensor::from_vec_col_major([1, 2], vec![7_f32, -3.]).unwrap();
+        let result = matrix.pinv_into(&opts, &mut engine, Dest::overwrite(&mut out));
+        assert!(
+            matches!(result, Err(e) if invalid_cutoff(&e)),
+            "pinv_into must reject nonfinite rtol={rtol}"
+        );
+        assert_eq!(
+            out.as_slice::<f32>().unwrap(),
+            &[7., -3.],
+            "pinv_into modified its destination for rtol={rtol}"
+        );
+        use tenferro_linalg::EagerLinalgOps;
+        let result =
+            eager.with_eager_session(&mut engine, |session| session.pinv_with(&input, &opts));
+        assert!(
+            matches!(result, Err(Error::TensorRuntime(e)) if invalid_cutoff(&e)),
+            "eager pinv must reject {rtol}"
+        );
+    }
+    let inverse = eval(
+        &a.pinv_with(&PinvOptions::default().rtol(Some(-1.)))
+            .unwrap(),
+    );
+    assert_eq!(inverse.as_slice::<f32>().unwrap(), &[0.5, 0.]);
+}

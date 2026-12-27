@@ -705,6 +705,43 @@ pub(crate) fn linearize_eig_values(
     Ok(vec![Some(dw)])
 }
 
+// Given x and width in scaled units, restore one power of the scale.
+// Neither the raw singular value nor the raw spectral gap is squared.
+fn scaled_lorentzian(
+    builder: &mut dyn PrimitiveRuleBuilder,
+    x: LocalValueId,
+    width: LocalValueId,
+    scale: LocalValueId,
+) -> LocalValueId {
+    use ValueRef::Local;
+    let x_sq = fixed_mul(builder, Local(x), Local(x));
+    let width_sq = fixed_mul(builder, Local(width), Local(width));
+    let denom = fixed_add(builder, Local(x_sq), Local(width_sq));
+    let ratio = fixed_div(builder, Local(x), Local(denom));
+    fixed_div(builder, Local(ratio), Local(scale))
+}
+
+// F is antisymmetric, so F .* (D S + (D S)^H) = W - W^H,
+// W_ij = (F_ij s_j) D_ij. For V use s_i instead. Fold the last
+// scale into the coefficient before applying it to the tangent.
+fn svd_rotation(
+    builder: &mut dyn PrimitiveRuleBuilder,
+    scaled_f: LocalValueId,
+    scale: LocalValueId,
+    singular_values: LocalValueId,
+    ds_mat: LocalValueId,
+    rank: usize,
+    dtype: DType,
+) -> LocalValueId {
+    use ValueRef::Local;
+    let weighted = fixed_mul(builder, Local(scaled_f), Local(singular_values));
+    let coeff = fixed_div(builder, Local(weighted), Local(scale));
+    let coeff = convert_fixed_ref_to_dtype(builder, Local(coeff), real_values_dtype(dtype), dtype);
+    let w = hadamard_fixed_linear(builder, coeff, ds_mat);
+    let wh = adjoint_matrix_linear(builder, w, rank, dtype);
+    linear_sub(builder, w, wh)
+}
+
 pub(crate) fn linearize_svd(
     builder: &mut dyn PrimitiveRuleBuilder,
     primal_in: &[ValueKey<StdTensorOp>],
@@ -763,6 +800,14 @@ pub(crate) fn linearize_svd(
         return Ok(vec![None, ds, None]);
     }
 
+    if s_dtype == DType::F32 && eps > 0.0 && (!(eps as f32).is_finite() || eps as f32 == 0.0) {
+        return Err(ADRuleError::invalid_input(
+            "tenferro-linalg.linearize_svd",
+            ADRuleKind::Jvp,
+            format!("derivative_eps {eps} must remain positive and finite in F32"),
+        ));
+    }
+
     let diag_s = embed_diag_fixed(builder, s.clone());
     let ones_mat = one_like_fixed(builder, s_dtype, ValueRef::Local(diag_s), matrix_rank);
     let s_dim = matmul_fixed(
@@ -777,41 +822,78 @@ pub(crate) fn linearize_svd(
         ValueRef::Local(ones_mat),
         matrix_rank,
     );
-    let s_ones = one_like_fixed(builder, s_dtype, s.clone(), matrix_rank - 1);
-    let s_sum = fixed_add(builder, ValueRef::Local(s_dim), ValueRef::Local(s_dim_t));
-    let s_diff = fixed_sub(builder, ValueRef::Local(s_dim), ValueRef::Local(s_dim_t));
-    let s_gap = fixed_mul(builder, ValueRef::Local(s_sum), ValueRef::Local(s_diff));
-    let f = regularized_offdiag_reciprocal(
+    // Use eps from SvdOptions::derivative_eps. With d = s_j - s_i and
+    // t = max(|d|, sqrt(eps)), form (s_j^2 - s_i^2)/t^2 and eps/t^2.
+    // Multiply each singular value by d/t before dividing by t again.
+    // This gives zero for equal values and avoids overflowing their sum.
+    use ValueRef::Local;
+    let root_eps = broadcast_scalar_constant_with_dtype(
         builder,
-        s_gap,
-        ones_mat,
-        s_ones,
-        OffdiagReciprocalSpec {
-            eps,
-            shape: matrix_shape(k.clone(), k.clone(), batch_shape),
-            dtype: s_dtype,
-            op: "linearize_svd",
-        },
+        eps.sqrt(),
+        matrix_shape(k.clone(), k.clone(), batch_shape),
+        s_dtype,
+        "linearize_svd",
     )?;
-    let s_dim_linear_dtype =
-        convert_fixed_ref_to_dtype(builder, ValueRef::Local(s_dim), s_dtype, dtype);
-    let s_dim_t_linear_dtype =
-        convert_fixed_ref_to_dtype(builder, ValueRef::Local(s_dim_t), s_dtype, dtype);
-    let f_linear_dtype = convert_fixed_ref_to_dtype(builder, ValueRef::Local(f), s_dtype, dtype);
+    let diff = fixed_sub(builder, Local(s_dim), Local(s_dim_t));
+    let abs_diff = fixed_unary(builder, StdTensorOp::Abs, Local(diff));
+    let scale = fixed_binary(
+        builder,
+        StdTensorOp::Maximum,
+        Local(abs_diff),
+        Local(root_eps),
+    );
+    let d = fixed_div(builder, Local(diff), Local(scale));
+    let term = |builder: &mut dyn PrimitiveRuleBuilder, sigma| {
+        let product = fixed_mul(builder, Local(d), Local(sigma));
+        fixed_div(builder, Local(product), Local(scale))
+    };
+    let col = term(builder, s_dim);
+    let row = term(builder, s_dim_t);
+    let gap = fixed_add(builder, Local(col), Local(row));
+    let root_width = fixed_div(builder, Local(root_eps), Local(scale));
+    let width = fixed_mul(builder, Local(root_width), Local(root_width));
+    // On the diagonal scale = sqrt(eps), so width and the normalized
+    // denominator are already one. Select a constant zero to keep RoF/RoR
+    // cotangents out of the diagonal gap and preserve off-diagonal -0.
+    let raw = scaled_lorentzian(builder, gap, width, scale);
+    let s_ones = one_like_fixed(builder, s_dtype, s.clone(), matrix_rank - 1);
+    let eye = embed_diag_fixed(builder, Local(s_ones));
+    let mask = fixed_sub(builder, Local(ones_mat), Local(eye));
+    let offdiag = fixed_binary(
+        builder,
+        StdTensorOp::Compare(tenferro_runtime::CompareDir::Eq),
+        Local(mask),
+        Local(ones_mat),
+    );
+    let scaled_f = builder.add_operation(
+        StdTensorOp::Select,
+        vec![Local(offdiag), Local(raw), Local(mask)],
+        OperationRole::Primary,
+    )[0];
 
-    let du = if u_active {
-        let s_sq = fixed_mul(builder, s.clone(), s.clone());
-        let s_eps_sq = fixed_scale_with_dtype(
+    let need_u_complement =
+        u_active && concrete_dims.is_none_or(|(m_size, n_size)| m_size > n_size);
+    let need_v_complement =
+        vt_active && concrete_dims.is_none_or(|(m_size, n_size)| n_size > m_size);
+    let s_inv = if u_active || need_v_complement {
+        let epsilon = broadcast_scalar_constant_with_dtype(
             builder,
-            ValueRef::Local(s_ones),
-            eps * eps,
+            eps,
             vector_shape(k.clone(), batch_shape),
             s_dtype,
             "linearize_svd",
         )?;
-        let safe_s_sq = fixed_add(builder, ValueRef::Local(s_sq), ValueRef::Local(s_eps_sq));
-        let s_inv = fixed_div(builder, s.clone(), ValueRef::Local(safe_s_sq));
-        let s_inv_mat = embed_diag_fixed(builder, ValueRef::Local(s_inv));
+        // Exact rescaling of s/(s^2 + eps^2), including s = 0.
+        let t = fixed_binary(builder, StdTensorOp::Maximum, s.clone(), Local(epsilon));
+        let x = fixed_div(builder, s.clone(), Local(t));
+        let width = fixed_div(builder, Local(epsilon), Local(t));
+        Some(scaled_lorentzian(builder, x, width, t))
+    } else {
+        None
+    };
+
+    let du = if let Some(s_inv_id) = s_inv.filter(|_| u_active) {
+        let s_inv_mat = embed_diag_fixed(builder, ValueRef::Local(s_inv_id));
         let s_inv_mat =
             convert_fixed_ref_to_dtype(builder, ValueRef::Local(s_inv_mat), s_dtype, dtype);
 
@@ -828,10 +910,7 @@ pub(crate) fn linearize_svd(
             "linearize_svd",
         )?;
 
-        let dss = hadamard_fixed_linear(builder, s_dim_linear_dtype.clone(), ds_mat);
-        let dss_h = adjoint_matrix_linear(builder, dss, matrix_rank, dtype);
-        let du_inner_sum = linear_add(builder, dss, dss_h);
-        let du_inner = hadamard_fixed_linear(builder, f_linear_dtype.clone(), du_inner_sum);
+        let du_inner = svd_rotation(builder, scaled_f, scale, s_dim, ds_mat, matrix_rank, dtype);
         let du_inner = linear_add(builder, du_inner, d_udv_diag);
         let mut du = matmul_linear(
             builder,
@@ -841,7 +920,7 @@ pub(crate) fn linearize_svd(
             matrix_rank,
         );
 
-        if concrete_dims.is_none_or(|(m_size, n_size)| m_size > n_size) {
+        if need_u_complement {
             let d_av = matmul_linear(
                 builder,
                 ValueRef::Local(da),
@@ -864,15 +943,19 @@ pub(crate) fn linearize_svd(
                 matrix_rank,
             );
             let proj = linear_sub(builder, d_av, u_ut_d_av);
-            let s_broadcast = broadcast_in_dim_fixed(
+            let s_inv_broadcast = broadcast_in_dim_fixed(
                 builder,
-                s.clone(),
+                ValueRef::Local(s_inv_id),
                 matrix_shape(m, &k, batch_shape),
                 vector_to_matrix_broadcast_dims(batch_shape.len()),
             );
-            let s_broadcast =
-                convert_fixed_ref_to_dtype(builder, ValueRef::Local(s_broadcast), s_dtype, dtype);
-            let correction = linear_div_fixed(builder, proj, s_broadcast);
+            let s_inv_broadcast = convert_fixed_ref_to_dtype(
+                builder,
+                ValueRef::Local(s_inv_broadcast),
+                s_dtype,
+                dtype,
+            );
+            let correction = hadamard_fixed_linear(builder, s_inv_broadcast, proj);
             du = linear_add(builder, du, correction);
         }
         Some(du)
@@ -881,10 +964,15 @@ pub(crate) fn linearize_svd(
     };
 
     let dvt = if vt_active {
-        let sds = hadamard_fixed_linear(builder, s_dim_t_linear_dtype, ds_mat);
-        let sds_h = adjoint_matrix_linear(builder, sds, matrix_rank, dtype);
-        let dv_inner_sum = linear_add(builder, sds, sds_h);
-        let dv_inner = hadamard_fixed_linear(builder, f_linear_dtype, dv_inner_sum);
+        let dv_inner = svd_rotation(
+            builder,
+            scaled_f,
+            scale,
+            s_dim_t,
+            ds_mat,
+            matrix_rank,
+            dtype,
+        );
         let mut dv = matmul_linear(
             builder,
             ValueRef::Local(v),
@@ -893,7 +981,7 @@ pub(crate) fn linearize_svd(
             matrix_rank,
         );
 
-        if concrete_dims.is_none_or(|(m_size, n_size)| n_size > m_size) {
+        if let Some(s_inv_id) = s_inv.filter(|_| need_v_complement) {
             let da_h = adjoint_matrix_linear(builder, da, matrix_rank, dtype);
             let d_ahu = matmul_linear(
                 builder,
@@ -917,15 +1005,19 @@ pub(crate) fn linearize_svd(
                 matrix_rank,
             );
             let proj = linear_sub(builder, d_ahu, v_vt_d_ahu);
-            let s_broadcast = broadcast_in_dim_fixed(
+            let s_inv_broadcast = broadcast_in_dim_fixed(
                 builder,
-                s.clone(),
+                ValueRef::Local(s_inv_id),
                 matrix_shape(n, &k, batch_shape),
                 vector_to_matrix_broadcast_dims(batch_shape.len()),
             );
-            let s_broadcast =
-                convert_fixed_ref_to_dtype(builder, ValueRef::Local(s_broadcast), s_dtype, dtype);
-            let correction = linear_div_fixed(builder, proj, s_broadcast);
+            let s_inv_broadcast = convert_fixed_ref_to_dtype(
+                builder,
+                ValueRef::Local(s_inv_broadcast),
+                s_dtype,
+                dtype,
+            );
+            let correction = hadamard_fixed_linear(builder, s_inv_broadcast, proj);
             dv = linear_add(builder, dv, correction);
         }
 
@@ -1711,3 +1803,6 @@ fn linearize_qr_with_factors(
 
     Ok(vec![dq, dr])
 }
+
+#[cfg(test)]
+mod tests;

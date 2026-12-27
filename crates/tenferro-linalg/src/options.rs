@@ -941,7 +941,7 @@ impl CholeskyOptions {
 #[non_exhaustive]
 pub struct PinvOptions {
     /// Relative singular-value cutoff. `None` uses `eps * max(m, n)` of the
-    /// input dtype; `Some(rtol)` uses `rtol` (negative values act as zero).
+    /// input dtype. An explicit cutoff must be finite. Negative values act as zero.
     pub rtol: Option<f64>,
 }
 
@@ -959,6 +959,18 @@ impl PinvOptions {
         self.rtol = rtol;
         self
     }
+}
+
+pub(crate) fn validate_pinv_rtol(rtol: f64) -> tenferro_tensor::Result<f64> {
+    if !rtol.is_finite() {
+        return Err(Error::invalid_argument(
+            "pinv",
+            "rtol",
+            format!("must be finite, got {rtol}"),
+        ));
+    }
+    // PinvOptions::rtol defines a negative cutoff as zero.
+    Ok(rtol.max(0.0))
 }
 
 /// The order of a norm.

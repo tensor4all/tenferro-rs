@@ -792,12 +792,13 @@ pub(crate) fn pinv(a: &TracedTensor) -> Result<TracedTensor> {
 
 pub(crate) fn pinv_with_rtol(a: &TracedTensor, rtol: f64) -> Result<TracedTensor> {
     ensure_float_or_complex("pinv_with_rtol", a.dtype())?;
+    let rtol = crate::options::validate_pinv_rtol(rtol)?;
     require_concrete_shape("pinv_with_rtol", a)?;
     let (u, s, vt) = svd(a)?;
     let abs_s = s.abs()?;
     let s_max = abs_s.reduce_max(Some(&[0]))?;
     let s_max_shape = s_max.concrete_shape()?;
-    let threshold_scalar = s.context().full(s.dtype(), s_max_shape, rtol.max(0.0))?;
+    let threshold_scalar = s.context().full(s.dtype(), s_max_shape, rtol)?;
     let threshold = (&s_max * &threshold_scalar)?;
     let s_shape = s.concrete_shape()?;
     let threshold = broadcast_batch_scalar_to_leading_axis(&threshold, &s_shape)?;
