@@ -151,10 +151,11 @@ pub(super) fn pinv_with_rtol(
     rtol: f64,
 ) -> Result<EagerTensor> {
     ensure_float_or_complex("pinv_with_rtol", a.dtype())?;
+    let rtol = crate::options::validate_pinv_rtol(rtol)?;
     let (u, s, vt) = session.svd(a)?;
     let abs_s = session.abs(&s)?;
     let s_max = session.reduce_max(&abs_s, Some(&[0]))?;
-    let threshold_scalar = session.full(s.dtype(), [0_usize; 0], rtol.max(0.0))?;
+    let threshold_scalar = session.full(s.dtype(), [0_usize; 0], rtol)?;
     let threshold = session.mul(&s_max, &threshold_scalar)?;
     let threshold = broadcast_batch_scalar_to_leading_axis(session, &threshold, s.shape())?;
     let compare = session.compare(&abs_s, &threshold, CompareDir::Gt)?;

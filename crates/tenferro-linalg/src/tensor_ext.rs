@@ -776,12 +776,11 @@ fn pinv_owned<B: LinalgBackend + ?Sized>(
     backend: &mut B,
 ) -> tenferro_tensor::Result<Tensor> {
     ensure_float_or_complex("pinv", a.dtype())?;
-    let outputs = three(backend.svd(a)?, "pinv")?;
-    pinv_from_svd(
-        outputs,
+    let rtol = crate::options::validate_pinv_rtol(
         rtol.unwrap_or_else(|| default_pinv_rtol(a.dtype(), a.shape())),
-        backend,
-    )
+    )?;
+    let outputs = three(backend.svd(a)?, "pinv")?;
+    pinv_from_svd(outputs, rtol, backend)
 }
 fn pinv_read<B: LinalgBackend + ?Sized>(
     a: TensorRead<'_>,
@@ -789,9 +788,11 @@ fn pinv_read<B: LinalgBackend + ?Sized>(
     backend: &mut B,
 ) -> tenferro_tensor::Result<Tensor> {
     ensure_float_or_complex("pinv", a.dtype())?;
-    let default_rtol = default_pinv_rtol(a.dtype(), a.shape());
+    let rtol = crate::options::validate_pinv_rtol(
+        rtol.unwrap_or_else(|| default_pinv_rtol(a.dtype(), a.shape())),
+    )?;
     let outputs = three(backend.svd_read(a)?, "pinv_read")?;
-    pinv_from_svd(outputs, rtol.unwrap_or(default_rtol), backend)
+    pinv_from_svd(outputs, rtol, backend)
 }
 
 /// Which rule the closing step of a composite puts on a host destination.
@@ -934,6 +935,9 @@ pub(crate) fn pinv_read_into(
 ) -> tenferro_tensor::Result<()> {
     const OP: &str = "pinv_into";
     ensure_float_or_complex(OP, a.dtype())?;
+    let rtol = crate::options::validate_pinv_rtol(
+        rtol.unwrap_or_else(|| default_pinv_rtol(a.dtype(), a.shape())),
+    )?;
     if a.shape().len() < 2 {
         return Err(tenferro_tensor::Error::rank_mismatch(
             OP,
@@ -953,7 +957,6 @@ pub(crate) fn pinv_read_into(
         ClosingStep::Contraction,
     )?;
     with_linalg_backend(session, OP, |backend| {
-        let rtol = rtol.unwrap_or_else(|| default_pinv_rtol(a.dtype(), a.shape()));
         let outputs = three(backend.svd_read(a)?, OP)?;
         let (vs, uh) = pinv_factors_from_svd(outputs, rtol, backend)?;
         let config = matmul_trailing_batch_config(vs.shape().len());
@@ -1140,7 +1143,7 @@ fn pinv_factors_from_svd<B: LinalgBackend + ?Sized>(
     let threshold = backend.binary_scalar_read(
         ScalarBinaryOp::Multiply,
         TensorRead::from_tensor(&s_max),
-        ContractionScalar::from_f64(abs_s.dtype(), rtol.max(0.0))?,
+        ContractionScalar::from_f64(abs_s.dtype(), rtol)?,
         ScalarOperandSide::Right,
     )?;
     let threshold = broadcast_batch_scalar_to_leading_axis(&threshold, s.shape(), backend)?;

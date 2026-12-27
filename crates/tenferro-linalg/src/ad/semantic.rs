@@ -598,15 +598,11 @@ impl LegacyInvocation {
         let keys: Vec<_> = values
             .iter()
             .copied()
-            .enumerate()
-            .map(|(index, value)| {
-                let key = ValueKey::Input(TensorInputKey::User {
-                    id: u64::try_from(index + 1).expect("small semantic AD invocation"),
-                });
-                context.insert_metadata(
-                    key.clone(),
-                    legacy_metadata(&metadata[index], &symbolic_input_refs),
-                );
+            .zip(&metadata)
+            .zip(1_u64..)
+            .map(|((value, meta), id)| {
+                let key = ValueKey::Input(TensorInputKey::User { id });
+                context.insert_metadata(key.clone(), legacy_metadata(meta, &symbolic_input_refs));
                 external_values.insert(key.clone(), value);
                 key
             })
@@ -652,15 +648,10 @@ fn synthetic_input_shapes(metadata: &[ProgramValueMetadata]) -> Vec<Vec<SymDim>>
     }
     ranks
         .into_iter()
-        .enumerate()
-        .map(|(input, rank)| {
+        .zip(1_u64..)
+        .map(|(rank, id)| {
             (0..rank)
-                .map(|axis| {
-                    SymDim::tensor_axis(
-                        u64::try_from(input + 1).expect("small semantic input index"),
-                        axis,
-                    )
-                })
+                .map(|axis| SymDim::tensor_axis(id, axis))
                 .collect()
         })
         .collect()
@@ -1385,9 +1376,6 @@ fn transpose_semantic_linear_fragment_operation(
         SemanticLinearFragmentOp::Core(CoreSemanticOp::Mul) => {
             transpose_mul(cotangent, active_mask, &fixed, builder, context.role)
         }
-        SemanticLinearFragmentOp::Core(CoreSemanticOp::Div) => {
-            transpose_div(cotangent, active_mask, &fixed, builder, context.role)
-        }
         SemanticLinearFragmentOp::Core(CoreSemanticOp::DotGeneral { config }) => {
             transpose_matrix_dot(
                 cotangent,
@@ -1786,37 +1774,6 @@ fn transpose_mul(
     Ok(result)
 }
 
-fn transpose_div(
-    cotangent: ProgramValue,
-    active_mask: &[bool],
-    fixed: &impl Fn(usize) -> Option<ProgramValue>,
-    builder: &mut SemanticProgramBuilder,
-    role: SemanticAdRuleRole,
-) -> Result<Vec<Option<ProgramValue>>, SemanticAdError> {
-    let mut result = vec![None; 2];
-    if active_mask[0] {
-        let denominator = fixed(1).ok_or_else(|| {
-            semantic_internal(role, "linear divide is missing its fixed denominator")
-        })?;
-        let denominator = conjugate_if_complex(builder, denominator)?;
-        result[0] = Some(builder.add_op(CoreSemanticOp::Div, &[cotangent, denominator])?[0]);
-    }
-    if active_mask[1] {
-        let numerator = fixed(0).ok_or_else(|| {
-            semantic_internal(role, "linear divide is missing its fixed numerator")
-        })?;
-        let denominator = fixed(1).ok_or_else(|| {
-            semantic_internal(role, "linear divide is missing its fixed denominator")
-        })?;
-        let square = builder.add_op(CoreSemanticOp::Mul, &[denominator, denominator])?[0];
-        let coefficient = builder.add_op(CoreSemanticOp::Div, &[numerator, square])?[0];
-        let coefficient = conjugate_if_complex(builder, coefficient)?;
-        let value = builder.add_op(CoreSemanticOp::Mul, &[cotangent, coefficient])?[0];
-        result[1] = Some(builder.add_op(CoreSemanticOp::Neg, &[value])?[0]);
-    }
-    Ok(result)
-}
-
 fn transpose_matrix_dot(
     cotangent: ProgramValue,
     config: &tenferro_tensor::DotGeneralConfig,
@@ -1991,10 +1948,8 @@ fn transpose_linalg_extension(
     let mut fixed_values = HashMap::new();
     let mut keys = Vec::with_capacity(operation.inputs.len());
     let mut shape_sources = Vec::with_capacity(operation.inputs.len());
-    for (index, (input, active)) in operation.inputs.iter().zip(active_mask).enumerate() {
-        let key = ValueKey::Input(TensorInputKey::User {
-            id: 10_000 + u64::try_from(index).expect("small linalg extension arity"),
-        });
+    for ((input, active), id) in operation.inputs.iter().zip(active_mask).zip(10_000_u64..) {
+        let key = ValueKey::Input(TensorInputKey::User { id });
         let value = if *active {
             cotangent
         } else {
