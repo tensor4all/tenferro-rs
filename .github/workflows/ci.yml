@@ -264,15 +264,21 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-        if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
+        id: consumer_checkout
+        if: needs.policy.result == 'success' && (needs.policy.outputs.run_rust == 'true' || needs.policy.outputs.run_ci_config == 'true')
       - name: Check host-only tensor-core dependencies
-        if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
+        if: needs.policy.result == 'success' && (needs.policy.outputs.run_rust == 'true' || needs.policy.outputs.run_ci_config == 'true')
         run: scripts/check-tensor-core-deps.sh
       - name: Check one version per dependency identity
-        if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
+        if: needs.policy.result == 'success' && (needs.policy.outputs.run_rust == 'true' || needs.policy.outputs.run_ci_config == 'true')
         run: scripts/check-single-versions.sh
       - name: Checkout pinned single-version checker and inventory
-        if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
+        id: meta_checkout
+        if: >-
+          !cancelled() &&
+          needs.policy.result == 'success' &&
+          (needs.policy.outputs.run_rust == 'true' || needs.policy.outputs.run_ci_config == 'true') &&
+          steps.consumer_checkout.outcome == 'success'
         uses: actions/checkout@v5
         with:
           repository: tensor4all/tensor4all-meta
@@ -281,7 +287,13 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - name: Run offline single-version check (reporting)
-        if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
+        id: run_check
+        if: >-
+          !cancelled() &&
+          needs.policy.result == 'success' &&
+          (needs.policy.outputs.run_rust == 'true' || needs.policy.outputs.run_ci_config == 'true') &&
+          steps.consumer_checkout.outcome == 'success' &&
+          steps.meta_checkout.outcome == 'success'
         env:
           CONSUMER_REPO: ${{ github.repository }}
           CONSUMER_SHA: ${{ github.sha }}
@@ -318,7 +330,7 @@ jobs:
           done
           exit "${status}"
       - name: Upload structured single-version report
-        if: always() && needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
+        if: always() && steps.run_check.outcome != 'skipped'
         uses: actions/upload-artifact@v4
         with:
           name: single-version-check-report
@@ -329,7 +341,7 @@ jobs:
         if: always()
         env:
           POLICY_RESULT: ${{ needs.policy.result }}
-          REQUIRED: ${{ needs.policy.outputs.run_rust }}
+          REQUIRED: ${{ needs.policy.outputs.run_rust == 'true' || needs.policy.outputs.run_ci_config == 'true' }}
           REASON: ${{ needs.policy.outputs.reason }}
         run: |
           if [ "${POLICY_RESULT}" != success ]; then echo "Change classification failed"; exit 1; fi
