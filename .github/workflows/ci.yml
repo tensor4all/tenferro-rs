@@ -264,18 +264,84 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-        if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
+        id: consumer_checkout
+        if: needs.policy.result == 'success' && (needs.policy.outputs.run_rust == 'true' || needs.policy.outputs.run_ci_config == 'true')
       - name: Check host-only tensor-core dependencies
-        if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
+        if: needs.policy.result == 'success' && (needs.policy.outputs.run_rust == 'true' || needs.policy.outputs.run_ci_config == 'true')
         run: scripts/check-tensor-core-deps.sh
       - name: Check one version per dependency identity
-        if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
+        if: needs.policy.result == 'success' && (needs.policy.outputs.run_rust == 'true' || needs.policy.outputs.run_ci_config == 'true')
         run: scripts/check-single-versions.sh
+      - name: Checkout pinned single-version checker and inventory
+        id: meta_checkout
+        if: >-
+          !cancelled() &&
+          needs.policy.result == 'success' &&
+          (needs.policy.outputs.run_rust == 'true' || needs.policy.outputs.run_ci_config == 'true') &&
+          steps.consumer_checkout.outcome == 'success'
+        uses: actions/checkout@v5
+        with:
+          repository: tensor4all/tensor4all-meta
+          ref: 3058450480866f47f21574bb9eb06527a482f2eb
+          path: .single-version-checker
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Run offline single-version check (reporting)
+        id: run_check
+        if: >-
+          !cancelled() &&
+          needs.policy.result == 'success' &&
+          (needs.policy.outputs.run_rust == 'true' || needs.policy.outputs.run_ci_config == 'true') &&
+          steps.consumer_checkout.outcome == 'success' &&
+          steps.meta_checkout.outcome == 'success'
+        env:
+          CONSUMER_REPO: ${{ github.repository }}
+          CONSUMER_SHA: ${{ github.sha }}
+          CHECKER_SHA: 3058450480866f47f21574bb9eb06527a482f2eb
+          REPORT_DIR: ${{ runner.temp }}/single-version-report
+        run: |
+          set -u
+          mkdir -p "${REPORT_DIR}"
+          status=0
+          for manifest in Cargo.toml ext/sparse/Cargo.toml; do
+            slug="$(printf '%s' "${manifest}" | tr '/.' '__')"
+            echo "::group::single-version check ${manifest}"
+            rc=0
+            python3 .single-version-checker/scripts/run-single-version-check.py \
+              --repo-root . \
+              --repo "${CONSUMER_REPO}" \
+              --manifest-path "${manifest}" \
+              --inventory .single-version-checker/stack/owned.json \
+              --lock-policy tracked \
+              --config-id manifest-default \
+              --target x86_64-unknown-linux-gnu \
+              --prefetch \
+              --mode reporting \
+              --fail-on-error \
+              --consumer-sha "${CONSUMER_SHA}" \
+              --checker-sha "${CHECKER_SHA}" \
+              --require-pinned-checker-sha \
+              --json-out "${REPORT_DIR}/${slug}/report.json" \
+              --markdown-out "${REPORT_DIR}/${slug}/report.md" || rc=$?
+            echo "::endgroup::"
+            if [ "${rc}" -ne 0 ] && [ "${status}" -eq 0 ]; then
+              status="${rc}"
+            fi
+          done
+          exit "${status}"
+      - name: Upload structured single-version report
+        if: always() && steps.run_check.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: single-version-check-report
+          path: ${{ runner.temp }}/single-version-report
+          if-no-files-found: error
+          retention-days: 30
       - name: Report dependency-check disposition
         if: always()
         env:
           POLICY_RESULT: ${{ needs.policy.result }}
-          REQUIRED: ${{ needs.policy.outputs.run_rust }}
+          REQUIRED: ${{ needs.policy.outputs.run_rust == 'true' || needs.policy.outputs.run_ci_config == 'true' }}
           REASON: ${{ needs.policy.outputs.reason }}
         run: |
           if [ "${POLICY_RESULT}" != success ]; then echo "Change classification failed"; exit 1; fi
