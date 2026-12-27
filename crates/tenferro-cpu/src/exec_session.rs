@@ -67,49 +67,6 @@ fn eager_dot_cache_slot(
     Some(hasher.finish() as usize % capacity)
 }
 
-fn pooled_zero_tensor<T>(
-    buffers: &mut BufferPool,
-    shape: impl tenferro_tensor::IntoShapeVec,
-) -> crate::Result<TypedTensor<T>>
-where
-    T: PoolScalar + Clone + 'static,
-{
-    let shape = shape.into_shape_vec();
-    tenferro_tensor::validate::checked_shape_product("dot_general", "output", &shape)?;
-    let mut output = crate::PooledUninitOutput::<T>::new(buffers, shape)?;
-    output
-        .as_uninit_slice_mut()
-        .fill(std::mem::MaybeUninit::new(T::pool_zero()));
-    // SAFETY: the fill above writes a valid zero value to every destination
-    // element, and the output view is not retained.
-    unsafe { output.assume_init_recycled() }
-}
-
-fn allocate_dot_output(
-    buffers: &mut BufferPool,
-    dtype: DType,
-    shape: impl tenferro_tensor::IntoShapeVec,
-) -> crate::Result<Tensor> {
-    let shape = shape.into_shape_vec();
-    match dtype {
-        #[cfg(feature = "dtype-f32")]
-        DType::F32 => pooled_zero_tensor(buffers, &shape).map(Tensor::from_typed::<f32>),
-        #[cfg(feature = "dtype-f64")]
-        DType::F64 => pooled_zero_tensor(buffers, &shape).map(Tensor::from_typed::<f64>),
-        #[cfg(feature = "dtype-c32")]
-        DType::C32 => pooled_zero_tensor(buffers, &shape)
-            .map(Tensor::from_typed::<tenferro_tensor::Complex32>),
-        #[cfg(feature = "dtype-c64")]
-        DType::C64 => pooled_zero_tensor(buffers, &shape)
-            .map(Tensor::from_typed::<tenferro_tensor::Complex64>),
-        dtype => Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(
-            "dot_general",
-            dtype,
-            crate::cpu_contraction_unsupported_dtype_message(dtype),
-        )),
-    }
-}
-
 fn flatten_compact_read(
     input: TensorRead<'_>,
     element_count: usize,
@@ -646,6 +603,14 @@ impl CpuEngine {
                 rhs.dtype(),
             ));
         }
+        // Only floating and complex contractions have a CPU numerical route.
+        if !matches!(dtype, DType::F32 | DType::F64 | DType::C32 | DType::C64) {
+            return Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(
+                "dot_general",
+                dtype,
+                crate::cpu_contraction_unsupported_dtype_message(dtype),
+            ));
+        }
         let output_shape = tenferro_tensor::backend::dot_general_output_shape(
             lhs.shape(),
             rhs.shape(),
@@ -658,31 +623,19 @@ impl CpuEngine {
             alpha: ContractionScalar::one(dtype)?,
             beta: ContractionScalar::zero(dtype)?,
         };
-        if matches!(dtype, DType::F32 | DType::F64 | DType::C32 | DType::C64) {
-            return self.run_contraction(|exec, buffers, plans| {
-                crate::contraction::dot_fresh(
-                    exec,
-                    buffers,
-                    plans,
-                    cache_slot,
-                    lhs,
-                    rhs,
-                    config,
-                    accumulation,
-                    output_shape,
-                )
-            });
-        }
-        let mut output = allocate_dot_output(&mut self.buffers, dtype, output_shape)?;
-        self.dot_general_read_into_accum_cached(
-            cache_slot,
-            lhs,
-            rhs,
-            config,
-            accumulation,
-            TensorWrite::from_tensor(&mut output),
-        )?;
-        Ok(output)
+        self.run_contraction(|exec, buffers, plans| {
+            crate::contraction::dot_fresh(
+                exec,
+                buffers,
+                plans,
+                cache_slot,
+                lhs,
+                rhs,
+                config,
+                accumulation,
+                output_shape,
+            )
+        })
     }
 }
 

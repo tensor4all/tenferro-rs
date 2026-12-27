@@ -455,8 +455,8 @@ fn analytic_read_view_covers_every_preset_scalar() {
         vec![Complex64::new(4.0, 0.0), Complex64::new(27.0, 0.0)]
     );
 
-    // The boolean analytic view is a unit marker, so `pow` has no arm for it and reports a
-    // dtype mismatch rather than silently returning a value.
+    // The boolean analytic view is a unit marker, so `pow` has no arm for it and refuses the
+    // dtype rather than silently returning a value.
     let bools: Tensor = Tensor::from_vec_col_major(vec![2], vec![false, true]).unwrap();
     let error = crate::analytic::pow_read_with_pool(
         &mut buffers,
@@ -467,9 +467,10 @@ fn analytic_read_view_covers_every_preset_scalar() {
     .expect_err("pow refuses the boolean analytic view");
     assert!(matches!(
         error,
-        tenferro_tensor::Error::Validation {
+        tenferro_tensor::Error::UnsupportedDType {
             op: "pow",
-            source: tenferro_tensor::ValidationError::DTypeMismatch { .. },
+            dtype: DType::Bool,
+            ..
         }
     ));
 }

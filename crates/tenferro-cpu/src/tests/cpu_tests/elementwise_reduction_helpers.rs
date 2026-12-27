@@ -727,6 +727,100 @@ fn unsupported_elementwise_dtype_messages_list_operation_sets() {
     ));
 }
 
+/// The read entries are the ones the public operations call, so a refusal there has to name the
+/// unsupported dtype and must not report a mismatch between two equal dtypes.
+#[test]
+fn read_entries_name_the_unsupported_dtype() {
+    fn message(result: crate::Result<Tensor>) -> String {
+        let error = result.expect_err("the dtype has no kernel");
+        assert!(
+            matches!(
+                error,
+                crate::Error::Unsupported { .. } | crate::Error::UnsupportedDType { .. }
+            ),
+            "{error:?}"
+        );
+        error.to_string()
+    }
+
+    let mut engine = CpuEngine::serial();
+    let flag = Tensor::from_vec_col_major(vec![1, 1], vec![true]).unwrap();
+    let int = Tensor::from_vec_col_major(vec![1, 1], vec![1_i64]).unwrap();
+    let real = Tensor::from_vec_col_major(vec![1, 1], vec![1.0_f64]).unwrap();
+    let complex = Tensor::from_vec_col_major(vec![1, 1], vec![Complex64::new(1.0, 0.0)]).unwrap();
+    let read = TensorRead::from_tensor;
+    let matmul =
+        tenferro_tensor::validate::matmul_config_for_shapes("matmul", &[1, 1], &[1, 1]).unwrap();
+
+    let all = "supported dtypes: F32/F64/I32/I64/C32/C64";
+    for (dtype, supported, text) in [
+        ("I64", "supported dtypes: F32/F64", {
+            message(engine.clamp_read(read(&int), read(&int), read(&int)))
+        }),
+        ("Bool", "supported dtypes: F32/F64", {
+            message(engine.clamp_read(read(&flag), read(&flag), read(&flag)))
+        }),
+        (
+            "Bool",
+            all,
+            message(engine.div_read(read(&flag), read(&flag))),
+        ),
+        (
+            "Bool",
+            all,
+            message(engine.pow_read(read(&flag), read(&flag))),
+        ),
+        (
+            "C64",
+            "supported dtypes: F32/F64",
+            message(engine.erf_read(read(&complex))),
+        ),
+        (
+            "C64",
+            "supported dtypes: F32/F64",
+            message(engine.erfc_read(read(&complex))),
+        ),
+        ("C64", "supported dtypes: F32/F64", {
+            message(engine.xlogy_read(read(&complex), read(&complex)))
+        }),
+        (
+            "I64",
+            "F32/F64/C32/C64; convert I64 to F64 before contraction",
+            { message(engine.dot_general_read(read(&int), read(&int), &matmul)) },
+        ),
+        ("Bool", "F32/F64/C32/C64", {
+            message(engine.dot_general_read(read(&flag), read(&flag), &matmul))
+        }),
+    ] {
+        assert!(text.contains(dtype) && text.ends_with(supported), "{text}");
+    }
+
+    // Two different dtypes are still a mismatch, and it names the operand that differs.
+    for (result, actual) in [
+        (
+            engine.clamp_read(read(&real), read(&real), read(&int)),
+            DType::I64,
+        ),
+        (
+            engine.clamp_read(read(&real), read(&int), read(&real)),
+            DType::I64,
+        ),
+        (engine.div_read(read(&real), read(&flag)), DType::Bool),
+        (engine.pow_read(read(&real), read(&int)), DType::I64),
+    ] {
+        assert!(
+            matches!(
+                &result,
+                Err(crate::Error::Validation {
+                    source: tenferro_tensor::ValidationError::DTypeMismatch { expected: DType::F64, actual: found },
+                    ..
+                }) if *found == actual
+            ),
+            "{result:?}"
+        );
+    }
+}
+
 #[test]
 fn maximum_and_minimum_propagate_nan_independent_of_argument_order() {
     let nan_lhs = Tensor::from_typed::<f64>(

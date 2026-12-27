@@ -377,11 +377,15 @@ where
     Ok(T::typed_tensor_into_tensor(out))
 }
 
-fn unsupported_analytic_dtype_message(dtype: DType) -> String {
+fn unsupported_analytic_dtype_message(op_kind: PrimitiveOpKind, dtype: DType) -> String {
+    let supported = match op_kind {
+        PrimitiveOpKind::Erf | PrimitiveOpKind::Erfc | PrimitiveOpKind::Xlogy => "F32/F64",
+        _ => "F32/F64/C32/C64",
+    };
     let remedy = matches!(dtype, DType::I32 | DType::I64)
         .then_some("; convert to F64 before this operation");
     format!(
-        "CPU backend does not support this operation for {dtype:?}; supported dtypes: F32/F64/C32/C64{}",
+        "CPU backend does not support this operation for {dtype:?}; supported dtypes: {supported}{}",
         remedy.unwrap_or("")
     )
 }
@@ -399,7 +403,7 @@ pub(crate) fn require_cpu_capability(
             tenferro_cpu_basic::unsupported_dtype_or_disabled(
                 op,
                 dtype,
-                unsupported_analytic_dtype_message(dtype),
+                unsupported_analytic_dtype_message(op_kind, dtype),
             )
         })
 }
@@ -858,6 +862,20 @@ pub(crate) fn xlogy_read_with_pool(
     }
 }
 
+/// The refusal for a dtype pair `pow` has no kernel for: a mismatch when the two differ, otherwise
+/// the dtype itself.
+fn pow_dtype_error(lhs: DType, rhs: DType) -> crate::Error {
+    if lhs == rhs {
+        tenferro_cpu_basic::unsupported_dtype_or_disabled(
+            "pow",
+            lhs,
+            "supported dtypes: F32/F64/I32/I64/C32/C64",
+        )
+    } else {
+        tenferro_cpu_basic::dtype_mismatch_or_disabled("pow", lhs, rhs)
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn pow(lhs: &Tensor, rhs: &Tensor) -> crate::Result<Tensor> {
     with_test_pool(|buffers| pow_with_pool(buffers, lhs, rhs))
@@ -912,11 +930,7 @@ pub(crate) fn pow_with_pool(
                 buffers, a, b,
             )?))
         }
-        _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
-            "pow",
-            lhs.dtype(),
-            rhs.dtype(),
-        )),
+        _ => Err(pow_dtype_error(lhs.dtype(), rhs.dtype())),
     }
 }
 /// The typed operands behind a same-dtype pair, or the refusal a mismatched pair reports.
@@ -972,9 +986,7 @@ pub(crate) fn pow_read_with_pool(
                 "pow", buffers, &a, &b, exec,
             )?))
         }
-        _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
-            "pow", lhs_dtype, rhs_dtype,
-        )),
+        _ => Err(pow_dtype_error(lhs_dtype, rhs_dtype)),
     }
 }
 
