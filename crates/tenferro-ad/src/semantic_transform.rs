@@ -65,7 +65,8 @@ pub enum SemanticAdTransformError {
         /// Bounded operation diagnostic.
         op: String,
     },
-    /// A future semantic operation variant is unknown to this transform.
+    /// A future semantic operation variant is unknown to this transform, or an
+    /// active operation carries sub-programs, which it cannot differentiate yet.
     #[error("semantic {role:?} does not support this semantic operation variant")]
     UnsupportedOperationVariant {
         /// Transform role.
@@ -296,6 +297,12 @@ fn semantic_jvp_inner(
                 .iter()
                 .map(|value| value.map_or(AdValue::Absent, AdValue::Value))
                 .collect();
+            if operation.subprogram_count() > 0 {
+                // A rule would not see the sub-programs.
+                return Err(SemanticAdTransformError::UnsupportedOperationVariant {
+                    role: SemanticTransformRole::Jvp,
+                });
+            }
             let tangent_outputs = match operation.op() {
                 SemanticOpRef::Extension(_) => rules
                     .linearize_operation(
@@ -484,6 +491,11 @@ fn emit_semantic_vjp(
                 .iter()
                 .map(|value| value.map_or(AdValue::Absent, AdValue::Value))
                 .collect();
+            if operation.subprogram_count() > 0 {
+                return Err(SemanticAdTransformError::UnsupportedOperationVariant {
+                    role: SemanticTransformRole::Vjp,
+                });
+            }
             let cotangent_inputs = match operation.op() {
                 SemanticOpRef::Extension(op) => {
                     if rules.lookup_primal_vjp(op.family_id()).is_some() {

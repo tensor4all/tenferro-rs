@@ -133,6 +133,7 @@ fn extension_shape_context_preserves_unary_program_input_index() {
         &IdentityShapeExtension,
         &[DType::F64],
         &[std::slice::from_ref(&source)],
+        &[],
     )
     .unwrap();
 
@@ -183,6 +184,7 @@ fn extension_shape_context_substitutes_reordered_nested_input_expressions() {
         &NestedShapeExtension,
         &[DType::F64, DType::F64],
         &[std::slice::from_ref(&first), std::slice::from_ref(&second)],
+        &[],
     )
     .unwrap();
 
@@ -210,6 +212,7 @@ fn extension_shape_context_preserves_canonical_local_axis_mapping() {
         &AxisEqualityExtension,
         &[DType::F64, DType::F64],
         &[std::slice::from_ref(&first), std::slice::from_ref(&second)],
+        &[],
     )
     .unwrap();
 
@@ -233,6 +236,7 @@ fn extension_shape_context_converts_axis_equality_to_runtime_constraint() {
         &AxisEqualityExtension,
         &[DType::F64, DType::F64],
         &[&first_shape, &second_shape],
+        &[],
     )
     .unwrap();
 

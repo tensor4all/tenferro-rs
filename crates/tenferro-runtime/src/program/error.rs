@@ -2,6 +2,9 @@
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ProgramBuildError {
+    /// Sub-programs do not fit the operation that would carry them.
+    #[error(transparent)]
+    Subprogram(#[from] crate::program::SubprogramCallError),
     /// A value token was issued by another builder.
     #[error("value does not belong to this semantic-program builder")]
     ForeignValue,

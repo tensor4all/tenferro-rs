@@ -8,7 +8,31 @@ use std::hash::{Hash, Hasher};
 use std::mem::size_of;
 use std::sync::Arc;
 
-use super::{ProgramValueMetadata, SemanticFingerprint, SemanticProgram};
+use super::{
+    ProgramBuildError, ProgramQueryError, ProgramValueMetadata, SemanticFingerprint,
+    SemanticProgram,
+};
+
+mod attach;
+
+pub use attach::SubprogramCallError;
+pub(crate) use attach::{attach_calls, AttachedCalls};
+
+fn metadata_error(source: crate::Error) -> ProgramBuildError {
+    ProgramBuildError::Metadata {
+        source: Box::new(source),
+    }
+}
+
+/// A frozen callee lists its own values, so a failed lookup is a broken
+/// program rather than a caller mistake.
+fn invalid_callee(source: ProgramQueryError) -> ProgramBuildError {
+    metadata_error(crate::Error::runtime_state_source(
+        "add_extension_with_subprograms",
+        crate::ErrorPhase::GraphBuild,
+        source,
+    ))
+}
 
 /// An immutable, closed, shape-generic semantic program.
 ///
@@ -83,6 +107,11 @@ impl Subprogram {
     /// # Ok::<(), tenferro_runtime::Error>(())
     /// ```
     pub fn program(&self) -> &SemanticProgram {
+        &self.program
+    }
+
+    /// The closed program as the runtime prepares it.
+    pub(crate) fn shared_program(&self) -> &Arc<SemanticProgram> {
         &self.program
     }
 
@@ -186,20 +215,21 @@ impl fmt::Debug for Subprogram {
 pub(crate) struct SubprogramCall {
     pub(crate) program: Subprogram,
     pub(crate) input_meta: Box<[ProgramValueMetadata]>,
+    /// The callee's outputs for `input_meta`, in the same operation-local
+    /// symbols. It follows from the other two fields, so identity ignores it.
+    pub(crate) output_meta: Box<[ProgramValueMetadata]>,
 }
 
-// INVARIANT: no public builder entry attaches a call yet; the validated entry
-// (`add_extension_with_subprograms`, #2691 step 2) is the next PR. Identity,
-// snapshot and import already carry calls so that entry adds no identity work.
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "constructed by the #2691 step 2 builder entry")
-)]
 impl SubprogramCall {
-    pub(crate) fn new(program: Subprogram, input_meta: Box<[ProgramValueMetadata]>) -> Self {
+    pub(crate) fn new(
+        program: Subprogram,
+        input_meta: Box<[ProgramValueMetadata]>,
+        output_meta: Box<[ProgramValueMetadata]>,
+    ) -> Self {
         Self {
             program,
             input_meta,
+            output_meta,
         }
     }
 }
@@ -215,13 +245,15 @@ impl SubprogramCall {
     /// every call, so the total over-estimates shared callees and never
     /// under-counts what a program keeps alive.
     pub(crate) fn logical_retained_bytes(&self) -> Option<usize> {
+        let count = self.input_meta.len().checked_add(self.output_meta.len())?;
+        let metadata = count.checked_mul(size_of::<ProgramValueMetadata>())?;
         let metadata = self
             .input_meta
-            .len()
-            .checked_mul(size_of::<ProgramValueMetadata>())?;
-        let metadata = self.input_meta.iter().try_fold(metadata, |sum, meta| {
-            sum.checked_add(meta.logical_retained_bytes()?)
-        })?;
+            .iter()
+            .chain(self.output_meta.iter())
+            .try_fold(metadata, |sum, meta| {
+                sum.checked_add(meta.logical_retained_bytes()?)
+            })?;
         metadata.checked_add(self.program.program.logical_retained_bytes()?)
     }
 }

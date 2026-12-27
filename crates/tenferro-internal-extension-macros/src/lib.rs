@@ -36,6 +36,7 @@ struct RuntimeArgs {
     execute_on_borrowed_engine: Option<Path>,
     borrowed_engine_supported: Option<Path>,
     backend_bound: Path,
+    execute_with_subprograms: Option<Path>,
 }
 
 impl Parse for ExtensionArgs {
@@ -76,6 +77,7 @@ impl Parse for RuntimeArgs {
         let mut execute_on_borrowed_engine = None;
         let mut borrowed_engine_supported = None;
         let mut backend_bound = None;
+        let mut execute_with_subprograms = None;
 
         while !input.is_empty() {
             let key: Ident = input.parse()?;
@@ -90,6 +92,7 @@ impl Parse for RuntimeArgs {
                 "execute_on_borrowed_engine" => execute_on_borrowed_engine = Some(input.parse()?),
                 "borrowed_engine_supported" => borrowed_engine_supported = Some(input.parse()?),
                 "backend_bound" => backend_bound = Some(input.parse()?),
+                "execute_with_subprograms" => execute_with_subprograms = Some(input.parse()?),
                 other => {
                     return Err(syn::Error::new(
                         key.span(),
@@ -112,8 +115,15 @@ impl Parse for RuntimeArgs {
             destination_modes,
             execute_on_borrowed_engine,
             borrowed_engine_supported,
-            backend_bound: backend_bound
-                .unwrap_or_else(|| syn::parse_quote!(tenferro_tensor::Engine)),
+            // Running a sub-program needs the whole execution engine.
+            backend_bound: backend_bound.unwrap_or_else(|| {
+                if execute_with_subprograms.is_some() {
+                    syn::parse_quote!(tenferro_runtime::ExecutionEngine)
+                } else {
+                    syn::parse_quote!(tenferro_tensor::Engine)
+                }
+            }),
+            execute_with_subprograms,
         })
     }
 }
@@ -158,6 +168,14 @@ pub fn derive_extension_family_id(input: TokenStream) -> TokenStream {
 /// `fn<B: Engine + ?Sized>(&OpType, &[TensorRead<'_>], Dest<TensorWrite<'_>>,
 /// &mut ExtensionExecutionContext<'_, B>) -> tenferro_tensor::Result<()>`.
 /// The runtime currently admits `DestMode::Accumulate` for compact host buffers.
+///
+/// An operation that carries sub-programs supplies `execute_with_subprograms`
+/// instead of the two routes above. Its signature is
+/// `fn(&OpType, &[TensorRead<'_>], &mut ExtensionExecutionContext<'_, dyn
+/// ExecutionEngine + '_>)`, returning a `Result` over `Vec<Tensor>` whose error
+/// converts into `tenferro_runtime::Error`; the context runs the sub-programs
+/// with `run_subprogram_into`. `backend_bound` then defaults to
+/// `tenferro_runtime::ExecutionEngine`.
 ///
 /// The removed legacy `execute` argument is rejected, not silently ignored.
 #[proc_macro]
@@ -301,12 +319,13 @@ fn expand_extension_runtime(args: RuntimeArgs) -> syn::Result<proc_macro2::Token
         execute_on_borrowed_engine,
         borrowed_engine_supported,
         backend_bound,
+        execute_with_subprograms,
     } = args;
     let module = format_ident!("{}Module", runtime);
     let planning_config = format_ident!("{}PlanningConfig", runtime);
     let prepared_operation = format_ident!("{}PreparedOperation", runtime);
     let owner_execute = match (&execute_reads, &execute_on_borrowed_engine) {
-        (None, Some(execute_on_borrowed_engine)) => quote! {
+        (None, Some(execute_on_borrowed_engine)) => Ok(quote! {
             fn execute(
                 &self,
                 context: &mut tenferro_runtime::ErasedExecutionContext<'_>,
@@ -324,8 +343,8 @@ fn expand_extension_runtime(args: RuntimeArgs) -> syn::Result<proc_macro2::Token
                 let engine: &mut dyn tenferro_tensor::Engine = engine;
                 Ok(#execute_on_borrowed_engine(&self.op, engine, extension_caches, inputs)?)
             }
-        },
-        (Some(execute_reads), None) => quote! {
+        }),
+        (Some(execute_reads), None) => Ok(quote! {
             fn execute(
                 &self,
                 context: &mut tenferro_runtime::ErasedExecutionContext<'_>,
@@ -346,18 +365,58 @@ fn expand_extension_runtime(args: RuntimeArgs) -> syn::Result<proc_macro2::Token
                 );
                 Ok(#execute_reads(&self.op, inputs, &mut ctx)?)
             }
-        },
+        }),
         (Some(execute_reads), Some(_)) => {
             return Err(syn::Error::new_spanned(
                 execute_reads,
                 "supply either execute_reads or execute_on_borrowed_engine, not both",
             ))
         }
-        (None, None) => {
-            return Err(syn::Error::new_spanned(
-                &op_type,
-                "either execute_reads or execute_on_borrowed_engine must be supplied",
-            ))
+        (None, None) => Err(syn::Error::new_spanned(
+            &op_type,
+            "one of execute_reads, execute_on_borrowed_engine and execute_with_subprograms must be \
+             supplied",
+        )),
+    };
+    let owner_execute = match execute_with_subprograms {
+        None => owner_execute?,
+        Some(path) => {
+            if execute_reads.is_some() || execute_on_borrowed_engine.is_some() {
+                return Err(syn::Error::new_spanned(
+                    path,
+                    "execute_with_subprograms replaces execute_reads and execute_on_borrowed_engine",
+                ));
+            }
+            quote! {
+                fn supports_subprograms(&self) -> bool {
+                    true
+                }
+
+                fn execute(
+                    &self,
+                    context: &mut tenferro_runtime::ErasedExecutionContext<'_>,
+                    extension_caches: &mut tenferro_runtime::ExtensionCacheStore,
+                    inputs: &[tenferro_tensor::TensorRead<'_>],
+                ) -> tenferro_runtime::Result<Vec<tenferro_tensor::Tensor>> {
+                    let subprograms = context.prepared_subprograms();
+                    let engine = context
+                        .downcast_mut::<B>(self.binding.context_identity())
+                        .map_err(|source| tenferro_runtime::Error::runtime_state_source(
+                            "extension",
+                            tenferro_runtime::ErrorPhase::Execution,
+                            source,
+                        ))?;
+                    let engine: &mut dyn tenferro_runtime::ExecutionEngine = engine;
+                    let mut ctx = tenferro_runtime::ExtensionExecutionContext::with_subprograms(
+                        engine,
+                        extension_caches,
+                        subprograms,
+                    );
+                    // Not `Ok(..?)`: the callback may already return this error.
+                    let outputs = #path(&self.op, inputs, &mut ctx)?;
+                    Ok(outputs)
+                }
+            }
         }
     };
     let session_methods = match (execute_on_borrowed_engine, borrowed_engine_supported) {

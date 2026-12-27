@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use tenferro_ops::ext_op::{invoke_extension_shape_inference, ExtensionOp};
+use tenferro_ops::ext_op::{invoke_extension_shape_inference_with_subprograms, ExtensionOp};
 use tenferro_ops::SymDim;
 use tenferro_tensor::{
     DType, Dest, DestMode, Engine, Tensor, TensorRead, TensorWrite, ValidationError,
@@ -17,10 +17,27 @@ use crate::exec::{
     ExecOp, ExecSlot,
 };
 use crate::extension_cache::ExtensionCacheStore;
+use crate::runtime::machinery::preparation::{CalleeOutputMetas, PreparedSubprograms};
 use crate::runtime::{
     ErasedExecutionContext, PreparedOperationExecutor, PreparedOperationExecutorHandle,
     PreparedOperationPlan,
 };
+
+/// Only the owner entry carries sub-programs: a provider that ran the operation
+/// without them would return a wrong result.
+fn reject_subprograms(ext: &dyn ExtensionOp) -> Result<()> {
+    if ext.subprogram_count() == 0 {
+        return Ok(());
+    }
+    Err(Error::unsupported(
+        "extension",
+        ErrorPhase::Execution,
+        format!(
+            "extension family_id {:?} carries sub-programs, which this entry cannot run",
+            ext.family_id()
+        ),
+    ))
+}
 
 pub(crate) struct ExtensionExecutionDispatch<'a> {
     operations: &'a [PreparedOperationPlan],
@@ -159,6 +176,7 @@ pub(in crate::runtime) fn execute_prepared_extension_instruction_in_session<'inp
     operations: &[PreparedOperationPlan],
     caches: &mut ExtensionCacheStore,
 ) -> Result<Vec<Tensor>> {
+    reject_subprograms(ext)?;
     let operation_index = inst.semantic_operation_index.ok_or_else(|| {
         Error::runtime_state(
             "extension",
@@ -202,7 +220,7 @@ pub(in crate::runtime) fn execute_prepared_extension_instruction_in_session<'inp
     }
     let inputs = collect_tensor_reads(slots, inst)?;
     let outputs = executor.execute_on_borrowed_engine(session, caches, &inputs)?;
-    validate_extension_outputs(ext, &inputs, &outputs)?;
+    validate_extension_outputs(ext, &inputs, &outputs, &[])?;
     Ok(outputs)
 }
 
@@ -316,8 +334,21 @@ pub(in crate::runtime) fn execute_prepared_extension_instruction<'input>(
         )
     })?;
     let inputs = collect_tensor_reads(slots, inst)?;
+    if ext.subprogram_count() > 0 {
+        // Preparation admits only an executor that runs them.
+        let Some(subprograms) = operation
+            .subprograms()
+            .filter(|_| executor.supports_subprograms())
+        else {
+            return reject_subprograms(ext).map(|()| Vec::new());
+        };
+        context.set_subprograms(subprograms.clone());
+    }
     let outputs = executor.execute(&mut context, caches, &inputs)?;
-    validate_extension_outputs(ext, &inputs, &outputs)?;
+    let subprogram_outputs = operation
+        .subprograms()
+        .map_or(&[][..], PreparedSubprograms::output_metas);
+    validate_extension_outputs(ext, &inputs, &outputs, subprogram_outputs)?;
     Ok(outputs)
 }
 
@@ -326,10 +357,16 @@ pub(in crate::runtime) fn execute_prepared_extension_instruction<'input>(
 ///
 /// Reads only host-side `dtype()` and `shape()` metadata; never triggers device
 /// access or copies.
+///
+/// For an operation with sub-programs, `subprogram_outputs` is their output
+/// metadata as prepared, and `inputs` holds the operation's own operands
+/// followed by the captures, which inference does not take. Otherwise
+/// `subprogram_outputs` is empty.
 pub(in crate::runtime) fn validate_extension_outputs(
     ext: &dyn ExtensionOp,
     inputs: &[TensorRead<'_>],
     outputs: &[Tensor],
+    subprogram_outputs: &[CalleeOutputMetas],
 ) -> Result<()> {
     let expected_count = ext.output_count();
     if outputs.len() != expected_count {
@@ -348,13 +385,23 @@ pub(in crate::runtime) fn validate_extension_outputs(
         ));
     }
 
+    let inputs = if ext.subprogram_count() > 0 {
+        &inputs[..ext.input_count().min(inputs.len())]
+    } else {
+        inputs
+    };
     let input_dtypes: Vec<DType> = inputs.iter().map(TensorRead::dtype).collect();
     let input_shapes: Vec<Vec<SymDim>> = inputs
         .iter()
         .map(|input| input.shape().iter().copied().map(SymDim::from).collect())
         .collect();
     let input_shape_refs: Vec<&[SymDim]> = input_shapes.iter().map(Vec::as_slice).collect();
-    let inferred = invoke_extension_shape_inference(ext, &input_dtypes, &input_shape_refs)?;
+    let inferred = invoke_extension_shape_inference_with_subprograms(
+        ext,
+        &input_dtypes,
+        &input_shape_refs,
+        subprogram_outputs,
+    )?;
 
     for (index, constraint) in inferred.constraints.iter().enumerate() {
         if let (Some(lhs), Some(rhs)) = (
@@ -443,6 +490,7 @@ fn format_expected_shape(shape: &[SymDim]) -> String {
 
 /// Executor wrapper used by immediate extension preparation so eager and direct
 /// immediate callers share the same output metadata check as `Runtime::run`.
+/// That preparation refuses operations with sub-programs, so none reaches it.
 #[derive(Debug)]
 struct ValidatedExtensionExecutor {
     op: Arc<dyn ExtensionOp>,
@@ -464,7 +512,7 @@ impl PreparedOperationExecutor for ValidatedExtensionExecutor {
         inputs: &[TensorRead<'_>],
     ) -> Result<Vec<Tensor>> {
         let outputs = self.inner.execute(context, extension_caches, inputs)?;
-        validate_extension_outputs(self.op.as_ref(), inputs, &outputs)?;
+        validate_extension_outputs(self.op.as_ref(), inputs, &outputs, &[])?;
         Ok(outputs)
     }
 
@@ -496,7 +544,7 @@ impl PreparedOperationExecutor for ValidatedExtensionExecutor {
         let outputs = self
             .inner
             .execute_on_borrowed_engine(session, extension_caches, inputs)?;
-        validate_extension_outputs(self.op.as_ref(), inputs, &outputs)?;
+        validate_extension_outputs(self.op.as_ref(), inputs, &outputs, &[])?;
         Ok(outputs)
     }
 }

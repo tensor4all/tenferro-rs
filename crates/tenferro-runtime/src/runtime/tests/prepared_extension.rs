@@ -213,7 +213,7 @@ fn validate_extension_outputs_checks_constraints_and_unresolved_symbolic_axes() 
         require_axis0_eq_2: true,
         symbolic_axis1: false,
     };
-    let err = validate_extension_outputs(&constrained, &reads3, std::slice::from_ref(&input3))
+    let err = validate_extension_outputs(&constrained, &reads3, std::slice::from_ref(&input3), &[])
         .expect_err("violated concrete shape constraint must fail");
     assert!(matches!(
         &err,
@@ -235,18 +235,18 @@ fn validate_extension_outputs_checks_constraints_and_unresolved_symbolic_axes() 
         symbolic_axis1: true,
     };
     let ok_out = Tensor::from_vec_col_major(vec![3, 5], vec![0.0_f64; 15]).unwrap();
-    validate_extension_outputs(&symbolic, &reads3, &[ok_out])
+    validate_extension_outputs(&symbolic, &reads3, &[ok_out], &[])
         .expect("matching rank and concrete axis should pass with unresolved symbolic axis");
 
     let bad_axis0 = Tensor::from_vec_col_major(vec![2, 5], vec![0.0_f64; 10]).unwrap();
-    let err_axis0 = validate_extension_outputs(&symbolic, &reads3, &[bad_axis0])
+    let err_axis0 = validate_extension_outputs(&symbolic, &reads3, &[bad_axis0], &[])
         .expect_err("concrete axis mismatch alongside symbolic axis must fail");
     let rendered = err_axis0.to_string();
     assert!(rendered.contains("output 0"));
     assert!(rendered.contains("[2, 5]"));
 
     let bad_rank = Tensor::from_vec_col_major(vec![3], vec![0.0_f64; 3]).unwrap();
-    let err_rank = validate_extension_outputs(&symbolic, &reads3, &[bad_rank])
+    let err_rank = validate_extension_outputs(&symbolic, &reads3, &[bad_rank], &[])
         .expect_err("rank mismatch alongside symbolic axis must fail");
     assert!(err_rank.to_string().contains("output 0"));
 }

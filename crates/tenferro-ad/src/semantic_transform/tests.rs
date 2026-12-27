@@ -497,3 +497,104 @@ fn extension_fallback_emits_only_active_transpose_ops() {
         "transpose sees the active mask"
     );
 }
+
+/// [`PairExtension`]'s family, with a sub-program: the family's rules must not
+/// see it, because they cannot account for the callee.
+#[derive(Debug)]
+struct CallingPair;
+
+impl ExtensionOp for CallingPair {
+    fn family_id(&self) -> &'static str {
+        FALLBACK_FAMILY
+    }
+
+    fn payload_hash(&self, _: &mut dyn Hasher) {}
+
+    fn payload_eq(&self, other: &dyn ExtensionOp) -> bool {
+        other.as_any().is::<Self>()
+    }
+
+    fn clone_arc(&self) -> Arc<dyn ExtensionOp> {
+        Arc::new(CallingPair)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn input_count(&self) -> usize {
+        2
+    }
+
+    fn output_count(&self) -> usize {
+        1
+    }
+
+    fn subprogram_count(&self) -> usize {
+        1
+    }
+
+    fn infer_subprogram_inputs(
+        &self,
+        _: usize,
+        ctx: &mut ExtensionShapeContext<'_>,
+    ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
+        Ok(vec![(ctx.input_dtype(0)?, ctx.input_shape(0)?.to_vec())])
+    }
+
+    fn infer_output_meta(
+        &self,
+        ctx: &mut ExtensionShapeContext<'_>,
+    ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
+        Ok(ctx.subprogram_outputs(0)?.to_vec())
+    }
+
+    fn semantic_effects(&self) -> ExtensionEffectDeclaration<'_> {
+        ExtensionEffectDeclaration::Declared(&[])
+    }
+
+    fn semantic_aliases(&self) -> ExtensionAliasDeclaration<'_> {
+        ExtensionAliasDeclaration::AllFresh
+    }
+}
+
+#[test]
+fn operations_with_sub_programs_are_not_differentiated() {
+    let rule = Arc::new(PairRule::default());
+    let rules = SemanticExtensionRuleSet::new()
+        .with_linearize(rule.clone())
+        .unwrap()
+        .with_linear_transpose(rule.clone())
+        .unwrap();
+    let callee = tenferro_runtime::TraceContext::record(&[(DType::F64, 1)], |_, inputs| {
+        Ok(vec![inputs[0].clone()])
+    })
+    .unwrap();
+    let mut builder = SemanticProgramBuilder::new();
+    let inputs: Vec<_> = (0..2)
+        .map(|_| {
+            builder
+                .input(ProgramInputSpec::new(DType::F64, [DimExpr::Const(3)]))
+                .unwrap()
+        })
+        .collect();
+    let outputs = builder
+        .add_extension_with_subprograms(
+            Arc::new(CallingPair),
+            &inputs,
+            &[callee.subprogram().clone()],
+        )
+        .unwrap();
+    let source = builder.finish(&outputs).unwrap();
+
+    for result in [
+        semantic_jvp(&source, &[true, true], &rules),
+        semantic_vjp(&source, &[true, true], &[true], &rules),
+    ] {
+        assert!(matches!(
+            result,
+            Err(SemanticAdTransformError::UnsupportedOperationVariant { .. })
+        ));
+    }
+    assert!(rule.linearize_tangents.lock().unwrap().is_empty());
+}

@@ -57,6 +57,10 @@ name = "integration"
 path = "tests/integration.rs"
 
 [[test]]
+name = "subprogram_allocations"
+path = "tests/subprogram_allocations.rs"
+
+[[test]]
 name = "prelude"
 path = "tests/prelude.rs"
 

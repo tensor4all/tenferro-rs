@@ -9,11 +9,13 @@ use tenferro_tensor::Tensor;
 
 use crate::checkpoint::RetainedValue;
 use crate::extension_cache::ExtensionCacheStore;
+use crate::program::Subprogram;
 use crate::program::{
     BindingKey, CheckpointAlias, CoreSemanticOp, FrozenProgram, FrozenProgram as SnapshotProgram,
     ProgramBindings, ProgramBuildError, ProgramFinishError, ProgramInputSpec, ProgramValue,
     ProgramValueMetadata, SemanticProgram, SemanticProgramBuilder,
 };
+use crate::RecordedProgram;
 
 struct TraceInner {
     builder: SemanticProgramBuilder,
@@ -205,6 +207,76 @@ impl TraceContext {
     ) -> Result<Box<[TraceValue]>, ProgramBuildError> {
         let inputs = program_values(inputs);
         let outputs = self.borrow_mut()?.builder.add_extension(op, &inputs)?;
+        Ok(trace_values(outputs))
+    }
+
+    /// Add one extension operation that carries recorded sub-programs.
+    ///
+    /// `inputs` are the payload's own operands only: the captures of each
+    /// recording are bound in this context and appended after them. See
+    /// [`SemanticProgramBuilder::add_extension_with_subprograms`].
+    ///
+    /// The compiled program runs on a CPU host engine, with an extension
+    /// executor that runs sub-programs (in `define_extension_runtime!`,
+    /// `execute_with_subprograms`). Anything else is a typed error at
+    /// preparation. The limits are listed in the
+    /// [sub-program design](https://github.com/tensor4all/tenferro-rs/blob/main/docs/design/subprograms.md).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::extension::ExtensionOp;
+    /// use tenferro_runtime::program::ProgramBuildError;
+    /// use tenferro_runtime::{DType, RecordedProgram, TraceContext, TracedTensor};
+    /// use std::sync::Arc;
+    ///
+    /// fn apply_operator(
+    ///     op: Arc<dyn ExtensionOp>,
+    ///     x: &TracedTensor,
+    ///     operator: &RecordedProgram,
+    /// ) -> Result<TracedTensor, Box<dyn std::error::Error>> {
+    ///     let trace = x.context();
+    ///     let outputs =
+    ///         trace.add_extension_with_subprograms(op, &[x.trace_value()], &[operator])?;
+    ///     Ok(trace.derive_tensor(outputs[0])?)
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of
+    /// [`SemanticProgramBuilder::add_extension_with_subprograms`], or
+    /// [`ProgramBuildError::ReentrantContextBorrow`] when the context is
+    /// already borrowed.
+    pub fn add_extension_with_subprograms(
+        &self,
+        op: Arc<dyn ExtensionOp>,
+        inputs: &[TraceValue],
+        subprograms: &[&RecordedProgram],
+    ) -> Result<Box<[TraceValue]>, ProgramBuildError> {
+        let mut operands = program_values(inputs);
+        for recorded in subprograms {
+            let callee = recorded.subprogram().program();
+            let captured = callee
+                .inputs()
+                .iter()
+                .skip(recorded.subprogram().parameter_count());
+            for (data, &input) in recorded.retained_captures().iter().zip(captured) {
+                let identity = callee
+                    .value_metadata(input)
+                    .ok()
+                    .and_then(|metadata| metadata.scalar_identity());
+                operands.push(self.bound_input_concrete(Arc::clone(data), identity)?.value);
+            }
+        }
+        let callees: Vec<Subprogram> = subprograms
+            .iter()
+            .map(|recorded| recorded.subprogram().clone())
+            .collect();
+        let outputs = self
+            .borrow_mut()?
+            .builder
+            .add_extension_with_subprograms(op, &operands, &callees)?;
         Ok(trace_values(outputs))
     }
 

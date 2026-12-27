@@ -227,6 +227,36 @@ The workspace-external fixture above uses exactly this shape, and
 [`TracedTensor`](../design/traced-over-trace-context.md) lists every constructor
 that moved.
 
+## Operations that call a sub-program
+
+An operation such as a linear solve takes a program as an argument: the operator
+it applies. Record it with `TraceContext::record` and attach it with
+`TraceContext::add_extension_with_subprograms`; the values the closure captured
+become operands after the operation's own.
+
+The `ExtensionOp` answers `subprogram_count` and, in `infer_subprogram_inputs`,
+the dtype and shape each sub-program is called with. `input_count` counts the
+operation's own operands only. In `define_extension_runtime!`, supply
+`execute_with_subprograms` in place of `execute_reads`:
+
+```rust,ignore
+fn execute(
+    op: &MySolve,
+    inputs: &[TensorRead<'_>],
+    context: &mut ExtensionExecutionContext<'_, dyn ExecutionEngine + '_>,
+) -> tenferro_runtime::Result<Vec<Tensor>> {
+    // ...
+    context.run_subprogram_into(0, &[TensorRead::from_tensor(&x)],
+        [TensorWrite::from_tensor(&mut ax)])?;
+    // ...
+}
+```
+
+A call passes every input of the sub-program, parameters then captures, and runs
+on the engine and extension caches of the calling command. Sub-programs are
+available in traced execution on CPU engines; there is no AD through them yet.
+See [the design](../design/subprograms.md) for the limits.
+
 ## Accumulating into a caller-owned CPU tensor
 
 For a registered extension with one output, add the `execute_into` and

@@ -92,6 +92,7 @@ fn build_exec_staging(program: &SemanticProgram, options: CompilerOptions) -> Re
     let mut instructions = Vec::with_capacity(program.operations().len());
     let mut semantic_constraints = Vec::new();
     let mut effectful = Vec::with_capacity(program.operations().len());
+    let mut subprogram_calls = Vec::with_capacity(program.operations().len());
     for semantic_operation in program.operations() {
         let inputs = semantic_operation
             .inputs()
@@ -146,6 +147,7 @@ fn build_exec_staging(program: &SemanticProgram, options: CompilerOptions) -> Re
             });
         }
         effectful.push(!semantic_operation.effects().is_empty());
+        subprogram_calls.push(semantic_operation.subprogram_calls());
         instructions.push(Instruction {
             operation,
             inputs,
@@ -178,6 +180,7 @@ fn build_exec_staging(program: &SemanticProgram, options: CompilerOptions) -> Re
         &analysis_input_shapes,
         false,
         &effectful,
+        &subprogram_calls,
     )
 }
 
