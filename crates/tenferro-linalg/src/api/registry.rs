@@ -41,9 +41,27 @@ api_ops! {
             WI = tenferro_tensor::Dest<<<Self::Repr as crate::LinalgRepr>::IndexRepr as tenferro_tensor::Repr>::Write<'_>>
         }
         forward: crate::api::concrete;
+        extra_decls {
+            #[doc(hidden)]
+            fn __sealed(&self, _: crate::private::Token);
+        }
+        extra_impls {
+            #[doc(hidden)]
+            fn __sealed(&self, _: crate::private::Token) {}
+        }
     }
     layer traced {
-        trait_doc: "Linear algebra on traced tensors: each call records graph nodes and returns traced results; execution happens when the graph is prepared and run. Shape and dtype problems that are known at record time are reported by the call; the rest surface when the graph is compiled or run.";
+        trait_doc: r#"Linear algebra on traced tensors: each call records graph nodes and returns traced results; execution happens when the graph is prepared and run. Shape and dtype problems that are known at record time are reported by the call; the rest surface when the graph is compiled or run.
+
+The trait is sealed: an implementation outside `tenferro-linalg` is rejected.
+
+```compile_fail
+use tenferro_linalg::TracedLinalgOps;
+
+struct Outside;
+
+impl TracedLinalgOps for Outside {}
+```"#;
         trait_def: pub trait TracedLinalgOps;
         impl_def: impl TracedLinalgOps for tenferro_runtime::TracedTensor;
         method_where: [];
@@ -57,6 +75,14 @@ api_ops! {
             I = tenferro_runtime::TracedTensor
         }
         forward: crate::api::traced;
+        extra_decls {
+            #[doc(hidden)]
+            fn __sealed(&self, _: crate::private::Token);
+        }
+        extra_impls {
+            #[doc(hidden)]
+            fn __sealed(&self, _: crate::private::Token) {}
+        }
     }
     layer eager {
         trait_doc: "Linear algebra on eager tensors, with the session as receiver. Eager operations execute immediately and record the tape for reverse-mode differentiation.";
@@ -75,6 +101,14 @@ api_ops! {
         }
         forward: crate::api::eager;
         cfg: feature = "autodiff";
+        extra_decls {
+            #[doc(hidden)]
+            fn __sealed(&self, _: crate::private::Token);
+        }
+        extra_impls {
+            #[doc(hidden)]
+            fn __sealed(&self, _: crate::private::Token) {}
+        }
     }
 
     op svd {

@@ -13,9 +13,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `reduce_{sum,mean,max,min,prod}_keepdims`, `expand_dims`, `squeeze`,
   `moveaxis`, `zeros_like`, `ones_like`, `matmul_into` and `dot_general_into`;
   the new `outer` method is added to the `LinalgOps`, `TracedLinalgOps` and
-  `EagerLinalgOps` traits. Adding a method to a public trait is a breaking
-  change for implementors: downstream implementors of the non-blanket traits
-  must add them. `cargo semver-checks` reports `trait_method_added` on
+  `EagerLinalgOps` traits. The traits are sealed: each carries a hidden
+  required method taking a crate-private token, so downstream crates cannot
+  implement them. `cargo semver-checks` reports `trait_method_added` on
   `CoreOps` and on `LinalgOps`, `TracedLinalgOps` and `EagerLinalgOps`.
 
 ### Added
