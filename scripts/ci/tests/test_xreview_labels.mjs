@@ -72,7 +72,7 @@ async function run(payload, { labels = [], comments, reviews = [], head = HEAD, 
       pulls: {
         get: async ({ pull_number }) => {
           pullNumbers.push(pull_number);
-          return { data: { number: pull_number, head: { sha: head }, base: { sha: base } } };
+          return { data: { number: pull_number, state: "open", head: { sha: head }, base: { sha: base } } };
         },
         listReviews: async () => ({ data: reviews.map(byWriter) }),
       },
@@ -379,6 +379,35 @@ test("the status write takes its SHA from the PR head, never from the event or b
   const call = SCRIPT.slice(SCRIPT.indexOf("createCommitStatus"));
   assert.match(call, /sha:\s*head\b/, "createCommitStatus must use the resolved PR head");
   assert.doesNotMatch(call, /github\.sha|context\.sha|GITHUB_SHA|default_branch|base\.sha|fresh\.base/);
+});
+
+test("a closed or merged PR is left as it is", async (t) => {
+  // The reads and writes after `pulls.get` are all recorded, so "nothing" means no other API call at all.
+  const editedComment = { ...commentEvent("thanks"), action: "edited" };
+  for (const [name, merged, payload] of [
+    ["comment edited on a merged PR", true, editedComment],
+    ["comment edited on a PR closed without merging", false, editedComment],
+    ["verdict comment on a merged PR", true, commentEvent(`Verdict: APPROVE ${HEAD}`)],
+    ["/xreview-refresh on a merged PR", true, commentEvent("/xreview-refresh")],
+    ["review on a merged PR", true, { action: "submitted", review: {}, pull_request: { number: 3071 } }],
+  ]) {
+    await t.test(name, async () => {
+      const calls = [];
+      const record = (group) => new Proxy({}, { get: (_, method) => async () => { calls.push(`${group}.${method}`); return { data: [] }; } });
+      const pulls = {
+        get: async () => ({ data: { number: 3071, state: "closed", merged, head: { sha: HEAD }, base: { sha: BASE } } }),
+        listReviews: "reviews",
+      };
+      const github = {
+        rest: { pulls, issues: record("issues"), repos: record("repos") },
+        paginate: async () => { calls.push("paginate"); return []; },
+      };
+      const context = { repo: { owner: "tensor4all", repo: "tenferro-rs" }, payload, sha: MAIN };
+      const scope = new Function("github", "context", "console", `return (async () => {\n${SCRIPT}\n})();`);
+      await scope(github, context, { log: () => {} });
+      assert.deepEqual(calls, []);
+    });
+  }
 });
 
 test("a label alone does not mark the head approved (push still reports failure)", async () => {

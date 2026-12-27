@@ -1,5 +1,6 @@
 # Keep the xreview labels and the "verdict at head" commit status on every PR of this repository, whoever reviews.
 # Push and review events publish the approval state found in the current head's verdict history.
+# A closed or merged PR is left as it is, whatever event arrives; reopening it computes everything again.
 name: xreview labels
 on:
   pull_request_target:
@@ -37,6 +38,9 @@ jobs:
             // issue_comment run uses the default branch's copy of this workflow and carries
             // `github.sha` = the default branch tip, so `sha` below must be `fresh.head.sha` (#3089).
             const { data: fresh } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+            // A closed or merged PR is a record: editing an old comment on it must not change its labels or status.
+            // `fresh` is read now, so a reopened PR is open here and is computed again.
+            if (fresh.state === "closed") { console.log(`#${number} is closed: nothing to update`); return; }
             const head = fresh.head.sha;
             if (!/^[0-9a-f]{40}$/i.test(String(head))) throw new Error(`PR #${number} head is not a 40-hex SHA: ${head}`);
             // A label API failure must not stop the status write below, or an older success stays on the head.
