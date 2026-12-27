@@ -6,17 +6,32 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.19.0]
+
 ### Breaking changes
 
-- **New methods on the public `CoreOps` and linalg API traits** (#3295, #3353,
-  #3341, #3375, #3383): `CoreOps` gains
-  `reduce_{sum,mean,max,min,prod}_keepdims`, `expand_dims`, `squeeze`,
-  `moveaxis`, `zeros_like`, `ones_like`, `matmul_into` and `dot_general_into`;
-  the new `outer` method is added to the `LinalgOps`, `TracedLinalgOps` and
-  `EagerLinalgOps` traits. The traits are sealed: each carries a hidden
-  required method taking a crate-private token, so downstream crates cannot
-  implement them. `cargo semver-checks` reports `trait_method_added` on
-  `CoreOps` and on `LinalgOps`, `TracedLinalgOps` and `EagerLinalgOps`.
+- **New methods and associated types on the public operation traits, and the
+  traits are sealed** (#3295, #3341, #3351, #3353, #3355, #3356, #3357, #3358,
+  #3360, #3361, #3362, #3364, #3365, #3366, #3375, #3383, #3431): `CoreOps`
+  gains `reduce_{sum,mean,max,min,prod}_keepdims`, `expand_dims`, `squeeze`,
+  `moveaxis`, `zeros_like`, `ones_like`, `matmul_into`, `dot_general_into` and
+  the concrete overwrite `_into` methods; `LinalgOps`, `TracedLinalgOps` and
+  `EagerLinalgOps` gain `outer`, and `LinalgOps` gains the concrete linalg
+  `_into` methods. `CoreRepr` gains `RealRepr`/`BoolRepr` and `LinalgRepr`
+  gains `IndexRepr`/`ComplexRepr` without defaults. The operation traits are
+  sealed: each carries a hidden required method taking a crate-private token,
+  so downstream crates cannot implement them. `cargo semver-checks
+  --release-type minor` reports `trait_method_added` on `CoreOps` and on
+  `LinalgOps`, `TracedLinalgOps` and `EagerLinalgOps`, `trait_newly_sealed` on
+  the same traits, and `trait_associated_type_added` on `CoreRepr` and
+  `LinalgRepr`.
+- **`ExtensionOp::fusible_elementwise_body` returns `Option<FusibleBody>`**
+  (#3346): it returned the backend plan type `ElementwiseFusionPlan`, which was
+  `#[doc(hidden)]`. Build the body with `FusibleBody::builder`; `FusibleBody`,
+  `FusibleBodyBuilder`, `FusibleValue` and `FusibleOp` are public in
+  `tenferro_tensor::fusible` and re-exported from
+  `tenferro_runtime::extension`. Code that keeps the default `None` is not
+  affected. Bodies cannot carry scalar constants yet.
 
 ### Added
 
@@ -71,6 +86,37 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `lstsq_into`, `solve_into` and `triangular_solve_into` run the owned solve
   and copy the result on the device; `full_piv_lu_solve_into` stays
   unsupported there.
+- **Concrete overwrite destinations for core operations** (#3351, #3355,
+  #3356, #3357, #3358): same-dtype unary operations (`exp_into`, `sign_into`,
+  `log_into`, `expm1_into`, `log1p_into`, `erf_into`, `erfc_into`, `sin_into`,
+  `cos_into`, `tanh_into`, `sqrt_into`, `rsqrt_into`, `sigmoid_into`,
+  `silu_into`, `softplus_into`, `gelu_into`, `gelu_tanh_into`),
+  binary/clamp/scaling operations (`rem_into`, `pow_into`, `xlogy_into`,
+  `maximum_into`, `minimum_into`, `clamp_into`, `scale_real_into`,
+  `scale_complex_into`), result-typed operations (`abs_into`, `compare_into`,
+  `where_select_into`, `convert_into`, `cast_into`) and reductions including
+  the five `*_keepdims_into` forms validate the destination through one shared
+  preflight (mode, writability, dtype, shape, layout, placement, input
+  overlap) before provider work and copy a same-device result temporary.
+  `neg_into`/`conj_into` signatures are unchanged.
+- **Structural, indexing and normalization overwrite destinations**
+  (#3360, #3361, #3362): `tril_into`, `triu_into`, `extract_diag_into`,
+  `embed_diag_into`, `pad_into` and `concatenate_into` compute through the
+  structural read entries and copy the result with `copy_read_into`;
+  `gather_into`, `scatter_into`, `dynamic_slice_into`,
+  `dynamic_update_slice_into` and `take_along_axis_into` overwrite through the
+  allocating route and validated copy path; `softmax_into`,
+  `log_softmax_into`, `masked_softmax_into`, `masked_log_softmax_into`,
+  `layer_norm_into` and `rms_norm_into` overwrite through the existing provider
+  route and validated copy path. Traced and eager surfaces remain allocating.
+- **Overwrite destinations for LU, rank-revealing QR and spectral linalg**
+  (#3366, #3365): `full_piv_lu_into`, `full_piv_lu_truncated_into`,
+  `householder_qr_into`, `lu_into` and `rank_revealing_qr_into`, plus
+  `eig_into`, `eigvals_into`, `det_into`, `slogdet_into` and `norm_into`
+  (`Dest::Overwrite`, concrete layer) write into caller-owned destinations.
+  `eig_into`/`eigvals_into` read batched inputs in place; `eig_into`,
+  `det_into`, `slogdet_into` and `norm_into` keep their destinations atomic on
+  failure.
 
 ### Changed
 
@@ -87,6 +133,34 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   change. The input copies, output-sized temporaries and scratch ownership of
   the five `_into` paths are now measured by the CPU linalg allocation suite
   and tabulated next to the direct routes.
+- **Compiler avoids cloning contractions and multi-use producers while sinking
+  conjugation** (#3347): `conj_sinking` no longer sinks `Conj` through
+  contractions or multi-use producers, and backward-liveness slot-use counting
+  lets dead producers from earlier passes not stall single-use chains. On a
+  complex MPS/MPO reverse-mode graph (L=20, chi=8), prepared commands drop from
+  6,069 to 528, retained bytes by 5.3x, prepare time by 70.3x and steady-state
+  traced iteration time by 21.4x with machine-precision parity.
+- **Matrix 2-norm reads a strided host view in place** (#2636): `norm_with`
+  with `ord = ±2` and two leading matrix axes sends a non-compact CPU host
+  input through the SVD read hooks instead of `to_contiguous_read`, so a rank-2
+  strided view is decomposed without an input-sized staging copy. No value,
+  dtype, shape or error change.
+- **CUDA contraction destinations classify direct writes and refuse unsupported
+  destinations explicitly** (#3368): the CUDA capability table records
+  `dot_general` owned writes as `write_output: Native` and strided or offset
+  destination views as `strided_output: FallbackCopy` (one same-device compact
+  scratch plus copy, no host transfer). `dot_general_read_into` and
+  `dot_general_read_into_accum` validate metadata, read-only storage,
+  destination residency and domain, the view rank limit and contraction dtype
+  before staging an operand or allocating scratch; a host owned destination is
+  an explicit `Unsupported` refusal instead of a late storage error.
+- **Metal refuses destination contractions before any work** (#3369):
+  `matmul_into` and `dot_general_into` on `MetalEngine` return a typed error
+  from metadata alone for every dtype, coefficient, conjugation flag and
+  destination layout. The Metal capability table lists `dot_general` as
+  unsupported on every axis.
+- **Dependency updates**: align `strided-*` to `0.19.3`, `colmat` to `0.37.1`,
+  `tlinalg` to `0.17.1` and `threadteam` to `0.7.5`.
 
 ### Fixed
 
@@ -122,12 +196,31 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   instead of `Error::Validation` with `DTypeMismatch`. The message of `erf`,
   `erfc` and `xlogy` on complex input no longer lists the complex dtypes as
   supported. Operands of two different dtypes are still a `DTypeMismatch`.
+- **Extension output metadata is validated against `infer_output_meta`**
+  (#3420): after extension execution on compiled `Runtime::run` and eager
+  paths, output count, concrete shape constraints, per-output dtype, rank and
+  concrete inferred axes are checked, and a fusible elementwise body is spliced
+  only when the declared output shape equals every input's shape.
+- **Solution `_into` destinations are preflighted and CUDA `pinv_into` stages
+  its closing contraction** (#3401): on CUDA, `pinv_into` stages the closing
+  contraction in a device temporary and copies into the destination only after
+  success, refusing a destination view wider than the CUDA dot copy ABI's rank
+  limit before the SVD. The `full_piv_lu_solve_into` fallback preflights
+  destination writability and CPU-engine support before factorizing.
+- **Eigh/SVD AD protects the spectral Cauchy diagonal** (#3427): the
+  off-diagonal spectral Cauchy factor is masked to zero on the diagonal and its
+  reciprocal adds `I` to the denominator, preventing `1/eps^2` absorption in
+  F64/C64 and NaN underflow in F32/C32 second-order derivatives.
+- **F32 division derivatives avoid denominator squaring underflow** (#3428):
+  the `Div` JVP/VJP denominator term uses two successive divisions for F32 so
+  extreme representable denominators (including `eps^2`) stay finite and exact.
 
 ### Documentation
 
-- **Reusable CPU solve destination example** (#3390):
-  `crates/tenferro-linalg/examples/reusable_solve.rs` and the linear-algebra
-  guide document reusable solve destinations.
+- **Reusable CPU solve and blocked accumulation examples** (#3390, #3416):
+  `crates/tenferro-linalg/examples/reusable_solve.rs` and
+  `blocked_accumulation.rs`, plus the linear-algebra guide, document reusable
+  solve destinations and blocked accumulation.
 - **tenferro-sci-rs version pairing and workspace versioning rules** (#3344):
   the README, repository rules, API index and migration guide document how
   tenferro-sci-rs versions pair with tenferro-rs and how workspace versions are
@@ -138,6 +231,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **XLA fusion report documentation** (#3339, #3343): record the XLA CPU
   optimized-HLO observation and A100 report command, and make the command
   block copy-runnable with whitespace-free path validation.
+- **Destination policy CI gate and API docs** (#3391): gate the destination
+  policy, compiled `_into` methods and eager/traced immutability in the API
+  registry conformance check, and document the gate and per-backend summary in
+  the API grammar and output-mode design docs.
+- **Release evidence labels** (#3425): label the 0.14.0 A100 acceptance
+  figures in the release notes as recorded, not re-measured.
 
 ## [0.17.0]
 
