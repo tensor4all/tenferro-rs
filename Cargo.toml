@@ -39,7 +39,7 @@ default-members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.17.0"
+version = "0.19.0"
 rust-version = "1.96"
 edition = "2021"
 license = "MIT OR Apache-2.0"
@@ -88,7 +88,7 @@ syn = "2"
 # `strided-exec`) is the only crate that depends on Rayon (see `deny.toml`);
 # tenferro starts no task itself.
 strided-view = "0.19.3"
-threadteam = "0.7.4"
+threadteam = "0.7.5"
 strided-perm = { version = "0.19.3", features = ["parallel"] }
 # The CPU stack resolves to one release train of the strided and tcontract families; one
 # `tcontract-exec` (check `cargo tree -i tcontract-exec`) keeps `Exec` one type.

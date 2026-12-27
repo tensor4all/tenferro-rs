@@ -108,9 +108,9 @@ Add the runtime, CPU backend, and linear algebra extension crates:
 
 ```toml
 [dependencies]
-tenferro-runtime = "0.17"
-tenferro-cpu = "0.17"
-tenferro-linalg = "0.17"
+tenferro-runtime = "0.19"
+tenferro-cpu = "0.19"
+tenferro-linalg = "0.19"
 ```
 
 <!-- snippet-source: docs/tutorial-code/src/bin/direct_linalg_quickstart.rs -->
@@ -159,9 +159,9 @@ or `jvp`:
 
 ```toml
 [dependencies]
-tenferro-runtime = "0.17"
-tenferro-cpu = "0.17"
-tenferro-ad = "0.17"
+tenferro-runtime = "0.19"
+tenferro-cpu = "0.19"
+tenferro-ad = "0.19"
 ```
 
 <!-- snippet-source: docs/tutorial-code/src/bin/traced_autodiff_jax_style.rs -->
@@ -320,7 +320,8 @@ solves your problem.
 Einsum (`tenferro-einsum`), FFT (`tenferro-fft`) and the tropical semiring
 (`tenferro-ext-tropical`) are published from
 [tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs).
-Pair tenferro 0.17 with tenferro-sci-rs 0.18.0 (published to crates.io on
+Pair tenferro 0.19 with tenferro-sci-rs 0.19.0 (matching 0.x versions),
+tenferro 0.17 with tenferro-sci-rs 0.18.0 (published to crates.io on
 2026-12-25 JST; tag `v0.18.0` at `b60fccb8637ca6656607bfe6f13f2baf6cffe08d`),
 and tenferro 0.16 with tenferro-sci-rs 0.17.
 
