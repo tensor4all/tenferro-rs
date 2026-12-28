@@ -1851,9 +1851,10 @@ fn div_denominator_term<E: AdEmitter>(
     if matches!(seed, AdValue::Absent) {
         return Ok(AdValue::Absent);
     }
-    if builder.value_metadata(b)?.dtype() == DType::F32 {
+    if matches!(builder.value_metadata(b)?.dtype(), DType::F32 | DType::C32) {
         // A real f32 spectrum gap has b = eps² on the diagonal. Squaring
         // 1e-24 underflows to zero, turning a zero contribution into 0/0.
+        // The same squaring underflows or overflows for extreme C32 values.
         let numerator = multiply_ad_value(builder, seed, a)?;
         let scaled = divide_ad_value(builder, numerator, b)?;
         return divide_ad_value(builder, scaled, b);
