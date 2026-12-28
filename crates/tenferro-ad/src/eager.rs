@@ -5569,6 +5569,21 @@ struct InlineTensor {
     promoted: OnceLock<Arc<AdValueRecord>>,
 }
 
+/// Aborts if an unwind happens after promotion takes the inline owner and
+/// before the promoted container commits it.
+///
+/// During that window no `InlineTensor` field owns the tensor, so unwinding
+/// would drop the allocation while an outstanding `TensorRead` or `TensorView`
+/// still borrows it. Disarming the guard by `mem::forget` on the normal path
+/// keeps abort-on-unwind out of the hot path.
+struct PromotionUnwindGuard;
+
+impl Drop for PromotionUnwindGuard {
+    fn drop(&mut self) {
+        std::process::abort();
+    }
+}
+
 impl InlineTensor {
     /// Store `tensor` inline when its representation is a preset host tensor of
     /// inline rank; otherwise return it unchanged for [`EagerValue::Direct`].
@@ -5592,14 +5607,8 @@ impl InlineTensor {
                     Ok((StorageBuffer::Host(buffer), layout, placement)) => {
                         (buffer, layout, placement)
                     }
-                    Ok((StorageBuffer::Backend(buffer), layout, placement)) => {
-                        let rebuilt = TypedTensor::<$ty>::from_buffer_col_major(
-                            tenferro_tensor::shape_vec(layout.shape()),
-                            StorageBuffer::Backend(buffer),
-                            placement,
-                        )
-                        .unwrap_or_else(|err| unreachable!("validated host tensor: {err}"));
-                        return Err(Tensor::from_typed(rebuilt));
+                    Ok((StorageBuffer::Backend(_), _, _)) => {
+                        unreachable!("TypedTensor::into_parts returns host storage")
                     }
                     Err(failure) => {
                         let typed = failure.into_owner();
@@ -5640,17 +5649,19 @@ impl InlineTensor {
 
     fn promote(&self) -> &Arc<AdValueRecord> {
         self.promoted.get_or_init(|| {
-            // Take the single owner before any potentially unwinding step.
-            // The slot is already empty if `RetainedValue::from_tensor`
-            // unwinds, so the moved tensor drops exactly once during unwind
-            // and `InlineTensor::drop` has nothing left to drop.
+            // Take the single owner and move it into the promoted container.
+            // If anything unwinds after the take, `PromotionUnwindGuard` aborts
+            // before an outstanding read or view could observe freed storage.
             let tensor = self
                 .owner
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .take()
                 .expect("InlineTensor owner present before promotion");
-            Arc::new(RetainedValue::from_tensor(tensor))
+            let unwind_guard = PromotionUnwindGuard;
+            let retained = Arc::new(RetainedValue::from_tensor(tensor));
+            std::mem::forget(unwind_guard);
+            retained
         })
     }
 
@@ -5665,9 +5676,8 @@ impl InlineTensor {
             Some(promoted) => Err(promoted),
             None => {
                 let tensor = owner
-                    .lock()
+                    .into_inner()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .take()
                     .expect("InlineTensor owner present before extraction");
                 Ok(tensor)
             }
@@ -5696,7 +5706,8 @@ impl InlineTensor {
             // `view` borrows only the host allocation's element slice (never
             // the `Tensor` header). Promotion moves that single owning header
             // into `self.promoted` without moving or mutating the allocation,
-            // and the allocation stays alive for as long as `&self`.
+            // and the allocation stays alive for as long as `&self`; an unwind
+            // during promotion aborts instead of freeing it.
             let view: TensorView<'_> = unsafe { std::mem::transmute(view) };
             return Ok(TensorRead::from_view(view));
         }

@@ -2669,6 +2669,10 @@ fn foreign_host_buffer_tensor_promotion_releases_once_and_keeps_borrows_valid() 
 
     let ctx = EagerRuntime::new().unwrap();
     let y = EagerTensor::new_untracked_result(Arc::clone(&ctx), Tensor::from_typed(typed)).unwrap();
+    let EagerValue::Inline(inline) = &y.value else {
+        panic!("a foreign host tensor must start inline");
+    };
+    assert!(!inline.is_promoted());
     let read = y.tensor_read();
     let cloned = y.clone();
     assert_eq!(read.as_slice::<f64>().unwrap(), &[1.0, 2.0]);
@@ -2695,13 +2699,14 @@ fn inline_tensor_drop_after_owner_transfer_does_not_double_free() {
         .take()
         .expect("inline owner present");
     // Simulate a promotion that took the owner and then unwound before the
-    // retained container committed: reads report the missing owner instead of
-    // following a dangling pointer, dropping the inline handle must not drop
-    // the storage again, and the moved owner drops exactly once.
+    // retained container committed: the moved owner drops first (freeing the
+    // backing storage), and reads afterward report the missing owner instead of
+    // following a dangling pointer. Dropping the inline handle must not drop
+    // the storage again.
+    drop(owner);
     assert!(inline.tensor_read().is_err());
     assert_eq!(inline.shape(), &[2]);
     drop(inline);
-    drop(owner);
 }
 
 #[test]
