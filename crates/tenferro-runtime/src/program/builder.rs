@@ -42,6 +42,15 @@ impl CheckpointAlias {
     }
 }
 
+/// What a snapshot does with the dead outputs of a live extension operation.
+#[derive(Clone, Copy)]
+enum ExtensionOutputs {
+    /// Replace the operation by its pruned form when it has one.
+    Prune,
+    /// Keep the recorded operation and all its outputs.
+    Keep,
+}
+
 /// Mutable validation boundary for one semantic program.
 pub struct SemanticProgramBuilder {
     owner: ProgramBuilderNonce,
@@ -231,7 +240,7 @@ impl SemanticProgramBuilder {
         &self,
         outputs: &[ProgramValue],
     ) -> Result<(FrozenProgram, Vec<ProgramValue>), ProgramFinishError> {
-        self.snapshot_pruned_with_aliases_and_inputs(outputs, &[], &[])
+        self.snapshot_live_closure(outputs, &[], &[], ExtensionOutputs::Prune)
     }
 
     /// Snapshot like [`snapshot_pruned`](Self::snapshot_pruned), but keep the
@@ -252,33 +261,44 @@ impl SemanticProgramBuilder {
         outputs: &[ProgramValue],
         declared: &[usize],
     ) -> Result<(FrozenProgram, Vec<ProgramValue>), ProgramFinishError> {
-        self.snapshot_pruned_with_aliases_and_inputs(outputs, &[], declared)
+        self.snapshot_live_closure(outputs, &[], declared, ExtensionOutputs::Prune)
     }
 
-    /// Snapshot the live closure of `outputs`, substituting checkpoint aliases.
+    /// Snapshot the live closure of `outputs` as an AD source, substituting
+    /// checkpoint aliases.
     ///
     /// An aliased input is replaced by a prefix `Slice` of its pre-checkpoint
     /// value, inserted just before its first use so the rebuilt SSA order stays
-    /// valid. Dead operation outputs are pruned at the same time.
+    /// valid. Dead operations are dropped, but a live extension operation keeps
+    /// all its outputs. A derivative rule reads them as residuals: with `Svd`
+    /// replaced by `SvdVals` the rule would factorize again, and the singular
+    /// values would then come from another factorization than the vectors and
+    /// spectral gaps they are combined with (tenferro-rs#3434). Compiling the
+    /// derivative prunes whatever is still dead.
     ///
     /// # Errors
     ///
     /// Returns the same typed failures as
     /// [`snapshot_pruned`](Self::snapshot_pruned).
-    pub(crate) fn snapshot_pruned_with_aliases(
+    pub(crate) fn snapshot_ad_source(
         &self,
         outputs: &[ProgramValue],
         aliases: &[CheckpointAlias],
     ) -> Result<(FrozenProgram, Vec<ProgramValue>), ProgramFinishError> {
-        self.snapshot_pruned_with_aliases_and_inputs(outputs, aliases, &[])
+        self.snapshot_live_closure(outputs, aliases, &[], ExtensionOutputs::Keep)
     }
 
-    fn snapshot_pruned_with_aliases_and_inputs(
+    fn snapshot_live_closure(
         &self,
         outputs: &[ProgramValue],
         aliases: &[CheckpointAlias],
         declared_inputs: &[usize],
+        extension_outputs: ExtensionOutputs,
     ) -> Result<(FrozenProgram, Vec<ProgramValue>), ProgramFinishError> {
+        let prune = |extension: &dyn ExtensionOp, live_outputs: &[bool]| match extension_outputs {
+            ExtensionOutputs::Prune => extension.prune_outputs(live_outputs),
+            ExtensionOutputs::Keep => None,
+        };
         let value_count = self.values.len();
         let mut live = vec![false; value_count];
         for output in outputs {
@@ -367,7 +387,7 @@ impl SemanticProgramBuilder {
                     continue;
                 }
                 if let SemanticOp::Extension(extension) = &operation.op
-                    && extension.prune_outputs(&live_outputs).is_some()
+                    && prune(extension.as_ref(), &live_outputs).is_some()
                 {
                     continue;
                 }
@@ -569,8 +589,7 @@ impl SemanticProgramBuilder {
                         .map(|call| call.program.clone())
                         .collect();
                     rebuild.add_extension_with_subprograms(
-                        extension
-                            .prune_outputs(&live_outputs)
+                        prune(extension.as_ref(), &live_outputs)
                             .unwrap_or_else(|| extension.clone_arc()),
                         &inputs,
                         &callees,

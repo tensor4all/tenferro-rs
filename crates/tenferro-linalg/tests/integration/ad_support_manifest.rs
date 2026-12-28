@@ -388,3 +388,21 @@ fn eigh_manifest_records_the_silent_higher_derivative_gap() {
         assert_eq!(entry.jvp.status, LinalgAdRuleSupport::SupportedViaLinearize);
     }
 }
+
+#[test]
+fn eigh_and_svd_manifest_records_the_single_precision_second_order_limit() {
+    for kind in [
+        LinalgAdOpKind::Eigh,
+        LinalgAdOpKind::EighVals,
+        LinalgAdOpKind::Svd,
+        LinalgAdOpKind::SvdVals,
+    ] {
+        let caveats = linalg_ad_support(kind).caveats;
+        assert!(
+            caveats
+                .iter()
+                .any(|caveat| caveat.contains("F32") && caveat.contains("1e-4")),
+            "{kind:?} caveats must name the F32 second-derivative limit: {caveats:?}"
+        );
+    }
+}

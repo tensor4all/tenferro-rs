@@ -742,6 +742,49 @@ fn svd_rotation(
     linear_sub(builder, w, wh)
 }
 
+/// `s_inv` for the orthogonal-complement term of a factor with `rows` rows and
+/// `k` columns: `s_inv` itself for `rows > k`, zero for a square factor.
+///
+/// A square factor has no complement, so `(I - U U^H) dA V` is pure roundoff
+/// there. With concrete extents the caller drops the term. A program derived
+/// with symbolic extents (every eager per-node derivative) has to keep it, and
+/// at a zero singular value the derivative of `s_inv` is `1 / eps^2`, which
+/// turns that roundoff into the result (tenferro-rs#3434). Selecting a constant
+/// zero drops the value and all its derivatives.
+fn complement_s_inv(
+    builder: &mut dyn PrimitiveRuleBuilder,
+    s_inv: LocalValueId,
+    rows: &DimExpr,
+    k: &DimExpr,
+    batch_shape: &[DimExpr],
+    dtype: DType,
+) -> ADRuleResult<LocalValueId> {
+    use ValueRef::Local;
+    let op = "linearize_svd";
+    // `rows - k` as a value: the sum of that many ones.
+    let excess = DimExpr::Sub(Box::new(rows.clone()), Box::new(k.clone()));
+    let ones = broadcast_scalar_constant_with_dtype(builder, 1.0, vec![excess], dtype, op)?;
+    let excess = fixed_unary(
+        builder,
+        StdTensorOp::ReduceSum { axes: vec![0] },
+        Local(ones),
+    );
+    let shape = vector_shape(k.clone(), batch_shape);
+    let excess = broadcast_in_dim_fixed(builder, Local(excess), shape.clone(), vec![]);
+    let zero = broadcast_scalar_constant_with_dtype(builder, 0.0, shape, dtype, op)?;
+    let has_complement = fixed_binary(
+        builder,
+        StdTensorOp::Compare(tenferro_runtime::CompareDir::Gt),
+        Local(excess),
+        Local(zero),
+    );
+    Ok(builder.add_operation(
+        StdTensorOp::Select,
+        vec![Local(has_complement), Local(s_inv), Local(zero)],
+        OperationRole::Primary,
+    )[0])
+}
+
 pub(crate) fn linearize_svd(
     builder: &mut dyn PrimitiveRuleBuilder,
     primal_in: &[ValueKey<StdTensorOp>],
@@ -943,6 +986,11 @@ pub(crate) fn linearize_svd(
                 matrix_rank,
             );
             let proj = linear_sub(builder, d_av, u_ut_d_av);
+            let s_inv_id = if concrete_dims.is_some() {
+                s_inv_id
+            } else {
+                complement_s_inv(builder, s_inv_id, m, &k, batch_shape, s_dtype)?
+            };
             let s_inv_broadcast = broadcast_in_dim_fixed(
                 builder,
                 ValueRef::Local(s_inv_id),
@@ -1005,6 +1053,11 @@ pub(crate) fn linearize_svd(
                 matrix_rank,
             );
             let proj = linear_sub(builder, d_ahu, v_vt_d_ahu);
+            let s_inv_id = if concrete_dims.is_some() {
+                s_inv_id
+            } else {
+                complement_s_inv(builder, s_inv_id, n, &k, batch_shape, s_dtype)?
+            };
             let s_inv_broadcast = broadcast_in_dim_fixed(
                 builder,
                 ValueRef::Local(s_inv_id),
@@ -1131,6 +1184,12 @@ pub(crate) fn linearize_eigh(
         vec![false, true],
         matrix_rank,
     );
+    if !v_active {
+        // Only the eigenvalues are differentiated, so the projection is not needed.
+        let dw = eigenvalue_tangent(builder, v, tmp, matrix_rank, dtype);
+        return Ok(vec![Some(dw), None]);
+    }
+
     let projected = matmul_linear(
         builder,
         ValueRef::Local(tmp),
@@ -1144,10 +1203,6 @@ pub(crate) fn linearize_eigh(
     } else {
         None
     };
-
-    if !v_active {
-        return Ok(vec![dw, None]);
-    }
 
     let diag_w = embed_diag_fixed(builder, w.clone());
     let ones_mat = one_like_fixed(builder, w_dtype, ValueRef::Local(diag_w), matrix_rank);
@@ -1296,13 +1351,30 @@ pub(crate) fn linearize_eigh_values(
         vec![false, true],
         matrix_rank,
     );
-    // `diag(V^H dA V)` is the rowwise dot of `V^H dA` with `conj(V^H)`, which is
-    // `V^T`: the Hadamard factor must be conjugated for complex inputs. A
-    // Hadamard product plus one reduction replaces the second matmul, and the
-    // pullback of that reduction then costs one matmul instead of two.
-    // This op has no eigenvector output, so the projection is never needed.
+    Ok(vec![Some(eigenvalue_tangent(
+        builder,
+        v,
+        tmp,
+        matrix_rank,
+        dtype,
+    ))])
+}
+
+/// `diag(V^H dA V)` from `V^H dA`, without the projection itself.
+///
+/// The diagonal is the rowwise dot of `V^H dA` with `conj(V^H)`, which is `V^T`:
+/// the Hadamard factor must be conjugated for complex inputs. A Hadamard product
+/// plus one reduction replaces the second matmul, and the pullback of that
+/// reduction then costs one matmul instead of two.
+fn eigenvalue_tangent(
+    builder: &mut dyn PrimitiveRuleBuilder,
+    v: ValueRef<StdTensorOp>,
+    vh_da: LocalValueId,
+    matrix_rank: usize,
+    dtype: DType,
+) -> LocalValueId {
     let vt = transpose_matrix_fixed(builder, v, matrix_rank);
-    let scaled = hadamard_fixed_linear(builder, ValueRef::Local(vt), tmp);
+    let scaled = hadamard_fixed_linear(builder, ValueRef::Local(vt), vh_da);
     let reduced = builder.add_operation(
         StdTensorOp::ReduceSum { axes: vec![1] },
         vec![ValueRef::Local(scaled)],
@@ -1310,15 +1382,7 @@ pub(crate) fn linearize_eigh_values(
             active_mask: vec![true],
         },
     )[0];
-
-    let values_dtype = real_values_dtype(dtype);
-    let dw = reduced;
-    Ok(vec![Some(convert_linear_to_dtype(
-        builder,
-        dw,
-        dtype,
-        values_dtype,
-    ))])
+    convert_linear_to_dtype(builder, reduced, dtype, real_values_dtype(dtype))
 }
 
 pub(crate) fn linearize_cholesky(

@@ -403,10 +403,10 @@ impl ExtensionOp for LinalgExtensionOp {
             LinalgOp::Eig { input_dtype } if live_outputs == [true, false] => {
                 Some(Arc::new(Self::new(LinalgOp::EigVals { input_dtype })))
             }
-            // `LuFactorSolve` is deliberately never pruned to `Solve`. Traced
-            // AD compiles its source program with this pruning before
-            // differentiating, so a prune would drop the saved factors and
-            // force the adjoint solve to refactor `A`. A primal only program
+            // `LuFactorSolve` is deliberately never pruned to `Solve`. A caller
+            // can differentiate a program that was already pruned, and a prune
+            // would drop the saved factors and force the adjoint solve to
+            // refactor `A`. A primal only program
             // loses nothing by keeping the op: the fused CPU kernel does the
             // `Solve` kernel's work, and the factor buffer the plain solve
             // uses as scratch becomes the (pooled) LU output instead.

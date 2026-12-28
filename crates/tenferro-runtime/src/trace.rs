@@ -491,14 +491,15 @@ impl TraceContext {
     ///
     /// The AD source sees the pre-checkpoint definition of every checkpointed
     /// value, refined to the concrete bound shape, so a gradient reaches the
-    /// original leaves.
+    /// original leaves. Extension operations keep all their outputs, which
+    /// derivative rules read as residuals.
     #[doc(hidden)]
     pub fn ad_snapshot(&self, outputs: &[TraceValue]) -> Result<FrozenProgram, ProgramFinishError> {
         let inner = self.borrow_mut_for_finish()?;
         let values = program_values(outputs);
         inner
             .builder
-            .snapshot_pruned_with_aliases(&values, &inner.aliases)
+            .snapshot_ad_source(&values, &inner.aliases)
             .map(|(frozen, _)| frozen)
     }
 
@@ -554,9 +555,7 @@ impl TraceContext {
     ) -> Result<(FrozenProgram, Vec<(TensorInputKey, TraceValue)>), ProgramFinishError> {
         let inner = self.borrow_mut_for_finish()?;
         let values = program_values(outputs);
-        let (frozen, kept) = inner
-            .builder
-            .snapshot_pruned_with_aliases(&values, &inner.aliases)?;
+        let (frozen, kept) = inner.builder.snapshot_ad_source(&values, &inner.aliases)?;
         let kept = kept
             .into_iter()
             .filter_map(|value| {

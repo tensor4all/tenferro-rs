@@ -275,6 +275,30 @@ fn compile_prunes_extension_outputs_with_replacement_op() {
     assert_eq!(pruned_instruction.2, 1);
 }
 
+/// Derivative rules read the dead outputs as residuals (tenferro-rs#3434).
+#[test]
+fn ad_snapshot_keeps_the_extension_outputs_a_compile_prunes() {
+    let trace = crate::TraceContext::new();
+    let input = trace
+        .from_vec_col_major(vec![2], vec![1.0_f64, 2.0])
+        .unwrap();
+    let outputs =
+        crate::extension::apply(Arc::new(PrunableTestOp { pruned: false }), &[&input]).unwrap();
+
+    let source = trace.ad_snapshot(&[outputs[1].trace_value()]).unwrap();
+    let pruned = trace.frozen_snapshot(&[outputs[1].trace_value()]).unwrap();
+
+    let output_counts = |frozen: &crate::program::FrozenProgram| -> Vec<usize> {
+        frozen
+            .program
+            .operations()
+            .map(|operation| operation.outputs().len())
+            .collect()
+    };
+    assert_eq!(output_counts(&source), [3]);
+    assert_eq!(output_counts(&pruned), [1]);
+}
+
 /// `finish` + `compile_traced_graph` keeps the same input keys, order and
 /// pruning as `compile_many` (#2552 S4); before, the finish route compiled
 /// with no input keys.
