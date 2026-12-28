@@ -742,6 +742,49 @@ fn svd_rotation(
     linear_sub(builder, w, wh)
 }
 
+/// `s_inv` for the orthogonal-complement term of a factor with `rows` rows and
+/// `k` columns: `s_inv` itself for `rows > k`, zero for a square factor.
+///
+/// A square factor has no complement, so `(I - U U^H) dA V` is pure roundoff
+/// there. With concrete extents the caller drops the term. A program derived
+/// with symbolic extents (every eager per-node derivative) has to keep it, and
+/// at a zero singular value the derivative of `s_inv` is `1 / eps^2`, which
+/// turns that roundoff into the result (tenferro-rs#3434). Selecting a constant
+/// zero drops the value and all its derivatives.
+fn complement_s_inv(
+    builder: &mut dyn PrimitiveRuleBuilder,
+    s_inv: LocalValueId,
+    rows: &DimExpr,
+    k: &DimExpr,
+    batch_shape: &[DimExpr],
+    dtype: DType,
+) -> ADRuleResult<LocalValueId> {
+    use ValueRef::Local;
+    let op = "linearize_svd";
+    // `rows - k` as a value: the sum of that many ones.
+    let excess = DimExpr::Sub(Box::new(rows.clone()), Box::new(k.clone()));
+    let ones = broadcast_scalar_constant_with_dtype(builder, 1.0, vec![excess], dtype, op)?;
+    let excess = fixed_unary(
+        builder,
+        StdTensorOp::ReduceSum { axes: vec![0] },
+        Local(ones),
+    );
+    let shape = vector_shape(k.clone(), batch_shape);
+    let excess = broadcast_in_dim_fixed(builder, Local(excess), shape.clone(), vec![]);
+    let zero = broadcast_scalar_constant_with_dtype(builder, 0.0, shape, dtype, op)?;
+    let has_complement = fixed_binary(
+        builder,
+        StdTensorOp::Compare(tenferro_runtime::CompareDir::Gt),
+        Local(excess),
+        Local(zero),
+    );
+    Ok(builder.add_operation(
+        StdTensorOp::Select,
+        vec![Local(has_complement), Local(s_inv), Local(zero)],
+        OperationRole::Primary,
+    )[0])
+}
+
 pub(crate) fn linearize_svd(
     builder: &mut dyn PrimitiveRuleBuilder,
     primal_in: &[ValueKey<StdTensorOp>],
@@ -943,6 +986,11 @@ pub(crate) fn linearize_svd(
                 matrix_rank,
             );
             let proj = linear_sub(builder, d_av, u_ut_d_av);
+            let s_inv_id = if concrete_dims.is_some() {
+                s_inv_id
+            } else {
+                complement_s_inv(builder, s_inv_id, m, &k, batch_shape, s_dtype)?
+            };
             let s_inv_broadcast = broadcast_in_dim_fixed(
                 builder,
                 ValueRef::Local(s_inv_id),
@@ -1005,6 +1053,11 @@ pub(crate) fn linearize_svd(
                 matrix_rank,
             );
             let proj = linear_sub(builder, d_ahu, v_vt_d_ahu);
+            let s_inv_id = if concrete_dims.is_some() {
+                s_inv_id
+            } else {
+                complement_s_inv(builder, s_inv_id, n, &k, batch_shape, s_dtype)?
+            };
             let s_inv_broadcast = broadcast_in_dim_fixed(
                 builder,
                 ValueRef::Local(s_inv_id),
