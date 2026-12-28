@@ -165,10 +165,11 @@ fn warm_engine(engine: &mut CpuEngine, a: &Tensor, b: &Tensor) {
 }
 
 /// Untracked eager `abs`, `add`, `mul`, `compare`, and `where_select` must
-/// issue at most one heap allocation per call (the single retained container
-/// backing the returned `EagerTensor`) over a warm direct `_read` entry (#2635).
+/// issue no heap allocation per call over a warm direct `_read` entry: the
+/// returned `EagerTensor` stores its tensor inline until a clone, view, or
+/// trace capture promotes it (#2635, #3451).
 #[test]
-fn untracked_eager_ops_add_at_most_one_heap_allocation_over_direct() {
+fn untracked_eager_ops_add_no_heap_allocation_over_direct() {
     let lock = MEASURE_LOCK.lock().unwrap();
     let n = 64usize;
     let a_host =
@@ -205,8 +206,8 @@ fn untracked_eager_ops_add_at_most_one_heap_allocation_over_direct() {
     );
     assert_eq!(da, 0, "warm direct abs_read should allocate 0 times");
     assert_eq!(
-        ea, 1,
-        "untracked eager abs must issue only 1 heap allocation (retained container), got {ea}: {es:?}"
+        ea, 0,
+        "untracked eager abs must issue no heap allocation, got {ea}: {es:?}"
     );
     drop((out_d, out_e));
 
@@ -232,8 +233,8 @@ fn untracked_eager_ops_add_at_most_one_heap_allocation_over_direct() {
     );
     assert_eq!(da, 0, "warm direct add_read should allocate 0 times");
     assert_eq!(
-        ea, 1,
-        "untracked eager add must issue only 1 heap allocation (retained container), got {ea}: {es:?}"
+        ea, 0,
+        "untracked eager add must issue no heap allocation, got {ea}: {es:?}"
     );
     drop((out_d, out_e));
 
@@ -259,8 +260,8 @@ fn untracked_eager_ops_add_at_most_one_heap_allocation_over_direct() {
     );
     assert_eq!(da, 0, "warm direct mul_read should allocate 0 times");
     assert_eq!(
-        ea, 1,
-        "untracked eager mul must issue only 1 heap allocation (retained container), got {ea}: {es:?}"
+        ea, 0,
+        "untracked eager mul must issue no heap allocation, got {ea}: {es:?}"
     );
     drop((out_d, out_e));
 
@@ -287,8 +288,8 @@ fn untracked_eager_ops_add_at_most_one_heap_allocation_over_direct() {
     );
     assert_eq!(da, 0, "warm direct compare_read should allocate 0 times");
     assert_eq!(
-        ea, 1,
-        "untracked eager compare must issue only 1 heap allocation (retained container), got {ea}: {es:?}"
+        ea, 0,
+        "untracked eager compare must issue no heap allocation, got {ea}: {es:?}"
     );
     drop((out_d, out_e));
 
@@ -315,8 +316,8 @@ fn untracked_eager_ops_add_at_most_one_heap_allocation_over_direct() {
     );
     assert_eq!(da, 0, "warm direct select_read should allocate 0 times");
     assert_eq!(
-        ea, 1,
-        "untracked eager where_select must issue only 1 heap allocation (retained container), got {ea}: {es:?}"
+        ea, 0,
+        "untracked eager where_select must issue no heap allocation, got {ea}: {es:?}"
     );
     drop((out_d, out_e));
 }

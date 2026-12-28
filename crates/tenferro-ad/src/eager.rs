@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::env;
 use std::fmt;
 use std::marker::PhantomData;
-use std::mem::{size_of, size_of_val};
+use std::mem::{size_of, size_of_val, ManuallyDrop};
 use std::rc::Rc;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -5546,22 +5546,108 @@ fn validate_seed_tensor(op: &'static str, primal: &EagerTensor, seed: &EagerTens
     Ok(())
 }
 
+/// An untracked tensor stored inline until it first needs a shared retained
+/// container.
+///
+/// The inline tensor owns its storage until promotion. Promotion copies the
+/// tensor header into a [`RetainedValue`] behind the `OnceLock`'s `Arc` and
+/// leaves the inline header as a read-only shadow: both headers address the
+/// same storage, and the promoted `Arc` is held by this value for as long as
+/// the shadow can be read. The shadow is never dropped once promoted, so the
+/// single owner in the `Arc` releases the storage exactly once.
+struct InlineTensor {
+    // INVARIANT: dropped by `Drop` only while `promoted` is empty; after
+    // promotion this header is a non-owning shadow kept at a fixed address so
+    // an outstanding `TensorRead` borrow stays valid across promotion.
+    tensor: ManuallyDrop<Tensor>,
+    promoted: OnceLock<Arc<AdValueRecord>>,
+}
+
+impl InlineTensor {
+    fn new(tensor: Tensor) -> Self {
+        Self {
+            tensor: ManuallyDrop::new(tensor),
+            promoted: OnceLock::new(),
+        }
+    }
+
+    fn tensor(&self) -> &Tensor {
+        &self.tensor
+    }
+
+    fn is_promoted(&self) -> bool {
+        self.promoted.get().is_some()
+    }
+
+    fn promote(&self) -> &Arc<AdValueRecord> {
+        self.promoted.get_or_init(|| {
+            // SAFETY: promotion copies the tensor header out of the inline
+            // shadow without mutating or moving the shadow itself, so existing
+            // borrows of `tensor` stay valid. The copied header is the sole
+            // owner inside the returned `RetainedValue`; the shadow is never
+            // dropped after promotion and the `Arc` stored in `promoted` keeps
+            // the storage alive while this value is alive.
+            let tensor = unsafe { std::ptr::read(&*self.tensor) };
+            Arc::new(RetainedValue::from_tensor(tensor))
+        })
+    }
+
+    fn into_arc(self) -> Arc<AdValueRecord> {
+        let this = ManuallyDrop::new(self);
+        // SAFETY: `is_promoted` was checked; moving the `OnceLock` out leaves
+        // the shadow header not dropped, matching the promoted invariant.
+        let promoted = unsafe { std::ptr::read(&this.promoted) };
+        promoted
+            .into_inner()
+            .expect("InlineTensor::into_arc requires a promoted value")
+    }
+
+    fn into_tensor(self) -> Tensor {
+        let mut this = ManuallyDrop::new(self);
+        // SAFETY: not promoted, so this inline header is the unique owner and
+        // is moved out instead of being dropped.
+        unsafe { ManuallyDrop::take(&mut this.tensor) }
+    }
+}
+
+impl Drop for InlineTensor {
+    fn drop(&mut self) {
+        if self.promoted.get().is_none() {
+            // SAFETY: no promoted owner exists, so the inline header still owns
+            // its storage and must release it once.
+            unsafe { ManuallyDrop::drop(&mut self.tensor) };
+        }
+    }
+}
+
 /// Retained value backing an [`EagerTensor`].
 ///
-/// `RetainedValue` already reference-counts its storage through an internal
-/// `Arc`. Holding it directly for untracked op results removes the outer
-/// `Arc<RetainedValue>` allocation per op (tenferro-rs#2635), while tracked
-/// values, leaves, and detached handles share an `Arc<AdValueRecord>` with the
-/// semantic graph and residuals.
-#[derive(Clone)]
+/// Untracked op results keep their tensor inline in `Inline` and promote to a
+/// shared `RetainedValue` only when a clone, structural view, or trace capture
+/// needs a container (tenferro-rs#3451), so the untracked hot path allocates no
+/// `Arc<RetentionContainer>` and moves no tensor into one. Tracked values,
+/// leaves, and detached handles share an `Arc<AdValueRecord>` with the semantic
+/// graph and residuals.
 enum EagerValue {
+    Inline(InlineTensor),
     Direct(AdValueRecord),
     Shared(Arc<AdValueRecord>),
+}
+
+impl Clone for EagerValue {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Inline(value) => Self::Shared(Arc::clone(value.promote())),
+            Self::Direct(value) => Self::Direct(value.clone()),
+            Self::Shared(value) => Self::Shared(Arc::clone(value)),
+        }
+    }
 }
 
 impl EagerValue {
     fn as_retained(&self) -> &AdValueRecord {
         match self {
+            Self::Inline(value) => value.promote(),
             Self::Direct(value) => value,
             Self::Shared(value) => value,
         }
@@ -5569,8 +5655,49 @@ impl EagerValue {
 
     fn to_arc(&self) -> Arc<AdValueRecord> {
         match self {
+            Self::Inline(value) => Arc::clone(value.promote()),
             Self::Direct(value) => Arc::new(value.clone()),
             Self::Shared(value) => Arc::clone(value),
+        }
+    }
+
+    fn tensor_read(&self) -> Result<TensorRead<'_>> {
+        match self {
+            Self::Inline(value) => Ok(TensorRead::from_tensor(value.tensor())),
+            Self::Direct(value) => value.tensor_read(),
+            Self::Shared(value) => value.tensor_read(),
+        }
+    }
+
+    fn tensor_view(&self) -> Result<TensorView<'_>> {
+        match self {
+            Self::Inline(value) => TensorRead::from_tensor(value.tensor())
+                .tensor_view()
+                .ok_or_else(|| {
+                    Error::runtime_state(
+                        "RetainedValue::tensor_view",
+                        ErrorPhase::Execution,
+                        "a retained caller-owned payload has no preset scalar view",
+                    )
+                }),
+            Self::Direct(value) => value.tensor_view(),
+            Self::Shared(value) => value.tensor_view(),
+        }
+    }
+
+    fn dtype(&self) -> DType {
+        match self {
+            Self::Inline(value) => value.tensor().dtype(),
+            Self::Direct(value) => value.dtype(),
+            Self::Shared(value) => value.dtype(),
+        }
+    }
+
+    fn shape(&self) -> &[usize] {
+        match self {
+            Self::Inline(value) => value.tensor().shape(),
+            Self::Direct(value) => value.shape(),
+            Self::Shared(value) => value.shape(),
         }
     }
 }
@@ -5915,11 +6042,16 @@ impl EagerTensor {
     }
 
     pub(crate) fn new_untracked_result(ctx: Arc<EagerRuntime>, tensor: Tensor) -> Result<Self> {
-        Ok(Self::new_untracked_direct_record(
+        Ok(Self {
+            key: eager_val_key(),
+            trace: None,
+            semantic: None,
+            requires_grad: false,
+            grad_slot: None,
             ctx,
-            RetainedValue::from_tensor(tensor),
-            None,
-        ))
+            value: EagerValue::Inline(InlineTensor::new(tensor)),
+            _record: None,
+        })
     }
 
     /// Wrap an already-retained container as an untracked result.
@@ -6030,7 +6162,7 @@ impl EagerTensor {
     /// descriptor is unavailable or invalid.
     pub fn value(&self) -> Result<ValueGuard<'_>> {
         Ok(ValueGuard {
-            view: self.retained_record().tensor_view()?,
+            view: self.value.tensor_view()?,
         })
     }
 
@@ -6066,7 +6198,7 @@ impl EagerTensor {
             crate::eager_materialization::count_duplicate_value_in_session(&tensor);
             tensor
         } else {
-            let read = self.retained_record().tensor_read()?;
+            let read = self.value.tensor_read()?;
             crate::eager_materialization::to_contiguous_read(session, read)?
         };
         Ok(tensor)
@@ -6390,6 +6522,19 @@ impl EagerTensor {
             }
         };
         let (retained, was_shared) = match value {
+            EagerValue::Inline(inline) => {
+                if inline.is_promoted() {
+                    let arc = inline.into_arc();
+                    match Arc::try_unwrap(arc) {
+                        Ok(retained) => (retained, true),
+                        Err(arc) => {
+                            return Err(IntoValueError::NotUnique(rebuild(EagerValue::Shared(arc))))
+                        }
+                    }
+                } else {
+                    return Ok(inline.into_tensor());
+                }
+            }
             EagerValue::Direct(retained) => (retained, false),
             EagerValue::Shared(arc) => match Arc::try_unwrap(arc) {
                 Ok(retained) => (retained, true),
@@ -6423,13 +6568,13 @@ impl EagerTensor {
     /// Return this tensor's scalar dtype without materializing through
     /// [`value`](Self::value).
     pub fn dtype(&self) -> DType {
-        self.retained_record().dtype()
+        self.value.dtype()
     }
 
     /// Return this tensor's logical shape without materializing through
     /// [`value`](Self::value).
     pub fn shape(&self) -> &[usize] {
-        self.retained_record().shape()
+        self.value.shape()
     }
 
     /// Borrow this tensor value as a [`TensorRead`].
@@ -6443,7 +6588,7 @@ impl EagerTensor {
     /// Panics if a validated eager value record becomes unavailable, which
     /// indicates an internal invariant violation.
     pub fn tensor_read(&self) -> TensorRead<'_> {
-        self.retained_record()
+        self.value
             .tensor_read()
             .expect("validated eager value record")
     }

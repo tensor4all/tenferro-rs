@@ -54,7 +54,7 @@ use super::{
     eager_op_profile_enabled, eager_op_profile_per_call_us, eager_op_profile_start,
     maybe_print_eager_op_profile, ones_on_engine, print_and_reset_eager_op_profile,
     profile_eager_op_section, record_eager_op_profile, zero_like_tensor, EagerOpProfileEntry,
-    EagerRuntime, EagerTensor,
+    EagerRuntime, EagerTensor, EagerValue,
 };
 
 fn build_add_mul_reduce_graph(keys: &[TensorInputKey]) -> Arc<Graph<StdTensorOp>> {
@@ -2437,6 +2437,104 @@ fn untracked_results_are_retained_without_an_allocation_group() {
         Err(_) => panic!("a unique untracked handle must hand its tensor back"),
     };
     assert_eq!(owned.as_slice::<f64>().unwrap(), &[-1.0, 2.0]);
+}
+
+#[test]
+fn untracked_op_result_reads_back_from_inline_storage() {
+    let ctx = EagerRuntime::new().unwrap();
+    let x = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, -2.0]).unwrap())
+        .unwrap();
+    let y = ctx
+        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.neg(&x))
+        .unwrap();
+
+    let EagerValue::Inline(inline) = &y.value else {
+        panic!("an untracked op result must start inline");
+    };
+    assert!(!inline.is_promoted());
+
+    assert_eq!(y.dtype(), DType::F64);
+    assert_eq!(y.shape(), &[2]);
+    assert_eq!(y.value().unwrap().as_slice::<f64>().unwrap(), &[-1.0, 2.0]);
+    assert_eq!(y.tensor_read().as_slice::<f64>().unwrap(), &[-1.0, 2.0]);
+    let EagerValue::Inline(inline) = &y.value else {
+        panic!("reading an untracked result must not promote it");
+    };
+    assert!(!inline.is_promoted());
+}
+
+#[test]
+fn clone_view_and_trace_capture_promote_inline_untracked_results() {
+    let ctx = EagerRuntime::new().unwrap();
+    let source = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap();
+    let x = ctx.constant_from(source).unwrap();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+
+    // Clone promotes the inline tensor into one shared retained container.
+    let y = ctx.with_eager_session(&mut engine, |s| s.neg(&x)).unwrap();
+    let cloned = y.clone();
+    let EagerValue::Inline(inline) = &y.value else {
+        panic!("clone must keep the original value inline-backed");
+    };
+    assert!(inline.is_promoted());
+    assert!(matches!(cloned.value, EagerValue::Shared(_)));
+    assert_eq!(
+        cloned.value().unwrap().as_slice::<f64>().unwrap(),
+        &[-1.0, -2.0, -3.0, -4.0]
+    );
+    let y = match y.into_value() {
+        Ok(_) => panic!("a cloned inline value must not extract uniquely"),
+        Err(crate::IntoValueError::NotUnique(handle)) => handle,
+        Err(crate::IntoValueError::Extract { .. }) => panic!("clone must refuse with NotUnique"),
+    };
+    drop(cloned);
+    assert_eq!(
+        y.into_value()
+            .expect("dropping the clone restores uniqueness")
+            .as_slice::<f64>()
+            .unwrap(),
+        &[-1.0, -2.0, -3.0, -4.0]
+    );
+
+    // A structural view promotes the input it shares a layout with.
+    let v = ctx.with_eager_session(&mut engine, |s| s.neg(&x)).unwrap();
+    let transposed = ctx
+        .with_eager_session(&mut engine, |s| s.transpose(&v, &[1, 0]))
+        .unwrap();
+    let EagerValue::Inline(inline) = &v.value else {
+        panic!("transpose must leave the source value inline-backed");
+    };
+    assert!(inline.is_promoted());
+    let transposed_copy = ctx
+        .with_eager_session(&mut engine, |s| s.duplicate_value(&transposed))
+        .unwrap();
+    assert_eq!(
+        transposed_copy.as_slice::<f64>().unwrap(),
+        &[-1.0, -3.0, -2.0, -4.0]
+    );
+
+    // Using an untracked inline value in a tracked op captures its trace.
+    let t = ctx.with_eager_session(&mut engine, |s| s.neg(&x)).unwrap();
+    let var = ctx
+        .variable_from(Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64; 4]).unwrap())
+        .unwrap();
+    let product = ctx
+        .with_eager_session(&mut engine, |s| s.mul(&t, &var))
+        .unwrap();
+    let EagerValue::Inline(inline) = &t.value else {
+        panic!("trace capture must leave the untracked input inline-backed");
+    };
+    assert!(inline.is_promoted());
+    let loss = ctx
+        .with_eager_session(&mut engine, |s| s.reduce_sum(&product, None))
+        .unwrap();
+    ctx.with_eager_session(&mut engine, |s| s.backward(&loss))
+        .unwrap();
+    assert_eq!(
+        var.grad().unwrap().unwrap().as_slice::<f64>().unwrap(),
+        &[-1.0, -2.0, -3.0, -4.0]
+    );
 }
 
 #[test]
