@@ -199,7 +199,8 @@ test("merged #10 comment-verdict fixtures", async (t) => {
     await t.test(name, async () => {
       const { statuses, labelCalls } = await run(commentEvent(body));
       assert.deepEqual(statuses.map((s) => s.state), state ? [state] : [], name);
-      assert.deepEqual(labelCalls, [], "unmanaged PR labels remain untouched");
+      assert.deepEqual(labelCalls, state === "success" ? ["remove:xreview:requested", "add:xreview:done"] : [],
+        "without an xreview label, only an approval at the head writes labels");
       for (const status of statuses) {
         assert.equal(status.sha, HEAD);
         assert.equal(status.context, "verdict at head");
@@ -215,8 +216,33 @@ test("(b) literal `Verdict: APPROVE <sha>` with a label present: still one succe
   assert.equal(statuses.length, 1, "exactly one createCommitStatus call");
   assert.equal(statuses[0].state, "success");
   assert.equal(statuses[0].sha, HEAD);
-  // `manages` still gates the labels only.
   assert.deepEqual(labelCalls, ["remove:xreview:requested", "add:xreview:done"]);
+});
+
+test("an approval sets done without any earlier xreview label (tensor4all-agent-rules#63)", async (t) => {
+  const other = HEAD.slice(0, -1) + (HEAD.endsWith("0") ? "1" : "0");
+  const done = ["remove:xreview:requested", "add:xreview:done"];
+  const approve = `Verdict: APPROVE ${HEAD}`;
+  const nativeApproval = { commit_id: HEAD, state: "APPROVED", body: "", submitted_at: "2026-01-01T00:00:00Z" };
+  const reviewEvent = { action: "submitted", review: {}, pull_request: { number: 3071 } };
+  for (const [name, payload, options, expected] of [
+    ["approving comment, no labels", commentEvent(approve), {}, done],
+    ["approving comment, only unrelated labels", commentEvent(approve), { labels: ["bug"] }, done],
+    ["native approval, no labels", reviewEvent, { reviews: [nativeApproval] }, done],
+    ["approval of another head", commentEvent(`Verdict: APPROVE ${other}`), {}, []],
+    ["change request", commentEvent(`Verdict: CHANGES_REQUESTED ${HEAD}`), {}, []],
+    ["approval by a reader", commentEvent(approve), { permission: async () => "read" }, []],
+    ["failed permission read", commentEvent(approve), { permission: unreadable }, []],
+  ]) {
+    await t.test(name, async () => {
+      assert.deepEqual((await run(payload, options)).labelCalls, expected);
+    });
+  }
+  await t.test("a failed label write is reported after the status", async () => {
+    const calls = [];
+    await assert.rejects(run(commentEvent(approve), { fail: ["add:xreview:done"], calls }), /xreview label calls failed/);
+    assert.deepEqual(calls, ["status:success", ...done]);
+  });
 });
 
 test("(c) a comment that is no verdict: no status write", async () => {
