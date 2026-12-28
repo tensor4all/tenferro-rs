@@ -1,5 +1,7 @@
 # Keep the xreview labels and the "verdict at head" commit status on every PR of this repository, whoever reviews.
 # Push and review events publish the approval state found in the current head's verdict history.
+# An approval at the current head sets `xreview:done` even on a PR that never had an `xreview:` label; without an
+# approval, a PR that has no `xreview:` label gets none (tensor4all-agent-rules#63).
 # A closed or merged PR is left as it is, whatever event arrives; reopening it computes everything again.
 name: xreview labels
 on:
@@ -197,7 +199,8 @@ jobs:
                 context: "verdict at head",
                 description: (approved ? "approved at this head" : permissionReadFailed ? "Permission check failed" : ("not approved at this head" + (kind ? ` (last verdict ${kind})` : ""))).slice(0, 140) });
             }
-            if (manages && (kind || verdictExcluded || permissionReadFailed)) {
+            // An approval needs no earlier label (tensor4all-agent-rules#63).
+            if ((manages || approved) && (kind || verdictExcluded || permissionReadFailed)) {
               // Each call is attempted even if an earlier one fails, so a failure cannot keep `xreview:done`.
               const attempt = async (call, ignored) => { try { await call(); } catch (e) { if (e.status !== ignored) labelErrors.push(e); } };
               const remove = (name) => attempt(() => github.rest.issues.removeLabel({ owner, repo, issue_number: number, name }), 404);
