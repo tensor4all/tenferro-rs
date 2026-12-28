@@ -2540,6 +2540,130 @@ fn clone_view_and_trace_capture_promote_inline_untracked_results() {
 }
 
 #[test]
+fn group_backed_tensor_promotion_keeps_outstanding_borrows_valid() {
+    let ctx = EagerRuntime::new().unwrap();
+    let source = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap();
+    let (group, slots) = Tensor::pack_into_group(vec![source]).unwrap();
+    let group_tensor = Tensor::from_group(group, slots[0])
+        .expect("a compact whole-root descriptor extracts as a group-backed tensor");
+    assert!(!group_tensor.is_backend_buffer());
+
+    let y = EagerTensor::new_untracked_result(Arc::clone(&ctx), group_tensor).unwrap();
+    let EagerValue::Inline(inline) = &y.value else {
+        panic!("a host group-backed tensor must canonicalize to inline storage");
+    };
+    assert!(!inline.is_promoted());
+
+    // Hold both a TensorRead and a shape borrow across promotion.
+    let read = y.tensor_read();
+    let shape = y.shape();
+    let view = y.value().unwrap();
+    let cloned = y.clone();
+
+    assert_eq!(shape, &[2, 2]);
+    assert_eq!(read.as_slice::<f64>().unwrap(), &[1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(view.as_slice::<f64>().unwrap(), &[1.0, 2.0, 3.0, 4.0]);
+    let EagerValue::Inline(inline) = &y.value else {
+        panic!("promotion keeps the original handle inline-backed");
+    };
+    assert!(inline.is_promoted());
+    assert!(matches!(cloned.value, EagerValue::Shared(_)));
+    assert_eq!(
+        cloned.value().unwrap().as_slice::<f64>().unwrap(),
+        &[1.0, 2.0, 3.0, 4.0]
+    );
+    assert_eq!(
+        y.tensor_read().as_slice::<f64>().unwrap(),
+        &[1.0, 2.0, 3.0, 4.0]
+    );
+
+    drop(cloned);
+    assert_eq!(
+        y.into_value()
+            .expect("dropping the clone restores uniqueness")
+            .as_slice::<f64>()
+            .unwrap(),
+        &[1.0, 2.0, 3.0, 4.0]
+    );
+}
+
+#[test]
+fn foreign_host_buffer_tensor_promotion_releases_once_and_keeps_borrows_valid() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tenferro_tensor::{HostBuffer, StorageBuffer, TypedTensor};
+
+    struct SendVec(*mut f64, usize, usize);
+    // SAFETY: the test only moves the pointer to the release closure, which
+    // reconstructs and drops the exclusive `Vec` once.
+    unsafe impl Send for SendVec {}
+    impl SendVec {
+        unsafe fn release(self) {
+            drop(unsafe { Vec::from_raw_parts(self.0, self.1, self.2) });
+        }
+    }
+
+    let released = Arc::new(AtomicUsize::new(0));
+    let mut values = vec![1.0_f64, 2.0];
+    let allocation = SendVec(values.as_mut_ptr(), values.len(), values.capacity());
+    let len = allocation.1;
+    let raw_pointer = allocation.0;
+    std::mem::forget(values);
+    let release = {
+        let released = Arc::clone(&released);
+        move || {
+            released.fetch_add(1, Ordering::SeqCst);
+            // SAFETY: `allocation` is the exclusive forgotten `Vec`.
+            unsafe { allocation.release() };
+        }
+    };
+    // SAFETY: the forgotten allocation stays live until the release action runs
+    // once, and the action frees it on the dropping thread.
+    let buffer = match unsafe { HostBuffer::from_foreign(raw_pointer, len, release) } {
+        Ok(buffer) => buffer,
+        Err(_) => panic!("a valid foreign span was refused"),
+    };
+    let typed = TypedTensor::<f64>::from_buffer_col_major(
+        vec![2],
+        StorageBuffer::Host(buffer),
+        Default::default(),
+    )
+    .unwrap();
+
+    let ctx = EagerRuntime::new().unwrap();
+    let y = EagerTensor::new_untracked_result(Arc::clone(&ctx), Tensor::from_typed(typed)).unwrap();
+    let read = y.tensor_read();
+    let cloned = y.clone();
+    assert_eq!(read.as_slice::<f64>().unwrap(), &[1.0, 2.0]);
+    assert_eq!(cloned.tensor_read().as_slice::<f64>().unwrap(), &[1.0, 2.0]);
+    assert_eq!(released.load(Ordering::SeqCst), 0);
+
+    drop(y);
+    assert_eq!(released.load(Ordering::SeqCst), 0);
+    drop(cloned);
+    assert_eq!(released.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn inline_tensor_drop_after_owner_transfer_does_not_double_free() {
+    let source = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap();
+    let inline = match super::InlineTensor::try_new(source) {
+        Ok(inline) => inline,
+        Err(_) => panic!("a host tensor inlines"),
+    };
+    let owner = inline
+        .owner
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+        .expect("inline owner present");
+    // Simulate a promotion that took the owner and then unwound before the
+    // retained container committed: dropping the inline handle must not drop
+    // the storage again, and the moved owner drops exactly once.
+    drop(inline);
+    drop(owner);
+}
+
+#[test]
 fn a_panicking_extension_callback_restores_the_lent_cache_and_breaks_the_engine() {
     use tenferro_runtime::{ExecutionEngine, ExtensionCacheKey};
 
