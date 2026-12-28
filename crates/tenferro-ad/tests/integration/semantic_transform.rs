@@ -2,7 +2,7 @@ use std::any::Any;
 use std::hash::Hasher;
 use std::sync::Arc;
 
-use num_complex::Complex64;
+use num_complex::{Complex32, Complex64};
 use tenferro_ad::semantic_extension::{
     AdValue, ResidualSpec, SemanticAdError, SemanticExtensionRuleSet,
     SemanticLinearTransposeRequest, SemanticLinearTransposeRule, SemanticLinearizeRequest,
@@ -10,7 +10,8 @@ use tenferro_ad::semantic_extension::{
     SemanticPrimalVjpRule,
 };
 use tenferro_ad::semantic_transform::SemanticAdTransformError;
-use tenferro_ad::AdContext;
+use tenferro_ad::{AdContext, EagerRuntime};
+use tenferro_cpu::CpuEngine;
 use tenferro_ops::dim_expr::DimExpr;
 use tenferro_ops::ext_op::{ExtensionAliasDeclaration, ExtensionEffectDeclaration, ExtensionOp};
 use tenferro_ops::{ExtensionShapeContext, ShapeExtent, SymDim};
@@ -777,6 +778,96 @@ fn semantic_core_div_f32_denominator_derivatives_avoid_squaring_extreme_values()
             .unwrap();
         assert_eq!(result.as_slice::<f32>().unwrap(), &[0.0, -large, -small]);
     }
+}
+
+#[test]
+fn semantic_core_div_c32_denominator_derivatives_avoid_squaring_extreme_values() {
+    let shape = [DimExpr::Const(3)];
+    let source = binary_core_program(
+        DType::C32,
+        shape.clone(),
+        DType::C32,
+        shape,
+        CoreSemanticOp::Div,
+    );
+    let ad = ad_context();
+    let small = Complex32::new(2.0_f32.powi(-80), 2.0_f32.powi(-80));
+    let large = Complex32::new(2.0_f32.powi(80), 2.0_f32.powi(80));
+    let a = Tensor::from_vec_col_major([3], vec![Complex32::new(0.0, 0.0), small, large]).unwrap();
+    let b = Tensor::from_vec_col_major([3], vec![small, small, large]).unwrap();
+    let seed = Tensor::from_vec_col_major([3], vec![Complex32::new(1.0, 0.0); 3]).unwrap();
+    let jvp = ad.jvp_program(&source, &[false, true]).unwrap();
+    let vjp = ad.vjp_program(&source, &[false, true], &[true]).unwrap();
+    let expected_jvp = [
+        Complex32::new(0.0, 0.0),
+        Complex32::new(-2.0_f32.powi(79), 2.0_f32.powi(79)),
+        Complex32::new(-2.0_f32.powi(-81), 2.0_f32.powi(-81)),
+    ];
+    // The reverse rule conjugates the holomorphic derivative.
+    let expected_vjp = [
+        Complex32::new(0.0, 0.0),
+        Complex32::new(-2.0_f32.powi(79), -2.0_f32.powi(79)),
+        Complex32::new(-2.0_f32.powi(-81), -2.0_f32.powi(-81)),
+    ];
+    let runtime = cpu_runtime();
+    for (program, expected) in [(jvp.frozen(), expected_jvp), (vjp.frozen(), expected_vjp)] {
+        let compiled = GraphCompiler::new()
+            .compile_frozen_program(program)
+            .unwrap();
+        let result = runtime
+            .run_compiled_one_output(&compiled, &[&a, &b, &seed])
+            .unwrap();
+        assert_eq!(result.as_slice::<Complex32>().unwrap(), &expected);
+    }
+}
+
+#[test]
+fn eager_div_c32_denominator_derivatives_avoid_squaring_extreme_values() {
+    let ctx = EagerRuntime::new().unwrap();
+    let small = Complex32::new(2.0_f32.powi(-80), 2.0_f32.powi(-80));
+    let large = Complex32::new(2.0_f32.powi(80), 2.0_f32.powi(80));
+    let a = ctx
+        .constant_from(
+            Tensor::from_vec_col_major(vec![3], vec![Complex32::new(0.0, 0.0), small, large])
+                .unwrap(),
+        )
+        .unwrap();
+    let b = ctx
+        .variable_from(Tensor::from_vec_col_major(vec![3], vec![small, small, large]).unwrap())
+        .unwrap();
+    let seed = ctx
+        .constant_from(
+            Tensor::from_vec_col_major(vec![3], vec![Complex32::new(1.0, 0.0); 3]).unwrap(),
+        )
+        .unwrap();
+    let mut engine = CpuEngine::serial();
+    let (jvp, vjp) = ctx
+        .with_eager_session(&mut engine, |s| {
+            let quotient = s.div(&a, &b)?;
+            Ok::<_, tenferro_ad::Error>((
+                s.jvp(&quotient, &b, &seed)?,
+                s.vjp(&quotient, &b, &seed)?,
+            ))
+        })
+        .unwrap();
+    let expected_jvp = [
+        Complex32::new(0.0, 0.0),
+        Complex32::new(-2.0_f32.powi(79), 2.0_f32.powi(79)),
+        Complex32::new(-2.0_f32.powi(-81), 2.0_f32.powi(-81)),
+    ];
+    let expected_vjp = [
+        Complex32::new(0.0, 0.0),
+        Complex32::new(-2.0_f32.powi(79), -2.0_f32.powi(79)),
+        Complex32::new(-2.0_f32.powi(-81), -2.0_f32.powi(-81)),
+    ];
+    assert_eq!(
+        jvp.value().unwrap().as_slice::<Complex32>().unwrap(),
+        &expected_jvp
+    );
+    assert_eq!(
+        vjp.value().unwrap().as_slice::<Complex32>().unwrap(),
+        &expected_vjp
+    );
 }
 
 #[test]
