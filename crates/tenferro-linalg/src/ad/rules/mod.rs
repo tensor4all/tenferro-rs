@@ -1184,6 +1184,12 @@ pub(crate) fn linearize_eigh(
         vec![false, true],
         matrix_rank,
     );
+    if !v_active {
+        // Only the eigenvalues are differentiated, so the projection is not needed.
+        let dw = eigenvalue_tangent(builder, v, tmp, matrix_rank, dtype);
+        return Ok(vec![Some(dw), None]);
+    }
+
     let projected = matmul_linear(
         builder,
         ValueRef::Local(tmp),
@@ -1197,10 +1203,6 @@ pub(crate) fn linearize_eigh(
     } else {
         None
     };
-
-    if !v_active {
-        return Ok(vec![dw, None]);
-    }
 
     let diag_w = embed_diag_fixed(builder, w.clone());
     let ones_mat = one_like_fixed(builder, w_dtype, ValueRef::Local(diag_w), matrix_rank);
@@ -1349,13 +1351,30 @@ pub(crate) fn linearize_eigh_values(
         vec![false, true],
         matrix_rank,
     );
-    // `diag(V^H dA V)` is the rowwise dot of `V^H dA` with `conj(V^H)`, which is
-    // `V^T`: the Hadamard factor must be conjugated for complex inputs. A
-    // Hadamard product plus one reduction replaces the second matmul, and the
-    // pullback of that reduction then costs one matmul instead of two.
-    // This op has no eigenvector output, so the projection is never needed.
+    Ok(vec![Some(eigenvalue_tangent(
+        builder,
+        v,
+        tmp,
+        matrix_rank,
+        dtype,
+    ))])
+}
+
+/// `diag(V^H dA V)` from `V^H dA`, without the projection itself.
+///
+/// The diagonal is the rowwise dot of `V^H dA` with `conj(V^H)`, which is `V^T`:
+/// the Hadamard factor must be conjugated for complex inputs. A Hadamard product
+/// plus one reduction replaces the second matmul, and the pullback of that
+/// reduction then costs one matmul instead of two.
+fn eigenvalue_tangent(
+    builder: &mut dyn PrimitiveRuleBuilder,
+    v: ValueRef<StdTensorOp>,
+    vh_da: LocalValueId,
+    matrix_rank: usize,
+    dtype: DType,
+) -> LocalValueId {
     let vt = transpose_matrix_fixed(builder, v, matrix_rank);
-    let scaled = hadamard_fixed_linear(builder, ValueRef::Local(vt), tmp);
+    let scaled = hadamard_fixed_linear(builder, ValueRef::Local(vt), vh_da);
     let reduced = builder.add_operation(
         StdTensorOp::ReduceSum { axes: vec![1] },
         vec![ValueRef::Local(scaled)],
@@ -1363,15 +1382,7 @@ pub(crate) fn linearize_eigh_values(
             active_mask: vec![true],
         },
     )[0];
-
-    let values_dtype = real_values_dtype(dtype);
-    let dw = reduced;
-    Ok(vec![Some(convert_linear_to_dtype(
-        builder,
-        dw,
-        dtype,
-        values_dtype,
-    ))])
+    convert_linear_to_dtype(builder, reduced, dtype, real_values_dtype(dtype))
 }
 
 pub(crate) fn linearize_cholesky(
