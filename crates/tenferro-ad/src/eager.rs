@@ -32,7 +32,7 @@ use tenferro_runtime::{
 use tenferro_tensor::Engine;
 use tenferro_tensor::{
     AllocationDomainId, CacheStats, CompareDir, DType, DotGeneralConfig, DynRank, GatherConfig,
-    GroupError, HostBuffer, IntoShapeVec, MemoryKind, PadConfig, ScatterConfig, SliceConfig,
+    GroupError, IntoShapeVec, MemoryKind, PadConfig, ScatterConfig, ShapeVec, SliceConfig,
     StorageBuffer, Tensor, TensorLayout, TensorRead, TensorScalar, TensorValue, TensorView,
     TypedTensor, INLINE_RANK,
 };
@@ -5545,66 +5545,27 @@ fn validate_seed_tensor(op: &'static str, primal: &EagerTensor, seed: &EagerTens
     Ok(())
 }
 
-/// Sole owner of the storage of an inline host tensor until promotion.
-///
-/// The inline shadow holds the metadata and a non-owning host pointer for
-/// reads; this enum holds the actual [`HostBuffer`] owner, so promotion moves
-/// the single owner into the retained container without copying any header or
-/// leaving a second owning copy behind.
-enum InlineOwner {
-    F32(HostBuffer<f32>),
-    F64(HostBuffer<f64>),
-    I32(HostBuffer<i32>),
-    I64(HostBuffer<i64>),
-    Bool(HostBuffer<bool>),
-    C32(HostBuffer<tenferro_tensor::Complex32>),
-    C64(HostBuffer<tenferro_tensor::Complex64>),
-}
-
-impl InlineOwner {
-    fn into_tensor(self, shadow: &Tensor) -> Tensor {
-        macro_rules! rebuild {
-            ($ty:ty, $buffer:expr) => {{
-                let shape = tenferro_tensor::shape_vec(shadow.shape());
-                let placement = shadow.placement().clone();
-                let typed = TypedTensor::<$ty>::from_buffer_col_major(
-                    shape,
-                    StorageBuffer::Host($buffer),
-                    placement,
-                )
-                .unwrap_or_else(|err| unreachable!("validated inline owner: {err}"));
-                Tensor::from_typed(typed)
-            }};
-        }
-        match self {
-            Self::F32(buffer) => rebuild!(f32, buffer),
-            Self::F64(buffer) => rebuild!(f64, buffer),
-            Self::I32(buffer) => rebuild!(i32, buffer),
-            Self::I64(buffer) => rebuild!(i64, buffer),
-            Self::Bool(buffer) => rebuild!(bool, buffer),
-            Self::C32(buffer) => rebuild!(tenferro_tensor::Complex32, buffer),
-            Self::C64(buffer) => rebuild!(tenferro_tensor::Complex64, buffer),
-        }
-    }
-}
-
 /// An untracked tensor stored inline until it first needs a shared retained
 /// container.
 ///
-/// The inline representation has two parts:
+/// The inline representation is restricted to preset host tensors of inline
+/// rank: [`InlineTensor::try_new`] canonicalizes a host-backed group tensor to
+/// its owning host buffer and sends external, backend-backed, or higher-rank
+/// tensors straight to [`EagerValue::Direct`]. The single owning `Tensor` lives
+/// behind the mutex until promotion takes it out; no second header or owner
+/// exists, so moving it into the retained container cannot retag an aliased
+/// `Box`/`Unique` field or free the storage twice on unwind.
 ///
-/// * `shadow` is an immutable, non-owning host tensor header over the same
-///   allocation. Reads and outstanding borrows (`TensorRead`, `TensorView`,
-///   `shape`) point at this stable header, so they stay valid across promotion
-///   without moving any `Box` or `Unique` owner out from under them.
-/// * `owner` is the sole owning [`HostBuffer`]. Promotion takes it out and
-///   moves it into the retained container; the shadow's release action is a
-///   no-op and never frees the allocation. Once promotion starts the owner slot
-///   is already empty, so an unwind while building the retained container drops
-///   the moved tensor once and `InlineTensor::drop` cannot drop it again.
+/// Reads before promotion expose a [`TensorView`] borrowed from the host data
+/// allocation rather than from the `Tensor` header. Promotion moves the header
+/// (not the allocation) into the retained container, which keeps the
+/// allocation alive for as long as the `&self` borrow that produced the view.
+/// The logical shape is stored alongside it at a fixed address so a `shape()`
+/// borrow also stays valid across promotion.
 struct InlineTensor {
-    shadow: Tensor,
-    owner: Mutex<Option<InlineOwner>>,
+    shape: ShapeVec,
+    dtype: DType,
+    owner: Mutex<Option<Tensor>>,
     promoted: OnceLock<Arc<AdValueRecord>>,
 }
 
@@ -5620,8 +5581,9 @@ impl InlineTensor {
         {
             return Err(tensor);
         }
+        let dtype = tensor.dtype();
         macro_rules! inline {
-            ($ty:ty, $variant:ident) => {{
+            ($ty:ty) => {{
                 let typed = match tensor.into_typed::<$ty>() {
                     Ok(typed) => typed,
                     Err(failure) => return Err(failure.into_owner()),
@@ -5644,48 +5606,29 @@ impl InlineTensor {
                         return Err(Tensor::from_typed(typed));
                     }
                 };
-                let data = buffer.as_slice();
-                let pointer = data.as_ptr().cast_mut();
-                let len = data.len();
-                // SAFETY: the shadow never owns or releases the allocation; the
-                // release action is a zero-sized no-op. `owner` keeps the real
-                // buffer alive until promotion transfers it to the retained
-                // container, which then keeps the allocation alive for the
-                // shadow's lifetime.
-                let shadow_buffer = match unsafe { HostBuffer::from_foreign(pointer, len, || {}) } {
-                    Ok(buffer) => buffer,
-                    Err((_, release)) => {
-                        let _ = release;
-                        let rebuilt = TypedTensor::<$ty>::from_buffer_col_major(
-                            tenferro_tensor::shape_vec(layout.shape()),
-                            StorageBuffer::Host(buffer),
-                            placement,
-                        )
-                        .unwrap_or_else(|err| unreachable!("validated host tensor: {err}"));
-                        return Err(Tensor::from_typed(rebuilt));
-                    }
-                };
-                let shadow = TypedTensor::<$ty>::from_buffer_col_major(
-                    tenferro_tensor::shape_vec(layout.shape()),
-                    StorageBuffer::Host(shadow_buffer),
+                let shape = tenferro_tensor::shape_vec(layout.shape());
+                let typed = TypedTensor::<$ty>::from_buffer_col_major(
+                    shape.clone(),
+                    StorageBuffer::Host(buffer),
                     placement,
                 )
-                .unwrap_or_else(|err| unreachable!("validated inline shadow: {err}"));
+                .unwrap_or_else(|err| unreachable!("validated inline host tensor: {err}"));
                 return Ok(Self {
-                    shadow: Tensor::from_typed(shadow),
-                    owner: Mutex::new(Some(InlineOwner::$variant(buffer))),
+                    shape,
+                    dtype,
+                    owner: Mutex::new(Some(Tensor::from_typed(typed))),
                     promoted: OnceLock::new(),
                 });
             }};
         }
-        match tensor.dtype() {
-            DType::F32 => inline!(f32, F32),
-            DType::F64 => inline!(f64, F64),
-            DType::I32 => inline!(i32, I32),
-            DType::I64 => inline!(i64, I64),
-            DType::Bool => inline!(bool, Bool),
-            DType::C32 => inline!(tenferro_tensor::Complex32, C32),
-            DType::C64 => inline!(tenferro_tensor::Complex64, C64),
+        match dtype {
+            DType::F32 => inline!(f32),
+            DType::F64 => inline!(f64),
+            DType::I32 => inline!(i32),
+            DType::I64 => inline!(i64),
+            DType::Bool => inline!(bool),
+            DType::C32 => inline!(tenferro_tensor::Complex32),
+            DType::C64 => inline!(tenferro_tensor::Complex64),
             _ => Err(tensor),
         }
     }
@@ -5697,38 +5640,36 @@ impl InlineTensor {
 
     fn promote(&self) -> &Arc<AdValueRecord> {
         self.promoted.get_or_init(|| {
-            // The owner is taken before any potentially unwinding step. The
-            // shadow never owns the allocation, so an unwind while building the
-            // retained container drops the moved owner exactly once and leaves
-            // nothing for a later read or drop to touch. A retry after such an
-            // unwind finds the slot empty and panics without reading freed
-            // memory.
-            let owner = self
+            // Take the single owner before any potentially unwinding step.
+            // The slot is already empty if `RetainedValue::from_tensor`
+            // unwinds, so the moved tensor drops exactly once during unwind
+            // and `InlineTensor::drop` has nothing left to drop.
+            let tensor = self
                 .owner
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .take()
                 .expect("InlineTensor owner present before promotion");
-            let tensor = owner.into_tensor(&self.shadow);
             Arc::new(RetainedValue::from_tensor(tensor))
         })
     }
 
     fn into_inner(self) -> std::result::Result<Tensor, Arc<AdValueRecord>> {
         let Self {
-            shadow,
+            shape: _,
+            dtype: _,
             owner,
             promoted,
         } = self;
         match promoted.into_inner() {
             Some(promoted) => Err(promoted),
             None => {
-                let owner = owner
+                let tensor = owner
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .take()
                     .expect("InlineTensor owner present before extraction");
-                Ok(owner.into_tensor(&shadow))
+                Ok(tensor)
             }
         }
     }
@@ -5737,36 +5678,55 @@ impl InlineTensor {
         if let Some(promoted) = self.promoted.get() {
             return promoted.tensor_read();
         }
-        Ok(TensorRead::from_tensor(&self.shadow))
+        let guard = self
+            .owner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(tensor) = guard.as_ref() {
+            let view = TensorRead::from_tensor(tensor)
+                .tensor_view()
+                .ok_or_else(|| {
+                    Error::runtime_state(
+                        "RetainedValue::tensor_view",
+                        ErrorPhase::Execution,
+                        "a retained caller-owned payload has no preset scalar view",
+                    )
+                })?;
+            // SAFETY: an inline tensor is canonicalized to host storage, so
+            // `view` borrows only the host allocation's element slice (never
+            // the `Tensor` header). Promotion moves that single owning header
+            // into `self.promoted` without moving or mutating the allocation,
+            // and the allocation stays alive for as long as `&self`.
+            let view: TensorView<'_> = unsafe { std::mem::transmute(view) };
+            return Ok(TensorRead::from_view(view));
+        }
+        drop(guard);
+        if let Some(promoted) = self.promoted.get() {
+            return promoted.tensor_read();
+        }
+        Err(Error::runtime_state(
+            "InlineTensor::tensor_read",
+            ErrorPhase::Execution,
+            "inline tensor owner unavailable after failed promotion",
+        ))
     }
 
     fn tensor_view(&self) -> Result<TensorView<'_>> {
-        if let Some(promoted) = self.promoted.get() {
-            return promoted.tensor_view();
-        }
-        TensorRead::from_tensor(&self.shadow)
-            .tensor_view()
-            .ok_or_else(|| {
-                Error::runtime_state(
-                    "RetainedValue::tensor_view",
-                    ErrorPhase::Execution,
-                    "a retained caller-owned payload has no preset scalar view",
-                )
-            })
+        self.tensor_read()?.tensor_view().ok_or_else(|| {
+            Error::runtime_state(
+                "RetainedValue::tensor_view",
+                ErrorPhase::Execution,
+                "a retained caller-owned payload has no preset scalar view",
+            )
+        })
     }
 
     fn dtype(&self) -> DType {
-        if let Some(promoted) = self.promoted.get() {
-            return promoted.dtype();
-        }
-        self.shadow.dtype()
+        self.dtype
     }
 
     fn shape(&self) -> &[usize] {
-        if let Some(promoted) = self.promoted.get() {
-            return promoted.shape();
-        }
-        self.shadow.shape()
+        self.shape.as_slice()
     }
 }
 

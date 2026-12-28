@@ -2695,8 +2695,11 @@ fn inline_tensor_drop_after_owner_transfer_does_not_double_free() {
         .take()
         .expect("inline owner present");
     // Simulate a promotion that took the owner and then unwound before the
-    // retained container committed: dropping the inline handle must not drop
+    // retained container committed: reads report the missing owner instead of
+    // following a dangling pointer, dropping the inline handle must not drop
     // the storage again, and the moved owner drops exactly once.
+    assert!(inline.tensor_read().is_err());
+    assert_eq!(inline.shape(), &[2]);
     drop(inline);
     drop(owner);
 }
