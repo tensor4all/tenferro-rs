@@ -417,22 +417,37 @@ static DECOMPOSITION_CAVEATS: [&str; 1] = [
     "Derivative regularization handles near-degenerate spectra but does not make exact degeneracies smoothly differentiable.",
 ];
 
+const SINGLE_PRECISION_SECOND_ORDER_CAVEAT: &str =
+    "Second and higher derivatives in F32/C32 lose accuracy once two \
+     eigenvalues or singular values are closer than a relative gap of about \
+     1e-4, and are meaningless when two are exactly equal: the result is then a \
+     wrong value, usually finite, and no error or NaN reports it. The values-only \
+     operations (`eigvalsh`, `svdvals`) can lose accuracy faster than `eigh` and \
+     `svd`. Use F64 for such spectra.";
+
 /// `eigh`/`eigvalsh` only. The shared `DECOMPOSITION_CAVEATS` line above reads as
 /// a statement about eigenvector smoothness, which understates the defect: an
 /// HVP of a smooth spectral function is silently wrong at an exactly degenerate
 /// pair.
-static EIGH_CAVEATS: [&str; 3] = [
+static EIGH_CAVEATS: [&str; 4] = [
     "Derivative regularization handles near-degenerate spectra but does not make exact degeneracies smoothly differentiable.",
     "First derivatives of a smooth scalar spectral function `T(K) = tr t(K)` \
      stay correct for every spectrum, including exactly degenerate ones, even \
      though neither the eigenvectors nor a single eigenvalue are smooth \
      functions of the matrix at an exact degeneracy.",
     "Second and higher derivatives, such as an HVP `jvp(grad(T))` for a smooth \
-     spectral function `T(K) = tr t(K)`, report no error and no NaN but silently \
+     spectral function `T(K) = tr t(K)`, report no error but silently \
      drop the term an exactly degenerate eigenvalue pair contributes when the \
      tangent couples it: the pair weight is `diff / (diff^2 + eps^2)`, which is \
      exactly 0 at `diff = 0`, and the confluent limit of the divided difference \
      is not reachable from the rule because `eigh` never sees `t`.",
+    SINGLE_PRECISION_SECOND_ORDER_CAVEAT,
+];
+
+/// `svd`/`svdvals` only.
+static SVD_CAVEATS: [&str; 2] = [
+    "Derivative regularization handles near-degenerate spectra but does not make exact degeneracies smoothly differentiable.",
+    SINGLE_PRECISION_SECOND_ORDER_CAVEAT,
 ];
 
 static LINALG_AD_SUPPORT: [LinalgAdSupport; LinalgAdOpKind::COUNT] = [
@@ -539,7 +554,7 @@ static LINALG_AD_SUPPORT: [LinalgAdSupport; LinalgAdOpKind::COUNT] = [
         ),
         LinalgAdRuleSupport::Unsupported,
         &SVD_OUTPUTS,
-        &DECOMPOSITION_CAVEATS,
+        &SVD_CAVEATS,
     ),
     support_entry(
         LinalgAdOpKind::SvdVals,
@@ -551,7 +566,7 @@ static LINALG_AD_SUPPORT: [LinalgAdSupport; LinalgAdOpKind::COUNT] = [
         ),
         LinalgAdRuleSupport::Unsupported,
         &SVD_VALS_OUTPUTS,
-        &DECOMPOSITION_CAVEATS,
+        &SVD_CAVEATS,
     ),
     support_entry(
         LinalgAdOpKind::Qr,

@@ -57,6 +57,8 @@ mod small_append_performance_contract;
 mod small_cpu_operations;
 #[path = "integration/solve_residuals.rs"]
 mod solve_residuals;
+#[path = "integration/spectral_second_order.rs"]
+mod spectral_second_order;
 #[path = "integration/support.rs"]
 mod support;
 #[path = "integration/trace_context_linalg.rs"]

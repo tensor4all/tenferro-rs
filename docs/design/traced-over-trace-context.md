@@ -469,7 +469,11 @@ snapshot exposes (and therefore the primal program a caller compiles) already
 carries the values-only form of a decomposition whose factor outputs are unused;
 the full-factor residuals a derivative rule needs live in the AD context's own
 record, not in the primal graph. A test that inspects the primal graph for
-residuals therefore observes `SvdVals`, not `Svd`.
+residuals therefore observes `SvdVals`, not `Svd`. The AD source snapshot is the
+exception: it keeps every output of a live extension operation, so a rule takes
+the values and the factors from one factorization. Pruning it made the rule
+factorize a second time and combine values and vectors of two factorizations,
+which is wrong for nearly repeated `f32` spectra (#3434).
 
 Cost: snapshot and import are O(program) per AD call, not per op. Today's path is
 also O(program) per AD call (compile + transform + rebuild). Repeated `grad`

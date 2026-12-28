@@ -19,6 +19,12 @@ use tenferro_tensor::{AxisVec, Engine, Error, Tensor, TensorRead, ValidationErro
 /// This epsilon is used only when differentiating decomposition formulas with
 /// repeated or nearly repeated spectral values. It is not a solver tolerance.
 ///
+/// It does not make second derivatives accurate in single precision. In
+/// `F32`/`C32`, second and higher derivatives of `eigh` and `svd` lose accuracy
+/// once two eigenvalues or singular values are closer than a relative gap of
+/// about `1e-4`, and are meaningless, though usually finite, when two are
+/// exactly equal. Use `F64` for such spectra.
+///
 /// # Examples
 ///
 /// ```rust

@@ -555,9 +555,7 @@ impl TraceContext {
     ) -> Result<(FrozenProgram, Vec<(TensorInputKey, TraceValue)>), ProgramFinishError> {
         let inner = self.borrow_mut_for_finish()?;
         let values = program_values(outputs);
-        let (frozen, kept) = inner
-            .builder
-            .snapshot_ad_source(&values, &inner.aliases)?;
+        let (frozen, kept) = inner.builder.snapshot_ad_source(&values, &inner.aliases)?;
         let kept = kept
             .into_iter()
             .filter_map(|value| {
