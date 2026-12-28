@@ -2157,6 +2157,7 @@ dependencies = [
  "hostbuf",
  "num-complex",
  "num-traits",
+ "strided-basic",
  "tenferro-core-ops",
  "tenferro-tensor-core",
  "thiserror 2.0.21",
