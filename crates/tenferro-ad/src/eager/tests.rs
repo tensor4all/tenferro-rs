@@ -2541,11 +2541,15 @@ fn clone_view_and_trace_capture_promote_inline_untracked_results() {
 
 #[test]
 fn group_backed_tensor_promotion_keeps_outstanding_borrows_valid() {
+    use tenferro_tensor::{DynRank, Host, TypedTensor};
+
     let ctx = EagerRuntime::new().unwrap();
-    let source = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap();
-    let (group, slots) = Tensor::pack_into_group(vec![source]).unwrap();
-    let group_tensor = Tensor::from_group(group, slots[0])
-        .expect("a compact whole-root descriptor extracts as a group-backed tensor");
+    let host = TypedTensor::<f64, DynRank, Host>::from_host_vec_col_major(
+        vec![2, 2],
+        vec![1.0_f64, 2.0, 3.0, 4.0],
+    )
+    .unwrap();
+    let group_tensor = Tensor::from_typed(host.promote().unwrap().into_dynamic());
     assert!(!group_tensor.is_backend_buffer());
 
     let y = EagerTensor::new_untracked_result(Arc::clone(&ctx), group_tensor).unwrap();
@@ -2585,6 +2589,40 @@ fn group_backed_tensor_promotion_keeps_outstanding_borrows_valid() {
             .unwrap(),
         &[1.0, 2.0, 3.0, 4.0]
     );
+}
+
+#[test]
+fn into_value_refuses_while_structural_view_is_alive_and_succeeds_after_drop() {
+    let ctx = EagerRuntime::new().unwrap();
+    let source = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap();
+    let x = ctx.constant_from(source).unwrap();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+
+    let v = ctx.with_eager_session(&mut engine, |s| s.neg(&x)).unwrap();
+    let transposed = ctx
+        .with_eager_session(&mut engine, |s| s.transpose(&v, &[1, 0]))
+        .unwrap();
+    assert_eq!(transposed.shape(), &[2, 2]);
+    let transposed_copy = ctx
+        .with_eager_session(&mut engine, |s| s.duplicate_value(&transposed))
+        .unwrap();
+    assert_eq!(
+        transposed_copy.as_slice::<f64>().unwrap(),
+        &[-1.0, -3.0, -2.0, -4.0]
+    );
+
+    let v = match v.into_value() {
+        Ok(_) => panic!("a live structural view must refuse unique extraction"),
+        Err(crate::IntoValueError::NotUnique(handle)) => handle,
+        Err(crate::IntoValueError::Extract { .. }) => {
+            panic!("a shared structural view must fail with NotUnique")
+        }
+    };
+    drop(transposed);
+    let owned = v
+        .into_value()
+        .expect("dropping the structural view restores uniqueness");
+    assert_eq!(owned.as_slice::<f64>().unwrap(), &[-1.0, -2.0, -3.0, -4.0]);
 }
 
 #[test]

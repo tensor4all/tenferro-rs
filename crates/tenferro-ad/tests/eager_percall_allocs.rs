@@ -322,7 +322,7 @@ fn untracked_eager_ops_add_no_heap_allocation_over_direct() {
     drop((out_d, out_e));
 }
 
-/// Untracked eager results held via `EagerValue::Direct` (no `EagerTensorRecord`,
+/// Untracked eager results held via `EagerValue::Inline` (no `EagerTensorRecord`,
 /// no `GradSlot`) must still return `None` from `grad()`, accept `clear_grad()`,
 /// reject `into_value()` when cloned or retained by a residual, and hand back
 /// their tensor once unique again.

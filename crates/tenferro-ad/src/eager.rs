@@ -5690,12 +5690,19 @@ impl InlineTensor {
         }
     }
 
+    #[cfg(test)]
     fn is_promoted(&self) -> bool {
         self.promoted.get().is_some()
     }
 
     fn promote(&self) -> &Arc<AdValueRecord> {
         self.promoted.get_or_init(|| {
+            // The owner is taken before any potentially unwinding step. The
+            // shadow never owns the allocation, so an unwind while building the
+            // retained container drops the moved owner exactly once and leaves
+            // nothing for a later read or drop to touch. A retry after such an
+            // unwind finds the slot empty and panics without reading freed
+            // memory.
             let owner = self
                 .owner
                 .lock()
@@ -5708,17 +5715,22 @@ impl InlineTensor {
     }
 
     fn into_inner(self) -> std::result::Result<Tensor, Arc<AdValueRecord>> {
-        if self.is_promoted() {
-            let promoted = self.promoted.get().expect("promoted value is installed");
-            return Err(Arc::clone(promoted));
+        let Self {
+            shadow,
+            owner,
+            promoted,
+        } = self;
+        match promoted.into_inner() {
+            Some(promoted) => Err(promoted),
+            None => {
+                let owner = owner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+                    .expect("InlineTensor owner present before extraction");
+                Ok(owner.into_tensor(&shadow))
+            }
         }
-        let owner = self
-            .owner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
-            .expect("InlineTensor owner present before extraction");
-        Ok(owner.into_tensor(&self.shadow))
     }
 
     fn tensor_read(&self) -> Result<TensorRead<'_>> {
