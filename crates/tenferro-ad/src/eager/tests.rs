@@ -2473,7 +2473,9 @@ fn clone_view_and_trace_capture_promote_inline_untracked_results() {
 
     // Clone promotes the inline tensor into one shared retained container.
     let y = ctx.with_eager_session(&mut engine, |s| s.neg(&x)).unwrap();
+    let read = y.tensor_read();
     let cloned = y.clone();
+    assert_eq!(read.as_slice::<f64>().unwrap(), &[-1.0, -2.0, -3.0, -4.0]);
     let EagerValue::Inline(inline) = &y.value else {
         panic!("clone must keep the original value inline-backed");
     };

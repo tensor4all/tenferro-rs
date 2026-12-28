@@ -5628,6 +5628,9 @@ impl Drop for InlineTensor {
 /// `Arc<RetentionContainer>` and moves no tensor into one. Tracked values,
 /// leaves, and detached handles share an `Arc<AdValueRecord>` with the semantic
 /// graph and residuals.
+// `Inline` stores an untracked tensor whole so the hot path allocates no
+// retained container; boxing it would put an allocation back on that path.
+#[allow(clippy::large_enum_variant)]
 enum EagerValue {
     Inline(InlineTensor),
     Direct(AdValueRecord),

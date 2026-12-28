@@ -26,6 +26,10 @@ use super::{EagerSession, EagerTensor};
 use crate::{Error, Result};
 
 /// A value of the eager composite surface.
+// The broadcast arm keeps its materialized value inline; the larger
+// `EagerTensor` (which stores untracked tensors inline, #3451) makes the arms
+// differ in size without adding an allocation to the composite path.
+#[allow(clippy::large_enum_variant)]
 enum EagerValue {
     /// An eager tensor.
     Tensor(EagerTensor),
