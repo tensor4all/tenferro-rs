@@ -2686,6 +2686,48 @@ fn foreign_host_buffer_tensor_promotion_releases_once_and_keeps_borrows_valid() 
 }
 
 #[test]
+fn concurrent_clone_and_reads_on_unpromoted_inline_tensor_succeed() {
+    use std::sync::Barrier;
+
+    let ctx = EagerRuntime::new().unwrap();
+    let expected = [1.0_f64, 2.0, 3.0, 4.0];
+    for _ in 0..128 {
+        let y = EagerTensor::new_untracked_result(
+            Arc::clone(&ctx),
+            Tensor::from_vec_col_major(vec![2, 2], expected.to_vec()).unwrap(),
+        )
+        .unwrap();
+        let EagerValue::Inline(inline) = &y.value else {
+            panic!("a host tensor must start inline");
+        };
+        assert!(!inline.is_promoted());
+
+        let y = Arc::new(y);
+        let barrier = Barrier::new(4);
+        std::thread::scope(|scope| {
+            for id in 0..4 {
+                let y = Arc::clone(&y);
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    if id % 2 == 0 {
+                        let cloned = (*y).clone();
+                        assert_eq!(cloned.tensor_read().as_slice::<f64>().unwrap(), &expected);
+                    } else {
+                        assert_eq!(y.tensor_read().as_slice::<f64>().unwrap(), &expected);
+                        assert_eq!(y.value().unwrap().as_slice::<f64>().unwrap(), &expected);
+                    }
+                });
+            }
+        });
+        let EagerValue::Inline(inline) = &y.value else {
+            panic!("clone must keep the original value inline-backed");
+        };
+        assert!(inline.is_promoted());
+    }
+}
+
+#[test]
 fn inline_tensor_drop_after_owner_transfer_does_not_double_free() {
     let source = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap();
     let inline = match super::InlineTensor::try_new(source) {

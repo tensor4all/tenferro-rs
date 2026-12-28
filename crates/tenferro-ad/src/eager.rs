@@ -5648,21 +5648,31 @@ impl InlineTensor {
     }
 
     fn promote(&self) -> &Arc<AdValueRecord> {
-        self.promoted.get_or_init(|| {
-            // Take the single owner and move it into the promoted container.
-            // If anything unwinds after the take, `PromotionUnwindGuard` aborts
-            // before an outstanding read or view could observe freed storage.
-            let tensor = self
-                .owner
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take()
-                .expect("InlineTensor owner present before promotion");
-            let unwind_guard = PromotionUnwindGuard;
-            let retained = Arc::new(RetainedValue::from_tensor(tensor));
-            std::mem::forget(unwind_guard);
-            retained
-        })
+        if let Some(promoted) = self.promoted.get() {
+            return promoted;
+        }
+        // Keep the owner guard held until `self.promoted` commits: a concurrent
+        // `tensor_read` that finds the owner taken must observe the promoted
+        // container on its re-check rather than an empty window.
+        let mut guard = self
+            .owner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(promoted) = self.promoted.get() {
+            return promoted;
+        }
+        // Take the single owner and move it into the promoted container.
+        // If anything unwinds after the take, `PromotionUnwindGuard` aborts
+        // before an outstanding read or view could observe freed storage.
+        let tensor = guard
+            .take()
+            .expect("InlineTensor owner present before promotion");
+        let unwind_guard = PromotionUnwindGuard;
+        let retained = Arc::new(RetainedValue::from_tensor(tensor));
+        let promoted = self.promoted.get_or_init(|| retained);
+        std::mem::forget(unwind_guard);
+        drop(guard);
+        promoted
     }
 
     fn into_inner(self) -> std::result::Result<Tensor, Arc<AdValueRecord>> {
