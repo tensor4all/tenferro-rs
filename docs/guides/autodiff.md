@@ -145,8 +145,9 @@ result is meaningless. It is usually still finite, so no error or NaN tells you.
 The values-only operations can lose accuracy faster: at a relative gap of `1e-5`,
 measured errors were 73 % for `svdvals` and 1 % for eager `eigvalsh`, against
 0.04 % for `svd` and `eigh`. tenferro does not switch to `f64`
-by itself; cast the input to `f64` when the spectrum may be nearly repeated.
-In `f64`, exactly repeated values remain a limitation
+by itself; cast the input to `f64` (`Complex64` for complex input) when the
+spectrum may be nearly repeated.
+In `f64` and `Complex64`, exactly repeated values remain a limitation
 ([#2563](https://github.com/tensor4all/tenferro-rs/issues/2563)).
 
 ## Vector-Jacobian product with `vjp`

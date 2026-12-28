@@ -222,7 +222,17 @@ fn eager_values(op: &str, dtype: DType, a0: &[f64], d: &[f64]) -> Vec<Vec<f64>> 
 }
 
 /// Largest error relative to the largest expected entry.
+///
+/// Panics on a length mismatch or a non-finite entry on either side: `zip` skips
+/// missing entries and `f64::max` skips NaN, so both would count as no error.
 fn rel(actual: &[f64], expected: &[f64]) -> f64 {
+    assert_eq!(actual.len(), expected.len(), "length mismatch");
+    for (name, values) in [("actual", actual), ("expected", expected)] {
+        assert!(
+            values.iter().all(|x| x.is_finite()),
+            "non-finite {name} entry: {values:?}"
+        );
+    }
     let scale = expected.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
     actual
         .iter()

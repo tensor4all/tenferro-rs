@@ -418,12 +418,14 @@ static DECOMPOSITION_CAVEATS: [&str; 1] = [
 ];
 
 const SINGLE_PRECISION_SECOND_ORDER_CAVEAT: &str =
-    "Second and higher derivatives in F32/C32 lose accuracy once two \
-     eigenvalues or singular values are closer than a relative gap of about \
-     1e-4, and are meaningless when two are exactly equal: the result is then a \
-     wrong value, usually finite, and no error or NaN reports it. The values-only \
-     operations (`eigvalsh`, `svdvals`) can lose accuracy faster than `eigh` and \
-     `svd`. Use F64 for such spectra.";
+    "Second and higher derivatives in F32/C32 lose accuracy when two \
+     eigenvalues or singular values are nearly equal; a relative gap below about \
+     1e-4 is an approximate warning sign, not a guaranteed cutoff. The \
+     values-only operations (`eigvalsh`, `svdvals`) can lose accuracy faster than \
+     `eigh` and `svd`. Use F64/C64 for nearly repeated values. When two values \
+     are exactly equal the result is meaningless: a wrong value, usually finite, \
+     that no error or NaN reports. Exact repeats remain unsupported in F64/C64 \
+     too (tenferro-rs#2563).";
 
 /// `eigh`/`eigvalsh` only. The shared `DECOMPOSITION_CAVEATS` line above reads as
 /// a statement about eigenvector smoothness, which understates the defect: an

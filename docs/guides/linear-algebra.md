@@ -400,8 +400,9 @@ backend's raw gauge. SVD and Hermitian eigen options also expose
 `derivative_eps`, which regularizes AD formulas for repeated or nearly repeated
 singular values or eigenvalues. It is not a backend solver tolerance and does
 not change the forward decomposition algorithm.
-In `f32`, second derivatives of nearly repeated spectra stay inaccurate whatever
-its value; see
+In `f32` and `Complex32`, second derivatives of nearly repeated spectra lose
+precision to rounding, and tuning `derivative_eps` does not restore it. Use `f64`
+for real input and `Complex64` for complex input; see
 [Second derivatives of `eigh` and `svd` in single precision](autodiff.md#second-derivatives-of-eigh-and-svd-in-single-precision).
 
 <!-- snippet-source: docs/tutorial-code/src/bin/math_snippets.rs#linear_algebra_5 -->
