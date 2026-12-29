@@ -820,7 +820,10 @@ fn a_device_combines_a_conjugated_operand_and_complex_coefficients() {
     let y = apply(&Combine, &mut gpu.engine, [Input::from(&there.t()).conj()]).unwrap();
     let y = y.to_host(&mut gpu.engine).unwrap();
     let expected = [c(1.0, -2.0), c(5.0, -6.0), c(3.0, -4.0), c(7.0, -8.0)];
-    assert_eq!(y.map().unwrap().host::<Complex64>().unwrap().data(), expected);
+    assert_eq!(
+        y.map().unwrap().host::<Complex64>().unwrap().data(),
+        expected
+    );
 
     // The host and the device agree, also when old values are NaN and beta = 0.
     let (alpha, nan) = (Coeff::complex(0.5, -2.0), c(f64::NAN, 1.0));
