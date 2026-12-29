@@ -1,4 +1,4 @@
-//! Explicit transfers between the host and one device domain (S4, S6, T7, E5).
+//! Explicit transfers between the host and device domains (S4, S6, T7, E5).
 
 mod queue_device;
 
@@ -11,7 +11,7 @@ use tenferro_core::{
     layout::Layout,
     op::Error,
     storage::{Domain, ExternalPayload, ReadOnlyHost},
-    tensor::{DType, Element, Rank, Tensor, TensorError},
+    tensor::{DType, Element, Rank, Rk, Tensor, TensorError},
 };
 
 struct Host;
@@ -265,6 +265,10 @@ fn uploaded_memory_obeys_the_rules_of_an_allocation() {
         gpu.defect.set(Some(defect));
         let error = x.to_device(&mut gpu.engine).unwrap_err();
         assert_eq!(error.to_string(), message);
+        let mut source = self::gpu(true);
+        let there = x.to_device(&mut source.engine).unwrap();
+        let error = there.to_engine(&mut source.engine, &mut gpu.engine);
+        assert_eq!(error.unwrap_err().to_string(), message);
     }
     gpu.defect.set(None);
     assert!(x.to_device(&mut gpu.engine).is_ok());
@@ -288,4 +292,161 @@ fn a_backend_without_transfers_refuses_them() {
         there.to_host(&mut engine),
         Err(Error::Unsupported)
     ));
+}
+
+#[test]
+fn a_transfer_between_engines_is_ordered_on_both_and_keeps_dropped_sources() {
+    // Whichever queue runs first, the result is the same.
+    for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+        let mut gpus = [gpu(true), gpu(true), gpu(true)];
+        let [one, two, three] = &mut gpus;
+        let x: Tensor<f64, Rank<1>> = Tensor::new([3], &[1.0, 2.0, 3.0]).unwrap();
+        let there = x.to_device(&mut one.engine).unwrap();
+        let next: Tensor<f64, Rank<1>> = there.to_engine(&mut one.engine, &mut two.engine).unwrap();
+        // The source is written after the copy and then dropped.
+        let memory = there.device::<Memory>().unwrap().clone();
+        let cells = memory.cells.clone();
+        one.queue.push(move || cells.lock().unwrap().fill(9.0));
+        drop((memory, there));
+        let last = next.to_engine(&mut two.engine, &mut three.engine).unwrap();
+        drop(next);
+        assert!(cells_of(&last).iter().all(|cell| cell.is_nan()), "queued");
+        for index in order {
+            gpus[index].queue.drain();
+        }
+        assert_eq!(cells_of(&last), [1.0, 2.0, 3.0]);
+        let back = last.to_host(&mut gpus[2].engine).unwrap();
+        assert_eq!(host_values::<f64>(&back), [1.0, 2.0, 3.0]);
+    }
+}
+
+fn cells_of<R: Rk>(x: &Tensor<f64, R>) -> Vec<f64> {
+    x.device::<Memory>().unwrap().values()
+}
+
+#[test]
+fn exactly_the_elements_of_a_view_cross_and_gaps_are_gathered_on_the_source() {
+    let (mut one, mut two) = (gpu(true), gpu(true));
+    let x = Tensor::new([2, 3], &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+    let there = x.to_device(&mut one.engine).unwrap();
+    let mut send = |x: &Tensor| {
+        let before = one.engine.usage().packed;
+        let y = x.to_engine(&mut one.engine, &mut two.engine).unwrap();
+        two.queue.drain();
+        assert_eq!(y.layout(), &compact(x.layout().dims()));
+        assert_eq!(two.engine.usage().packed, 0);
+        (cells(&y), one.engine.usage().packed - before)
+    };
+    assert_eq!(send(&there), (vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 0));
+    let part = there.slice(1, 1..3, 1).unwrap();
+    assert_eq!(send(&part), (vec![3.0, 4.0, 5.0, 6.0], 0));
+    assert_eq!(send(&there.t()), (vec![1.0, 3.0, 5.0, 2.0, 4.0, 6.0], 6));
+    let reversed = there.slice(1, 0..3, -1).unwrap();
+    assert_eq!(send(&reversed), (vec![5.0, 6.0, 3.0, 4.0, 1.0, 2.0], 6));
+
+    // Nothing is copied for no elements or within one domain.
+    let none = there.slice(1, 1..1, 1).unwrap();
+    two.fault.set(Some(Fault::Panic));
+    let mut same = gpu_in(one.domain, true);
+    same.fault.set(Some(Fault::Panic));
+    let shared = there.to_engine(&mut one.engine, &mut same.engine).unwrap();
+    let allocation = |x: &Tensor| x.device::<Memory>().unwrap().allocation.clone();
+    assert_eq!(allocation(&shared), allocation(&there));
+    two.fault.set(None);
+    let there = none.to_engine(&mut one.engine, &mut two.engine).unwrap();
+    assert_eq!(there.layout().dims(), [2, 0]);
+    assert!(two.queue.0.borrow().is_empty());
+}
+
+#[test]
+fn a_transfer_between_engines_refuses_what_it_cannot_copy() {
+    let (mut one, mut two, mut three) = (gpu(true), gpu(true), gpu(true));
+    let mut host = Engine::new(Host);
+    let x = Tensor::new([2], &[1.0, 2.0]).unwrap();
+    let there = x.to_device(&mut one.engine).unwrap();
+    one.queue.drain();
+    let check = |x: &Tensor, from: &mut Engine, to: &mut Engine| {
+        x.to_engine(from, to).unwrap_err().to_string()
+    };
+
+    let placement = Error::Placement.to_string();
+    assert_eq!(check(&x, &mut one.engine, &mut two.engine), placement);
+    assert_eq!(check(&there, &mut one.engine, &mut host), placement);
+    assert_eq!(check(&there, &mut host, &mut two.engine), placement);
+    // The tensor belongs to neither engine, or to the wrong one.
+    let domain = Error::Domain.to_string();
+    assert_eq!(check(&there, &mut two.engine, &mut three.engine), domain);
+    assert_eq!(check(&there, &mut two.engine, &mut one.engine), domain);
+    let unsupported = Error::Unsupported.to_string();
+    let payload = Tensor::from_external([1], ExternalPayload::new(7_u8)).unwrap();
+    assert_eq!(
+        check(&payload, &mut one.engine, &mut two.engine),
+        unsupported
+    );
+    // Another backend, on either side.
+    struct Plain(Domain);
+    impl Device for Plain {
+        fn target(&self) -> tenferro_core::engine::EngineTarget {
+            tenferro_core::engine::EngineTarget::device(self.0)
+        }
+    }
+    let other = Domain::new();
+    let mut plain = Engine::new(Plain(other));
+    assert_eq!(check(&there, &mut one.engine, &mut plain), unsupported);
+    let foreign = Memory::new(other, &[1.0]).tensor(compact(&[1]));
+    assert_eq!(check(&foreign, &mut plain, &mut two.engine), unsupported);
+    // Without a combine kernel only contiguous elements can cross.
+    let mut simple = gpu(false);
+    let square = Tensor::new([2, 2], &[1.0, 2.0, 3.0, 4.0]).unwrap();
+    let square = square.to_device(&mut simple.engine).unwrap();
+    assert_eq!(
+        check(&square.t(), &mut simple.engine, &mut two.engine),
+        unsupported
+    );
+
+    let memory = there.device::<Memory>().unwrap();
+    *memory.lost.lock().unwrap() = Some("stream error".into());
+    assert_eq!(
+        check(&there, &mut one.engine, &mut two.engine),
+        Error::Quarantined("stream error".into()).to_string()
+    );
+    for gpu in [&one, &two, &three] {
+        assert!(gpu.queue.0.borrow().is_empty(), "nothing was enqueued");
+    }
+}
+
+#[test]
+fn an_unproven_transfer_breaks_both_engines_and_a_refused_one_neither() {
+    let x = Tensor::new([2], &[1.0, 2.0]).unwrap();
+    for (fault, first) in [
+        (Fault::Refused, None),
+        (Fault::Incomplete, None),
+        (Fault::Unproven, Some("event is lost")),
+        (Fault::Panic, Some("bug in the device")),
+    ] {
+        let (mut one, mut two) = (gpu(true), gpu(true));
+        let there = x.to_device(&mut one.engine).unwrap();
+        two.fault.set(Some(fault));
+        let failed = there.to_engine(&mut one.engine, &mut two.engine);
+        let failed = failed.unwrap_err().to_string();
+        let Some(first) = first else {
+            there.to_engine(&mut one.engine, &mut two.engine).unwrap();
+            continue;
+        };
+        let broken = Error::EngineBroken(first.into()).to_string();
+        assert_eq!(failed, broken);
+        // Each engine refuses and recovers by itself.
+        for engine in [&mut one.engine, &mut two.engine] {
+            assert_eq!(x.to_device(engine).unwrap_err().to_string(), broken);
+        }
+        one.engine.recover().unwrap();
+        let failed = there.to_engine(&mut one.engine, &mut two.engine);
+        assert_eq!(failed.unwrap_err().to_string(), broken);
+        let failed = there.to_engine(&mut two.engine, &mut one.engine);
+        assert_eq!(failed.unwrap_err().to_string(), broken);
+        two.engine.recover().unwrap();
+        let next = there.to_engine(&mut one.engine, &mut two.engine).unwrap();
+        two.queue.drain();
+        assert_eq!(cells_of(&next), [1.0, 2.0]);
+    }
 }

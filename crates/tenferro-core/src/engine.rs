@@ -201,8 +201,8 @@ impl EngineTarget {
 /// The backend part of an engine. The defaults describe a host backend.
 ///
 /// An engine calls [`allocate`](Self::allocate), [`combine`](Self::combine),
-/// [`upload`](Self::upload) and [`download`](Self::download) only while it is
-/// usable. After an ordinary error it stays usable (E5). Two outcomes break it:
+/// [`upload`](Self::upload), [`download`](Self::download) and
+/// [`copy_from`](Self::copy_from) only while it is usable. After an ordinary error it stays usable (E5). Two outcomes break it:
 /// a panic, and [`Error::EngineBroken`], which a backend returns when it cannot
 /// prove the completion of work that it issued.
 ///
@@ -358,6 +358,43 @@ pub trait Device: Any {
     /// backend's error if the copy fails.
     fn download(&mut self, x: View<'_>, y: HostBytes<'_>) -> Result<(), Error> {
         let _ = (x, y);
+        Err(Error::Unsupported)
+    }
+
+    /// Copies the elements of `x`, which are contiguous, from the domain of
+    /// `source` into new memory of this device's domain, for
+    /// [`Tensor::to_engine`]. The result is compact, and its memory obeys the
+    /// rules of [`allocate`](Self::allocate). `x` is never empty.
+    ///
+    /// The copy may still be queued on return. The backend orders it after all
+    /// earlier work of `source` and before all later work of both devices, so
+    /// that either allocation may be dropped at once (S4). If it cannot prove
+    /// this, it returns [`Error::EngineBroken`], which breaks both engines.
+    ///
+    /// `source` may be any backend; one that this device cannot copy from is
+    /// [`Error::Unsupported`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::any::Any;
+    /// use tenferro_core::{engine::Device, op::Error, tensor::{Tensor, View}};
+    /// struct Gpu { /* stream */ }
+    /// # fn enqueue_copy(_: &mut Gpu, _: &mut Gpu, _: View<'_>) -> Result<Tensor, Error> { Err(Error::Unsupported) }
+    /// impl Device for Gpu {
+    ///     fn copy_from(&mut self, source: &mut dyn Device, x: View<'_>) -> Result<Tensor, Error> {
+    ///         let source: &mut dyn Any = source;
+    ///         let source = source.downcast_mut::<Gpu>().ok_or(Error::Unsupported)?;
+    ///         enqueue_copy(self, source, x)
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`Error::Unsupported`] unless the backend overrides it, and the
+    /// backend's error if the copy cannot be enqueued.
+    fn copy_from(&mut self, source: &mut dyn Device, x: View<'_>) -> Result<Tensor, Error> {
+        let _ = (source, x);
         Err(Error::Unsupported)
     }
 
@@ -742,6 +779,29 @@ impl Engine {
             Ok(result) => result,
             Err(panic) => Err(self.break_with(panic_cause(&*panic))),
         }
+    }
+
+    /// Calls the backends of two engines outside a kernel. What breaks one of
+    /// them breaks both, because neither can tell whether the other one still
+    /// reaches its memory (S5, E5).
+    ///
+    /// K3a: the callee sees one backend besides itself. It cannot exchange that
+    /// for another one: ops and backends are `'static`, so safe code cannot
+    /// carry this borrow to where a second backend is borrowed.
+    pub(crate) fn on_devices<T>(
+        source: &mut Self,
+        destination: &mut Self,
+        call: impl FnOnce(&mut dyn Device, &mut dyn Device) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let result = destination.on_device(|to| {
+            // The panic of the callee breaks the destination here and the
+            // source below.
+            call(source.device.get_mut(), to)
+        });
+        if let Err(Error::EngineBroken(cause)) = &result {
+            source.break_with(cause.clone());
+        }
+        result
     }
 
     /// Host memory of this engine's pool for a transfer.

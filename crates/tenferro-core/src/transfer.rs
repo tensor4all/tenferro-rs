@@ -1,4 +1,4 @@
-//! Explicit transfers between host memory and one device domain (S4, T7).
+//! Explicit transfers between host memory and device domains (S4, T7).
 
 use std::{fmt, mem::MaybeUninit};
 
@@ -139,6 +139,43 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     pub fn to_host(&self, engine: &mut Engine) -> Result<Self, Error> {
         Ok(download(self.view(), engine)?.cast()?)
     }
+
+    /// Copies the elements of this view from the device of `source` to that of
+    /// `destination`, into a compact tensor of their own. If both engines have
+    /// the same domain, the tensor is shared and not copied.
+    ///
+    /// This is the only way across domains (S4). The copy may still be queued
+    /// when the call returns. The devices order it, so this tensor may be
+    /// dropped at once and the result be used at once. Elements that are not
+    /// contiguous are first gathered on the source.
+    ///
+    /// # Errors
+    /// Returns [`Error::Placement`] for host memory or a host engine,
+    /// [`Error::Domain`] for memory of another domain than that of `source`,
+    /// [`Error::Quarantined`] for memory that must not be used,
+    /// [`Error::Unsupported`] for an external payload or devices that cannot
+    /// gather the elements or copy between each other, and errors of the
+    /// devices. A broken engine refuses with [`Error::EngineBroken`]. If the
+    /// completion of the copy cannot be proven, both engines are broken (E5).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::{engine::{Device, Engine}, op::Error, tensor::Tensor};
+    /// fn hand_over(x: &Tensor, from: &mut Engine, to: &mut Engine) -> Result<Tensor, Error> {
+    ///     x.to_engine(from, to)
+    /// }
+    /// // Host engines have no device memory.
+    /// struct Host;
+    /// impl Device for Host {}
+    /// let x = Tensor::new([1], &[2.0])?.into_dyn();
+    /// let refused = hand_over(&x, &mut Engine::new(Host), &mut Engine::new(Host));
+    /// assert!(matches!(refused, Err(Error::Placement)));
+    /// # Ok::<(), Error>(())
+    /// ```
+    pub fn to_engine(&self, source: &mut Engine, destination: &mut Engine) -> Result<Self, Error> {
+        Ok(cross(self.view(), source, destination)?.cast()?)
+    }
 }
 
 fn upload(x: View<'_>, engine: &mut Engine) -> Result<Tensor, Error> {
@@ -157,11 +194,7 @@ fn upload_elements<T: Element>(x: View<'_>, engine: &mut Engine) -> Result<Tenso
     let layout = Layout::compact(x.layout().dims()).map_err(TensorError::from)?;
     let elements = x.tensor().readable_span::<T>()?;
     if layout.element_count() == 0 {
-        let mut empty = blank(T::TYPE, layout);
-        *empty.storage_mut() = engine.allocate(T::TYPE, 0)?;
-        // SAFETY (S6): there is no element.
-        unsafe { empty.set_readable() };
-        return Ok(empty);
+        return empty(T::TYPE, layout, engine);
     }
     if x.layout().is_contiguous() {
         return upload_compact(elements, layout, engine);
@@ -189,11 +222,21 @@ fn upload_compact<T: Element>(
     let bytes = unsafe { std::slice::from_raw_parts(elements.as_ptr().cast::<u8>(), len) };
     let requested = layout.clone();
     let tensor = engine.on_device(|device| device.upload(bytes, requested, T::TYPE))?;
-    // The backend's answer obeys the same rules as a fresh output.
-    if tensor.dtype() != T::TYPE {
+    arrived(tensor, T::TYPE, &layout, engine)
+}
+
+/// Checks what a backend returned for elements of `dtype` in `layout`. It obeys
+/// the same rules as a fresh output.
+fn arrived(
+    tensor: Tensor,
+    dtype: DType,
+    layout: &Layout,
+    engine: &Engine,
+) -> Result<Tensor, Error> {
+    if tensor.dtype() != dtype {
         return Err(TensorError::DType.into());
     }
-    if *tensor.layout() != layout {
+    if tensor.layout() != layout {
         return Err(Error::Layout);
     }
     if !matches!(tensor.storage(), Storage::Device(_)) {
@@ -202,6 +245,54 @@ fn upload_compact<T: Element>(
     engine.check_access(&tensor)?;
     tensor.storage().check_writable()?;
     Ok(tensor)
+}
+
+/// A device tensor without elements.
+fn empty(dtype: DType, layout: Layout, engine: &mut Engine) -> Result<Tensor, Error> {
+    let mut empty = blank(dtype, layout);
+    *empty.storage_mut() = engine.allocate(dtype, 0)?;
+    // SAFETY (S6): there is no element.
+    unsafe { empty.set_readable() };
+    Ok(empty)
+}
+
+fn cross(x: View<'_>, source: &mut Engine, destination: &mut Engine) -> Result<Tensor, Error> {
+    source.check_usable()?;
+    destination.check_usable()?;
+    if source.target().is_host() || destination.target().is_host() {
+        return Err(Error::Placement);
+    }
+    match x.tensor().storage() {
+        Storage::Host(_) => return Err(Error::Placement),
+        Storage::Device(_) => source.check_access(x.tensor())?,
+        Storage::External(_) | Storage::Vacant => return Err(Error::Unsupported),
+    }
+    if destination.target().domain() == source.target().domain() {
+        return Ok(x.to_tensor());
+    }
+    let layout = Layout::compact(x.layout().dims()).map_err(TensorError::from)?;
+    let count = layout.element_count();
+    if count == 0 {
+        return empty(x.dtype(), layout, destination);
+    }
+    if x.layout().is_contiguous() {
+        return copy_across(x, &layout, source, destination);
+    }
+    let gathered = apply(&Combine, source, [x])?;
+    source.count_packed(count);
+    // The copy is ordered before the release of the gathered elements.
+    copy_across(gathered.view(), &layout, source, destination)
+}
+
+/// Copies contiguous elements into a compact tensor of `layout`.
+fn copy_across(
+    x: View<'_>,
+    layout: &Layout,
+    source: &mut Engine,
+    destination: &mut Engine,
+) -> Result<Tensor, Error> {
+    let tensor = Engine::on_devices(source, destination, |from, to| to.copy_from(from, x))?;
+    arrived(tensor, x.dtype(), layout, destination)
 }
 
 fn download(x: View<'_>, engine: &mut Engine) -> Result<Tensor, Error> {

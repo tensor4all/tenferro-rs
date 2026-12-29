@@ -6,6 +6,7 @@
 #![allow(dead_code)]
 
 use std::{
+    any::Any,
     cell::{Cell, RefCell},
     rc::Rc,
     sync::{Arc, Mutex},
@@ -312,6 +313,45 @@ impl Device for Gpu {
         // SAFETY: every byte is a copy of one that an upload or a job wrote.
         unsafe { y.finish() };
         Ok(())
+    }
+
+    fn copy_from(&mut self, source: &mut dyn Device, x: View<'_>) -> Result<Tensor, Error> {
+        let source: &mut dyn Any = source;
+        let source = source.downcast_mut::<Gpu>().ok_or(Error::Unsupported)?;
+        let incomplete = self.fail()?;
+        assert!(x.layout().is_contiguous());
+        let count: usize = x.layout().dims().iter().product();
+        let size = x.dtype().size().unwrap();
+        let start = x.layout().offset() as usize * size;
+        assert_eq!(start % 8, 0, "a cell is the smallest unit of a copy");
+        let from = x.device::<Memory>().unwrap().clone();
+        let first = from.first + start / 8;
+        let mut memory = Memory::new(self.domain, &vec![f64::NAN; (count * size).div_ceil(8)]);
+        if let Some(spoil) = self.defect.get() {
+            spoil(&mut memory);
+        }
+        let cells = memory.cells.clone();
+        // The copy runs after the earlier work of the source. It precedes the
+        // later work of both devices, whichever of them is drained first.
+        let earlier = std::mem::take(&mut *source.queue.0.borrow_mut());
+        let copy: Rc<Cell<Option<Job>>> = Rc::new(Cell::new(Some(Box::new(move || {
+            earlier.into_iter().for_each(|job| job());
+            let mut cells = cells.lock().unwrap();
+            let words = first..first + cells.len();
+            cells.copy_from_slice(&from.cells.lock().unwrap()[words]);
+        }))));
+        for queue in [&source.queue, &self.queue] {
+            let copy = Rc::clone(&copy);
+            queue.push(move || {
+                if let Some(copy) = copy.take() {
+                    copy();
+                }
+            });
+        }
+        let dims: &[usize] = if incomplete { &[0] } else { x.layout().dims() };
+        // SAFETY: the copy writes every cell before later jobs of the queue.
+        let tensor = unsafe { Tensor::from_device(compact(dims), x.dtype(), Box::new(memory)) };
+        tensor.map_err(|(error, _)| error.into())
     }
 
     fn recover(&mut self) -> Result<(), String> {
