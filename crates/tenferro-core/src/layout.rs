@@ -82,6 +82,33 @@ impl Layout {
         })
     }
 
+    /// Returns whether this is the offset-zero column-major compact layout.
+    ///
+    /// ```
+    /// use tenferro_core::layout::Layout;
+    /// assert!(Layout::compact(&[2, 3]).unwrap().is_compact());
+    /// assert!(!Layout::new(&[2], &[2], 0).unwrap().is_compact());
+    /// ```
+    pub fn is_compact(&self) -> bool {
+        if self.offset != 0 {
+            return false;
+        }
+        let mut step = 1_isize;
+        for (&dim, &stride) in self.dims.iter().zip(self.strides.iter()) {
+            if stride != step {
+                return false;
+            }
+            let Ok(dim) = isize::try_from(dim) else {
+                return false;
+            };
+            let Some(next) = step.checked_mul(dim) else {
+                return false;
+            };
+            step = next;
+        }
+        true
+    }
+
     /// Returns the logical extents, one per axis.
     ///
     /// ```
@@ -134,7 +161,7 @@ impl Layout {
     /// assert!(!Layout::new(&[2, 2], &[1, 1], 0).unwrap().is_injective());
     /// ```
     pub fn is_injective(&self) -> bool {
-        if self.dims.contains(&0) {
+        if self.is_compact() || self.dims.contains(&0) {
             return true;
         }
         let Ok(count) = self.element_count() else {

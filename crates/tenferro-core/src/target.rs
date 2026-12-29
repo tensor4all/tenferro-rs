@@ -169,6 +169,7 @@ pub(crate) struct TargetRecord {
     id: u64,
     generation: u64,
     domain: u64,
+    donated: bool,
     pub(crate) written: bool,
     pub(crate) block: Option<HostBlock>,
 }
@@ -187,6 +188,7 @@ impl TargetRecord {
             id: NEXT_TARGET.fetch_add(1, Ordering::Relaxed),
             generation: 0,
             domain: 0,
+            donated: false,
             written: false,
             block: Some(HostBlock::Native(block)),
         })
@@ -200,6 +202,7 @@ impl TargetRecord {
             id: NEXT_TARGET.fetch_add(1, Ordering::Relaxed),
             generation: 0,
             domain: 0,
+            donated: true,
             written: false,
             block: Some(block),
         }
@@ -218,6 +221,7 @@ impl TargetRecord {
             id: NEXT_TARGET.fetch_add(1, Ordering::Relaxed),
             generation: 0,
             domain: 0,
+            donated: false,
             written: false,
             block: None,
         }
@@ -290,6 +294,16 @@ impl<'a> Target<'a> {
     /// ```
     pub fn is_fresh(&self) -> bool {
         matches!(self.kind, TargetKind::Fresh)
+    }
+
+    /// Returns whether this fresh target reuses a consumed input's storage.
+    ///
+    /// ```
+    /// use tenferro_core::target::Target;
+    /// fn donated(t: &Target<'_>) -> bool { t.is_donated() }
+    /// ```
+    pub fn is_donated(&self) -> bool {
+        self.record.donated
     }
 
     /// Returns the requested update mode visible to a kernel.

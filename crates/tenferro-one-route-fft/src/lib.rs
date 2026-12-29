@@ -64,30 +64,27 @@ impl C2c {
     where
         Complex<T>: Element,
     {
-        let (dims, values) = {
-            let guard = x.map()?;
-            let view = guard.host::<Complex<T>>()?;
-            let dims = view.dims().to_vec();
-            let count: usize = dims.iter().product();
-            let mut values = Vec::with_capacity(count);
-            for linear in 0..count {
-                let mut rest = linear;
-                let mut offset = view.offset() as i128;
-                for (&dim, &stride) in dims.iter().zip(view.strides()) {
-                    offset += (rest % dim) as i128 * stride as i128;
-                    rest /= dim;
-                }
-                values.push(view.data()[offset as usize]);
-            }
-            (dims, values)
-        };
-        let axis = self.axis(&dims)?;
+        let dims = x.layout().dims();
+        let axis = self.axis(dims)?;
         let n = dims[axis];
-        let expected = Layout::compact(&dims).map_err(TensorError::from)?;
+        let inner: usize = dims[..axis].iter().product();
+        let count: usize = dims.iter().product();
+        let expected = Layout::compact(dims).map_err(TensorError::from)?;
         if y.layout() != &expected {
             return Err(Error::Layout);
         }
-        let inner: usize = dims[..axis].iter().product();
+        if count == 0 {
+            if y.is_fresh() {
+                let guard = y.acquire_fresh::<Complex<T>>()?;
+                // SAFETY (K2): the logical element count is zero.
+                unsafe { guard.finish() };
+            } else {
+                let guard = y.acquire_mut::<Complex<T>>()?;
+                // SAFETY (K2): the logical element count is zero.
+                unsafe { guard.finish() };
+            }
+            return Ok(());
+        }
         let plan = engine.plan(n, self.inverse, || {
             Arc::new(Plan(FftPlanner::<T>::new().plan_fft(
                 n,
@@ -135,6 +132,59 @@ impl C2c {
                 }
                 Ok(())
             };
+        let compact_input = x.layout().is_compact();
+        if compact_input && !y.is_donated() {
+            if y.is_fresh() {
+                let mut guard = y.acquire_fresh::<Complex<T>>()?;
+                {
+                    let xguard = x.map()?;
+                    let view = xguard.host::<Complex<T>>()?;
+                    let input = view.data();
+                    if input.len() != count {
+                        return Err(Error::Layout);
+                    }
+                    for (slot, &value) in guard.as_mut_slice().iter_mut().zip(input) {
+                        slot.write(value);
+                    }
+                }
+                let output = unsafe { guard.as_initialized_mut() };
+                transform(output, engine)?;
+                // SAFETY (K2): every logical element was written and transformed.
+                unsafe { guard.finish() };
+            } else {
+                let mut guard = y.acquire_mut::<Complex<T>>()?;
+                let output = guard.as_mut_slice();
+                {
+                    let xguard = x.map()?;
+                    let view = xguard.host::<Complex<T>>()?;
+                    let input = view.data();
+                    if input.len() != count {
+                        return Err(Error::Layout);
+                    }
+                    output.copy_from_slice(input);
+                }
+                transform(output, engine)?;
+                // SAFETY (K2): every logical element was written and transformed.
+                unsafe { guard.finish() };
+            }
+            return Ok(());
+        }
+        let values = {
+            let guard = x.map()?;
+            let view = guard.host::<Complex<T>>()?;
+            let view_dims = view.dims();
+            let mut values = Vec::with_capacity(count);
+            for linear in 0..count {
+                let mut rest = linear;
+                let mut offset = view.offset() as i128;
+                for (&dim, &stride) in view_dims.iter().zip(view.strides()) {
+                    offset += (rest % dim) as i128 * stride as i128;
+                    rest /= dim;
+                }
+                values.push(view.data()[offset as usize]);
+            }
+            values
+        };
         if y.is_fresh() {
             let mut guard = y.acquire_fresh::<Complex<T>>()?;
             for (slot, value) in guard.as_mut_slice().iter_mut().zip(values) {
@@ -185,14 +235,10 @@ impl Op for C2c {
             return Support::Unsupported;
         }
         let output = &outputs[0];
-        if !matches!(output.mode, TargetMode::Overwrite) {
+        if !matches!(output.mode, TargetMode::Overwrite) || !output.layout.is_compact() {
             return Support::WithTemporary;
         }
-        match Layout::compact(output.layout.dims()) {
-            Ok(compact) if compact == output.layout => Support::Native,
-            Ok(_) => Support::WithTemporary,
-            Err(_) => Support::Unsupported,
-        }
+        Support::Native
     }
 
     fn aliases(&self) -> &[Alias] {
