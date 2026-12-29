@@ -21,7 +21,9 @@
     "crates/tenferro-linalg/src/gpu/linalg/householder_qr.rs::concatenate_compact_typed": "CUDA linalg provider call (cuSOLVER/cuBLAS) on the engine stream: the raw scope pins the caller-held engine context for the vendor call and restores it on exit (#2206)",
     "crates/tenferro-linalg/src/gpu/linalg/householder_qr.rs::gemm_nn_typed": "CUDA linalg provider call (cuSOLVER/cuBLAS) on the engine stream: the raw scope pins the caller-held engine context for the vendor call and restores it on exit (#2206)",
     "crates/tenferro-linalg/src/gpu/linalg/householder_qr.rs::geqrf_trailing_typed": "CUDA linalg provider call (cuSOLVER/cuBLAS) on the engine stream: the raw scope pins the caller-held engine context for the vendor call and restores it on exit (#2206)",
-    "crates/tenferro-linalg/src/gpu/linalg/svd_polar.rs::svd_polar_typed": "CUDA linalg provider call (cuSOLVER/cuBLAS) on the engine stream: the raw scope pins the caller-held engine context for the vendor call and restores it on exit (#2206)"
+    "crates/tenferro-linalg/src/gpu/linalg/svd_polar.rs::svd_polar_typed": "CUDA linalg provider call (cuSOLVER/cuBLAS) on the engine stream: the raw scope pins the caller-held engine context for the vendor call and restores it on exit (#2206)",
+    "crates/tenferro-one-route-fft/src/cuda.rs::copy": "transform of length one on the validated route (#3453 E6): a device-to-device copy between the operand and the target of the running call, ordered on the stream of its engine",
+    "crates/tenferro-one-route-fft/src/cuda.rs::transform": "cuFFT launches on the validated route (#3453 E6): the scope binds the leased plans to the stream of the engine, and the plans are given back only after the stream is proven idle"
   },
   "Engine implementation": {
     "crates/tenferro-cpu/src/borrowed_engine.rs::BorrowedCpuEngine": "lane carrier for CpuEngine::with_lanes (#2552 S2b); answers Unsupported for every non-linalg operation",
