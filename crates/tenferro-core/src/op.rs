@@ -1,17 +1,26 @@
-//! Validated invocation entry and operation trait (K1–K5, K3a, K3b).
+//! Validated invocation entry and operation trait (K1–K5, K3a, K3b, O1, O2).
 
 use crate::{
     engine::{Engine, EngineTarget, Execution},
     layout::Layout,
+    storage::HostBlock,
     target::{Coeff, Target, TargetMeta, TargetMode, TargetRecord, TargetState},
     tensor::{DType, Element, Tensor, TensorError},
 };
 use std::{
-    any::TypeId,
+    any::{Any, TypeId},
     fmt::Debug,
+    mem::MaybeUninit,
     ops::{Deref, DerefMut},
     panic::{catch_unwind, AssertUnwindSafe},
+    ptr,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
 };
+
+static NEXT_SHAPES: AtomicU64 = AtomicU64::new(1);
 
 /// Failure of validation or execution.
 ///
@@ -62,21 +71,6 @@ pub enum Error {
     Tensor(#[from] TensorError),
 }
 
-/// Inferred dtype and shape of one output.
-///
-/// ```
-/// use tenferro_core::{op::Meta, tensor::DType};
-/// let meta = Meta { dtype: DType::F64, dims: vec![2, 3] };
-/// assert_eq!(meta.dims, [2, 3]);
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Meta {
-    /// Output dtype.
-    pub dtype: DType,
-    /// Output dimensions.
-    pub dims: Vec<usize>,
-}
-
 /// Whether an operation can produce the requested destination directly.
 ///
 /// ```
@@ -124,6 +118,676 @@ pub struct Alias {
     pub kind: AliasKind,
 }
 
+/// Inline dimensions for up to eight axes; larger ranks spill once.
+///
+/// ```
+/// use tenferro_core::op::Dims;
+/// let dims = Dims::new(&[2, 3]);
+/// assert_eq!(&*dims, &[2, 3]);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dims {
+    repr: DimsRepr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DimsRepr {
+    Inline { len: u8, values: [usize; 8] },
+    Spilled(Arc<[usize]>),
+}
+
+impl Dims {
+    /// Copies dimensions into inline storage, spilling only above rank eight.
+    ///
+    /// ```
+    /// use tenferro_core::op::Dims;
+    /// assert_eq!(Dims::new(&[4]).len(), 1);
+    /// ```
+    pub fn new(values: &[usize]) -> Self {
+        if values.len() <= 8 {
+            let mut inline = [0_usize; 8];
+            inline[..values.len()].copy_from_slice(values);
+            Self {
+                repr: DimsRepr::Inline {
+                    len: values.len() as u8,
+                    values: inline,
+                },
+            }
+        } else {
+            Self {
+                repr: DimsRepr::Spilled(Arc::from(values)),
+            }
+        }
+    }
+
+    /// Returns the dimensions as a slice.
+    ///
+    /// ```
+    /// use tenferro_core::op::Dims;
+    /// assert_eq!(Dims::new(&[2]).as_slice(), &[2]);
+    /// ```
+    pub fn as_slice(&self) -> &[usize] {
+        match &self.repr {
+            DimsRepr::Inline { len, values } => &values[..*len as usize],
+            DimsRepr::Spilled(values) => values,
+        }
+    }
+}
+
+impl Deref for Dims {
+    type Target = [usize];
+
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
+/// Inferred dtype and shape of one output.
+///
+/// ```
+/// use tenferro_core::{op::{Dims, Meta}, tensor::DType};
+/// let meta = Meta { dtype: DType::F64, dims: Dims::new(&[2, 3]) };
+/// assert_eq!(&*meta.dims, &[2, 3]);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Meta {
+    /// Output dtype.
+    pub dtype: DType,
+    /// Output dimensions.
+    pub dims: Dims,
+}
+
+/// A concrete dimension or a symbolic handle owned by [`Shapes`].
+///
+/// ```
+/// use tenferro_core::op::{Dim, Shapes};
+/// let mut shapes = Shapes::new();
+/// assert_eq!(shapes.dim(4), Dim::Concrete(4));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dim {
+    /// A checked concrete size.
+    Concrete(usize),
+    /// A handle to an expression or input in a [`Shapes`] owner.
+    Symbolic {
+        /// Owner identity of the [`Shapes`] that created the handle.
+        owner: u64,
+        /// Expression index inside the owner.
+        id: usize,
+    },
+}
+
+impl Dim {
+    /// Returns the concrete value, if this dimension is concrete.
+    ///
+    /// ```
+    /// use tenferro_core::op::Dim;
+    /// assert_eq!(Dim::Concrete(3).concrete(), Some(3));
+    /// ```
+    pub fn concrete(self) -> Option<usize> {
+        match self {
+            Dim::Concrete(value) => Some(value),
+            Dim::Symbolic { .. } => None,
+        }
+    }
+}
+
+/// Guard kind recorded by [`Shapes::same`] and [`Shapes::at_least`].
+///
+/// ```
+/// use tenferro_core::op::GuardKind;
+/// assert_ne!(GuardKind::Same, GuardKind::AtLeast);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardKind {
+    /// Left and right must be equal.
+    Same,
+    /// Left must be at least right.
+    AtLeast,
+}
+
+/// A recorded symbolic shape guard.
+///
+/// ```
+/// use tenferro_core::op::{Dim, GuardKind, ShapeGuard};
+/// let guard = ShapeGuard { kind: GuardKind::Same, left: Dim::Concrete(2), right: Dim::Concrete(2) };
+/// assert_eq!(guard.kind, GuardKind::Same);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShapeGuard {
+    /// Comparison kind.
+    pub kind: GuardKind,
+    /// Left operand.
+    pub left: Dim,
+    /// Right operand.
+    pub right: Dim,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum DimOp {
+    Add,
+    Sub,
+    Mul,
+    FloorDiv,
+    Min,
+    Max,
+}
+
+#[allow(dead_code)]
+#[derive(Debug)]
+enum ShapeExpr {
+    SymbolicInput,
+    Binary { op: DimOp, left: Dim, right: Dim },
+}
+
+/// Shape inference context: concrete arithmetic plus symbolic handles and
+/// guards (O2).
+///
+/// ```
+/// use tenferro_core::op::Shapes;
+/// let mut shapes = Shapes::new();
+/// let a = shapes.dim(2);
+/// let b = shapes.dim(3);
+/// assert_eq!(shapes.mul(a, b).unwrap(), shapes.dim(6));
+/// ```
+#[derive(Debug)]
+pub struct Shapes {
+    owner: u64,
+    exprs: Vec<ShapeExpr>,
+    guards: Vec<ShapeGuard>,
+}
+
+impl Shapes {
+    /// Creates an empty shape context.
+    ///
+    /// ```
+    /// let shapes = tenferro_core::op::Shapes::new();
+    /// assert!(shapes.guards().is_empty());
+    /// ```
+    pub fn new() -> Self {
+        Self {
+            owner: NEXT_SHAPES.fetch_add(1, Ordering::Relaxed),
+            exprs: Vec::new(),
+            guards: Vec::new(),
+        }
+    }
+
+    /// Wraps a concrete dimension.
+    ///
+    /// ```
+    /// use tenferro_core::op::{Dim, Shapes};
+    /// let shapes = Shapes::new();
+    /// assert_eq!(shapes.dim(5), Dim::Concrete(5));
+    /// ```
+    pub fn dim(&self, value: usize) -> Dim {
+        Dim::Concrete(value)
+    }
+
+    /// Creates a symbolic input dimension owned by this context.
+    ///
+    /// ```
+    /// use tenferro_core::op::Shapes;
+    /// let mut shapes = Shapes::new();
+    /// let symbol = shapes.symbolic();
+    /// assert!(symbol.concrete().is_none());
+    /// ```
+    pub fn symbolic(&mut self) -> Dim {
+        let id = self.exprs.len();
+        self.exprs.push(ShapeExpr::SymbolicInput);
+        Dim::Symbolic {
+            owner: self.owner,
+            id,
+        }
+    }
+
+    /// Returns the recorded symbolic guards.
+    ///
+    /// ```
+    /// use tenferro_core::op::Shapes;
+    /// assert_eq!(Shapes::new().guards().len(), 0);
+    /// ```
+    pub fn guards(&self) -> &[ShapeGuard] {
+        &self.guards
+    }
+
+    fn check(&self, dim: Dim) -> Result<Option<usize>, Error> {
+        match dim {
+            Dim::Concrete(value) => Ok(Some(value)),
+            Dim::Symbolic { owner, id } => {
+                if owner != self.owner || id >= self.exprs.len() {
+                    return Err(Error::Shape);
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    fn binary(&mut self, op: DimOp, left: Dim, right: Dim) -> Result<Dim, Error> {
+        let left_value = self.check(left)?;
+        let right_value = self.check(right)?;
+        if let (Some(a), Some(b)) = (left_value, right_value) {
+            let value = match op {
+                DimOp::Add => a.checked_add(b),
+                DimOp::Sub => a.checked_sub(b),
+                DimOp::Mul => a.checked_mul(b),
+                DimOp::FloorDiv => {
+                    if b == 0 {
+                        return Err(Error::Shape);
+                    }
+                    Some(a / b)
+                }
+                DimOp::Min => Some(a.min(b)),
+                DimOp::Max => Some(a.max(b)),
+            }
+            .ok_or(Error::Shape)?;
+            return Ok(Dim::Concrete(value));
+        }
+        let id = self.exprs.len();
+        self.exprs.push(ShapeExpr::Binary { op, left, right });
+        Ok(Dim::Symbolic {
+            owner: self.owner,
+            id,
+        })
+    }
+
+    /// Adds two dimensions.
+    ///
+    /// # Errors
+    /// Returns [`Error::Shape`] on overflow or a foreign symbolic handle.
+    ///
+    /// ```
+    /// use tenferro_core::op::Shapes;
+    /// let mut shapes = Shapes::new();
+    /// assert_eq!(shapes.add(shapes.dim(2), shapes.dim(3)).unwrap(), shapes.dim(5));
+    /// ```
+    pub fn add(&mut self, left: Dim, right: Dim) -> Result<Dim, Error> {
+        self.binary(DimOp::Add, left, right)
+    }
+
+    /// Subtracts two dimensions.
+    ///
+    /// # Errors
+    /// Returns [`Error::Shape`] on underflow or a foreign symbolic handle.
+    ///
+    /// ```
+    /// use tenferro_core::op::Shapes;
+    /// let mut shapes = Shapes::new();
+    /// assert_eq!(shapes.sub(shapes.dim(5), shapes.dim(3)).unwrap(), shapes.dim(2));
+    /// ```
+    pub fn sub(&mut self, left: Dim, right: Dim) -> Result<Dim, Error> {
+        self.binary(DimOp::Sub, left, right)
+    }
+
+    /// Multiplies two dimensions.
+    ///
+    /// # Errors
+    /// Returns [`Error::Shape`] on overflow or a foreign symbolic handle.
+    ///
+    /// ```
+    /// use tenferro_core::op::Shapes;
+    /// let mut shapes = Shapes::new();
+    /// assert_eq!(shapes.mul(shapes.dim(4), shapes.dim(3)).unwrap(), shapes.dim(12));
+    /// ```
+    pub fn mul(&mut self, left: Dim, right: Dim) -> Result<Dim, Error> {
+        self.binary(DimOp::Mul, left, right)
+    }
+
+    /// Floor-divides two dimensions.
+    ///
+    /// # Errors
+    /// Returns [`Error::Shape`] on division by zero or a foreign symbolic handle.
+    ///
+    /// ```
+    /// use tenferro_core::op::Shapes;
+    /// let mut shapes = Shapes::new();
+    /// assert_eq!(shapes.floor_div(shapes.dim(7), shapes.dim(3)).unwrap(), shapes.dim(2));
+    /// ```
+    pub fn floor_div(&mut self, left: Dim, right: Dim) -> Result<Dim, Error> {
+        self.binary(DimOp::FloorDiv, left, right)
+    }
+
+    /// Returns the smaller of two dimensions.
+    ///
+    /// # Errors
+    /// Returns [`Error::Shape`] for a foreign symbolic handle.
+    ///
+    /// ```
+    /// use tenferro_core::op::Shapes;
+    /// let mut shapes = Shapes::new();
+    /// assert_eq!(shapes.min(shapes.dim(2), shapes.dim(3)).unwrap(), shapes.dim(2));
+    /// ```
+    pub fn min(&mut self, left: Dim, right: Dim) -> Result<Dim, Error> {
+        self.binary(DimOp::Min, left, right)
+    }
+
+    /// Returns the larger of two dimensions.
+    ///
+    /// # Errors
+    /// Returns [`Error::Shape`] for a foreign symbolic handle.
+    ///
+    /// ```
+    /// use tenferro_core::op::Shapes;
+    /// let mut shapes = Shapes::new();
+    /// assert_eq!(shapes.max(shapes.dim(2), shapes.dim(3)).unwrap(), shapes.dim(3));
+    /// ```
+    pub fn max(&mut self, left: Dim, right: Dim) -> Result<Dim, Error> {
+        self.binary(DimOp::Max, left, right)
+    }
+
+    /// Requires two dimensions to be equal, recording a guard for symbols.
+    ///
+    /// # Errors
+    /// Returns [`Error::Shape`] when both dimensions are concrete and differ,
+    /// or for a foreign symbolic handle.
+    ///
+    /// ```
+    /// use tenferro_core::op::Shapes;
+    /// let mut shapes = Shapes::new();
+    /// assert!(shapes.same(shapes.dim(2), shapes.dim(2)).is_ok());
+    /// ```
+    pub fn same(&mut self, left: Dim, right: Dim) -> Result<(), Error> {
+        let a = self.check(left)?;
+        let b = self.check(right)?;
+        if let (Some(a), Some(b)) = (a, b) {
+            if a == b {
+                return Ok(());
+            }
+            return Err(Error::Shape);
+        }
+        self.guards.push(ShapeGuard {
+            kind: GuardKind::Same,
+            left,
+            right,
+        });
+        Ok(())
+    }
+
+    /// Requires `left >= right`, recording a guard for symbols.
+    ///
+    /// # Errors
+    /// Returns [`Error::Shape`] when both dimensions are concrete and
+    /// `left < right`, or for a foreign symbolic handle.
+    ///
+    /// ```
+    /// use tenferro_core::op::Shapes;
+    /// let mut shapes = Shapes::new();
+    /// assert!(shapes.at_least(shapes.dim(3), shapes.dim(2)).is_ok());
+    /// ```
+    pub fn at_least(&mut self, left: Dim, right: Dim) -> Result<(), Error> {
+        let a = self.check(left)?;
+        let b = self.check(right)?;
+        if let (Some(a), Some(b)) = (a, b) {
+            if a >= b {
+                return Ok(());
+            }
+            return Err(Error::Shape);
+        }
+        self.guards.push(ShapeGuard {
+            kind: GuardKind::AtLeast,
+            left,
+            right,
+        });
+        Ok(())
+    }
+}
+
+impl Default for Shapes {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub(crate) struct InlineVec<T, const N: usize> {
+    inline: [MaybeUninit<T>; N],
+    len: usize,
+    spill: Vec<T>,
+}
+
+impl<T, const N: usize> InlineVec<T, N> {
+    pub(crate) fn new() -> Self {
+        Self {
+            // SAFETY: an uninitialised array of MaybeUninit is valid.
+            inline: unsafe { MaybeUninit::<[MaybeUninit<T>; N]>::uninit().assume_init() },
+            len: 0,
+            spill: Vec::new(),
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        if self.spill.is_empty() {
+            self.len
+        } else {
+            self.spill.len()
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub(crate) fn push(&mut self, value: T) {
+        if self.spill.is_empty() && self.len < N {
+            self.inline[self.len].write(value);
+            self.len += 1;
+            return;
+        }
+        if self.spill.is_empty() {
+            self.spill.reserve(N + 1);
+            for index in 0..self.len {
+                // SAFETY: the first `self.len` inline slots are initialized.
+                self.spill
+                    .push(unsafe { self.inline[index].assume_init_read() });
+            }
+            self.len = 0;
+        }
+        self.spill.push(value);
+    }
+
+    pub(crate) fn as_slice(&self) -> &[T] {
+        if self.spill.is_empty() {
+            // SAFETY: the first `self.len` inline slots are initialized.
+            unsafe { std::slice::from_raw_parts(self.inline.as_ptr().cast::<T>(), self.len) }
+        } else {
+            &self.spill
+        }
+    }
+
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
+        if self.spill.is_empty() {
+            // SAFETY: the first `self.len` inline slots are initialized.
+            unsafe {
+                std::slice::from_raw_parts_mut(self.inline.as_mut_ptr().cast::<T>(), self.len)
+            }
+        } else {
+            &mut self.spill
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        if self.spill.is_empty() {
+            for index in 0..self.len {
+                // SAFETY: initialized slots are dropped exactly once.
+                unsafe { self.inline[index].assume_init_drop() };
+            }
+            self.len = 0;
+        } else {
+            self.spill.clear();
+        }
+    }
+
+    pub(crate) fn pop(&mut self) -> Option<T> {
+        if !self.spill.is_empty() {
+            return self.spill.pop();
+        }
+        if self.len == 0 {
+            return None;
+        }
+        self.len -= 1;
+        // SAFETY: the last inline slot was initialized and is now removed.
+        Some(unsafe { self.inline[self.len].assume_init_read() })
+    }
+
+    pub(crate) fn into_iter(self) -> InlineIntoIter<T, N> {
+        let this = std::mem::ManuallyDrop::new(self);
+        let len = this.len;
+        // SAFETY: `this` is never dropped; fields are moved exactly once.
+        let inline = unsafe { std::ptr::read(&this.inline) };
+        let spill = unsafe { std::ptr::read(&this.spill) };
+        if spill.is_empty() {
+            InlineIntoIter::Inline {
+                inline,
+                index: 0,
+                len,
+            }
+        } else {
+            InlineIntoIter::Spill(spill.into_iter())
+        }
+    }
+}
+
+pub(crate) enum InlineIntoIter<T, const N: usize> {
+    Inline {
+        inline: [MaybeUninit<T>; N],
+        index: usize,
+        len: usize,
+    },
+    Spill(std::vec::IntoIter<T>),
+}
+
+impl<T, const N: usize> Iterator for InlineIntoIter<T, N> {
+    type Item = T;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            InlineIntoIter::Inline { inline, index, len } => {
+                if *index >= *len {
+                    return None;
+                }
+                let value = unsafe { inline[*index].assume_init_read() };
+                *index += 1;
+                Some(value)
+            }
+            InlineIntoIter::Spill(iter) => iter.next(),
+        }
+    }
+}
+
+impl<T, const N: usize> Drop for InlineIntoIter<T, N> {
+    fn drop(&mut self) {
+        if let InlineIntoIter::Inline { inline, index, len } = self {
+            for slot in &mut inline[*index..*len] {
+                // SAFETY: unyielded slots are still initialized.
+                unsafe { slot.assume_init_drop() };
+            }
+        }
+    }
+}
+
+impl<T, const N: usize> Drop for InlineVec<T, N> {
+    fn drop(&mut self) {
+        if self.spill.is_empty() {
+            for index in 0..self.len {
+                // SAFETY: initialized slots are dropped exactly once.
+                unsafe { self.inline[index].assume_init_drop() };
+            }
+        }
+    }
+}
+
+impl<T, const N: usize> Deref for InlineVec<T, N> {
+    type Target = [T];
+
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
+impl<T, const N: usize> DerefMut for InlineVec<T, N> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.as_mut_slice()
+    }
+}
+
+/// Entry-owned storage for inferred output metadata (O1).
+///
+/// ```
+/// use tenferro_core::{op::{Dims, Meta, Metas}, tensor::DType};
+/// let mut metas = Metas::new();
+/// metas.push(Meta { dtype: DType::F64, dims: Dims::new(&[1]) });
+/// assert_eq!(metas.len(), 1);
+/// ```
+pub struct Metas(InlineVec<Meta, 4>);
+
+impl Metas {
+    /// Creates empty metadata storage.
+    ///
+    /// ```
+    /// assert!(tenferro_core::op::Metas::new().is_empty());
+    /// ```
+    pub fn new() -> Self {
+        Self(InlineVec::new())
+    }
+
+    /// Appends one output metadata entry.
+    ///
+    /// ```
+    /// use tenferro_core::{op::{Dims, Meta, Metas}, tensor::DType};
+    /// let mut metas = Metas::new();
+    /// metas.push(Meta { dtype: DType::F64, dims: Dims::new(&[1]) });
+    /// ```
+    pub fn push(&mut self, meta: Meta) {
+        self.0.push(meta);
+    }
+
+    /// Returns the number of output metadata entries.
+    ///
+    /// ```
+    /// assert_eq!(tenferro_core::op::Metas::new().len(), 0);
+    /// ```
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Returns whether there are no output metadata entries.
+    ///
+    /// ```
+    /// assert!(tenferro_core::op::Metas::new().is_empty());
+    /// ```
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Clears all entries.
+    ///
+    /// ```
+    /// let mut metas = tenferro_core::op::Metas::new();
+    /// metas.clear();
+    /// ```
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+impl Default for Metas {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Deref for Metas {
+    type Target = [Meta];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for Metas {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
 /// An operation with validated host outputs.
 ///
 /// ```
@@ -131,12 +795,22 @@ pub struct Alias {
 /// fn takes_op(_: &impl Op) {}
 /// ```
 pub trait Op: Debug + Send + Sync + 'static {
-    /// Validates input metadata and infers every output dtype and shape.
+    /// Validates input metadata and writes every output dtype and shape into
+    /// the entry's [`Metas`] storage (O1, O2).
     ///
     /// # Errors
     /// Returns [`Error::Shape`] or [`Error::Unsupported`] when the inputs do
     /// not satisfy this operation's arity, dtype, placement or shape rules.
-    fn infer(&self, inputs: &[&Tensor]) -> Result<Vec<Meta>, Error>;
+    ///
+    /// ```
+    /// use tenferro_core::op::{Dims, Meta, Metas, Shapes};
+    /// fn infers(cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), tenferro_core::op::Error> {
+    ///     let _ = cx;
+    ///     y.push(Meta { dtype: x[0].dtype, dims: x[0].dims.clone() });
+    ///     Ok(())
+    /// }
+    /// ```
+    fn infer(&self, cx: &mut Shapes, inputs: &[Meta], outputs: &mut Metas) -> Result<(), Error>;
     /// Executes a validated invocation and completes every target.
     ///
     /// # Errors
@@ -196,7 +870,7 @@ pub struct Call<'a> {
 /// use tenferro_core::op::Targets;
 /// fn count(targets: &Targets<'_>) -> usize { targets.len() }
 /// ```
-pub struct Targets<'a>(Vec<Target<'a>>);
+pub struct Targets<'a>(InlineVec<Target<'a>, 4>);
 
 impl<'a> Deref for Targets<'a> {
     type Target = [Target<'a>];
@@ -216,9 +890,9 @@ fn identity<O: Op>(op: &O) -> (TypeId, *const ()) {
     (
         TypeId::of::<O>(),
         if size_of::<O>() == 0 {
-            std::ptr::null()
+            ptr::null()
         } else {
-            std::ptr::from_ref(op).cast()
+            ptr::from_ref(op).cast()
         },
     )
 }
@@ -248,6 +922,11 @@ impl<'a> Call<'a> {
     }
 }
 
+enum Inputs<'a> {
+    Borrowed(&'a [&'a Tensor]),
+    Owned(&'a mut [Tensor]),
+}
+
 /// Runs an op through the validated entry and publishes one fresh output.
 ///
 /// # Errors
@@ -260,11 +939,7 @@ impl<'a> Call<'a> {
 /// }
 /// ```
 pub fn apply(op: &impl Op, engine: &mut Engine, inputs: &[&Tensor]) -> Result<Tensor, Error> {
-    let metas = prepare(op, engine, inputs)?;
-    if metas.len() != 1 {
-        return Err(Error::Shape);
-    }
-    let mut outputs = invoke(op, engine, inputs, metas, None, &[])?;
+    let mut outputs = run_entry::<1>(op, engine, Inputs::Borrowed(inputs), None, &[], true)?;
     outputs.pop().ok_or(Error::Shape)
 }
 
@@ -283,106 +958,10 @@ pub fn apply(op: &impl Op, engine: &mut Engine, inputs: &[&Tensor]) -> Result<Te
 pub fn apply_owned(
     op: &impl Op,
     engine: &mut Engine,
-    inputs: Vec<Tensor>,
-) -> Result<Tensor, Error> {
-    let metas = {
-        let refs: Vec<&Tensor> = inputs.iter().collect();
-        prepare(op, engine, &refs)?
-    };
-    if metas.len() != 1 {
-        return Err(Error::Shape);
-    }
-    if let Some(index) = donation_candidate(op, &inputs, &metas[0]) {
-        return invoke_donated(op, engine, inputs, metas, index);
-    }
-    let refs: Vec<&Tensor> = inputs.iter().collect();
-    let mut outputs = invoke(op, engine, &refs, metas, None, &[])?;
-    outputs.pop().ok_or(Error::Shape)
-}
-
-fn donation_candidate(op: &impl Op, inputs: &[Tensor], meta: &Meta) -> Option<usize> {
-    let compact = Layout::compact(&meta.dims).ok()?;
-    for alias in op.aliases() {
-        if alias.output != 0 {
-            continue;
-        }
-        let Some(input) = inputs.get(alias.input) else {
-            continue;
-        };
-        if input.dtype() != meta.dtype
-            || input.layout() != &compact
-            || input.is_read_only()
-            || !input.writable_exclusive()
-        {
-            continue;
-        }
-        let identity = input.storage_identity();
-        if inputs
-            .iter()
-            .enumerate()
-            .any(|(index, other)| index != alias.input && other.storage_identity() == identity)
-        {
-            continue;
-        }
-        let Ok(span) = input.layout().span() else {
-            continue;
-        };
-        if span.end > input.backing_len() {
-            continue;
-        }
-        return Some(alias.input);
-    }
-    None
-}
-
-fn invoke_donated(
-    op: &impl Op,
-    engine: &mut Engine,
     mut inputs: Vec<Tensor>,
-    metas: Vec<Meta>,
-    index: usize,
 ) -> Result<Tensor, Error> {
-    let _ = metas.into_iter().next().ok_or(Error::Shape)?;
-    let borrowed = inputs[index].borrowed_storage()?;
-    let layout = inputs[index].layout().clone();
-    let dtype = inputs[index].dtype();
-    let borrowed_tensor = Tensor::from_block(layout.clone(), dtype, borrowed);
-    let original = std::mem::replace(&mut inputs[index], borrowed_tensor);
-    let (block, _, _) = original.into_parts();
-    let mut records = vec![TargetRecord::donated(dtype, layout, block)];
-    let input_refs: Vec<&Tensor> = inputs.iter().collect();
-    let outcome = {
-        let call = Call {
-            op: identity(op),
-            engine,
-            inputs: &input_refs,
-            targets: Targets(vec![Target::fresh(&mut records[0])]),
-        };
-        catch_unwind(AssertUnwindSafe(|| op.run(call)))
-    };
-    match outcome {
-        Ok(result) => result?,
-        Err(payload) => {
-            let cause = panic_cause(payload.as_ref());
-            engine.broken = Some(cause.clone());
-            return Err(Error::EngineBroken(cause));
-        }
-    }
-    let record = records.pop().ok_or(Error::Shape)?;
-    if !record.written {
-        return Err(Error::Unwritten);
-    }
-    let block = record.block.ok_or(Error::Unwritten)?;
-    Ok(Tensor::from_block(record.layout, record.dtype, block))
-}
-
-fn panic_cause(payload: &(dyn std::any::Any + Send)) -> String {
-    payload
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| payload.downcast_ref::<&str>().copied())
-        .unwrap_or("non-string kernel panic")
-        .to_owned()
+    let mut outputs = run_entry::<1>(op, engine, Inputs::Owned(&mut inputs), None, &[], true)?;
+    outputs.pop().ok_or(Error::Shape)
 }
 
 /// Runs an op through the validated entry and publishes every fresh output.
@@ -401,8 +980,8 @@ pub fn apply_outputs(
     engine: &mut Engine,
     inputs: &[&Tensor],
 ) -> Result<Vec<Tensor>, Error> {
-    let metas = prepare(op, engine, inputs)?;
-    invoke(op, engine, inputs, metas, None, &[])
+    let outputs = run_entry::<4>(op, engine, Inputs::Borrowed(inputs), None, &[], false)?;
+    Ok(outputs.into_iter().collect())
 }
 
 /// Runs an op into caller destinations, overwriting every output.
@@ -423,10 +1002,11 @@ pub fn run_into(
     inputs: &[&Tensor],
     outputs: &mut [Tensor],
 ) -> Result<(), Error> {
-    let metas = prepare(op, engine, inputs)?;
-    let modes = vec![TargetMode::Overwrite; outputs.len()];
-    invoke(op, engine, inputs, metas, Some(outputs), &modes)?;
-    Ok(())
+    let mut modes = InlineVec::<TargetMode, 4>::new();
+    for _ in 0..outputs.len() {
+        modes.push(TargetMode::Overwrite);
+    }
+    dispatch_outputs(op, engine, inputs, outputs, modes.as_slice())
 }
 
 /// Runs an op into caller destinations with explicit target modes.
@@ -457,23 +1037,69 @@ pub fn run_into_with_modes(
     {
         return run_into(op, engine, inputs, outputs);
     }
-    let metas = prepare(op, engine, inputs)?;
-    invoke(op, engine, inputs, metas, Some(outputs), modes)?;
-    Ok(())
+    dispatch_outputs(op, engine, inputs, outputs, modes)
 }
 
-fn prepare(op: &impl Op, engine: &Engine, inputs: &[&Tensor]) -> Result<Vec<Meta>, Error> {
-    if let Some(cause) = &engine.broken {
-        return Err(Error::EngineBroken(cause.clone()));
+fn dispatch_outputs(
+    op: &impl Op,
+    engine: &mut Engine,
+    inputs: &[&Tensor],
+    outputs: &mut [Tensor],
+    modes: &[TargetMode],
+) -> Result<(), Error> {
+    match outputs.len() {
+        0 => {
+            run_entry::<0>(
+                op,
+                engine,
+                Inputs::Borrowed(inputs),
+                Some(outputs),
+                modes,
+                false,
+            )?;
+        }
+        1 => {
+            run_entry::<1>(
+                op,
+                engine,
+                Inputs::Borrowed(inputs),
+                Some(outputs),
+                modes,
+                false,
+            )?;
+        }
+        2 => {
+            run_entry::<2>(
+                op,
+                engine,
+                Inputs::Borrowed(inputs),
+                Some(outputs),
+                modes,
+                false,
+            )?;
+        }
+        3 => {
+            run_entry::<3>(
+                op,
+                engine,
+                Inputs::Borrowed(inputs),
+                Some(outputs),
+                modes,
+                false,
+            )?;
+        }
+        _ => {
+            run_entry::<4>(
+                op,
+                engine,
+                Inputs::Borrowed(inputs),
+                Some(outputs),
+                modes,
+                false,
+            )?;
+        }
     }
-    for input in inputs {
-        input.map()?;
-    }
-    let metas = op.infer(inputs)?;
-    for meta in &metas {
-        Layout::compact(&meta.dims).map_err(TensorError::from)?;
-    }
-    Ok(metas)
+    Ok(())
 }
 
 fn validate_destination(meta: &Meta, dest: &Tensor, mode: TargetMode) -> Result<(), Error> {
@@ -506,25 +1132,52 @@ fn validate_destination(meta: &Meta, dest: &Tensor, mode: TargetMode) -> Result<
     Ok(())
 }
 
+fn element_size(dtype: DType) -> usize {
+    match dtype {
+        DType::F32 | DType::I32 => 4,
+        DType::F64 | DType::I64 | DType::C32 => 8,
+        DType::Bool => 1,
+        DType::C64 => 16,
+    }
+}
+
+fn byte_span(tensor: &Tensor) -> Result<std::ops::Range<usize>, Error> {
+    let span = tensor.layout().span().map_err(TensorError::from)?;
+    let size = element_size(tensor.dtype());
+    let start = span.start.checked_mul(size).ok_or(Error::Layout)?;
+    let end = span.end.checked_mul(size).ok_or(Error::Layout)?;
+    if end
+        > tensor
+            .backing_len()
+            .checked_mul(size)
+            .ok_or(Error::Layout)?
+    {
+        return Err(Error::Layout);
+    }
+    Ok(start..end)
+}
+
 fn ranges_overlap(a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> bool {
     a.start < b.end && b.start < a.end
 }
 
 fn validate_overlaps(inputs: &[&Tensor], destinations: &[&Tensor]) -> Result<(), Error> {
-    let mut spans = Vec::with_capacity(inputs.len() + destinations.len());
+    let mut spans = InlineVec::<(&Tensor, std::ops::Range<usize>, bool), 8>::new();
     for input in inputs {
-        let span = input.layout().span().map_err(TensorError::from)?;
-        spans.push((input.storage_identity(), span, false));
+        spans.push((*input, byte_span(input)?, false));
     }
     for dest in destinations {
-        let span = dest.layout().span().map_err(TensorError::from)?;
-        spans.push((dest.storage_identity(), span, true));
+        spans.push((*dest, byte_span(dest)?, true));
     }
+    let spans = spans.as_slice();
     for i in 0..spans.len() {
         for j in (i + 1)..spans.len() {
-            let (id_a, span_a, dest_a) = &spans[i];
-            let (id_b, span_b, dest_b) = &spans[j];
-            if id_a == id_b && (*dest_a || *dest_b) && ranges_overlap(span_a, span_b) {
+            let (a, span_a, dest_a) = &spans[i];
+            let (b, span_b, dest_b) = &spans[j];
+            if a.storage_identity() == b.storage_identity()
+                && (*dest_a || *dest_b)
+                && ranges_overlap(span_a, span_b)
+            {
                 return Err(Error::Overlap);
             }
         }
@@ -532,129 +1185,258 @@ fn validate_overlaps(inputs: &[&Tensor], destinations: &[&Tensor]) -> Result<(),
     Ok(())
 }
 
-fn invoke(
+fn donation_candidate(
+    op: &impl Op,
+    owned: &[Tensor],
+    meta: &Meta,
+    output_layout: &Layout,
+) -> Option<usize> {
+    if meta.dims.as_slice() != output_layout.dims() {
+        return None;
+    }
+    for alias in op.aliases() {
+        if alias.output != 0 {
+            continue;
+        }
+        let Some(input) = owned.get(alias.input) else {
+            continue;
+        };
+        if input.dtype() != meta.dtype || input.is_read_only() || !input.writable_exclusive() {
+            continue;
+        }
+        let suitable = match alias.kind {
+            AliasKind::SameLayout => input.layout() == output_layout,
+            AliasKind::CompactRelabel => input.layout().dims() == output_layout.dims(),
+        };
+        if !suitable {
+            continue;
+        }
+        let identity = input.storage_identity();
+        if owned
+            .iter()
+            .enumerate()
+            .any(|(index, other)| index != alias.input && other.storage_identity() == identity)
+        {
+            continue;
+        }
+        let Ok(span) = input.layout().span() else {
+            continue;
+        };
+        let Ok(end) = output_layout.span() else {
+            continue;
+        };
+        if span.end > input.backing_len() || end.end > input.backing_len() {
+            continue;
+        }
+        return Some(alias.input);
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_entry<const N: usize>(
     op: &impl Op,
     engine: &mut Engine,
-    inputs: &[&Tensor],
-    metas: Vec<Meta>,
+    inputs: Inputs<'_>,
     mut outputs: Option<&mut [Tensor]>,
     modes: &[TargetMode],
-) -> Result<Vec<Tensor>, Error> {
-    let fresh_only = outputs.is_none();
-    if fresh_only && !modes.is_empty() {
+    single: bool,
+) -> Result<InlineVec<Tensor, N>, Error> {
+    let (borrowed_inputs, mut owned_inputs) = match inputs {
+        Inputs::Borrowed(slice) => (Some(slice), None),
+        Inputs::Owned(slice) => (None, Some(slice)),
+    };
+    if let Some(cause) = &engine.broken {
+        return Err(Error::EngineBroken(cause.clone()));
+    }
+
+    let mut input_metas = InlineVec::<Meta, 4>::new();
+    if let Some(slice) = borrowed_inputs {
+        for input in slice {
+            input.map()?;
+            input_metas.push(Meta {
+                dtype: input.dtype(),
+                dims: Dims::new(input.layout().dims()),
+            });
+        }
+    } else if let Some(slice) = owned_inputs.as_deref() {
+        for input in slice {
+            input.map()?;
+            input_metas.push(Meta {
+                dtype: input.dtype(),
+                dims: Dims::new(input.layout().dims()),
+            });
+        }
+    }
+
+    let mut shapes = Shapes::new();
+    let mut metas = Metas::new();
+    op.infer(&mut shapes, input_metas.as_slice(), &mut metas)?;
+    if single && metas.len() != 1 {
         return Err(Error::Shape);
     }
+
     let count = metas.len();
-    let input_metas: Vec<Meta> = inputs
-        .iter()
-        .map(|input| Meta {
-            dtype: input.dtype(),
-            dims: input.layout().dims().to_vec(),
-        })
-        .collect();
-    let mut target_metas = Vec::with_capacity(count);
+    let mut target_metas = InlineVec::<TargetMeta, N>::new();
+    let mut compact_lens = InlineVec::<usize, N>::new();
     match &outputs {
         None => {
-            for meta in &metas {
-                let layout = Layout::compact(&meta.dims).map_err(TensorError::from)?;
+            for index in 0..count {
+                let meta = &metas[index];
+                let (layout, len) =
+                    Layout::compact_counted(meta.dims.as_slice()).map_err(TensorError::from)?;
                 target_metas.push(TargetMeta {
                     dtype: meta.dtype,
                     layout,
                     mode: TargetMode::Overwrite,
                 });
+                compact_lens.push(len);
             }
         }
-        Some(outputs) => {
-            if outputs.len() != count || modes.len() != count {
+        Some(destinations) => {
+            if destinations.len() != count || modes.len() != count {
                 return Err(Error::Shape);
             }
-            for ((meta, dest), &mode) in metas.iter().zip(outputs.iter()).zip(modes) {
+            for index in 0..count {
+                let meta = &metas[index];
+                let dest = &destinations[index];
+                let mode = modes[index];
                 validate_destination(meta, dest, mode)?;
-            }
-            let refs: Vec<&Tensor> = outputs.iter().collect();
-            validate_overlaps(inputs, &refs)?;
-            for ((meta, dest), &mode) in metas.iter().zip(outputs.iter()).zip(modes) {
                 target_metas.push(TargetMeta {
                     dtype: meta.dtype,
                     layout: dest.layout().clone(),
                     mode,
                 });
+                compact_lens.push(0);
+            }
+            let mut refs = InlineVec::<&Tensor, 4>::new();
+            for dest in destinations.iter() {
+                refs.push(dest);
+            }
+            if let Some(slice) = borrowed_inputs {
+                validate_overlaps(slice, refs.as_slice())?;
+            } else if let Some(slice) = owned_inputs.as_deref() {
+                validate_overlaps_owned(slice, refs.as_slice())?;
             }
         }
     }
-    let support = op.support(&engine.engine_target(), &input_metas, &target_metas);
+
+    let support = op.support(
+        &engine.engine_target(),
+        input_metas.as_slice(),
+        target_metas.as_slice(),
+    );
     if matches!(support, Support::Unsupported) {
         return Err(Error::Unsupported);
     }
 
-    let pool = engine.pool.clone();
-    let mut records = Vec::with_capacity(count);
-    match &outputs {
-        None => {
-            for meta in &metas {
-                let layout = Layout::compact(&meta.dims).map_err(TensorError::from)?;
-                records.push(TargetRecord::fresh(meta.dtype, layout, pool.clone())?);
-            }
-        }
-        Some(outputs) => {
-            for ((meta, dest), &mode) in metas.iter().zip(outputs.iter()).zip(modes) {
-                let state = match (mode, support) {
-                    (TargetMode::Overwrite, Support::Native) => TargetState::Overwrite,
-                    (TargetMode::Overwrite, Support::WithTemporary) => TargetState::StagedOverwrite,
-                    (TargetMode::Combine { alpha, beta }, Support::Native) => {
-                        TargetState::NativeCombine { alpha, beta }
-                    }
-                    (TargetMode::Combine { alpha, beta }, Support::WithTemporary) => {
-                        TargetState::Combine { alpha, beta }
-                    }
-                    (_, Support::Unsupported) => unreachable!("checked above"),
-                };
-                match state {
-                    TargetState::Overwrite | TargetState::NativeCombine { .. } => {
-                        records.push(TargetRecord::caller(
-                            meta.dtype,
-                            dest.layout().clone(),
-                            state,
-                            pool.clone(),
-                        ));
-                    }
-                    TargetState::StagedOverwrite | TargetState::Combine { .. } => {
-                        let layout = Layout::compact(&meta.dims).map_err(TensorError::from)?;
-                        let mut record = TargetRecord::fresh(meta.dtype, layout, pool.clone())?;
-                        record.state = state;
-                        records.push(record);
-                    }
-                    TargetState::Fresh => unreachable!("fresh state is built below"),
-                }
+    let mut donated_block: Option<(usize, HostBlock)> = None;
+    if outputs.is_none() && count == 1 {
+        if let Some(owned) = owned_inputs.as_deref_mut() {
+            if let Some(index) = donation_candidate(op, owned, &metas[0], &target_metas[0].layout) {
+                let borrowed = owned[index].borrowed_storage()?;
+                let layout = owned[index].layout().clone();
+                let dtype = owned[index].dtype();
+                let borrowed_tensor = Tensor::from_block(layout, dtype, borrowed);
+                let original = std::mem::replace(&mut owned[index], borrowed_tensor);
+                let (block, _, _) = original.into_parts();
+                donated_block = Some((index, block));
             }
         }
     }
 
-    let mut targets = Vec::with_capacity(count);
-    match &mut outputs {
+    let pool = engine.pool.clone();
+    let mut records = InlineVec::<TargetRecord, N>::new();
+    let outputs_present = outputs.is_some();
+    for (index, target_meta) in target_metas.into_iter().enumerate() {
+        let meta = &metas[index];
+        let layout = target_meta.layout;
+        let state = match (outputs_present, target_meta.mode, support) {
+            (false, _, _) => TargetState::Fresh,
+            (true, TargetMode::Overwrite, Support::Native) => TargetState::Overwrite,
+            (true, TargetMode::Overwrite, Support::WithTemporary) => TargetState::StagedOverwrite,
+            (true, TargetMode::Combine { alpha, beta }, Support::Native) => {
+                TargetState::NativeCombine { alpha, beta }
+            }
+            (true, TargetMode::Combine { alpha, beta }, Support::WithTemporary) => {
+                TargetState::Combine { alpha, beta }
+            }
+            (_, _, Support::Unsupported) => unreachable!("checked above"),
+        };
+        if let Some((donated_index, _)) = &donated_block {
+            if *donated_index == index {
+                let (_, block) = donated_block.take().expect("checked donation index");
+                records.push(TargetRecord::donated(meta.dtype, layout, block));
+                continue;
+            }
+        }
+        match state {
+            TargetState::Fresh => {
+                let len = compact_lens[index];
+                records.push(TargetRecord::fresh_compact(
+                    meta.dtype,
+                    layout,
+                    len,
+                    pool.clone(),
+                )?);
+            }
+            TargetState::Overwrite | TargetState::NativeCombine { .. } => {
+                records.push(TargetRecord::caller(
+                    meta.dtype,
+                    layout,
+                    state,
+                    pool.clone(),
+                ));
+            }
+            TargetState::StagedOverwrite | TargetState::Combine { .. } => {
+                let (compact, len) =
+                    Layout::compact_counted(meta.dims.as_slice()).map_err(TensorError::from)?;
+                compact_lens.as_mut_slice()[index] = len;
+                records.push(TargetRecord::fresh_with_state(
+                    meta.dtype,
+                    compact,
+                    len,
+                    state,
+                    pool.clone(),
+                )?);
+            }
+        }
+    }
+
+    let mut targets = InlineVec::<Target<'_>, 4>::new();
+    match outputs.as_deref_mut() {
         None => {
             for record in records.iter_mut() {
                 targets.push(Target::fresh(record));
             }
         }
-        Some(outputs) => {
-            let mut slot_iter = records.iter_mut();
-            let mut out_iter = outputs.iter_mut();
-            for &mode in modes {
-                let record = slot_iter.next().expect("record count matches modes");
-                let out = out_iter.next().expect("output count matches modes");
-                match (mode, support) {
-                    (_, Support::Native) => targets.push(Target::overwrite(record, out)),
+        Some(destinations) => {
+            let mut dest_iter = destinations.iter_mut();
+            for (index, record) in records.iter_mut().enumerate() {
+                let dest = dest_iter.next().ok_or(Error::Shape)?;
+                match (modes[index], support) {
+                    (_, Support::Native) => targets.push(Target::overwrite(record, dest)),
                     _ => targets.push(Target::fresh(record)),
                 }
             }
         }
     }
 
+    let mut input_refs = InlineVec::<&Tensor, 4>::new();
+    if let Some(slice) = borrowed_inputs {
+        for input in slice {
+            input_refs.push(input);
+        }
+    } else if let Some(slice) = owned_inputs.as_deref() {
+        for input in slice {
+            input_refs.push(input);
+        }
+    }
+
     let call = Call {
         op: identity(op),
         engine,
-        inputs,
+        inputs: input_refs.as_slice(),
         targets: Targets(targets),
     };
     let outcome = catch_unwind(AssertUnwindSafe(|| op.run(call)));
@@ -666,12 +1448,13 @@ fn invoke(
             return Err(Error::EngineBroken(cause));
         }
     }
-    for record in &records {
+    for record in records.as_slice() {
         if !record.written {
             return Err(Error::Unwritten);
         }
     }
-    let mut results = Vec::with_capacity(count);
+
+    let mut results = InlineVec::<Tensor, N>::new();
     for (index, record) in records.into_iter().enumerate() {
         match record.state {
             TargetState::Fresh => {
@@ -683,7 +1466,7 @@ fn invoke(
                 let block = record.block.ok_or(Error::Unwritten)?;
                 let temp = Tensor::from_block(record.layout, record.dtype, block);
                 let dest = outputs
-                    .as_mut()
+                    .as_deref_mut()
                     .and_then(|outputs| outputs.get_mut(index))
                     .ok_or(Error::Shape)?;
                 copy_into(dest, &temp)?;
@@ -692,7 +1475,7 @@ fn invoke(
                 let block = record.block.ok_or(Error::Unwritten)?;
                 let temp = Tensor::from_block(record.layout, record.dtype, block);
                 let dest = outputs
-                    .as_mut()
+                    .as_deref_mut()
                     .and_then(|outputs| outputs.get_mut(index))
                     .ok_or(Error::Shape)?;
                 combine_into(dest, &temp, alpha, beta)?;
@@ -700,6 +1483,39 @@ fn invoke(
         }
     }
     Ok(results)
+}
+
+fn validate_overlaps_owned(inputs: &[Tensor], destinations: &[&Tensor]) -> Result<(), Error> {
+    let mut spans = InlineVec::<(&Tensor, std::ops::Range<usize>, bool), 8>::new();
+    for input in inputs {
+        spans.push((input, byte_span(input)?, false));
+    }
+    for dest in destinations {
+        spans.push((*dest, byte_span(dest)?, true));
+    }
+    let spans = spans.as_slice();
+    for i in 0..spans.len() {
+        for j in (i + 1)..spans.len() {
+            let (a, span_a, dest_a) = &spans[i];
+            let (b, span_b, dest_b) = &spans[j];
+            if a.storage_identity() == b.storage_identity()
+                && (*dest_a || *dest_b)
+                && ranges_overlap(span_a, span_b)
+            {
+                return Err(Error::Overlap);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn panic_cause(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("non-string kernel panic")
+        .to_owned()
 }
 
 fn copy_into(dest: &mut Tensor, temp: &Tensor) -> Result<(), Error> {
@@ -832,4 +1648,24 @@ fn combine_typed<T: CombineElement>(
         };
     }
     Ok(())
+}
+
+// InlineVec is a slice-like container; IntoIterator is provided through
+// `into_iter` without requiring a public trait implementation.
+impl<'a, T, const N: usize> IntoIterator for &'a InlineVec<T, N> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
+    }
+}
+
+impl<'a, T, const N: usize> IntoIterator for &'a mut InlineVec<T, N> {
+    type Item = &'a mut T;
+    type IntoIter = std::slice::IterMut<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_mut_slice().iter_mut()
+    }
 }

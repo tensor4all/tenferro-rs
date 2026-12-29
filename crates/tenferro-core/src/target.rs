@@ -175,11 +175,12 @@ pub(crate) struct TargetRecord {
 }
 
 impl TargetRecord {
-    pub(crate) fn fresh(dtype: DType, layout: Layout, pool: HostPool) -> Result<Self, Error> {
-        if !layout.is_injective() {
-            return Err(Error::Layout);
-        }
-        let len = layout.span().map_err(TensorError::from)?.end;
+    pub(crate) fn fresh_compact(
+        dtype: DType,
+        layout: Layout,
+        len: usize,
+        pool: HostPool,
+    ) -> Result<Self, Error> {
         let block = Native::uninit_dyn(dtype, len, Some(&pool))?;
         Ok(Self {
             dtype,
@@ -192,6 +193,18 @@ impl TargetRecord {
             written: false,
             block: Some(HostBlock::Native(block)),
         })
+    }
+
+    pub(crate) fn fresh_with_state(
+        dtype: DType,
+        layout: Layout,
+        len: usize,
+        state: TargetState,
+        pool: HostPool,
+    ) -> Result<Self, Error> {
+        let mut record = Self::fresh_compact(dtype, layout, len, pool)?;
+        record.state = state;
+        Ok(record)
     }
 
     pub(crate) fn donated(dtype: DType, layout: Layout, block: HostBlock) -> Self {
@@ -747,8 +760,8 @@ mod tests {
         let pool = HostPool::new(1024);
         let layout = Layout::compact(&[1]).unwrap();
         let mut first_record =
-            TargetRecord::fresh(DType::F32, layout.clone(), pool.clone()).unwrap();
-        let mut second_record = TargetRecord::fresh(DType::F32, layout, pool).unwrap();
+            TargetRecord::fresh_compact(DType::F32, layout.clone(), 1, pool.clone()).unwrap();
+        let mut second_record = TargetRecord::fresh_compact(DType::F32, layout, 1, pool).unwrap();
         let mut first = Target::fresh(&mut first_record);
         let mut second = Target::fresh(&mut second_record);
 

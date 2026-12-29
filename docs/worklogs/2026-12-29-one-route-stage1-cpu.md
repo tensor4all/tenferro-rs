@@ -37,4 +37,18 @@ Result of the retained run (raw samples in `docs/worklogs/2026-12-29-one-route-c
 | 64 | 809.93 ns | 138.49 ns | 671.00 ns | 0.51 ns | true | 8 | 1 | REPORT |
 | 1024 | 3984.85 ns | 2989.60 ns | 993.65 ns | 12.55 ns | true | 8 | 1 | REPORT |
 
-Decision: the CPU gate does not pass yet at n = 4 (673 ns above the paired bare arm, limit 60 ns). The current entry performs 8 heap allocations per call against 1 for the bare arm (meta vector and dims, input/target meta vectors, records, targets and results vectors), and the FFT still does a plan-cache and scratch-cache lookup per call. Fixing the O(n) `Layout::is_injective` check and the compact-input gather path already removed the ~23 µs n = 1024 regression; the remaining gap is entry allocation and lookup overhead.
+Decision on that run: the CPU gate did not pass at n = 4 (673 ns above the paired bare arm, limit 60 ns). The entry performed 8 heap allocations per call against 1 for the bare arm.
+
+## Entry refactor after the owner's breakdown comment (issuecomment-8177894325)
+
+Applied the five requested changes: O1 `Op::infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<()>` with inline `Dims`/`Metas` and inline entry containers; compute each compact layout once and pass it through `TargetMeta`, `TargetRecord` and the kernel without reconstructing or re-validating it; cheap internal hashing for the plan cache and linear lookup for scratch; `Layout` stored as plain inline arrays up to rank 8 with a single shared allocation above rank 8 (tested at ranks 8, 9 and 32 through construction, clone, equality, transpose and an entry op); and a single validated entry generic over the inline output capacity, used by `apply`, `apply_owned`, `apply_outputs` and `run_into`. Donation is consolidated into that single entry, K3 overlap uses enclosing byte spans, support is checked before donation, and the harness bare arm reads the same input values.
+
+Orientation run on minisforum-w5 after the refactor (not the authoritative gate machine; the gate is measured on evo2 by bench):
+
+| n | ours median | bare median | median paired diff | A/A median abs | valid | ours alloc/call | bare alloc/call |
+|---:|---:|---:|---:|---:|---|---:|---:|
+| 4 | 621.06 ns | 25.27 ns | 595.76 ns | 0.05 ns | true | 0 | 1 |
+| 64 | 737.89 ns | 138.58 ns | 599.00 ns | 0.28 ns | true | 0 | 1 |
+| 1024 | 3866.20 ns | 3133.95 ns | 735.90 ns | 20.05 ns | true | 0 | 1 |
+
+Raw samples: `docs/worklogs/2026-12-29-one-route-cpu-fft-gate-raw-after-entry-refactor.txt`. Load average before the run was 9.29 / 10.32 / 8.24; pinned to CPU 2. The minisforum numbers are orientation only and do not decide the 60 ns gate.

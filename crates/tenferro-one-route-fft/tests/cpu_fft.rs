@@ -2,7 +2,7 @@ use num_complex::Complex64;
 use tenferro_core::{
     engine::EngineTarget,
     layout::Layout,
-    op::{apply, apply_owned, run_into, run_into_with_modes, Meta, Op, Support},
+    op::{apply, apply_owned, run_into, run_into_with_modes, Dims, Meta, Op, Support},
     target::{Coeff, TargetMeta, TargetMode},
     tensor::{DType, Dyn, Rank, Tensor},
 };
@@ -52,7 +52,7 @@ fn c2c_support_reports_native_and_temporary_destinations() {
     let op = op();
     let meta = Meta {
         dtype: DType::C64,
-        dims: vec![2, 2],
+        dims: Dims::new(&[2, 2]),
     };
     let target = EngineTarget::new(tenferro_core::engine::Placement::Host);
     let compact = TargetMeta {

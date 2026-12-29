@@ -5,10 +5,9 @@ use rustfft::{Fft, FftNum, FftPlanner};
 use std::sync::Arc;
 use tenferro_core::{
     engine::{EngineTarget, Execution},
-    layout::Layout,
-    op::{Alias, AliasKind, Call, Error, Meta, Op, Support},
+    op::{Alias, AliasKind, Call, Error, Meta, Metas, Op, Shapes, Support},
     target::{Target, TargetMeta, TargetMode},
-    tensor::{DType, Element, Tensor, TensorError},
+    tensor::{DType, Element, Tensor},
 };
 use tenferro_cpu::one_route::CpuExt;
 
@@ -69,8 +68,10 @@ impl C2c {
         let n = dims[axis];
         let inner: usize = dims[..axis].iter().product();
         let count: usize = dims.iter().product();
-        let expected = Layout::compact(dims).map_err(TensorError::from)?;
-        if y.layout() != &expected {
+        if y.layout().dims() != dims {
+            return Err(Error::Shape);
+        }
+        if !y.layout().is_compact() {
             return Err(Error::Layout);
         }
         if count == 0 {
@@ -211,19 +212,19 @@ impl C2c {
 struct Plan<T>(Arc<dyn Fft<T>>);
 
 impl Op for C2c {
-    fn infer(&self, inputs: &[&Tensor]) -> Result<Vec<Meta>, Error> {
+    fn infer(&self, _cx: &mut Shapes, inputs: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
         let [x] = inputs else {
             return Err(Error::Shape);
         };
-        if !matches!(x.dtype(), DType::C32 | DType::C64) {
+        if !matches!(x.dtype, DType::C32 | DType::C64) {
             return Err(Error::Unsupported);
         }
-        self.axis(x.layout().dims())?;
-        let _ = Layout::compact(x.layout().dims()).map_err(TensorError::from)?;
-        Ok(vec![Meta {
-            dtype: x.dtype(),
-            dims: x.layout().dims().to_vec(),
-        }])
+        self.axis(x.dims.as_slice())?;
+        outputs.push(Meta {
+            dtype: x.dtype,
+            dims: x.dims.clone(),
+        });
+        Ok(())
     }
 
     fn support(&self, target: &EngineTarget, inputs: &[Meta], outputs: &[TargetMeta]) -> Support {

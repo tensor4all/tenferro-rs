@@ -8,11 +8,43 @@ use crate::{
 use std::{
     any::{Any, TypeId},
     collections::HashMap,
+    hash::{BuildHasherDefault, Hasher},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
     },
 };
+
+#[derive(Default)]
+struct FastHasher(u64);
+
+impl Hasher for FastHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let mut hash = self.0;
+        for &byte in bytes {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        self.0 = hash;
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.0 = (self.0 ^ value).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
+    }
+
+    fn write_u8(&mut self, value: u8) {
+        self.0 = (self.0 ^ u64::from(value)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
 
 static NEXT_DOMAIN: AtomicU64 = AtomicU64::new(1);
 
@@ -111,8 +143,8 @@ pub struct Engine {
     submission: u64,
     pub(crate) pool: HostPool,
     pub(crate) broken: Option<String>,
-    plans: HashMap<(TypeId, usize, bool), Arc<dyn Any + Send + Sync>>,
-    scratch: HashMap<TypeId, Box<dyn Any>>,
+    plans: FastMap<(TypeId, usize, bool), Arc<dyn Any + Send + Sync>>,
+    scratch: Vec<(TypeId, Box<dyn Any>)>,
 }
 
 /// A scoped execution borrow; it cannot replace the validated engine.
@@ -139,8 +171,8 @@ impl Engine {
             submission: 0,
             pool: HostPool::new(1 << 20),
             broken: None,
-            plans: HashMap::new(),
-            scratch: HashMap::new(),
+            plans: FastMap::default(),
+            scratch: Vec::new(),
         }
     }
 
@@ -252,12 +284,21 @@ impl Execution<'_> {
     /// Panics if the cached scratch entry for `T` cannot be downcast to
     /// `Vec<T>` (an internal invariant violation).
     pub fn scratch<T: Copy + 'static>(&mut self, len: usize, value: T) -> &mut [T] {
-        let buf = self
+        let key = TypeId::of::<T>();
+        let position = self
             .0
             .scratch
-            .entry(TypeId::of::<T>())
-            .or_insert_with(|| Box::new(Vec::<T>::new()));
-        let buf = buf
+            .iter()
+            .position(|(entry_type, _)| *entry_type == key);
+        let index = match position {
+            Some(index) => index,
+            None => {
+                self.0.scratch.push((key, Box::new(Vec::<T>::new())));
+                self.0.scratch.len() - 1
+            }
+        };
+        let buf = self.0.scratch[index]
+            .1
             .downcast_mut::<Vec<T>>()
             .expect("scratch type is part of the key");
         if buf.len() < len {

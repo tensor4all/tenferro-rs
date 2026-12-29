@@ -62,19 +62,20 @@ pub fn engine(pool: threadteam::Pool) -> Engine {
 mod tests {
     use super::*;
     use tenferro_core::{
-        op::{apply, Call, Error, Meta, Op},
-        tensor::{DType, Tensor},
+        op::{apply, Call, Dims, Error, Meta, Metas, Op, Shapes},
+        tensor::DType,
     };
 
     #[derive(Debug)]
     struct Probe;
 
     impl Op for Probe {
-        fn infer(&self, _: &[&Tensor]) -> Result<Vec<Meta>, Error> {
-            Ok(vec![Meta {
+        fn infer(&self, _: &mut Shapes, _: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+            outputs.push(Meta {
                 dtype: DType::F64,
-                dims: vec![1],
-            }])
+                dims: Dims::new(&[1]),
+            });
+            Ok(())
         }
 
         fn run(&self, call: Call<'_>) -> Result<(), Error> {

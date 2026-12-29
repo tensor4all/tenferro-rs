@@ -6,7 +6,7 @@ use tenferro_core::{
     layout::Layout,
     op::{
         apply, apply_outputs, apply_owned, run_into, run_into_with_modes, Alias, AliasKind, Call,
-        Error, Meta, Op, Support,
+        Dims, Error, Meta, Metas, Op, Shapes, Support,
     },
     storage::ReadOnlyHost,
     target::{Coeff, Target, TargetMeta, TargetMode},
@@ -40,11 +40,12 @@ struct Constant {
 }
 
 impl Op for Constant {
-    fn infer(&self, _: &[&Tensor]) -> Result<Vec<Meta>, Error> {
-        Ok(vec![Meta {
+    fn infer(&self, _: &mut Shapes, _: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+        outputs.push(Meta {
             dtype: DType::F64,
-            dims: self.dims.clone(),
-        }])
+            dims: Dims::new(&self.dims),
+        });
+        Ok(())
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
@@ -161,17 +162,16 @@ fn k3_rejects_overlapping_multi_output_destinations_before_writing() {
     #[derive(Debug)]
     struct Two;
     impl Op for Two {
-        fn infer(&self, _: &[&Tensor]) -> Result<Vec<Meta>, Error> {
-            Ok(vec![
-                Meta {
-                    dtype: DType::F64,
-                    dims: vec![1],
-                },
-                Meta {
-                    dtype: DType::F64,
-                    dims: vec![1],
-                },
-            ])
+        fn infer(&self, _: &mut Shapes, _: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+            outputs.push(Meta {
+                dtype: DType::F64,
+                dims: Dims::new(&[1]),
+            });
+            outputs.push(Meta {
+                dtype: DType::F64,
+                dims: Dims::new(&[1]),
+            });
+            Ok(())
         }
         fn run(&self, call: Call<'_>) -> Result<(), Error> {
             let (_, _, mut targets) = call.open(self)?;
@@ -198,11 +198,12 @@ fn call_open_rejects_another_type_or_instance_but_accepts_zero_sized_ops() {
     #[derive(Debug)]
     struct Other;
     impl Op for Other {
-        fn infer(&self, _: &[&Tensor]) -> Result<Vec<Meta>, Error> {
-            Ok(vec![Meta {
+        fn infer(&self, _: &mut Shapes, _: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+            outputs.push(Meta {
                 dtype: DType::F64,
-                dims: vec![1],
-            }])
+                dims: Dims::new(&[1]),
+            });
+            Ok(())
         }
         fn run(&self, call: Call<'_>) -> Result<(), Error> {
             let _ = call.open(self)?;
@@ -213,11 +214,12 @@ fn call_open_rejects_another_type_or_instance_but_accepts_zero_sized_ops() {
     #[derive(Debug)]
     struct ForwardOther;
     impl Op for ForwardOther {
-        fn infer(&self, _: &[&Tensor]) -> Result<Vec<Meta>, Error> {
-            Ok(vec![Meta {
+        fn infer(&self, _: &mut Shapes, _: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+            outputs.push(Meta {
                 dtype: DType::F64,
-                dims: vec![1],
-            }])
+                dims: Dims::new(&[1]),
+            });
+            Ok(())
         }
         fn run(&self, call: Call<'_>) -> Result<(), Error> {
             let _ = call.open(&Other)?;
@@ -230,11 +232,12 @@ fn call_open_rejects_another_type_or_instance_but_accepts_zero_sized_ops() {
         id: u64,
     }
     impl Op for ForwardSame {
-        fn infer(&self, _: &[&Tensor]) -> Result<Vec<Meta>, Error> {
-            Ok(vec![Meta {
+        fn infer(&self, _: &mut Shapes, _: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+            outputs.push(Meta {
                 dtype: DType::F64,
-                dims: vec![1],
-            }])
+                dims: Dims::new(&[1]),
+            });
+            Ok(())
         }
         fn run(&self, call: Call<'_>) -> Result<(), Error> {
             let other = ForwardSame { id: self.id + 1 };
@@ -246,11 +249,12 @@ fn call_open_rejects_another_type_or_instance_but_accepts_zero_sized_ops() {
     #[derive(Debug)]
     struct Zst;
     impl Op for Zst {
-        fn infer(&self, _: &[&Tensor]) -> Result<Vec<Meta>, Error> {
-            Ok(vec![Meta {
+        fn infer(&self, _: &mut Shapes, _: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+            outputs.push(Meta {
                 dtype: DType::F64,
-                dims: vec![1],
-            }])
+                dims: Dims::new(&[1]),
+            });
+            Ok(())
         }
         fn run(&self, call: Call<'_>) -> Result<(), Error> {
             let (_, _, mut targets) = call.open(self)?;
@@ -277,12 +281,13 @@ fn configuration_changed_after_inference_cannot_change_validated_target() {
         dims: Mutex<usize>,
     }
     impl Op for Changing {
-        fn infer(&self, _: &[&Tensor]) -> Result<Vec<Meta>, Error> {
+        fn infer(&self, _: &mut Shapes, _: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
             let dims = *self.dims.lock().unwrap();
-            Ok(vec![Meta {
+            outputs.push(Meta {
                 dtype: DType::F64,
-                dims: vec![dims],
-            }])
+                dims: Dims::new(&[dims]),
+            });
+            Ok(())
         }
         fn run(&self, call: Call<'_>) -> Result<(), Error> {
             *self.dims.lock().unwrap() = 99;
@@ -307,11 +312,12 @@ fn unfinished_reacquired_and_forgotten_guards_leave_outputs_unwritten() {
     #[derive(Debug)]
     struct Unfinished;
     impl Op for Unfinished {
-        fn infer(&self, _: &[&Tensor]) -> Result<Vec<Meta>, Error> {
-            Ok(vec![Meta {
+        fn infer(&self, _: &mut Shapes, _: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+            outputs.push(Meta {
                 dtype: DType::F64,
-                dims: vec![1],
-            }])
+                dims: Dims::new(&[1]),
+            });
+            Ok(())
         }
         fn run(&self, call: Call<'_>) -> Result<(), Error> {
             let (_, _, mut targets) = call.open(self)?;
@@ -323,11 +329,12 @@ fn unfinished_reacquired_and_forgotten_guards_leave_outputs_unwritten() {
     #[derive(Debug)]
     struct Reacquire;
     impl Op for Reacquire {
-        fn infer(&self, _: &[&Tensor]) -> Result<Vec<Meta>, Error> {
-            Ok(vec![Meta {
+        fn infer(&self, _: &mut Shapes, _: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+            outputs.push(Meta {
                 dtype: DType::F64,
-                dims: vec![1],
-            }])
+                dims: Dims::new(&[1]),
+            });
+            Ok(())
         }
         fn run(&self, call: Call<'_>) -> Result<(), Error> {
             let (_, _, mut targets) = call.open(self)?;
@@ -342,11 +349,12 @@ fn unfinished_reacquired_and_forgotten_guards_leave_outputs_unwritten() {
     struct Forgotten;
     #[allow(clippy::forget_non_drop)]
     impl Op for Forgotten {
-        fn infer(&self, _: &[&Tensor]) -> Result<Vec<Meta>, Error> {
-            Ok(vec![Meta {
+        fn infer(&self, _: &mut Shapes, _: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+            outputs.push(Meta {
                 dtype: DType::F64,
-                dims: vec![1],
-            }])
+                dims: Dims::new(&[1]),
+            });
+            Ok(())
         }
         fn run(&self, call: Call<'_>) -> Result<(), Error> {
             let (_, _, mut targets) = call.open(self)?;
@@ -376,11 +384,12 @@ fn error_halfway_keeps_caller_initialized_and_engine_usable() {
     #[derive(Debug)]
     struct HalfError;
     impl Op for HalfError {
-        fn infer(&self, _: &[&Tensor]) -> Result<Vec<Meta>, Error> {
-            Ok(vec![Meta {
+        fn infer(&self, _: &mut Shapes, _: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+            outputs.push(Meta {
                 dtype: DType::F64,
-                dims: vec![2],
-            }])
+                dims: Dims::new(&[2]),
+            });
+            Ok(())
         }
         fn run(&self, call: Call<'_>) -> Result<(), Error> {
             let (_, _, mut targets) = call.open(self)?;
@@ -420,11 +429,12 @@ fn panic_halfway_breaks_engine_and_recovery_restores_it() {
     #[derive(Debug)]
     struct HalfPanic;
     impl Op for HalfPanic {
-        fn infer(&self, _: &[&Tensor]) -> Result<Vec<Meta>, Error> {
-            Ok(vec![Meta {
+        fn infer(&self, _: &mut Shapes, _: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+            outputs.push(Meta {
                 dtype: DType::F64,
-                dims: vec![2],
-            }])
+                dims: Dims::new(&[2]),
+            });
+            Ok(())
         }
         fn run(&self, call: Call<'_>) -> Result<(), Error> {
             let (_, _, mut targets) = call.open(self)?;
@@ -462,17 +472,16 @@ fn two_output_failure_after_finishing_first_is_observable_by_caller() {
     #[derive(Debug)]
     struct TwoFailure;
     impl Op for TwoFailure {
-        fn infer(&self, _: &[&Tensor]) -> Result<Vec<Meta>, Error> {
-            Ok(vec![
-                Meta {
-                    dtype: DType::F64,
-                    dims: vec![1],
-                },
-                Meta {
-                    dtype: DType::F64,
-                    dims: vec![1],
-                },
-            ])
+        fn infer(&self, _: &mut Shapes, _: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+            outputs.push(Meta {
+                dtype: DType::F64,
+                dims: Dims::new(&[1]),
+            });
+            outputs.push(Meta {
+                dtype: DType::F64,
+                dims: Dims::new(&[1]),
+            });
+            Ok(())
         }
         fn run(&self, call: Call<'_>) -> Result<(), Error> {
             let (_, _, mut targets) = call.open(self)?;
@@ -532,11 +541,12 @@ fn overwrite_and_beta_zero_ignore_nan_and_combine_handles_complex() {
     #[derive(Debug)]
     struct ComplexConstant;
     impl Op for ComplexConstant {
-        fn infer(&self, _: &[&Tensor]) -> Result<Vec<Meta>, Error> {
-            Ok(vec![Meta {
+        fn infer(&self, _: &mut Shapes, _: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+            outputs.push(Meta {
                 dtype: DType::C64,
-                dims: vec![1],
-            }])
+                dims: Dims::new(&[1]),
+            });
+            Ok(())
         }
         fn run(&self, call: Call<'_>) -> Result<(), Error> {
             let (_, _, mut targets) = call.open(self)?;
@@ -601,17 +611,16 @@ fn apply_outputs_returns_all_fresh_outputs_and_counter_checks() {
     #[derive(Debug)]
     struct Two;
     impl Op for Two {
-        fn infer(&self, _: &[&Tensor]) -> Result<Vec<Meta>, Error> {
-            Ok(vec![
-                Meta {
-                    dtype: DType::F64,
-                    dims: vec![2],
-                },
-                Meta {
-                    dtype: DType::F64,
-                    dims: vec![1],
-                },
-            ])
+        fn infer(&self, _: &mut Shapes, _: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+            outputs.push(Meta {
+                dtype: DType::F64,
+                dims: Dims::new(&[2]),
+            });
+            outputs.push(Meta {
+                dtype: DType::F64,
+                dims: Dims::new(&[1]),
+            });
+            Ok(())
         }
         fn run(&self, call: Call<'_>) -> Result<(), Error> {
             let (_, _, mut targets) = call.open(self)?;
@@ -659,17 +668,18 @@ fn linear_offset(layout: &Layout, linear: usize) -> usize {
 struct Echo;
 
 impl Op for Echo {
-    fn infer(&self, inputs: &[&Tensor]) -> Result<Vec<Meta>, Error> {
+    fn infer(&self, _: &mut Shapes, inputs: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
         let [x] = inputs else {
             return Err(Error::Shape);
         };
-        if x.dtype() != DType::F64 {
+        if x.dtype != DType::F64 {
             return Err(Error::Unsupported);
         }
-        Ok(vec![Meta {
-            dtype: x.dtype(),
-            dims: x.layout().dims().to_vec(),
-        }])
+        outputs.push(Meta {
+            dtype: x.dtype,
+            dims: x.dims.clone(),
+        });
+        Ok(())
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
@@ -691,14 +701,15 @@ impl Op for Echo {
 struct TwoEcho;
 
 impl Op for TwoEcho {
-    fn infer(&self, inputs: &[&Tensor]) -> Result<Vec<Meta>, Error> {
+    fn infer(&self, _: &mut Shapes, inputs: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
         let [x, _] = inputs else {
             return Err(Error::Shape);
         };
-        Ok(vec![Meta {
-            dtype: x.dtype(),
-            dims: x.layout().dims().to_vec(),
-        }])
+        outputs.push(Meta {
+            dtype: x.dtype,
+            dims: x.dims.clone(),
+        });
+        Ok(())
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
@@ -892,17 +903,18 @@ fn combine_typed<T: TestScalar>(x: &Tensor, target: &mut Target<'_>) -> Result<(
 }
 
 impl Op for NativeCombine {
-    fn infer(&self, inputs: &[&Tensor]) -> Result<Vec<Meta>, Error> {
+    fn infer(&self, _: &mut Shapes, inputs: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
         let [x] = inputs else {
             return Err(Error::Shape);
         };
-        if !matches!(x.dtype(), DType::F64 | DType::C64) {
+        if !matches!(x.dtype, DType::F64 | DType::C64) {
             return Err(Error::Unsupported);
         }
-        Ok(vec![Meta {
-            dtype: x.dtype(),
-            dims: x.layout().dims().to_vec(),
-        }])
+        outputs.push(Meta {
+            dtype: x.dtype,
+            dims: x.dims.clone(),
+        });
+        Ok(())
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
@@ -936,7 +948,7 @@ fn native_combine_runs_directly_and_padded_destinations_use_a_temporary() {
     let x = Tensor::new([2], &[2.0_f64, 4.0]).unwrap();
     let meta = Meta {
         dtype: DType::F64,
-        dims: vec![2],
+        dims: Dims::new(&[2]),
     };
     let compact = TargetMeta {
         dtype: DType::F64,
@@ -1053,17 +1065,16 @@ fn native_combine_runs_directly_and_padded_destinations_use_a_temporary() {
 struct TokenProbe;
 
 impl Op for TokenProbe {
-    fn infer(&self, _: &[&Tensor]) -> Result<Vec<Meta>, Error> {
-        Ok(vec![
-            Meta {
-                dtype: DType::F64,
-                dims: vec![1],
-            },
-            Meta {
-                dtype: DType::F64,
-                dims: vec![1],
-            },
-        ])
+    fn infer(&self, _: &mut Shapes, _: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+        outputs.push(Meta {
+            dtype: DType::F64,
+            dims: Dims::new(&[1]),
+        });
+        outputs.push(Meta {
+            dtype: DType::F64,
+            dims: Dims::new(&[1]),
+        });
+        Ok(())
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
@@ -1114,11 +1125,12 @@ fn submission_tokens_bind_target_and_generation() {
 struct PoolPanic;
 
 impl Op for PoolPanic {
-    fn infer(&self, _: &[&Tensor]) -> Result<Vec<Meta>, Error> {
-        Ok(vec![Meta {
+    fn infer(&self, _: &mut Shapes, _: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+        outputs.push(Meta {
             dtype: DType::F64,
-            dims: vec![2],
-        }])
+            dims: Dims::new(&[2]),
+        });
+        Ok(())
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
@@ -1158,4 +1170,21 @@ fn pool_worker_panic_breaks_engine_and_recovery_restores_it() {
     engine.recover();
     let ok = apply(&constant(&[1], 5.0), &mut engine, &[]).unwrap();
     assert_eq!(read_f64(&ok), [5.0]);
+}
+
+#[test]
+fn high_rank_tensors_pass_through_the_validated_entry() {
+    let mut engine = engine();
+    for rank in [8usize, 9, 32] {
+        let dims = vec![1usize; rank];
+        let buffer = hostbuf::Buffer::from(vec![7.0_f64]);
+        let input: Tensor = Tensor::from_host_buffer(Layout::compact(&dims).unwrap(), buffer)
+            .ok()
+            .unwrap()
+            .cast::<Dyn, Dyn>()
+            .unwrap();
+        let output = apply(&Echo, &mut engine, &[&input]).unwrap();
+        assert_eq!(output.layout().dims(), dims.as_slice());
+        assert_eq!(read_logical_f64(&output), [7.0]);
+    }
 }

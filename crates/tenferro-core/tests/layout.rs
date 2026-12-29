@@ -56,3 +56,35 @@ fn compact_and_injective_edge_cases() {
     let large_zero_stride = Layout::new(&[40_000, 2], &[0, 1], 0).unwrap();
     assert!(!large_zero_stride.is_injective());
 }
+
+#[test]
+fn high_rank_layouts_construct_clone_compare_and_transpose() {
+    for rank in [8usize, 9, 32] {
+        let dims: Vec<usize> = (0..rank).map(|i| (i % 3) + 2).collect();
+        let layout = Layout::compact(&dims).unwrap();
+        assert_eq!(layout.dims(), dims.as_slice());
+        assert!(layout.is_compact());
+        let cloned = layout.clone();
+        assert_eq!(cloned, layout);
+        let perm: Vec<usize> = (0..rank).rev().collect();
+        let transposed = layout.transpose(&perm).unwrap();
+        let expected_dims: Vec<usize> = perm.iter().map(|&axis| dims[axis]).collect();
+        let expected_strides: Vec<isize> =
+            perm.iter().map(|&axis| layout.strides()[axis]).collect();
+        assert_eq!(transposed.dims(), expected_dims.as_slice());
+        assert_eq!(transposed.strides(), expected_strides.as_slice());
+        assert_ne!(transposed, layout);
+        assert_eq!(transposed.transpose(&perm).unwrap(), layout);
+
+        let non_compact = Layout::new(&dims, &vec![2_isize; rank], 0).unwrap();
+        assert_eq!(non_compact.dims(), dims.as_slice());
+        assert_eq!(non_compact.strides(), &vec![2_isize; rank][..]);
+        assert!(!non_compact.is_compact());
+        assert_eq!(non_compact.clone(), non_compact);
+    }
+    assert!(Layout::compact(&[2, 3]).unwrap().transpose(&[0]).is_err());
+    assert!(Layout::compact(&[2, 3])
+        .unwrap()
+        .transpose(&[0, 0])
+        .is_err());
+}

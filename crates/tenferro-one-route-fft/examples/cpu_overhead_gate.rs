@@ -52,8 +52,8 @@ unsafe impl GlobalAlloc for CountingAlloc {
 #[global_allocator]
 static GLOBAL: CountingAlloc = CountingAlloc;
 
-fn bare_call(n: usize, plan: &std::sync::Arc<dyn Fft<f64>>, scratch: &mut [Complex64]) {
-    let mut data = vec![Complex64::new(1.0, 0.5); n];
+fn bare_call(values: &[Complex64], plan: &std::sync::Arc<dyn Fft<f64>>, scratch: &mut [Complex64]) {
+    let mut data = values.to_vec();
     plan.process_with_scratch(&mut data, scratch);
     std::hint::black_box(data);
 }
@@ -77,10 +77,8 @@ fn main() {
             64 => 300,
             _ => 20,
         };
-        let input: Tensor = Tensor::new([n], &vec![Complex64::new(1.0, 0.5); n])
-            .unwrap()
-            .cast()
-            .unwrap();
+        let values = vec![Complex64::new(1.0, 0.5); n];
+        let input: Tensor = Tensor::new([n], &values).unwrap().cast().unwrap();
         let mut engine = serial();
         let op = C2c {
             axis: -1,
@@ -92,7 +90,7 @@ fn main() {
 
         for _ in 0..200 {
             ours_call(&op, &mut engine, &input);
-            bare_call(n, &plan, &mut scratch);
+            bare_call(&values, &plan, &mut scratch);
         }
 
         let mut ours = Vec::with_capacity(blocks);
@@ -109,14 +107,14 @@ fn main() {
                 let a = t.elapsed().as_nanos() as f64 / reps as f64;
                 let t = Instant::now();
                 for _ in 0..reps {
-                    bare_call(n, &plan, &mut scratch);
+                    bare_call(&values, &plan, &mut scratch);
                 }
                 let b = t.elapsed().as_nanos() as f64 / reps as f64;
                 (a, b)
             } else {
                 let t = Instant::now();
                 for _ in 0..reps {
-                    bare_call(n, &plan, &mut scratch);
+                    bare_call(&values, &plan, &mut scratch);
                 }
                 let b = t.elapsed().as_nanos() as f64 / reps as f64;
                 let t = Instant::now();
@@ -128,12 +126,12 @@ fn main() {
             };
             let t = Instant::now();
             for _ in 0..reps {
-                bare_call(n, &plan, &mut scratch);
+                bare_call(&values, &plan, &mut scratch);
             }
             let aa1 = t.elapsed().as_nanos() as f64 / reps as f64;
             let t = Instant::now();
             for _ in 0..reps {
-                bare_call(n, &plan, &mut scratch);
+                bare_call(&values, &plan, &mut scratch);
             }
             let aa2 = t.elapsed().as_nanos() as f64 / reps as f64;
             println!(
@@ -163,7 +161,7 @@ fn main() {
         let ours_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / 100.0;
         ALLOCS.store(0, Ordering::Relaxed);
         for _ in 0..100 {
-            bare_call(n, &plan, &mut scratch);
+            bare_call(&values, &plan, &mut scratch);
         }
         let bare_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / 100.0;
         let gate = if n == 4 {
