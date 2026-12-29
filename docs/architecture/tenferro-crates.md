@@ -45,6 +45,7 @@ stack. `tenferro-xla` is a peer executor over compiled static programs, not an
 | `tenferro-xla` | Experimental StableHLO lowering and runtime-loaded PJRT plugin support for static-shaped traced programs |
 | `tenferro-ad` | Eager runtime, eager tensors, and traced AD extension traits |
 | `tenferro-linalg` | Linear algebra traced APIs, eager helpers, extension runtime, and optional linalg AD rules |
+| `tenferro-one-route-fft` | Stage 1 of the [one-route redesign](../design/one-route.md): the C2C FFT op and its CPU overhead harness; unpublished |
 | `tenferro-mpi` | Optional blocking point-to-point MPI transport adapter; `default = []`, with mutually exclusive `system` and `runtime` backends |
 | `tenferro-mpi-capi` | C entry points (cdylib) that attach `tenferro-mpi`'s transport to a communicator a host (MPI.jl, mpi4py) already owns, through native MPI handles; unpublished |
 | `tenferro-hdf5` | Optional HDF5 payload adapter behind the `hdf5` feature; published on crates.io at 0.19.0 |
@@ -159,7 +160,7 @@ tenferro-internal-cpu-kernels
 tenferro-cpu-fused        -> tenferro-tensor, tenferro-cpu-basic,
                               strided-basic, strided-fused
 tenferro-cpu              -> tenferro-runtime
-tenferro-cpu              -> tenferro-tensor, tenferro-core-ops,
+tenferro-cpu              -> tenferro-tensor, tenferro-core, tenferro-core-ops,
                               tenferro-cpu-basic,
                               tenferro-internal-cpu-kernels
 tenferro-gpu              -> tenferro-tensor, tenferro-core-ops,
@@ -178,6 +179,13 @@ tenferro-ad               -> tenferro-runtime, tenferro-internal-ops,
 tenferro-linalg           -> tenferro-runtime,
                               tenferro-tensor, tenferro-cpu
 tenferro-mpi              -> tenferro-tensor
+```
+
+That list covers the published crates. The unpublished crate of the one-route
+redesign has these dependencies:
+
+```text
+tenferro-one-route-fft    -> tenferro-core, tenferro-cpu
 ```
 
 Additional internal dependencies:

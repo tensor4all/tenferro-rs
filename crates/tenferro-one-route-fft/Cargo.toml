@@ -1,0 +1,16 @@
+[package]
+name = "tenferro-one-route-fft"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+num-complex.workspace = true
+rustfft = "6.4.1"
+tenferro-core = { path = "../tenferro-core" }
+tenferro-cpu = { path = "../tenferro-cpu" }
+
+[dev-dependencies]
+hostbuf.workspace = true

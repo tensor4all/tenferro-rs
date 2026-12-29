@@ -1,0 +1,196 @@
+use num_complex::Complex64;
+use tenferro_core::{
+    layout::Layout,
+    op::{
+        apply, run_into, run_into_with_modes, Dim, Dims, Input, Meta, Metas, Op, Shapes, Support,
+    },
+    target::{Coeff, TargetMeta, TargetMode},
+    tensor::{DType, Rank, Tensor},
+};
+use tenferro_cpu::one_route::serial;
+use tenferro_one_route_fft::{C2c, Direction, Normalisation};
+
+const INPUT: [Complex64; 4] = [
+    Complex64::new(1.0, 1.0),
+    Complex64::new(2.0, 0.0),
+    Complex64::new(3.0, -1.0),
+    Complex64::new(5.0, 2.0),
+];
+const EXPECTED: [Complex64; 4] = [
+    Complex64::new(4.0, 0.0),
+    Complex64::new(7.0, 2.0),
+    Complex64::new(-2.0, 2.0),
+    Complex64::new(-3.0, -2.0),
+];
+
+fn op() -> C2c {
+    C2c {
+        axis: -1,
+        direction: Direction::Forward,
+        normalisation: Normalisation::Backward,
+    }
+}
+
+fn input() -> Tensor<Complex64, Rank<2>> {
+    Tensor::new([2, 2], &INPUT).unwrap()
+}
+
+#[test]
+fn c2c_through_validated_cpu_entry() {
+    let input = input();
+    let mut engine = serial();
+    let output: Tensor<Complex64, Rank<2>> =
+        apply(&op(), &mut engine, [&input]).unwrap().cast().unwrap();
+    assert_eq!(output.layout().dims(), &[2, 2]);
+    assert_eq!(output.map().unwrap().host().unwrap().data(), &EXPECTED);
+}
+
+#[test]
+fn c2c_conjugates_borrowed_and_donated_operands() {
+    let mut engine = serial();
+    let input = input();
+    let reference = Tensor::new([2, 2], &INPUT.map(|x| x.conj())).unwrap();
+    let expected = apply(&op(), &mut engine, [&reference]).unwrap();
+    let expected_guard = expected.map().unwrap();
+    let expected = expected_guard.host::<Complex64>().unwrap();
+    let borrowed = apply(&op(), &mut engine, [Input::from(&input).conj()]).unwrap();
+    assert_eq!(
+        borrowed.map().unwrap().host::<Complex64>().unwrap().data(),
+        expected.data()
+    );
+    assert_eq!(input.map().unwrap().host().unwrap().data(), &INPUT);
+    let ptr = input.map().unwrap().host().unwrap().ptr();
+    let owned = input.into_dyn();
+    let donated = apply(&op(), &mut engine, [Input::from(owned).conj()]).unwrap();
+    let guard = donated.map().unwrap();
+    let result = guard.host::<Complex64>().unwrap();
+    assert_eq!(result.ptr(), ptr);
+    assert_eq!(result.data(), expected.data());
+}
+
+#[test]
+fn c2c_support_reports_native_and_temporary_destinations() {
+    let mut engine = serial();
+    let op = op();
+    let meta = Meta::new(DType::C64, Dims::new(&[2, 2]));
+    let compact = Layout::compact(&[2, 2]).unwrap();
+    let padded = Layout::new(&[2, 2], &[1, 3], 0).unwrap();
+    let combine = TargetMode::Combine {
+        alpha: Coeff::real(1.0),
+        beta: Coeff::real(1.0),
+    };
+    for (layout, mode, expected) in [
+        (&compact, TargetMode::Overwrite, Support::Native),
+        (&padded, TargetMode::Overwrite, Support::WithTemporary),
+        (&compact, combine, Support::WithTemporary),
+    ] {
+        let request = [TargetMeta::host(&meta, layout, mode)];
+        let support = op.support(engine.target(), std::slice::from_ref(&meta), &request);
+        assert_eq!(support, expected);
+    }
+    let output = apply(&op, &mut engine, [&input()]).unwrap();
+    assert_eq!(
+        output.map().unwrap().host::<Complex64>().unwrap().data(),
+        &EXPECTED
+    );
+}
+
+#[test]
+fn c2c_overwrite_padded_combine_and_donation() {
+    let mut engine = serial();
+    let x = input();
+
+    let mut dest: Tensor = Tensor::new([2, 2], &[Complex64::new(f64::NAN, 0.0); 4])
+        .unwrap()
+        .into_dyn();
+    run_into(&op(), &mut engine, [&x], std::slice::from_mut(&mut dest)).unwrap();
+    assert_eq!(
+        dest.map().unwrap().host::<Complex64>().unwrap().data(),
+        &EXPECTED
+    );
+
+    let padding = Complex64::new(99.0, -7.0);
+    let buffer = hostbuf::Buffer::from(vec![
+        Complex64::new(0.0, 0.0),
+        Complex64::new(0.0, 0.0),
+        padding,
+        Complex64::new(0.0, 0.0),
+        Complex64::new(0.0, 0.0),
+    ]);
+    let mut padded: Tensor =
+        Tensor::from_host_buffer(Layout::new(&[2, 2], &[1, 3], 0).unwrap(), buffer)
+            .ok()
+            .unwrap()
+            .into_dyn();
+    run_into(&op(), &mut engine, [&x], std::slice::from_mut(&mut padded)).unwrap();
+    {
+        let guard = padded.map().unwrap();
+        let data = guard.host::<Complex64>().unwrap().data();
+        assert_eq!(data[0], EXPECTED[0]);
+        assert_eq!(data[1], EXPECTED[1]);
+        assert_eq!(data[2], padding);
+        assert_eq!(data[3], EXPECTED[2]);
+        assert_eq!(data[4], EXPECTED[3]);
+    }
+
+    let old = Complex64::new(1.0, -2.0);
+    let mut combined: Tensor = Tensor::new([2, 2], &[old; 4]).unwrap().into_dyn();
+    let alpha = Complex64::new(2.0, 1.0);
+    let beta = Complex64::new(3.0, -1.0);
+    run_into_with_modes(
+        &op(),
+        &mut engine,
+        [&x],
+        std::slice::from_mut(&mut combined),
+        &[TargetMode::Combine {
+            alpha: Coeff::complex(alpha.re, alpha.im),
+            beta: Coeff::complex(beta.re, beta.im),
+        }],
+    )
+    .unwrap();
+    let got = combined
+        .map()
+        .unwrap()
+        .host::<Complex64>()
+        .unwrap()
+        .data()
+        .to_vec();
+    for (got, expected) in got.iter().zip(EXPECTED) {
+        assert_eq!(*got, alpha * expected + beta * old);
+    }
+
+    let owned: Tensor = input().into_dyn();
+    let original = owned.map().unwrap().host::<Complex64>().unwrap().ptr();
+    let donated = apply(&op(), &mut engine, [owned]).unwrap();
+    assert_eq!(
+        donated.map().unwrap().host::<Complex64>().unwrap().ptr(),
+        original
+    );
+    assert_eq!(
+        donated.map().unwrap().host::<Complex64>().unwrap().data(),
+        &EXPECTED
+    );
+}
+
+#[test]
+fn symbolic_and_concrete_inference_agree() {
+    let infer = |cx: &mut Shapes, dims: &[Dim]| {
+        let mut y = Metas::new();
+        op().infer(cx, &[Meta::new(DType::C64, Dims::from(dims))], &mut y)
+            .map(|()| y[0].dims.clone())
+    };
+    let mut cx = Shapes::new();
+    let dims = [cx.symbolic().unwrap(), cx.symbolic().unwrap()];
+    let symbolic = infer(&mut cx, &dims).unwrap();
+    // The transform needs a nonempty axis; the batch may be empty.
+    for inputs in [[2, 3], [0, 3], [2, 0], [0, 0]] {
+        let concrete = infer(&mut Shapes::new(), &inputs.map(Dim::new));
+        match cx.bind(&inputs) {
+            Ok(bound) => {
+                let extents: Vec<_> = symbolic.iter().map(|&d| bound.extent(d).unwrap()).collect();
+                assert!(concrete.unwrap().is(&extents));
+            }
+            Err(_) => assert!(inputs[1] == 0 && concrete.is_err()),
+        }
+    }
+}

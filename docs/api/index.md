@@ -78,6 +78,10 @@ end to end and names the test behind every claim.
 These crates are documented for contributors and crate-boundary review. They
 are not the recommended application-facing API surface.
 
+- [tenferro-core](./tenferro_core/index.html): backend-independent one-route
+  tensor, storage, layout, target and validated entry primitives
+- [tenferro-one-route-fft](./tenferro_one_route_fft/index.html): stage 1
+  host complex FFT test-support operation
 - [tenferro-tensor-core](./tenferro_tensor_core/index.html): host-only tensor
   data model, dtype tags, scalar traits, rank metadata, and metadata-only views
 - [tenferro-core-ops](./tenferro_core_ops/index.html): internal primitive

@@ -93,6 +93,7 @@ pub mod backend;
 mod batch_policy;
 mod blas1;
 mod borrowed_engine;
+pub mod one_route;
 pub(crate) mod buffer_pool {
     pub use tenferro_cpu_basic::buffer_pool::*;
 }

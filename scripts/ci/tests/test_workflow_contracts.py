@@ -394,6 +394,7 @@ class WorkflowContractTests(unittest.TestCase):
     BRANCH_FILTERED_PULL_REQUEST_WORKFLOWS = (
         ".github/workflows/ci-pr-workspace-tests.yml",
         ".github/workflows/CI_gpu.yml",
+        ".github/workflows/ci-one-route.yml",
     )
     # workflow -> the job the others need, the aggregate it feeds, and the jobs
     # that publish a required context and so must keep reporting a no-op.
@@ -406,6 +407,7 @@ class WorkflowContractTests(unittest.TestCase):
         # A title/body edit starts no `CI GPU gate` run; its skipped job gets a
         # distinct check name so it is never a `CI GPU gate` check.
         ".github/workflows/CI_gpu.yml": ("cuda-gate", "cuda-gate", ()),
+        ".github/workflows/ci-one-route.yml": ("host", "host", ()),
     }
     # `ci-gate` and `macos` keep `always()` instead of disappearing
     # (docs/design/change-aware-ci.md: a required check always reports). On an
@@ -648,6 +650,9 @@ class WorkflowContractTests(unittest.TestCase):
                             expected,
                             f"{path}:cuda-gate name for {event_name}/{action}/base={base_changed}",
                         )
+                    continue
+                if path.endswith("ci-one-route.yml"):
+                    # Integration-branch host coverage, not a main required context.
                     continue
                 for name in (
                     "CI gate (PR workspace tests)",

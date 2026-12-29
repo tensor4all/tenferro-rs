@@ -1,0 +1,45 @@
+name: One-route host tests
+
+on:
+  pull_request:
+    branches: [redesign/one-route]
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [redesign/one-route]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: one-route-${{ github.event.pull_request.number || github.sha }}${{ github.event.action == 'edited' && github.event.changes.base == null && '-edit' || '' }}
+  cancel-in-progress: ${{ github.event.action != 'edited' || github.event.changes.base != null }}
+
+jobs:
+  host:
+    if: github.event.action != 'edited' || github.event.changes.base != null
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: rustc --version
+      - run: cargo test --locked -p tenferro-core -p tenferro-one-route-fft -p tenferro-cpu
+
+  miri:
+    if: github.event.action != 'edited' || github.event.changes.base != null
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-11-25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-11-25
+          components: miri, rust-src
+      - run: rustc --version && cargo miri --version
+      - run: cargo miri test --locked -p tenferro-core
