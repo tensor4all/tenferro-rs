@@ -57,3 +57,41 @@ pub fn serial() -> Engine {
 pub fn engine(pool: threadteam::Pool) -> Engine {
     Engine::new(Cpu(Some(pool)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tenferro_core::{
+        op::{apply, Call, Error, Meta, Op},
+        tensor::{DType, Tensor},
+    };
+
+    #[derive(Debug)]
+    struct Probe;
+
+    impl Op for Probe {
+        fn infer(&self, _: &[&Tensor]) -> Result<Vec<Meta>, Error> {
+            Ok(vec![Meta {
+                dtype: DType::F64,
+                dims: vec![1],
+            }])
+        }
+
+        fn run(&self, call: Call<'_>) -> Result<(), Error> {
+            let (execution, _, mut targets) = call.open(self)?;
+            let cpu = execution.cpu().ok_or(Error::Unsupported)?;
+            let _ = cpu.pool();
+            targets[0].acquire_fresh::<f64>()?.fill(1.0);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn cpu_resources_and_pool_accessors() {
+        let mut serial_engine = serial();
+        apply(&Probe, &mut serial_engine, &[]).unwrap();
+        let pool = threadteam::Pool::builder().threads(1).build().unwrap();
+        let mut pooled = engine(pool);
+        apply(&Probe, &mut pooled, &[]).unwrap();
+    }
+}

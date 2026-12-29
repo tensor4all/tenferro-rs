@@ -426,7 +426,9 @@ impl<'a> Target<'a> {
     /// Finishes a device target after the engine enqueued all logical writes.
     ///
     /// # Errors
-    /// Rejects a token for another target or an earlier acquisition generation.
+    /// Returns [`Error::WrongTarget`] for a token belonging to another target
+    /// or with a zero or mismatched domain/submission, and [`Error::StaleToken`]
+    /// for an earlier target acquisition generation.
     ///
     /// ```
     /// use tenferro_core::target::Target;
@@ -583,7 +585,8 @@ impl<'g, 'a, T: Element> FreshGuard<'g, 'a, T> {
     /// Copies compact logical values into the target and finishes it.
     ///
     /// # Errors
-    /// Rejects a source length that does not match the logical element count.
+    /// Returns [`Error::Shape`] when `source.len()` differs from the logical
+    /// element count of the target layout.
     ///
     /// ```
     /// use tenferro_core::target::Target;
@@ -691,7 +694,8 @@ impl<'g, 'a, T: Element> WriteGuard<'g, 'a, T> {
     /// Copies compact logical values into the target and finishes it.
     ///
     /// # Errors
-    /// Rejects a source length that does not match the logical element count.
+    /// Returns [`Error::Shape`] when `source.len()` differs from the logical
+    /// element count of the target layout.
     ///
     /// ```
     /// use tenferro_core::target::Target;

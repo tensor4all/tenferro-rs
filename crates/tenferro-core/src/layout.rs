@@ -322,3 +322,13 @@ fn span(dims: &[usize], strides: &[isize], offset: isize) -> Result<Range<usize>
     }
     Ok(usize::try_from(lo).map_err(|_| LayoutError::IndexRange)?..(hi as usize + 1))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offset_at_rejects_zero_extent() {
+        assert!(Layout::compact(&[0]).unwrap().offset_at(0).is_err());
+    }
+}

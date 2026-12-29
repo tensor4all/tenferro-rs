@@ -159,7 +159,7 @@ tenferro-internal-cpu-kernels
 tenferro-cpu-fused        -> tenferro-tensor, tenferro-cpu-basic,
                               strided-basic, strided-fused
 tenferro-cpu              -> tenferro-runtime
-tenferro-cpu              -> tenferro-tensor, tenferro-core-ops,
+tenferro-cpu              -> tenferro-tensor, tenferro-core, tenferro-core-ops,
                               tenferro-cpu-basic,
                               tenferro-internal-cpu-kernels
 tenferro-gpu              -> tenferro-tensor, tenferro-core-ops,

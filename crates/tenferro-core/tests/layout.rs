@@ -35,3 +35,24 @@ fn index_overflow_and_underflow_are_rejected() {
     );
     assert_eq!(Layout::new(&[2], &[-2], 1), Err(LayoutError::IndexRange));
 }
+
+#[test]
+fn compact_and_injective_edge_cases() {
+    assert!(!Layout::new(&[2], &[1], 1).unwrap().is_compact());
+    let huge = isize::MAX as usize + 1;
+    let huge_dim = Layout::new(&[huge], &[1], 0).unwrap();
+    assert!(!huge_dim.is_compact());
+    let step_overflow = Layout::new(&[2, 1 << 62], &[1, 2], 0).unwrap();
+    assert!(!step_overflow.is_compact());
+
+    let count_overflow = Layout::new(&[usize::MAX, 2], &[0, 0], 0).unwrap();
+    assert!(!count_overflow.is_injective());
+    assert!(Layout::new(&[1], &[7], 0).unwrap().is_injective());
+
+    let large_injective = Layout::new(&[2, 40_000], &[1, 3], 0).unwrap();
+    assert!(large_injective.is_injective());
+    let large_overlap = Layout::new(&[2, 40_000], &[1, 1], 0).unwrap();
+    assert!(!large_overlap.is_injective());
+    let large_zero_stride = Layout::new(&[40_000, 2], &[0, 1], 0).unwrap();
+    assert!(!large_zero_stride.is_injective());
+}
