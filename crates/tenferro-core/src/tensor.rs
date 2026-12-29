@@ -128,6 +128,9 @@ pub enum TensorError {
     /// Backing length differs from the compact shape's element count.
     #[error("backing length does not match shape")]
     Length,
+    /// Native host allocation failed or its byte layout was too large.
+    #[error("cannot allocate native host storage")]
+    HostAllocation,
     /// Runtime dtype does not match the requested claim.
     #[error("dtype claim does not match tensor")]
     DType,
@@ -187,12 +190,40 @@ impl<T: Element, const N: usize> Tensor<T, Rank<N>> {
     /// assert!(Tensor::new([1, 2], &[3, 4]).is_ok());
     /// ```
     pub fn new(dims: [usize; N], values: &[T]) -> Result<Self, TensorError> {
+        Self::copy_native(dims, values, None)
+    }
+
+    /// Copies values into native host storage using a caller-owned cache.
+    ///
+    /// # Errors
+    /// Rejects invalid geometry, a mismatched value count or failed allocation.
+    ///
+    /// # Examples
+    /// ```
+    /// use tenferro_core::{storage::HostPool, tensor::Tensor};
+    /// let pool = HostPool::new(4096);
+    /// let tensor = Tensor::new_in([1], &[3], &pool).unwrap();
+    /// assert!(tensor.map().is_ok());
+    /// ```
+    pub fn new_in(
+        dims: [usize; N],
+        values: &[T],
+        pool: &crate::storage::HostPool,
+    ) -> Result<Self, TensorError> {
+        Self::copy_native(dims, values, Some(pool))
+    }
+
+    fn copy_native(
+        dims: [usize; N],
+        values: &[T],
+        pool: Option<&crate::storage::HostPool>,
+    ) -> Result<Self, TensorError> {
         let layout = Layout::compact(&dims)?;
         if layout.span()?.end != values.len() {
             return Err(TensorError::Length);
         }
         Ok(Self {
-            storage: HostBlock::Native(Arc::new(hostbuf::Buffer::from(values.to_vec()))),
+            storage: HostBlock::Native(crate::storage::Native::copy(values, pool)?),
             layout,
             dtype: T::TYPE,
             claim: PhantomData,
@@ -201,6 +232,34 @@ impl<T: Element, const N: usize> Tensor<T, Rank<N>> {
 }
 
 impl<T: Element> Tensor<T> {
+    /// Adopts an exclusively owned writable host buffer without copying.
+    ///
+    /// # Errors
+    /// Returns the buffer unchanged if the layout is invalid or out of bounds.
+    ///
+    /// # Examples
+    /// ```
+    /// use tenferro_core::{layout::Layout, tensor::Tensor};
+    /// let buffer = hostbuf::Buffer::from(vec![3_i32]);
+    /// let tensor = Tensor::from_host_buffer(Layout::compact(&[1]).unwrap(), buffer);
+    /// assert!(tensor.is_ok());
+    /// ```
+    pub fn from_host_buffer(
+        layout: Layout,
+        owner: hostbuf::Buffer<T>,
+    ) -> Result<Self, (TensorError, hostbuf::Buffer<T>)> {
+        match layout.span() {
+            Ok(span) if span.end <= owner.len() => Ok(Self {
+                storage: HostBlock::Adopted(Arc::new(owner)),
+                layout,
+                dtype: T::TYPE,
+                claim: PhantomData,
+            }),
+            Ok(_) => Err((TensorError::Length, owner)),
+            Err(err) => Err((err.into(), owner)),
+        }
+    }
+
     /// Adopts immutable host storage without copying. On error the caller gets
     /// the owner back. A valid layout alone does not establish readability.
     ///
@@ -341,7 +400,8 @@ pub struct HostGuard<'a, D: Ty = Dyn, R: Rk = Dyn>(&'a Tensor<D, R>);
 impl<D: Ty, R: Rk> HostGuard<'_, D, R> {
     fn raw<T: Element>(&self) -> Result<RawStridedRef<'_, T>, TensorError> {
         let values = match &self.0.storage {
-            HostBlock::Native(owner) => owner
+            HostBlock::Native(owner) => owner.as_slice().ok_or(TensorError::DType)?,
+            HostBlock::Adopted(owner) => owner
                 .downcast_ref::<hostbuf::Buffer<T>>()
                 .ok_or(TensorError::DType)?
                 .as_slice(),

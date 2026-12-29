@@ -1,4 +1,8 @@
-//! Ownership witnesses for imported storage (S1).
+//! Native and imported host storage (S1).
+
+mod native;
+pub use native::HostPool;
+pub(crate) use native::Native;
 
 use std::{any::Any, ptr::NonNull, sync::Arc};
 
@@ -6,7 +10,8 @@ use std::{any::Any, ptr::NonNull, sync::Arc};
 // allocations separate from native buffers so they cannot become writable.
 #[derive(Clone)]
 pub(crate) enum HostBlock {
-    Native(Arc<dyn Any + Send + Sync>),
+    Native(Native),
+    Adopted(Arc<dyn Any + Send + Sync>),
     ReadOnly {
         owner: Arc<dyn Any + Send + Sync>,
         readable: bool,
