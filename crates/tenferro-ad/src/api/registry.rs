@@ -399,8 +399,8 @@ api_ops! {
                 "pub const fn tenferro_ad::semantic_extension::SemanticLinearTransposeRequest<'a>::subprogram_ad(&self) -> tenferro_ad::semantic_extension::SubprogramAd<'a>",
                 "pub const fn tenferro_ad::semantic_extension::SemanticPrimalVjpRequest<'a>::subprograms(&self) -> &'a [tenferro_runtime::program::subprogram::Subprogram]",
                 "pub const fn tenferro_ad::semantic_extension::SemanticPrimalVjpRequest<'a>::subprogram_ad(&self) -> tenferro_ad::semantic_extension::SubprogramAd<'a>",
-                "pub fn tenferro_ad::semantic_extension::SubprogramAd<'_>::jvp(&self, &tenferro_runtime::program::subprogram::Subprogram, &[bool]) -> core::result::Result<tenferro_ad::semantic_transform::SemanticAdProgram, tenferro_ad::semantic_transform::SemanticAdTransformError>",
-                "pub fn tenferro_ad::semantic_extension::SubprogramAd<'_>::vjp(&self, &tenferro_runtime::program::subprogram::Subprogram, &[bool], &[bool]) -> core::result::Result<tenferro_ad::semantic_transform::SemanticAdProgram, tenferro_ad::semantic_transform::SemanticAdTransformError>",
+                "pub fn tenferro_ad::semantic_extension::SubprogramAd<'a>::jvp(&self, &tenferro_runtime::program::subprogram::Subprogram, &[bool]) -> core::result::Result<tenferro_ad::semantic_transform::SemanticAdProgram, tenferro_ad::semantic_transform::SemanticAdTransformError>",
+                "pub fn tenferro_ad::semantic_extension::SubprogramAd<'a>::vjp(&self, &tenferro_runtime::program::subprogram::Subprogram, &[bool], &[bool]) -> core::result::Result<tenferro_ad::semantic_transform::SemanticAdProgram, tenferro_ad::semantic_transform::SemanticAdTransformError>",
                 "pub fn tenferro_ad::semantic_transform::SemanticAdProgram::into_subprogram(self) -> core::result::Result<tenferro_runtime::trace_record::RecordedProgram, tenferro_runtime::program::error::ProgramFinishError>"
             ];
             scope: "differentiating the sub-programs of an extension operation inside its AD rule (`docs/design/subprograms.md`)";

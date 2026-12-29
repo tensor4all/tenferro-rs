@@ -163,7 +163,9 @@ impl SemanticAdProgram {
     ///
     /// # Errors
     ///
-    /// Returns the errors of
+    /// Returns [`ProgramFinishError::SnapshotRebuild`] when a derivative program
+    /// with bound inputs cannot be rebuilt with those inputs last, and otherwise
+    /// the errors of
     /// [`Subprogram::close`](tenferro_runtime::program::Subprogram::close).
     pub fn into_subprogram(self) -> Result<RecordedProgram, ProgramFinishError> {
         Subprogram::close(self.frozen)
