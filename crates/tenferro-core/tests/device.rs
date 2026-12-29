@@ -1,0 +1,651 @@
+//! Device storage, domains, tokens, leases and recovery on a test device whose
+//! work stays queued until it is drained (S2–S5, K2, K3b, E1–E5a).
+
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
+
+use tenferro_core::{
+    engine::{Capability, Device, Engine, EngineTarget, Execution, Lease, Placement},
+    layout::Layout,
+    op::{
+        apply, run_into, run_into_with_modes, Alias, AliasKind, Call, Error, Meta, Metas, Op,
+        Operand, Shapes, Support,
+    },
+    storage::{AllocationId, DeviceMemory, Domain},
+    target::{Coeff, SubmissionToken, Target, TargetMeta, TargetMode},
+    tensor::{DType, Tensor, TensorError, View},
+};
+
+type Cells = Arc<Mutex<Vec<f64>>>;
+
+#[derive(Debug, Clone)]
+struct Memory {
+    domain: Domain,
+    allocation: AllocationId,
+    first: usize,
+    cells: Cells,
+    writable: bool,
+    lost: Arc<Mutex<Option<String>>>,
+}
+
+impl Memory {
+    fn new(domain: Domain, values: &[f64]) -> Self {
+        Self {
+            domain,
+            allocation: AllocationId::new(),
+            first: 0,
+            cells: Arc::new(Mutex::new(values.to_vec())),
+            writable: true,
+            lost: Arc::default(),
+        }
+    }
+
+    fn tensor(&self, layout: Layout) -> Tensor {
+        // SAFETY: every cell holds an initialised `f64`.
+        unsafe { Tensor::from_device(layout, DType::F64, Box::new(self.clone())) }.unwrap()
+    }
+
+    fn values(&self) -> Vec<f64> {
+        self.cells.lock().unwrap().clone()
+    }
+}
+
+impl DeviceMemory for Memory {
+    fn domain(&self) -> Domain {
+        self.domain
+    }
+    fn allocation(&self) -> AllocationId {
+        self.allocation
+    }
+    fn byte_len(&self) -> usize {
+        8 * (self.cells.lock().unwrap().len() - self.first)
+    }
+    fn byte_offset(&self) -> usize {
+        8 * self.first
+    }
+    fn is_writable(&self) -> bool {
+        self.writable
+    }
+    fn quarantine(&self) -> Option<String> {
+        self.lost.lock().unwrap().clone()
+    }
+}
+
+type Job = Box<dyn FnOnce()>;
+
+/// Work runs, in order, when the queue is drained.
+#[derive(Clone, Default)]
+struct Queue(Rc<RefCell<Vec<Job>>>);
+
+impl Queue {
+    fn push(&self, job: impl FnOnce() + 'static) {
+        self.0.borrow_mut().push(Box::new(job));
+    }
+
+    fn drain(&self) {
+        // The borrow ends before a job runs or anything it held is dropped.
+        let jobs = std::mem::take(&mut *self.0.borrow_mut());
+        jobs.into_iter().for_each(|job| job());
+    }
+}
+
+struct Gpu {
+    domain: Domain,
+    queue: Queue,
+    combines: bool,
+    recovery: Rc<RefCell<Result<(), String>>>,
+}
+
+fn offsets(layout: &Layout) -> Vec<usize> {
+    let count: usize = layout.dims().iter().product();
+    let offset = |mut linear: usize| {
+        let axes = layout.dims().iter().zip(layout.strides());
+        axes.fold(layout.offset(), |offset, (&dim, &stride)| {
+            let index = linear % dim;
+            linear /= dim;
+            offset + index as isize * stride
+        }) as usize
+    };
+    (0..count).map(offset).collect()
+}
+
+/// Enqueues `y[i] = f(x[i], y[i])`.
+fn enqueue(
+    queue: &Queue,
+    x: (Memory, Vec<usize>),
+    y: &Target<'_>,
+    f: impl Fn(f64, f64) -> f64 + 'static,
+) {
+    let (out, places) = (y.device::<Memory>().unwrap().clone(), offsets(y.layout()));
+    queue.push(move || {
+        for (from, to) in x.1.into_iter().zip(places) {
+            let value = x.0.cells.lock().unwrap()[x.0.first + from];
+            let slot = &mut out.cells.lock().unwrap()[out.first + to];
+            *slot = f(value, *slot);
+        }
+    });
+}
+
+impl Device for Gpu {
+    fn target(&self) -> EngineTarget {
+        let target = EngineTarget::device(self.domain);
+        if self.combines {
+            target.with(Capability::COMBINE)
+        } else {
+            target
+        }
+    }
+
+    fn allocate(&mut self, bytes: usize) -> Result<Box<dyn DeviceMemory>, Error> {
+        Ok(Box::new(Memory::new(
+            self.domain,
+            &vec![f64::NAN; bytes.div_ceil(8)],
+        )))
+    }
+
+    fn combine(
+        &mut self,
+        x: View<'_>,
+        y: &mut Target<'_>,
+        mode: TargetMode,
+        token: SubmissionToken,
+    ) -> Result<(), Error> {
+        let (alpha, beta) = match mode {
+            TargetMode::Overwrite => (1.0, 0.0),
+            TargetMode::Combine { alpha, beta } => (alpha.re, beta.re),
+        };
+        let source = (x.device::<Memory>().unwrap().clone(), offsets(x.layout()));
+        enqueue(&self.queue, source, y, move |x, old| {
+            alpha * x + if beta == 0.0 { 0.0 } else { beta * old }
+        });
+        // SAFETY: the job writes every logical element.
+        unsafe { y.finish_enqueued(token) }
+    }
+
+    fn recover(&mut self) -> Result<(), String> {
+        self.queue.drain();
+        self.recovery.borrow().clone()
+    }
+}
+
+struct Fixture {
+    engine: Engine,
+    domain: Domain,
+    queue: Queue,
+    recovery: Rc<RefCell<Result<(), String>>>,
+}
+
+fn gpu(combines: bool) -> Fixture {
+    let (domain, queue) = (Domain::new(), Queue::default());
+    let recovery = Rc::new(RefCell::new(Ok(())));
+    let device = Gpu {
+        domain,
+        queue: queue.clone(),
+        combines,
+        recovery: recovery.clone(),
+    };
+    Fixture {
+        engine: Engine::new(device),
+        domain,
+        queue,
+        recovery,
+    }
+}
+
+struct Host;
+impl Device for Host {}
+
+/// `y = -x` as one queued job. The output may take over the operand.
+#[derive(Debug)]
+struct Negate;
+
+impl Op for Negate {
+    fn infer(&self, _: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+        let [x] = x else { return Err(Error::Shape) };
+        y.push(x.clone());
+        Ok(())
+    }
+
+    fn support(&self, _: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        if y.iter().all(TargetMeta::is_compact_overwrite) {
+            Support::Native
+        } else {
+            Support::WithTemporary
+        }
+    }
+
+    fn aliases(&self) -> &[Alias] {
+        &[Alias {
+            input: 0,
+            output: 0,
+            kind: AliasKind::SameLayout,
+        }]
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (mut e, x, y) = call.open(self)?;
+        let source = match x[0] {
+            Operand::Read { view, .. } => (
+                view.device::<Memory>().ok_or(Error::Unsupported)?.clone(),
+                offsets(view.layout()),
+            ),
+            Operand::InTarget { output, .. } => (
+                y[output].device::<Memory>().unwrap().clone(),
+                offsets(y[output].layout()),
+            ),
+        };
+        let queue = e.device::<Gpu>().ok_or(Error::Unsupported)?.queue.clone();
+        let token = e.submission_token(&mut y[0])?;
+        enqueue(&queue, source, &y[0], |x, _| -x);
+        // SAFETY: the job writes every logical element.
+        unsafe { y[0].finish_enqueued(token) }
+    }
+}
+
+fn compact(dims: &[usize]) -> Layout {
+    Layout::compact(dims).unwrap()
+}
+
+fn cells(tensor: &Tensor) -> Vec<f64> {
+    tensor.device::<Memory>().unwrap().values()
+}
+
+#[test]
+fn a_device_op_runs_after_submission_and_reuses_a_consumed_operand() {
+    let mut gpu = gpu(true);
+    assert_eq!(gpu.engine.target().placement(), Placement::Device);
+    let x = Memory::new(gpu.domain, &[1.0, 2.0]);
+    let y = apply(&Negate, &mut gpu.engine, [&x.tensor(compact(&[2]))]).unwrap();
+    // The queued work keeps its source alive although the tensor is gone.
+    gpu.queue.drain();
+    assert_eq!(cells(&y), [-1.0, -2.0]);
+    assert!(matches!(y.map(), Err(TensorError::NotHost)));
+
+    let allocation = y.device::<Memory>().unwrap().allocation;
+    let z = apply(&Negate, &mut gpu.engine, [y]).unwrap();
+    gpu.queue.drain();
+    assert_eq!(z.device::<Memory>().unwrap().allocation, allocation);
+    assert_eq!(cells(&z), [1.0, 2.0]);
+
+    // A shared operand is not reused.
+    let alias = z.cast::<f64, tenferro_core::tensor::Dyn>().unwrap();
+    let w = apply(&Negate, &mut gpu.engine, [z]).unwrap();
+    gpu.queue.drain();
+    assert_eq!(
+        (cells(&w), cells(&alias)),
+        (vec![-1.0, -2.0], vec![1.0, 2.0])
+    );
+}
+
+#[test]
+fn padded_and_combined_device_destinations_are_staged_once() {
+    let mut gpu = gpu(true);
+    let x = Memory::new(gpu.domain, &[1.0, 2.0]);
+    let out = Memory::new(gpu.domain, &[10.0, 99.0, 20.0]);
+    let mut y = [out.tensor(Layout::new(&[2], &[2], 0).unwrap())];
+    let mode = TargetMode::Combine {
+        alpha: Coeff::real(3.0),
+        beta: Coeff::real(1.0),
+    };
+    let x = x.tensor(compact(&[2]));
+    run_into_with_modes(&Negate, &mut gpu.engine, [&x], &mut y, &[mode]).unwrap();
+    gpu.queue.drain();
+    assert_eq!(out.values(), [7.0, 99.0, 14.0]);
+    assert_eq!(gpu.engine.usage().staged, 2);
+
+    // Without a combine kernel the call is refused before anything runs.
+    let mut plain = self::gpu(false);
+    let x = Memory::new(plain.domain, &[1.0, 2.0]).tensor(compact(&[2]));
+    let out = Memory::new(plain.domain, &[10.0, 99.0, 20.0]);
+    let mut y = [out.tensor(Layout::new(&[2], &[2], 0).unwrap())];
+    let result = run_into(&Negate, &mut plain.engine, [&x], &mut y);
+    assert!(matches!(result, Err(Error::Unsupported)));
+    assert!(plain.queue.0.borrow().is_empty());
+}
+
+#[test]
+fn placement_and_domain_are_checked_for_operands_and_destinations() {
+    let (mut one, two) = (gpu(true), gpu(true));
+    let mut host = Engine::new(Host);
+    let on_host = || Tensor::new([1], &[1.0]).unwrap().into_dyn();
+    let here = Memory::new(one.domain, &[1.0]);
+    let there = Memory::new(two.domain, &[2.0]);
+    let (local, foreign) = (here.tensor(compact(&[1])), there.tensor(compact(&[1])));
+
+    let refused = |result: Result<Tensor, Error>| result.map(|_| ()).unwrap_err();
+    assert!(matches!(
+        refused(apply(&Negate, &mut one.engine, [&on_host()])),
+        Error::Placement
+    ));
+    assert!(matches!(
+        refused(apply(&Negate, &mut host, [&local])),
+        Error::Placement
+    ));
+    assert!(matches!(
+        refused(apply(&Negate, &mut one.engine, [&foreign])),
+        Error::Domain
+    ));
+    for (destination, domain_error) in [(on_host(), false), (foreign, true)] {
+        let mut y = [destination];
+        let error = run_into(&Negate, &mut one.engine, [&local], &mut y).unwrap_err();
+        assert_eq!(matches!(error, Error::Domain), domain_error);
+        assert_eq!(matches!(error, Error::Placement), !domain_error);
+    }
+    assert!(one.queue.0.borrow().is_empty());
+    assert_eq!(there.values(), [2.0]);
+}
+
+#[test]
+fn device_destinations_must_be_exclusive_writable_disjoint_and_not_quarantined() {
+    let mut gpu = gpu(true);
+    let x = Memory::new(gpu.domain, &[1.0]).tensor(compact(&[1]));
+    let mut refused =
+        |x: &Tensor, y: Tensor| run_into(&Negate, &mut gpu.engine, [x], &mut [y]).unwrap_err();
+    let domain = x.device::<Memory>().unwrap().domain;
+
+    let mut import = Memory::new(domain, &[5.0]);
+    import.writable = false;
+    assert!(matches!(
+        refused(&x, import.tensor(compact(&[1]))),
+        Error::Tensor(TensorError::ReadOnly)
+    ));
+
+    let shared = Memory::new(domain, &[5.0]).tensor(compact(&[1]));
+    let _alias = shared.cast::<f64, tenferro_core::tensor::Dyn>().unwrap();
+    assert!(matches!(
+        refused(&x, shared),
+        Error::Tensor(TensorError::SharedStorage)
+    ));
+
+    // Two descriptors of one allocation: overlapping, then disjoint.
+    let whole = Memory::new(domain, &[5.0, 6.0, 7.0]);
+    let mut tail = whole.clone();
+    tail.first = 1;
+    assert!(matches!(
+        refused(&whole.tensor(compact(&[2])), tail.tensor(compact(&[2]))),
+        Error::Overlap
+    ));
+    let mut y = [tail.tensor(compact(&[1]))];
+    let whole_first = whole.tensor(compact(&[1]));
+    run_into(&Negate, &mut gpu.engine, [&whole_first], &mut y).unwrap();
+    gpu.queue.drain();
+    assert_eq!(whole.values(), [5.0, -5.0, 7.0]);
+
+    let lost = Memory::new(domain, &[5.0]);
+    *lost.lost.lock().unwrap() = Some("stream error".into());
+    let quarantined = lost.tensor(compact(&[1]));
+    for result in [
+        apply(&Negate, &mut gpu.engine, [&quarantined]).map(|_| ()),
+        run_into(&Negate, &mut gpu.engine, [&x], &mut [quarantined]),
+    ] {
+        assert!(matches!(result, Err(Error::Quarantined(cause)) if cause == "stream error"));
+    }
+    // Proven completion ends the quarantine.
+    *lost.lost.lock().unwrap() = None;
+    apply(&Negate, &mut gpu.engine, [&lost.tensor(compact(&[1]))]).unwrap();
+}
+
+/// Two outputs that try to finish with each other's and with stale tokens.
+#[derive(Debug)]
+struct TokenProbe;
+
+static KEPT: Mutex<Option<SubmissionToken>> = Mutex::new(None);
+
+impl Op for TokenProbe {
+    fn infer(&self, _: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+        y.push(x[0].clone());
+        y.push(x[0].clone());
+        Ok(())
+    }
+
+    fn support(&self, _: &EngineTarget, _: &[Meta], _: &[TargetMeta<'_>]) -> Support {
+        Support::Native
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (mut e, _, y) = call.open(self)?;
+        let [first, second] = y else {
+            return Err(Error::Shape);
+        };
+        // SAFETY (all calls): the destinations are initialised already.
+        let finish =
+            |y: &mut Target<'_>, token| matches!(unsafe { y.finish_enqueued(token) }, Ok(()));
+        if let Some(earlier) = KEPT.lock().unwrap().take() {
+            let _current = e.submission_token(first)?;
+            assert!(!finish(first, earlier), "token of an earlier call");
+        }
+        let (a, b) = (e.submission_token(first)?, e.submission_token(second)?);
+        assert!(!finish(second, a), "token of the other target");
+        assert!(!finish(first, b), "token of the other target");
+        let stale = e.submission_token(first)?;
+        let current = e.submission_token(first)?;
+        assert!(!finish(first, stale), "token of an earlier acquisition");
+        // A failed attempt ends the acquisition too.
+        assert!(!finish(first, current), "acquisition already ended");
+        let (a, b) = (e.submission_token(first)?, e.submission_token(second)?);
+        assert!(finish(first, a) && finish(second, b));
+        *KEPT.lock().unwrap() = Some(e.submission_token(second)?);
+        let last = e.submission_token(second)?;
+        assert!(finish(second, last));
+        Ok(())
+    }
+}
+
+#[test]
+fn submission_tokens_bind_target_acquisition_and_call() {
+    let mut gpu = gpu(true);
+    let new = || Memory::new(gpu.domain, &[1.0]).tensor(compact(&[1]));
+    let (x, mut y) = (new(), [new(), new()]);
+    for _ in 0..2 {
+        run_into(&TokenProbe, &mut gpu.engine, [&x], &mut y).unwrap();
+    }
+    // A host target has no submissions.
+    let mut host = Engine::new(Host);
+    let x = Tensor::new([1], &[1.0]).unwrap();
+    let result = apply_two(&TokenProbe, &mut host, &x);
+    *KEPT.lock().unwrap() = None;
+    assert!(matches!(result, Err(Error::Placement)));
+}
+
+fn apply_two(op: &impl Op, e: &mut Engine, x: &Tensor) -> Result<Vec<Tensor>, Error> {
+    tenferro_core::op::apply_outputs(op, e, [x])
+}
+
+/// Loses track of its device work.
+#[derive(Debug)]
+struct Lose(&'static str);
+
+impl Op for Lose {
+    fn infer(&self, _: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+        y.push(x[0].clone());
+        Ok(())
+    }
+
+    fn support(&self, _: &EngineTarget, _: &[Meta], _: &[TargetMeta<'_>]) -> Support {
+        Support::Native
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (mut e, _, y) = call.open(self)?;
+        let _ = e
+            .completion_unproven("a later cause is not reported")
+            .to_string();
+        let _ = e.completion_unproven(self.0);
+        // A broken engine issues no more tokens; the error may be ignored.
+        assert!(matches!(
+            e.submission_token(&mut y[0]),
+            Err(Error::EngineBroken(_))
+        ));
+        Ok(())
+    }
+}
+
+#[test]
+fn unproven_completion_breaks_the_engine_until_the_device_recovers() {
+    let mut gpu = gpu(true);
+    let x = Memory::new(gpu.domain, &[1.0]).tensor(compact(&[1]));
+    let first = "a later cause is not reported";
+    let broken =
+        |result: Result<Tensor, Error>| matches!(result, Err(Error::EngineBroken(c)) if c == first);
+    assert!(broken(apply(&Lose("event query"), &mut gpu.engine, [&x])));
+    assert!(broken(apply(&Negate, &mut gpu.engine, [&x])));
+
+    *gpu.recovery.borrow_mut() = Err("context is gone".into());
+    let Err(Error::RecoveryFailed { cause, reason }) = gpu.engine.recover() else {
+        panic!("the device refused to recover");
+    };
+    assert_eq!((&*cause, &*reason), (first, "context is gone"));
+    assert!(broken(apply(&Negate, &mut gpu.engine, [&x])));
+
+    *gpu.recovery.borrow_mut() = Ok(());
+    gpu.engine.recover().unwrap();
+    let y = apply(&Negate, &mut gpu.engine, [&x]).unwrap();
+    gpu.queue.drain();
+    assert_eq!(cells(&y), [-1.0]);
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Event {
+    Completed(usize),
+    Destroyed(usize),
+}
+
+/// A vendor plan with one mutable work area.
+struct VendorPlan {
+    id: usize,
+    work_area: Vec<f64>,
+    trace: Rc<RefCell<Vec<Event>>>,
+    queue: Queue,
+}
+
+impl Drop for VendorPlan {
+    fn drop(&mut self) {
+        // The destructor needs the runtime: nobody may hold its queue now.
+        assert!(self.queue.0.try_borrow_mut().is_ok());
+        self.trace.borrow_mut().push(Event::Destroyed(self.id));
+    }
+}
+
+// SAFETY: this test runs on one thread; a vendor plan is `Send` in earnest.
+unsafe impl Send for VendorPlan {}
+
+/// Holds a leased plan until the queued work that uses it completes.
+#[derive(Debug)]
+struct Planned {
+    trace: *const RefCell<Vec<Event>>,
+}
+
+// SAFETY: this test runs on one thread.
+unsafe impl Send for Planned {}
+// SAFETY: this test runs on one thread.
+unsafe impl Sync for Planned {}
+
+impl Planned {
+    fn lease(&self, e: &mut Execution<'_>, n: usize) -> Result<Lease<VendorPlan>, Error> {
+        // SAFETY: the test keeps its `Rc` alive.
+        let trace = unsafe {
+            Rc::increment_strong_count(self.trace);
+            Rc::from_raw(self.trace)
+        };
+        let queue = e.device::<Gpu>().ok_or(Error::Unsupported)?.queue.clone();
+        let id = 10 * n
+            + e.device::<Gpu>()
+                .map_or(0, |gpu| gpu.queue.0.borrow().len());
+        e.lease(n, || {
+            Ok(VendorPlan {
+                id,
+                work_area: vec![0.0; n],
+                trace,
+                queue,
+            })
+        })
+    }
+}
+
+impl Op for Planned {
+    fn infer(&self, _: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+        y.push(x[0].clone());
+        Ok(())
+    }
+
+    fn support(&self, _: &EngineTarget, _: &[Meta], _: &[TargetMeta<'_>]) -> Support {
+        Support::Native
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (mut e, x, y) = call.open(self)?;
+        let Operand::Read { view, .. } = x[0] else {
+            return Err(Error::Shape);
+        };
+        let places = offsets(view.layout());
+        let mut lease = self.lease(&mut e, places.len())?;
+        let queue = lease.queue.clone();
+        let token = e.submission_token(&mut y[0])?;
+        let source = view.device::<Memory>().ok_or(Error::Unsupported)?.clone();
+        enqueue(&queue, (source, places), &y[0], |x, _| x);
+        queue.push(move || {
+            lease.work_area[0] += 1.0;
+            let done = Event::Completed(lease.id);
+            lease.trace.borrow_mut().push(done);
+        });
+        // SAFETY: the first job writes every logical element.
+        unsafe { y[0].finish_enqueued(token) }
+    }
+}
+
+#[test]
+fn leased_plans_are_exclusive_and_outlive_eviction_and_the_engine() {
+    let trace = Rc::new(RefCell::new(Vec::new()));
+    let op = Planned {
+        trace: Rc::as_ptr(&trace),
+    };
+    let Fixture {
+        engine,
+        domain,
+        queue,
+        ..
+    } = gpu(true);
+    let mut engine = engine.with_lease_limit(1);
+    let x = |n: usize| Memory::new(domain, &vec![1.0; n]).tensor(compact(&[n]));
+    let take = || std::mem::take(&mut *trace.borrow_mut());
+
+    // The plan returns with the completed work and is used again.
+    for _ in 0..2 {
+        apply(&op, &mut engine, [&x(1)]).unwrap();
+        queue.drain();
+    }
+    assert_eq!(take(), [Event::Completed(10), Event::Completed(10)]);
+    let stats = engine.lease_stats();
+    assert_eq!((stats.hits, stats.misses, stats.cached), (1, 1, 1));
+
+    // Its work area is busy while work is queued: the second call makes
+    // another plan, which evicts the first from the table of one.
+    apply(&op, &mut engine, [&x(1)]).unwrap();
+    apply(&op, &mut engine, [&x(1)]).unwrap();
+    assert_eq!(engine.lease_stats().evictions, 1);
+    // A plan of another length evicts the second. Both are still in use.
+    apply(&op, &mut engine, [&x(2)]).unwrap();
+    assert_eq!(engine.lease_stats().evictions, 2);
+    assert_eq!(engine.lease_stats().cached, 1);
+    assert!(take().is_empty());
+
+    // Every plan completes before it is destroyed, without its engine and
+    // outside the borrow of the queue.
+    drop(engine);
+    assert!(take().is_empty());
+    queue.drain();
+    assert_eq!(
+        take(),
+        [
+            Event::Completed(10),
+            Event::Destroyed(10),
+            Event::Completed(12),
+            Event::Destroyed(12),
+            Event::Completed(24),
+            Event::Destroyed(24),
+        ]
+    );
+}

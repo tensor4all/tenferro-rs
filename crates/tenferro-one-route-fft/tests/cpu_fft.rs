@@ -1,7 +1,9 @@
 use num_complex::Complex64;
 use tenferro_core::{
     layout::Layout,
-    op::{apply, run_into, run_into_with_modes, Dims, Input, Meta, Op, Support},
+    op::{
+        apply, run_into, run_into_with_modes, Dim, Dims, Input, Meta, Metas, Op, Shapes, Support,
+    },
     target::{Coeff, TargetMeta, TargetMode},
     tensor::{DType, Rank, Tensor},
 };
@@ -168,4 +170,27 @@ fn c2c_overwrite_padded_combine_and_donation() {
         donated.map().unwrap().host::<Complex64>().unwrap().data(),
         &EXPECTED
     );
+}
+
+#[test]
+fn symbolic_and_concrete_inference_agree() {
+    let infer = |cx: &mut Shapes, dims: &[Dim]| {
+        let mut y = Metas::new();
+        op().infer(cx, &[Meta::new(DType::C64, Dims::from(dims))], &mut y)
+            .map(|()| y[0].dims.clone())
+    };
+    let mut cx = Shapes::new();
+    let dims = [cx.symbolic().unwrap(), cx.symbolic().unwrap()];
+    let symbolic = infer(&mut cx, &dims).unwrap();
+    // The transform needs a nonempty axis; the batch may be empty.
+    for inputs in [[2, 3], [0, 3], [2, 0], [0, 0]] {
+        let concrete = infer(&mut Shapes::new(), &inputs.map(Dim::new));
+        match cx.bind(&inputs) {
+            Ok(bound) => {
+                let extents: Vec<_> = symbolic.iter().map(|&d| bound.extent(d).unwrap()).collect();
+                assert!(concrete.unwrap().is(&extents));
+            }
+            Err(_) => assert!(inputs[1] == 0 && concrete.is_err()),
+        }
+    }
 }

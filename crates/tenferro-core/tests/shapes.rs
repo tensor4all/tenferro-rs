@@ -43,3 +43,31 @@ fn symbolic_guards_are_recorded_and_foreign_handles_are_rejected() {
     assert!(shapes.at_least(foreign, a).is_err());
     assert_eq!(Dim::new(4).concrete(), Some(4));
 }
+
+#[test]
+fn expressions_and_guards_are_evaluated_for_bound_inputs() {
+    let mut shapes = Shapes::new();
+    let (a, b) = (shapes.symbolic().unwrap(), shapes.symbolic().unwrap());
+    let sum = shapes.add(a, b).unwrap();
+    let area = shapes.product(&[sum, b, Dim::new(2)]).unwrap();
+    let rest = shapes.sub(a, b).unwrap();
+    let ratio = shapes.floor_div(a, b).unwrap();
+    let (low, high) = (shapes.min(a, b).unwrap(), shapes.max(a, b).unwrap());
+    shapes.at_least(a, Dim::new(1)).unwrap();
+    shapes.same(sum, Dim::new(9)).unwrap();
+
+    let bound = shapes.bind(&[7, 2]).unwrap();
+    let values = [sum, area, rest, ratio, low, high, Dim::new(4)];
+    let expected = [9, 36, 5, 3, 2, 7, 4];
+    assert_eq!(values.map(|dim| bound.extent(dim).unwrap()), expected);
+
+    // A failed guard, a wrong number of inputs.
+    assert!(shapes.bind(&[7, 3]).is_err());
+    assert!(shapes.bind(&[7]).is_err());
+    // An expression that fails for these inputs fails only where it is used.
+    let bound = shapes.bind(&[2, 7]).unwrap();
+    assert!(bound.extent(rest).is_err());
+    assert_eq!(bound.extent(ratio).unwrap(), 0);
+    let mut other = Shapes::new();
+    assert!(bound.extent(other.symbolic().unwrap()).is_err());
+}

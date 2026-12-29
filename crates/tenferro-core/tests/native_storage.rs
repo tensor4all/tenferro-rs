@@ -176,3 +176,50 @@ fn s2_last_reference_dropped_on_another_thread() {
     assert_eq!(data, &[9.0]);
     assert_eq!(data.as_ptr().addr(), addr);
 }
+
+#[test]
+fn the_pool_keeps_recent_blocks_within_its_limit() {
+    let pool = HostPool::new(1000);
+    let make = |len: usize| Tensor::new_in([len], &vec![1.0_f64; len], &pool).unwrap();
+    // 400, 480 and 320 bytes do not fit together: the oldest one goes.
+    let blocks = [50, 60, 40].map(make);
+    drop(blocks);
+    let stats = pool.stats();
+    assert_eq!((stats.idle_blocks, stats.idle_bytes), (2, 800));
+    // A block serves a request of at least half its size.
+    drop((make(30), make(35)));
+    assert_eq!(pool.stats().allocations, 3);
+    drop(make(5));
+    assert_eq!(pool.stats().allocations, 4);
+    // A block above the limit is never kept.
+    drop(make(200));
+    assert_eq!(pool.stats().idle_bytes, 840);
+    pool.clear();
+    assert_eq!(pool.stats().idle_blocks, 0);
+}
+
+#[test]
+fn small_blocks_of_a_large_pool_are_reused_across_threads_and_engines() {
+    let pool = HostPool::new(1 << 20);
+    let make = |value: i32| Tensor::new_in([4], &[value; 4], &pool).unwrap();
+    std::thread::scope(|scope| {
+        for value in 0..2 {
+            scope.spawn(move || {
+                for _ in 0..50 {
+                    let (a, b) = (make(value), make(value + 10));
+                    assert_eq!(a.map().unwrap()[[3]], value);
+                    assert_eq!(b.map().unwrap()[[0]], value + 10);
+                }
+            });
+        }
+    });
+    let stats = pool.stats();
+    // At most four tensors were alive at the same time.
+    assert!(stats.allocations <= 4 && stats.idle_blocks as u64 == stats.allocations);
+    // A tensor outlives the pool, whose idle blocks are freed at once.
+    let kept = make(7);
+    drop(pool);
+    std::thread::spawn(move || assert_eq!(kept.map().unwrap()[[1]], 7))
+        .join()
+        .unwrap();
+}

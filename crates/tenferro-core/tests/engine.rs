@@ -1,0 +1,335 @@
+//! Engine resources: plan caches, nested calls, engine identity, recovery
+//! (K3a, E1–E3, E5a).
+
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex,
+};
+
+use tenferro_core::{
+    engine::{Device, Engine, PlanCache},
+    op::{apply, Call, Error, Meta, Metas, Op, Operand, Shapes},
+    storage::HostPool,
+    tensor::{Tensor, View},
+};
+
+struct Host;
+impl Device for Host {}
+
+fn scalar(value: f64) -> Tensor {
+    Tensor::new([], &[value]).unwrap().into_dyn()
+}
+
+fn value(tensor: &Tensor) -> f64 {
+    tensor.map().unwrap().host::<f64>().unwrap().data()[0]
+}
+
+fn read(x: &Operand<'_>) -> Result<f64, Error> {
+    let Operand::Read { view, .. } = x else {
+        return Err(Error::Shape);
+    };
+    Ok(view.map()?.host::<f64>()?.data()[0])
+}
+
+struct Plan {
+    factor: f64,
+    destroyed: Arc<AtomicUsize>,
+}
+
+impl Drop for Plan {
+    fn drop(&mut self) {
+        self.destroyed.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Multiplies by `factor`, which it reads from a plan.
+#[derive(Debug, Default)]
+struct Scale {
+    factor: usize,
+    made: AtomicUsize,
+    destroyed: Arc<AtomicUsize>,
+}
+
+impl Scale {
+    fn by(factor: usize) -> Self {
+        Self {
+            factor,
+            ..Self::default()
+        }
+    }
+
+    fn made(&self) -> usize {
+        self.made.load(Ordering::Relaxed)
+    }
+
+    fn destroyed(&self) -> usize {
+        self.destroyed.load(Ordering::Relaxed)
+    }
+}
+
+impl Op for Scale {
+    fn infer(&self, _: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+        y.push(x[0].clone());
+        Ok(())
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (mut e, x, y) = call.open(self)?;
+        let plan = e.plan(self.factor, || {
+            self.made.fetch_add(1, Ordering::Relaxed);
+            Ok(Arc::new(Plan {
+                factor: self.factor as f64,
+                destroyed: self.destroyed.clone(),
+            }))
+        })?;
+        y[0].acquire_fresh::<f64>()?
+            .fill(plan.factor * read(&x[0])?)
+    }
+}
+
+#[test]
+fn plans_are_shared_bounded_and_evicted_least_recently_used_first() {
+    let plans = PlanCache::new(2);
+    let mut one = Engine::new(Host).with_plan_cache(plans.clone());
+    let mut two = Engine::new(Host).with_plan_cache(plans.clone());
+    let ops = [Scale::by(2), Scale::by(3), Scale::by(5)];
+    let run = |op: &Scale, engine: &mut Engine| {
+        assert_eq!(
+            value(&apply(op, engine, [&scalar(7.0)]).unwrap()),
+            7.0 * op.factor as f64
+        );
+    };
+    run(&ops[0], &mut one);
+    run(&ops[0], &mut two);
+    assert_eq!(ops[0].made(), 1);
+    assert_eq!((plans.stats().hits, plans.stats().misses), (1, 1));
+
+    run(&ops[1], &mut one);
+    // The first plan is used often, partly without a lookup, so the second
+    // one is evicted.
+    for _ in 0..5 {
+        run(&ops[0], &mut one);
+    }
+    run(&ops[2], &mut one);
+    let stats = plans.stats();
+    assert_eq!((stats.cached, stats.evictions), (2, 1));
+    assert_eq!([0, 1, 2].map(|i| ops[i].destroyed()), [0, 1, 0]);
+    run(&ops[0], &mut two);
+    assert_eq!(ops[0].made(), 1);
+}
+
+#[test]
+fn a_removed_plan_is_not_found_again_even_by_an_engine_that_just_used_it() {
+    let plans = PlanCache::new(4);
+    let mut engine = Engine::new(Host).with_plan_cache(plans.clone());
+    let op = Scale::by(2);
+    let mut run = |calls: usize| {
+        for _ in 0..calls {
+            apply(&op, &mut engine, [&scalar(1.0)]).unwrap();
+        }
+        op.made()
+    };
+    assert_eq!(run(4), 1);
+    plans.clear();
+    assert_eq!((plans.stats().cached, run(4)), (0, 2));
+    plans.set_limit(0);
+    assert_eq!((plans.stats().cached, run(4)), (0, 6));
+    drop(engine);
+    // Without a limit nothing is kept, and every plan was destroyed.
+    assert_eq!(op.destroyed(), op.made());
+}
+
+/// Calls other ops through the entry.
+#[derive(Debug)]
+struct Nested(Mutex<Vec<String>>);
+
+#[derive(Debug)]
+struct Panics;
+
+impl Op for Panics {
+    fn infer(&self, _: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+        y.push(x[0].clone());
+        Ok(())
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (_, x, y) = call.open(self)?;
+        y[0].acquire_fresh::<f64>()?.fill(read(&x[0])?)?;
+        panic!("nested panic");
+    }
+}
+
+impl Op for Nested {
+    fn infer(&self, _: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+        y.push(x[0].clone());
+        Ok(())
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (mut e, x, y) = call.open(self)?;
+        let Operand::Read { view, .. } = x[0] else {
+            return Err(Error::Shape);
+        };
+        let doubled = e.apply(&Scale::by(2), [view])?;
+        if value(&doubled) < 0.0 {
+            // The op ignores the failure and completes its output.
+            let error = e.apply(&Panics, [&doubled]).unwrap_err();
+            self.0.lock().unwrap().push(error.to_string());
+        }
+        let result = value(&doubled) + 1.0;
+        y[0].acquire_fresh::<f64>()?.fill(result)
+    }
+}
+
+#[test]
+fn nested_calls_use_the_public_entry_and_a_nested_panic_fails_the_outer_call() {
+    let mut engine = Engine::new(Host);
+    let op = Nested(Mutex::default());
+    let y = apply(&op, &mut engine, [&scalar(3.0)]).unwrap();
+    assert_eq!(value(&y), 7.0);
+
+    let result = apply(&op, &mut engine, [&scalar(-3.0)]);
+    assert!(matches!(result, Err(Error::EngineBroken(cause)) if cause == "nested panic"));
+    assert_eq!(*op.0.lock().unwrap(), ["engine broken: nested panic"]);
+    assert_eq!(value(&y), 7.0);
+    engine.recover().unwrap();
+    assert_eq!(
+        value(&apply(&op, &mut engine, [&scalar(3.0)]).unwrap()),
+        7.0
+    );
+}
+
+#[test]
+fn recovery_discards_private_caches_and_keeps_a_shared_one() {
+    for shared in [false, true] {
+        let pool = HostPool::new(1 << 20);
+        let mut engine = Engine::new(Host).with_host_pool(pool.clone());
+        if shared {
+            engine = engine.with_plan_cache(PlanCache::new(4));
+        }
+        let op = Scale::by(2);
+        for _ in 0..3 {
+            apply(&op, &mut engine, [&scalar(1.0)]).unwrap();
+        }
+        // Recovery of a usable engine changes nothing.
+        engine.recover().unwrap();
+        apply(&op, &mut engine, [&scalar(1.0)]).unwrap();
+        assert_eq!((op.made(), pool.stats().idle_blocks), (1, 1));
+
+        assert!(apply(&Panics, &mut engine, [&scalar(1.0)]).is_err());
+        engine.recover().unwrap();
+        assert_eq!(pool.stats().idle_blocks, 0);
+        apply(&op, &mut engine, [&scalar(1.0)]).unwrap();
+        assert_eq!(op.made(), if shared { 1 } else { 2 });
+    }
+}
+
+static OTHER: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
+/// Runs a call on another engine while its own is open.
+#[derive(Debug)]
+struct UsesAnother;
+
+impl Op for UsesAnother {
+    fn infer(&self, _: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+        y.push(x[0].clone());
+        Ok(())
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (_, x, y) = call.open(self)?;
+        if let Some(run) = OTHER.lock().unwrap().take() {
+            run();
+        }
+        y[0].acquire_fresh::<f64>()?.fill(read(&x[0])?)
+    }
+}
+
+#[test]
+fn a_kernel_cannot_exchange_its_engine() {
+    // `Execution` has no way to replace its engine (see its `compile_fail`
+    // example); a second engine that breaks meanwhile leaves this one alone.
+    *OTHER.lock().unwrap() = Some(Box::new(|| {
+        let mut other = Engine::new(Host);
+        assert!(apply(&Panics, &mut other, [&scalar(1.0)]).is_err());
+    }));
+    let mut engine = Engine::new(Host);
+    let y = apply(&UsesAnother, &mut engine, [&scalar(4.0)]).unwrap();
+    assert_eq!(value(&y), 4.0);
+    assert!(apply(&Scale::by(1), &mut engine, [&y]).is_ok());
+}
+
+/// Uses `Target::load` for each kind of target, as the FFT kernel does.
+#[derive(Debug)]
+struct AddOne;
+
+impl Op for AddOne {
+    fn infer(&self, _: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+        y.push(x[0].clone());
+        Ok(())
+    }
+
+    fn aliases(&self) -> &[tenferro_core::op::Alias] {
+        &[tenferro_core::op::Alias {
+            input: 0,
+            output: 0,
+            kind: tenferro_core::op::AliasKind::SameLayout,
+        }]
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        use num_complex::Complex64;
+        let (mut e, x, y) = call.open(self)?;
+        y[0].load(x[0], |values: &mut [Complex64]| {
+            let scratch = e.scratch(values.len(), Complex64::default());
+            scratch.copy_from_slice(values);
+            for (value, copy) in values.iter_mut().zip(scratch) {
+                *value = *copy + 1.0;
+            }
+            Ok(())
+        })
+    }
+}
+
+#[test]
+fn load_initialises_fresh_caller_and_donated_targets_and_conjugates() {
+    use num_complex::Complex64;
+    use tenferro_core::op::{run_into, Input};
+    let c = Complex64::new;
+    let data = [c(1.0, 1.0), c(2.0, 2.0), c(3.0, 3.0), c(4.0, 4.0)];
+    let compact = Tensor::new([2, 2], &data).unwrap();
+    // Transposed, reversed along the first axis: starts inside the storage.
+    let strided = compact.t().slice(0, 0..2, -1).unwrap();
+    let read = |t: &Tensor| {
+        t.map()
+            .unwrap()
+            .host::<Complex64>()
+            .unwrap()
+            .data()
+            .to_vec()
+    };
+    let straight = data.map(|v| v + 1.0);
+    let turned = [data[2], data[0], data[3], data[1]].map(|v| v.conj() + 1.0);
+
+    let mut engine = Engine::new(Host);
+    let fresh = apply(&AddOne, &mut engine, [&compact]).unwrap();
+    assert_eq!(read(&fresh), straight);
+    let fresh = apply(&AddOne, &mut engine, [Input::from(&strided).conj()]).unwrap();
+    assert_eq!(read(&fresh), turned);
+    let mut y = [fresh];
+    run_into(&AddOne, &mut engine, [&compact], &mut y).unwrap();
+    assert_eq!(read(&y[0]), straight);
+    run_into(&AddOne, &mut engine, [Input::from(&strided).conj()], &mut y).unwrap();
+    assert_eq!(read(&y[0]), turned);
+    let [y] = y;
+    let donated = apply(&AddOne, &mut engine, [Input::from(y).conj()]).unwrap();
+    assert_eq!(read(&donated), turned.map(|v| v.conj() + 1.0));
+}
+
+#[test]
+fn a_view_is_an_operand_of_a_nested_call() {
+    fn takes(view: View<'_>) -> Result<Tensor, Error> {
+        apply(&Scale::by(3), &mut Engine::new(Host), [view])
+    }
+    assert_eq!(value(&takes(scalar(2.0).view()).unwrap()), 6.0);
+}
