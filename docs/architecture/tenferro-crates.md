@@ -148,7 +148,8 @@ The dependency direction is deliberately one-way. Arrows below mean
 registration adapters: Phase 4 preparation metadata and the Phase 5
 runtime-owned execution bridge. It is not a runtime-to-CPU dependency.
 `tenferro-cpu` also has an optional dependency on `tenferro-cpu-fused`, enabled by
-its `fused` feature (default `full`); the diagram lists production dependencies
+its `fused` feature (default `full`), and `tenferro-gpu` one on `tenferro-core`,
+enabled by its `cuda` feature; the diagram lists production dependencies
 that are always linked:
 
 ```text
@@ -164,8 +165,7 @@ tenferro-cpu              -> tenferro-tensor, tenferro-core, tenferro-core-ops,
                               tenferro-cpu-basic,
                               tenferro-internal-cpu-kernels
 tenferro-gpu              -> tenferro-tensor, tenferro-core-ops,
-                              tenferro-cpu, tenferro-runtime,
-                              tenferro-core (feature `cuda`)
+                              tenferro-cpu, tenferro-runtime
 tenferro-internal-ops     -> tenferro-tensor, tenferro-core-ops,
                               tenferro-internal-extension-macros
 tenferro-runtime          -> tenferro-tensor, tenferro-core-ops,

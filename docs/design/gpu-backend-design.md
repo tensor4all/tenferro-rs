@@ -17,6 +17,10 @@ The raw vendor-call boundary is `CudaEngine::with_raw` in `cuda/raw.rs`;
 the external catalogue's kernels. CubeCL is retired; the legacy names above
 do not describe an available execution path.
 
+The engine of the one-route redesign is separate: `cuda/one_route` has its own
+runtime and raw scope and shares no state with `CudaEngine`. See
+[`one-route.md`](one-route.md).
+
 Historical CubeCL/CubeK fork evaluations and earlier design records do not
 specify the current dependency or execution contract.
 
