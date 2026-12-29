@@ -344,8 +344,9 @@ impl SoftmaxFloat for f32 {
         }
     }
 
-    // Not the row API: the `strided_nn::row` loops of 0.19.2 have no runtime SIMD dispatch, which
-    // makes this `f32` forward slower than `softmax_axis_f32`.
+    // Not the row API: this `f32` plain forward stays on `softmax_axis_f32`. In `strided-nn`
+    // 0.19.5+ `ROW_DISPATCH` was removed and `softmax_row_forward`/`softmax_row_vjp` run runtime
+    // `pulp` SIMD dispatch unconditionally for both `f32` and `f64` (`dispatch = true`).
     fn short_row_forward(
         buffers: &mut BufferPool,
         shape: &[usize],
