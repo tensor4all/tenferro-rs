@@ -1161,10 +1161,13 @@ fn ranges_overlap(a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> boo
     a.start < b.end && b.start < a.end
 }
 
-fn validate_overlaps(inputs: &[&Tensor], destinations: &[&Tensor]) -> Result<(), Error> {
+fn validate_overlaps<'a>(
+    inputs: impl IntoIterator<Item = &'a Tensor>,
+    destinations: &[&Tensor],
+) -> Result<(), Error> {
     let mut spans = InlineVec::<(&Tensor, std::ops::Range<usize>, bool), 8>::new();
     for input in inputs {
-        spans.push((*input, byte_span(input)?, false));
+        spans.push((input, byte_span(input)?, false));
     }
     for dest in destinations {
         spans.push((*dest, byte_span(dest)?, true));
@@ -1314,9 +1317,9 @@ fn run_entry<const N: usize>(
                 refs.push(dest);
             }
             if let Some(slice) = borrowed_inputs {
-                validate_overlaps(slice, refs.as_slice())?;
+                validate_overlaps(slice.iter().copied(), refs.as_slice())?;
             } else if let Some(slice) = owned_inputs.as_deref() {
-                validate_overlaps_owned(slice, refs.as_slice())?;
+                validate_overlaps(slice.iter(), refs.as_slice())?;
             }
         }
     }
@@ -1483,30 +1486,6 @@ fn run_entry<const N: usize>(
         }
     }
     Ok(results)
-}
-
-fn validate_overlaps_owned(inputs: &[Tensor], destinations: &[&Tensor]) -> Result<(), Error> {
-    let mut spans = InlineVec::<(&Tensor, std::ops::Range<usize>, bool), 8>::new();
-    for input in inputs {
-        spans.push((input, byte_span(input)?, false));
-    }
-    for dest in destinations {
-        spans.push((*dest, byte_span(dest)?, true));
-    }
-    let spans = spans.as_slice();
-    for i in 0..spans.len() {
-        for j in (i + 1)..spans.len() {
-            let (a, span_a, dest_a) = &spans[i];
-            let (b, span_b, dest_b) = &spans[j];
-            if a.storage_identity() == b.storage_identity()
-                && (*dest_a || *dest_b)
-                && ranges_overlap(span_a, span_b)
-            {
-                return Err(Error::Overlap);
-            }
-        }
-    }
-    Ok(())
 }
 
 fn panic_cause(payload: &(dyn Any + Send)) -> String {
