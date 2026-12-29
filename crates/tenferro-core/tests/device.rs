@@ -636,7 +636,8 @@ fn submission_tokens_bind_target_acquisition_and_call() {
     assert!(matches!(result, Err(Error::Placement)));
 }
 
-/// Keeps the first token of one engine and offers it to the next engine.
+/// Keeps the first token of one engine and offers it to the next engine, whose
+/// target it then leaves as the refusal left it.
 #[derive(Debug, Default)]
 struct ForeignToken(Mutex<Option<SubmissionToken>>);
 
@@ -658,9 +659,9 @@ impl Op for ForeignToken {
             // SAFETY: the destination is initialised already.
             let result = unsafe { y[0].finish_enqueued(foreign) };
             assert!(matches!(result, Err(Error::Token)), "{result:?}");
-        } else {
-            *kept = Some(first);
+            return Ok(());
         }
+        *kept = Some(first);
         let own = e.submission_token(&mut y[0])?;
         // SAFETY: the destination is initialised already.
         unsafe { y[0].finish_enqueued(own) }
@@ -670,18 +671,17 @@ impl Op for ForeignToken {
 #[test]
 fn a_submission_token_does_not_finish_a_target_of_another_engine_of_the_domain() {
     let domain = Domain::new();
-    let mut engines = [gpu_in(domain, true), gpu_in(domain, true)];
+    let (mut a, mut b) = (gpu_in(domain, true), gpu_in(domain, true));
     let new = || Memory::new(domain, &[1.0]).tensor(compact(&[1]));
     let (x, op) = (new(), ForeignToken::default());
-    // Every run takes two tokens, so in both rounds the two engines have
-    // issued equally many when one is offered the token of the other.
-    for [keeps, is_offered] in [[0, 1], [1, 0]] {
-        for engine in [keeps, is_offered] {
-            let gpu = &mut engines[engine];
-            run_into(&op, &mut gpu.engine, [&x], &mut [new()]).unwrap();
-        }
-        assert!(op.0.lock().unwrap().is_none(), "the token was not offered");
-    }
+    let run = |gpu: &mut Fixture| run_into(&op, &mut gpu.engine, [&x], &mut [new()]);
+    run(&mut a).unwrap();
+    // Both tokens are the first of their engine. The refused one leaves the
+    // target of `b` unfinished.
+    let result = run(&mut b);
+    assert!(matches!(result, Err(Error::Unwritten)), "{result:?}");
+    // A token of its own still finishes a target of `b`.
+    run(&mut b).unwrap();
 }
 
 fn apply_two(op: &impl Op, e: &mut Engine, x: &Tensor) -> Result<Vec<Tensor>, Error> {
