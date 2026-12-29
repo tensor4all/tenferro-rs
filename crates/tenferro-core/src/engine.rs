@@ -176,6 +176,24 @@ impl Engine {
         }
     }
 
+    /// Replaces the engine's host block pool.
+    ///
+    /// # Examples
+    /// ```
+    /// use tenferro_core::{
+    ///     engine::{Device, Engine},
+    ///     storage::HostPool,
+    /// };
+    /// struct Host;
+    /// impl Device for Host {}
+    /// let engine = Engine::new(Host).with_host_pool(HostPool::new(4096));
+    /// assert_eq!(engine.engine_target().placement(), tenferro_core::engine::Placement::Host);
+    /// ```
+    pub fn with_host_pool(mut self, pool: HostPool) -> Self {
+        self.pool = pool;
+        self
+    }
+
     /// Describes this engine's placement for support decisions.
     ///
     /// ```

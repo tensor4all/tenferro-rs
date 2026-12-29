@@ -8,13 +8,19 @@
 //!   scratch, output ownership, allocation and drop policy. A constant-fill
 //!   bare arm is measured and reported next to it for continuity only; it is
 //!   not used by the gate.
-//! - 30 balanced blocks per length; order alternates inside each block. Each
-//!   sample is the mean per call of one block. The reported difference is the
-//!   median of the 30 paired per-call differences.
+//! - One run measures both native block-pool variants at n = 4, 64 and 1024:
+//!   the default `Arc<Block>` pool and the earlier intrusive-count pool
+//!   (`HostPool::new_intrusive`). Within each block the three measured arms
+//!   (intrusive, arc, bare) run in forward or reverse order alternately.
+//! - 30 balanced blocks per length. Each sample is the mean per call of one
+//!   block. Each variant's difference to bare and the arc-minus-intrusive
+//!   difference are the medians of the 30 paired per-call differences.
 //! - A/A control is two identical bare arms. A run is valid when the median
 //!   absolute A/A paired difference is at most `max(5 ns, 10% of the bare
 //!   median)`; otherwise rerun once and retain both attempts.
-//! - Gate at n = 4: median(ours - bare) <= 60 ns.
+//! - Gate at n = 4: median(ours - bare) <= 60 ns for each variant. The pool
+//!   decision at n = 4: Arc goes in when median(arc - intrusive) <= 5 ns,
+//!   otherwise the intrusive count stays.
 
 use num_complex::Complex64;
 use rustfft::{Fft, FftPlanner};
@@ -23,7 +29,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
     time::Instant,
 };
-use tenferro_core::{op::apply, tensor::Tensor};
+use tenferro_core::{op::apply, storage::HostPool, tensor::Tensor};
 use tenferro_cpu::one_route::serial;
 use tenferro_one_route_fft::{C2c, Normalisation};
 
@@ -76,6 +82,49 @@ fn median(values: &mut [f64]) -> f64 {
     values[values.len() / 2]
 }
 
+fn summary_line(
+    n: usize,
+    variant: &str,
+    reps: usize,
+    blocks: usize,
+    ours: &[f64],
+    bare: &[f64],
+    constant: &[f64],
+    aa_a: &[f64],
+    aa_b: &[f64],
+    ours_alloc: f64,
+    bare_alloc: f64,
+    constant_alloc: f64,
+) -> (String, f64, f64) {
+    let mut diffs: Vec<f64> = ours.iter().zip(bare).map(|(a, b)| a - b).collect();
+    let diff_median = median(&mut diffs);
+    let mut constant_diffs: Vec<f64> = ours.iter().zip(constant).map(|(a, c)| a - c).collect();
+    let constant_diff_median = median(&mut constant_diffs);
+    let mut constant_copy = constant.to_vec();
+    let constant_median = median(&mut constant_copy);
+    let mut aa_diffs: Vec<f64> = aa_a.iter().zip(aa_b).map(|(a, b)| (a - b).abs()).collect();
+    let aa_median_abs = median(&mut aa_diffs);
+    let mut bare_copy = bare.to_vec();
+    let bare_median = median(&mut bare_copy);
+    let mut ours_copy = ours.to_vec();
+    let ours_median = median(&mut ours_copy);
+    let validity = (bare_median * 0.10).max(5.0);
+    let valid = aa_median_abs <= validity;
+    let gate = if n == 4 {
+        if diff_median <= 60.0 {
+            "PASS"
+        } else {
+            "FAIL"
+        }
+    } else {
+        "REPORT"
+    };
+    let line = format!(
+        "SUMMARY length={n} variant={variant} reps={reps} blocks={blocks} ours_median_ns={ours_median:.2} bare_median_ns={bare_median:.2} diff_median_ns={diff_median:.2} constant_median_ns={constant_median:.2} constant_diff_median_ns={constant_diff_median:.2} aa_median_abs_ns={aa_median_abs:.2} aa_limit_ns={validity:.2} valid={valid} ours_alloc_per_call={ours_alloc:.2} bare_alloc_per_call={bare_alloc:.2} constant_alloc_per_call={constant_alloc:.2} gate={gate}"
+    );
+    (line, ours_median, diff_median)
+}
+
 fn main() {
     let blocks = 30usize;
     let mut decision = Vec::new();
@@ -87,7 +136,8 @@ fn main() {
         };
         let values = vec![Complex64::new(1.0, 0.5); n];
         let input: Tensor = Tensor::new([n], &values).unwrap().cast().unwrap();
-        let mut engine = serial();
+        let mut intrusive_engine = serial().with_host_pool(HostPool::new_intrusive(1 << 20));
+        let mut arc_engine = serial().with_host_pool(HostPool::new(1 << 20));
         let op = C2c {
             axis: -1,
             inverse: false,
@@ -97,22 +147,31 @@ fn main() {
         let mut scratch = vec![Complex64::default(); plan.get_inplace_scratch_len()];
 
         for _ in 0..200 {
-            ours_call(&op, &mut engine, &input);
+            ours_call(&op, &mut intrusive_engine, &input);
+            ours_call(&op, &mut arc_engine, &input);
             bare_call(&values, &plan, &mut scratch);
             constant_call(n, &plan, &mut scratch);
         }
 
-        let mut ours = Vec::with_capacity(blocks);
+        let mut intrusive = Vec::with_capacity(blocks);
+        let mut arc = Vec::with_capacity(blocks);
         let mut bare = Vec::with_capacity(blocks);
         let mut constant = Vec::with_capacity(blocks);
         let mut aa_a = Vec::with_capacity(blocks);
         let mut aa_b = Vec::with_capacity(blocks);
-        println!("RAW length={n} block arm ours_ns bare_ns constant_ns aa_a_ns aa_b_ns");
+        println!(
+            "RAW length={n} block arm variant order ours_ns bare_ns constant_ns aa_a_ns aa_b_ns"
+        );
         for block in 0..blocks {
-            let (a, b) = if block % 2 == 0 {
+            let (i, a, b) = if block % 2 == 0 {
                 let t = Instant::now();
                 for _ in 0..reps {
-                    ours_call(&op, &mut engine, &input);
+                    ours_call(&op, &mut intrusive_engine, &input);
+                }
+                let i = t.elapsed().as_nanos() as f64 / reps as f64;
+                let t = Instant::now();
+                for _ in 0..reps {
+                    ours_call(&op, &mut arc_engine, &input);
                 }
                 let a = t.elapsed().as_nanos() as f64 / reps as f64;
                 let t = Instant::now();
@@ -120,7 +179,7 @@ fn main() {
                     bare_call(&values, &plan, &mut scratch);
                 }
                 let b = t.elapsed().as_nanos() as f64 / reps as f64;
-                (a, b)
+                (i, a, b)
             } else {
                 let t = Instant::now();
                 for _ in 0..reps {
@@ -129,11 +188,17 @@ fn main() {
                 let b = t.elapsed().as_nanos() as f64 / reps as f64;
                 let t = Instant::now();
                 for _ in 0..reps {
-                    ours_call(&op, &mut engine, &input);
+                    ours_call(&op, &mut arc_engine, &input);
                 }
                 let a = t.elapsed().as_nanos() as f64 / reps as f64;
-                (a, b)
+                let t = Instant::now();
+                for _ in 0..reps {
+                    ours_call(&op, &mut intrusive_engine, &input);
+                }
+                let i = t.elapsed().as_nanos() as f64 / reps as f64;
+                (i, a, b)
             };
+            let order = if block % 2 == 0 { "IAB" } else { "BAI" };
             let t = Instant::now();
             for _ in 0..reps {
                 bare_call(&values, &plan, &mut scratch);
@@ -150,35 +215,29 @@ fn main() {
             }
             let c = t.elapsed().as_nanos() as f64 / reps as f64;
             println!(
-                "RAW length={n} block={block} order={} ours_ns={a:.2} bare_ns={b:.2} constant_ns={c:.2} aa_a_ns={aa1:.2} aa_b_ns={aa2:.2}",
-                if block % 2 == 0 { "AB" } else { "BA" }
+                "RAW length={n} block={block} variant=intrusive order={order} ours_ns={i:.2} bare_ns={b:.2} constant_ns={c:.2} aa_a_ns={aa1:.2} aa_b_ns={aa2:.2}"
             );
-            ours.push(a);
+            println!(
+                "RAW length={n} block={block} variant=arc order={order} ours_ns={a:.2} bare_ns={b:.2} constant_ns={c:.2} aa_a_ns={aa1:.2} aa_b_ns={aa2:.2}"
+            );
+            intrusive.push(i);
+            arc.push(a);
             bare.push(b);
             constant.push(c);
             aa_a.push(aa1);
             aa_b.push(aa2);
         }
-        let mut diffs: Vec<f64> = ours.iter().zip(&bare).map(|(a, b)| a - b).collect();
-        let diff_median = median(&mut diffs);
-        let mut constant_diffs: Vec<f64> = ours.iter().zip(&constant).map(|(a, c)| a - c).collect();
-        let constant_diff_median = median(&mut constant_diffs);
-        let mut constant_copy = constant.clone();
-        let constant_median = median(&mut constant_copy);
-        let mut aa_diffs: Vec<f64> = aa_a.iter().zip(&aa_b).map(|(a, b)| (a - b).abs()).collect();
-        let aa_median_abs = median(&mut aa_diffs);
-        let mut bare_copy = bare.clone();
-        let bare_median = median(&mut bare_copy);
-        let mut ours_copy = ours.clone();
-        let ours_median = median(&mut ours_copy);
-        let validity = (bare_median * 0.10).max(5.0);
-        let valid = aa_median_abs <= validity;
 
         ALLOCS.store(0, Ordering::Relaxed);
         for _ in 0..100 {
-            ours_call(&op, &mut engine, &input);
+            ours_call(&op, &mut intrusive_engine, &input);
         }
-        let ours_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / 100.0;
+        let intrusive_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / 100.0;
+        ALLOCS.store(0, Ordering::Relaxed);
+        for _ in 0..100 {
+            ours_call(&op, &mut arc_engine, &input);
+        }
+        let arc_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / 100.0;
         ALLOCS.store(0, Ordering::Relaxed);
         for _ in 0..100 {
             bare_call(&values, &plan, &mut scratch);
@@ -189,20 +248,57 @@ fn main() {
             constant_call(n, &plan, &mut scratch);
         }
         let constant_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / 100.0;
-        let gate = if n == 4 {
-            if diff_median <= 60.0 {
-                "PASS"
+
+        let (intrusive_line, intrusive_median, _) = summary_line(
+            n,
+            "intrusive",
+            reps,
+            blocks,
+            &intrusive,
+            &bare,
+            &constant,
+            &aa_a,
+            &aa_b,
+            intrusive_alloc,
+            bare_alloc,
+            constant_alloc,
+        );
+        let (arc_line, arc_median, _) = summary_line(
+            n,
+            "arc",
+            reps,
+            blocks,
+            &arc,
+            &bare,
+            &constant,
+            &aa_a,
+            &aa_b,
+            arc_alloc,
+            bare_alloc,
+            constant_alloc,
+        );
+        let mut variant_diffs: Vec<f64> = arc.iter().zip(&intrusive).map(|(a, i)| a - i).collect();
+        let variant_diff_median = median(&mut variant_diffs);
+        let variant_median_delta = arc_median - intrusive_median;
+        let decision_text = if n == 4 {
+            if variant_diff_median <= 5.0 {
+                "ARC"
             } else {
-                "FAIL"
+                "INTRUSIVE"
             }
         } else {
             "REPORT"
         };
-        let line = format!(
-            "SUMMARY length={n} reps={reps} blocks={blocks} ours_median_ns={ours_median:.2} bare_median_ns={bare_median:.2} diff_median_ns={diff_median:.2} constant_median_ns={constant_median:.2} constant_diff_median_ns={constant_diff_median:.2} aa_median_abs_ns={aa_median_abs:.2} aa_limit_ns={validity:.2} valid={valid} ours_alloc_per_call={ours_alloc:.2} bare_alloc_per_call={bare_alloc:.2} constant_alloc_per_call={constant_alloc:.2} gate={gate}"
+        let variant_line = format!(
+            "VARIANT length={n} intrusive_median_ns={intrusive_median:.2} arc_median_ns={arc_median:.2} arc_minus_intrusive_diff_median_ns={variant_diff_median:.2} arc_minus_intrusive_median_delta_ns={variant_median_delta:.2} limit_ns={:.2} decision={decision_text}",
+            if n == 4 { 5.0 } else { 0.0 }
         );
-        println!("{line}");
-        decision.push(line);
+        println!("{intrusive_line}");
+        println!("{arc_line}");
+        println!("{variant_line}");
+        decision.push(intrusive_line);
+        decision.push(arc_line);
+        decision.push(variant_line);
     }
     println!("DECISION");
     for line in decision {
