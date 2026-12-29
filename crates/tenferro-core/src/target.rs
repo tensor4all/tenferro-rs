@@ -167,6 +167,7 @@ impl<'a> TargetMeta<'a> {
     /// use tenferro_core::target::TargetMeta;
     /// fn direct(y: &[TargetMeta<'_>]) -> bool { y.iter().all(TargetMeta::is_compact_overwrite) }
     /// ```
+    #[inline]
     pub fn is_compact_overwrite(&self) -> bool {
         self.mode == TargetMode::Overwrite && self.layout.is_none_or(Layout::is_compact)
     }
@@ -339,10 +340,12 @@ impl<'a> Target<'a> {
     /// use tenferro_core::{storage::DeviceMemory, target::Target};
     /// fn memory<'t, M: DeviceMemory>(t: &'t Target<'_>) -> Option<&'t M> { t.device() }
     /// ```
+    #[inline]
     pub fn device<M: DeviceMemory>(&self) -> Option<&M> {
         self.tensor.device()
     }
 
+    #[inline]
     pub(crate) fn domain(&self) -> Option<Domain> {
         match self.tensor.storage() {
             Storage::Device(block) => Some(block.domain()),
@@ -553,16 +556,14 @@ impl<'a> Target<'a> {
             }
             Operand::Read { view, conj } if self.is_fresh() => {
                 let guard = self.acquire_fresh::<T>()?;
-                gather(view, conj, guard.values, |slot, value| {
-                    slot.write(value);
-                })?;
+                gather(view, conj, guard.values)?;
                 // SAFETY (K2, S6): `gather` wrote every element.
                 update(unsafe { assume_init_mut(guard.values) })?;
                 guard.state.finish();
             }
             Operand::Read { view, conj } => {
                 let guard = self.acquire_mut::<T>()?;
-                gather(view, conj, guard.values, |slot, value| *slot = value)?;
+                gather(view, conj, guard.values)?;
                 update(guard.values)?;
                 guard.state.finish();
             }
@@ -588,14 +589,44 @@ unsafe fn assume_init_mut<T>(values: &mut [MaybeUninit<T>]) -> &mut [T] {
     unsafe { &mut *(ptr::from_mut(values) as *mut [T]) }
 }
 
+/// A place for one element: initialised, or not yet.
+pub(crate) trait Slot<T: Copy>: Sized {
+    fn put(&mut self, value: T);
+    /// Copies `values` into as many slots.
+    fn copy(slots: &mut [Self], values: &[T]);
+}
+
+impl<T: Element> Slot<T> for T {
+    #[inline]
+    fn put(&mut self, value: T) {
+        *self = value;
+    }
+
+    #[inline]
+    fn copy(slots: &mut [Self], values: &[T]) {
+        slots.copy_from_slice(values);
+    }
+}
+
+impl<T: Element> Slot<T> for MaybeUninit<T> {
+    #[inline]
+    fn put(&mut self, value: T) {
+        self.write(value);
+    }
+
+    #[inline]
+    fn copy(slots: &mut [Self], values: &[T]) {
+        slots.write_copy_of_slice(values);
+    }
+}
+
 /// Puts every logical element of `x` into `out`, in column-major order.
 /// Either all slots are written or an error is returned before the first.
 #[inline]
-pub(crate) fn gather<T: Element, S>(
+pub(crate) fn gather<T: Element, S: Slot<T>>(
     x: View<'_>,
     conj: bool,
     out: &mut [S],
-    put: impl Fn(&mut S, T),
 ) -> Result<(), Error> {
     let layout = x.layout();
     if layout.element_count() != out.len() {
@@ -603,15 +634,17 @@ pub(crate) fn gather<T: Element, S>(
     }
     let values = x.tensor().readable_span::<T>()?;
     let load = |value: T| if conj { value.conjugate() } else { value };
-    if layout.is_contiguous() {
-        // A contiguous layout reaches exactly its span.
+    // A contiguous layout reaches exactly its span.
+    if layout.is_contiguous() && !conj && values.len() == out.len() {
+        S::copy(out, values);
+    } else if layout.is_contiguous() {
         for (slot, &value) in out.iter_mut().zip(values) {
-            put(slot, load(value));
+            slot.put(load(value));
         }
     } else {
         let start = layout.span().start;
         for (slot, offset) in out.iter_mut().zip(layout.offsets()) {
-            put(slot, load(values[offset - start]));
+            slot.put(load(values[offset - start]));
         }
     }
     Ok(())

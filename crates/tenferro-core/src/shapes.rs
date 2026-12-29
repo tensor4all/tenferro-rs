@@ -3,6 +3,7 @@
 use std::{
     fmt,
     ops::{Deref, DerefMut},
+    ptr,
     sync::{
         atomic::{AtomicU32, Ordering},
         Arc,
@@ -25,6 +26,7 @@ use crate::{error::Error, inline::InlineVec, layout::Layout, tensor::DType};
 // One word, so that inline dims stay small. The top bit marks a handle:
 // 31 bits of owner, then 32 bits of expression index. Owner 0 is never used.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(transparent)]
 pub struct Dim(u64);
 
 const SYMBOLIC: u64 = 1 << 63;
@@ -69,6 +71,21 @@ impl Dim {
             Some(self.0 as usize)
         } else {
             None
+        }
+    }
+
+    /// The extents of a layout, which fit in `isize`: each one is its own
+    /// concrete `Dim`.
+    #[inline]
+    fn of_extents(extents: &[usize; 8]) -> [Self; 8] {
+        if size_of::<usize>() == size_of::<Self>() {
+            // One block copy. Word by word, the next copy of these extents
+            // would wait until all words have left the store buffer.
+            // SAFETY: `Dim` is a transparent `u64`, which has the size of
+            // `usize` here, and every bit pattern is a valid `Dim`.
+            unsafe { ptr::from_ref(extents).cast::<[Self; 8]>().read_unaligned() }
+        } else {
+            extents.map(|extent| Self(extent as u64))
         }
     }
 
@@ -146,15 +163,17 @@ impl Dims {
     /// The dimensions of a layout.
     #[inline]
     pub(crate) fn of(layout: &Layout) -> Self {
-        match layout.inline_dims() {
-            // Whole words are copied: extents of a layout fit in `isize`, so
-            // each one is its own concrete `Dim`.
-            Some(dims) => Self {
-                rank: layout.dims().len(),
-                inline: dims.map(|extent| Dim(extent as u64)),
-                spill: None,
-            },
-            None => Self::new(layout.dims()),
+        #[cold]
+        fn spilled(dims: &[usize]) -> Arc<[Dim]> {
+            dims.iter().map(|&extent| Dim::new(extent)).collect()
+        }
+        // One construction for both cases: with two, the compiler merges them
+        // word by word.
+        let (rank, inline) = layout.inline_dims();
+        Self {
+            rank,
+            inline: Dim::of_extents(inline),
+            spill: (rank > 8).then(|| spilled(layout.dims())),
         }
     }
 

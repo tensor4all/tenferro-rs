@@ -141,6 +141,7 @@ impl EngineTarget {
     /// use tenferro_core::engine::{Capability, EngineTarget};
     /// assert!(!EngineTarget::host().has(Capability::new("example.fft")));
     /// ```
+    #[inline]
     pub fn has(&self, capability: Capability) -> bool {
         self.capabilities.contains(&capability)
     }
@@ -153,6 +154,7 @@ impl EngineTarget {
     /// use tenferro_core::engine::{EngineTarget, Placement};
     /// assert_eq!(EngineTarget::host().placement(), Placement::Host);
     /// ```
+    #[inline]
     pub fn placement(&self) -> Placement {
         match self.domain {
             None => Placement::Host,
@@ -167,6 +169,7 @@ impl EngineTarget {
     /// ```
     /// assert_eq!(tenferro_core::engine::EngineTarget::host().domain(), None);
     /// ```
+    #[inline]
     pub fn domain(&self) -> Option<Domain> {
         self.domain
     }
@@ -183,6 +186,7 @@ impl EngineTarget {
         self.domain.is_none()
     }
 
+    #[inline]
     pub(crate) fn can_combine(&self) -> bool {
         self.is_host() || self.has(Capability::COMBINE)
     }
@@ -456,6 +460,7 @@ impl Engine {
     /// impl Device for Host {}
     /// assert!(Engine::new(Host).target().is_host());
     /// ```
+    #[inline]
     pub fn target(&self) -> &EngineTarget {
         &self.target
     }

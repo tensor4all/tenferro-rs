@@ -1,7 +1,7 @@
 //! Bounded caches of numerical plans and of leased vendor plans (E3, E3a).
 
 use std::{
-    any::Any,
+    any::{Any, TypeId},
     cell::UnsafeCell,
     collections::HashMap,
     fmt,
@@ -327,6 +327,8 @@ struct Recent {
     hash: u64,
     key: Shared,
     plan: Shared,
+    /// Type of `plan`, known without a call through its vtable.
+    plan_ty: TypeId,
 }
 
 impl Plans {
@@ -388,7 +390,7 @@ impl Plans {
         self.recent.as_ref().is_some_and(|recent| {
             recent.key.downcast_ref::<K>() == Some(key)
                 && recent.generation == self.cache.0.generation.load(Ordering::Acquire)
-                && recent.plan.is::<P>()
+                && recent.plan_ty == TypeId::of::<P>()
         })
     }
 
@@ -423,6 +425,7 @@ impl Plans {
                 hash,
                 key,
                 plan: plan.clone(),
+                plan_ty: TypeId::of::<P>(),
             });
             return Ok(plan);
         }

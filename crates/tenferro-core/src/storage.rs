@@ -56,6 +56,7 @@ impl Storage {
 
     /// S2: storage whose elements an output may take over. Adopted host
     /// buffers stay with the owner that releases them.
+    #[inline]
     pub(crate) fn is_donatable(&self) -> bool {
         match self {
             Self::Host(block) => block.is_native() && block.check_writable().is_ok(),
@@ -65,6 +66,7 @@ impl Storage {
     }
 
     /// Whether the allocation holds elements `0..end` of `size` bytes.
+    #[inline]
     pub(crate) fn holds(&self, end: usize, size: usize) -> bool {
         match self {
             Self::Host(block) => end <= block.len,
@@ -77,6 +79,7 @@ impl Storage {
     }
 
     /// Bytes of an element span, comparable within one address space (K3).
+    #[inline]
     pub(crate) fn reach(&self, span: Range<usize>, size: usize) -> Result<Reach, Error> {
         let (space, base) = match self {
             Self::Host(block) => (0, block.base.as_ptr().addr()),
@@ -110,6 +113,7 @@ impl Reach {
         end: 0,
     };
 
+    #[inline]
     pub(crate) fn overlaps(self, other: Self) -> bool {
         // Empty ranges overlap nothing.
         self.space == other.space && self.start.max(other.start) < self.end.min(other.end)
@@ -334,6 +338,7 @@ impl DeviceBlock {
         &*self.0.memory
     }
 
+    #[inline]
     pub(crate) fn domain(&self) -> Domain {
         self.0.domain
     }
@@ -601,10 +606,12 @@ impl<T> ReadOnlyHost<T> {
         }
     }
 
+    #[inline]
     pub(crate) fn len(&self) -> usize {
         self.len
     }
 
+    #[inline]
     pub(crate) fn readable_prefix(&self, end: usize) -> bool {
         end <= self.len && (end == 0 || self.span_initialised)
     }

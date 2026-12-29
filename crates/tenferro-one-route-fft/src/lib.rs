@@ -100,13 +100,17 @@ pub struct C2c {
 struct Plan<T>(Arc<dyn Fft<T>>);
 
 impl C2c {
+    #[inline]
     fn axis(&self, rank: usize) -> Result<usize, Error> {
         let axis = if self.axis < 0 {
             rank.checked_sub(self.axis.unsigned_abs())
         } else {
             Some(self.axis.unsigned_abs())
         };
-        axis.filter(|&axis| axis < rank).ok_or(Error::Shape)
+        match axis {
+            Some(axis) if axis < rank => Ok(axis),
+            _ => Err(Error::Shape),
+        }
     }
 
     fn scale(&self, n: usize) -> Option<f64> {
@@ -194,6 +198,7 @@ impl Op for C2c {
         Ok(())
     }
 
+    #[inline]
     fn aliases(&self) -> &[Alias] {
         &[Alias {
             input: 0,

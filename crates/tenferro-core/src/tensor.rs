@@ -422,6 +422,7 @@ impl<'a> View<'a> {
     /// use tenferro_core::{storage::DeviceMemory, tensor::View};
     /// fn memory<'a, M: DeviceMemory>(x: View<'a>) -> Option<&'a M> { x.device() }
     /// ```
+    #[inline]
     pub fn device<M: DeviceMemory>(self) -> Option<&'a M> {
         self.0.device()
     }
@@ -440,6 +441,7 @@ impl<'a> View<'a> {
         self.0.external()
     }
 
+    #[inline]
     pub(crate) fn tensor(self) -> &'a Tensor {
         self.0
     }
@@ -484,17 +486,31 @@ impl Tensor {
     #[inline]
     pub(crate) fn set_vacant_dtype(&mut self, dtype: DType) {
         debug_assert!(self.storage.is_vacant());
-        self.dtype = dtype;
+        // Without the padding of the plain types, which a block copy reads
+        // back before its parts have left the store buffer.
+        match dtype {
+            DType::F32 => self.dtype = DType::F32,
+            DType::F64 => self.dtype = DType::F64,
+            DType::I32 => self.dtype = DType::I32,
+            DType::I64 => self.dtype = DType::I64,
+            DType::Bool => self.dtype = DType::Bool,
+            DType::C32 => self.dtype = DType::C32,
+            DType::C64 => self.dtype = DType::C64,
+            DType::External(ty) => self.dtype = DType::External(ty),
+        }
     }
 
+    #[inline]
     pub(crate) fn storage(&self) -> &Storage {
         &self.storage
     }
 
+    #[inline]
     pub(crate) fn storage_mut(&mut self) -> &mut Storage {
         &mut self.storage
     }
 
+    #[inline]
     pub(crate) fn layout_mut(&mut self) -> &mut Layout {
         &mut self.layout
     }
@@ -747,6 +763,7 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     /// use tenferro_core::tensor::{DType, Tensor};
     /// assert_eq!(Tensor::new([], &[0_i64]).unwrap().dtype(), DType::I64);
     /// ```
+    #[inline]
     pub fn dtype(&self) -> DType {
         self.dtype
     }
@@ -759,6 +776,7 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     /// use tenferro_core::tensor::Tensor;
     /// assert_eq!(Tensor::new([1], &[3]).unwrap().layout().dims(), &[1]);
     /// ```
+    #[inline]
     pub fn layout(&self) -> &Layout {
         &self.layout
     }
@@ -945,6 +963,7 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     /// use tenferro_core::{storage::DeviceMemory, tensor::Tensor};
     /// fn on_device<M: DeviceMemory>(x: &Tensor) -> bool { x.device::<M>().is_some() }
     /// ```
+    #[inline]
     pub fn device<M: DeviceMemory>(&self) -> Option<&M> {
         let Storage::Device(block) = &self.storage else {
             return None;

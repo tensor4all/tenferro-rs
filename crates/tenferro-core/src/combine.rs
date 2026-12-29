@@ -113,9 +113,7 @@ pub(crate) fn host(
 fn copy<T: Element>(x: View<'_>, conj: bool, y: &mut Target<'_>) -> Result<(), Error> {
     if y.is_fresh() {
         let mut guard = y.acquire_fresh::<T>()?;
-        gather(x, conj, guard.as_mut_slice(), |slot, value: T| {
-            slot.write(value);
-        })?;
+        gather::<T, _>(x, conj, guard.as_mut_slice())?;
         // SAFETY (K2): `gather` wrote every element of the target.
         unsafe { guard.finish() };
         return Ok(());

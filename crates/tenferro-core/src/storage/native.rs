@@ -338,11 +338,11 @@ impl Native {
         pool: Option<&HostPool>,
     ) -> Result<HostBlock, TensorError> {
         // An empty payload still needs a non-zero allocation.
-        let bytes = dtype
-            .size()
-            .and_then(|size| size.checked_mul(len))
-            .ok_or(TensorError::HostAllocation)?
-            .max(1);
+        let bytes = dtype.size().and_then(|size| size.checked_mul(len));
+        let Some(bytes) = bytes else {
+            return Err(TensorError::HostAllocation);
+        };
+        let bytes = bytes.max(1);
         let block = match pool.and_then(|pool| pool.take(bytes)) {
             Some(block) => block,
             None => Self::allocate(bytes, pool)?,

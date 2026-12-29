@@ -189,15 +189,16 @@ impl Layout {
         }
     }
 
-    /// Replaces the geometry by the compact layout of `rank` axes, in place.
-    /// After an error the layout is unspecified but valid.
+    /// Gives a layout that is still [`scalar`](Self::scalar) the compact
+    /// geometry of `rank` axes, in place. After an error it is unspecified but
+    /// valid.
     #[inline]
     pub(crate) fn set_compact(
         &mut self,
         rank: usize,
         extent: impl Fn(usize) -> usize,
     ) -> Result<(), LayoutError> {
-        *self = Self::scalar();
+        debug_assert_eq!(*self, Self::scalar());
         let mut step = 1_isize;
         let mut empty = false;
         let mut next = |axis| -> Result<(usize, isize), LayoutError> {
@@ -208,9 +209,8 @@ impl Layout {
             Ok((dim, stride))
         };
         if rank <= 8 {
-            let Axes { dims, strides, .. } = &mut self.axes;
-            for (axis, (dim, stride)) in dims.iter_mut().zip(strides).take(rank).enumerate() {
-                (*dim, *stride) = next(axis)?;
+            for axis in 0..rank {
+                (self.axes.dims[axis], self.axes.strides[axis]) = next(axis)?;
             }
             self.axes.rank = rank;
         } else {
@@ -259,14 +259,16 @@ impl Layout {
     /// use tenferro_core::layout::Layout;
     /// assert_eq!(Layout::compact(&[3]).unwrap().dims(), &[3]);
     /// ```
+    #[inline]
     pub fn dims(&self) -> &[usize] {
         self.axes.dims()
     }
 
-    /// Rank and extents if they are stored inline; unused extents are zero.
+    /// Rank and the inline extents. Unused ones are zero, and so are all of
+    /// them beyond 8 axes.
     #[inline]
-    pub(crate) fn inline_dims(&self) -> Option<&[usize; 8]> {
-        self.axes.spill.is_none().then_some(&self.axes.dims)
+    pub(crate) fn inline_dims(&self) -> (usize, &[usize; 8]) {
+        (self.axes.rank, &self.axes.dims)
     }
 
     /// Returns signed strides in elements.
@@ -277,6 +279,7 @@ impl Layout {
     /// use tenferro_core::layout::Layout;
     /// assert_eq!(Layout::new(&[2], &[0], 0).unwrap().strides(), &[0]);
     /// ```
+    #[inline]
     pub fn strides(&self) -> &[isize] {
         self.axes.strides()
     }
@@ -289,6 +292,7 @@ impl Layout {
     /// use tenferro_core::layout::Layout;
     /// assert_eq!(Layout::new(&[2], &[-1], 1).unwrap().offset(), 1);
     /// ```
+    #[inline]
     pub fn offset(&self) -> isize {
         self.offset
     }
