@@ -9,9 +9,9 @@ use std::{
 use crate::{
     engine::Engine,
     error::Error,
-    inline::InlineVec,
+    inline::{InlineVec, Slots},
     layout::Layout,
-    op::{Call, Extent, Meta, Metas, Op, Operand, Shapes, Support, Targets},
+    op::{Call, Extent, Meta, Metas, Op, Operand, Shapes, Support},
     storage::{Reach, Storage},
     target::{Origin, Target, TargetMeta, TargetMode, TargetState},
     tensor::{DType, Rk, Tensor, TensorError, Ty, View},
@@ -36,6 +36,8 @@ pub struct Input<'a> {
     taken_by: Option<usize>,
 }
 
+// The owned tensor stays on the stack: a box would allocate in every call.
+#[allow(clippy::large_enum_variant)]
 enum Source<'a> {
     Read(View<'a>),
     Owned(Tensor),
@@ -320,7 +322,7 @@ fn invoke<O: Op>(
         Request::One if y.len() != 1 => return Err(Error::Shape),
         Request::One | Request::All => {
             for meta in y.iter() {
-                fresh.push(vacant(meta)?);
+                vacant(fresh, meta)?;
             }
             let layouts = fresh
                 .iter()
@@ -330,8 +332,8 @@ fn invoke<O: Op>(
         }
     };
 
-    let mut states = InlineVec::<TargetState, 4>::new();
-    let mut targets = InlineVec::new();
+    let mut states = Slots::<TargetState, 4>::new();
+    let mut targets = Slots::<Target<'_>, 4>::new();
     // O3: while an actual shape can still be refused, no destination of the
     // call may change, so all of them are staged.
     let direct = support == Support::Native && y.iter().all(|y| y.extent == Extent::Exact);
@@ -352,7 +354,7 @@ fn invoke<O: Op>(
                     return Err(Error::Unsupported);
                 }
                 for meta in y.iter() {
-                    fresh.push(vacant(meta)?);
+                    vacant(fresh, meta)?;
                 }
             }
             for meta in y.iter() {
@@ -366,7 +368,7 @@ fn invoke<O: Op>(
                 let deferred = meta.extent == Extent::Deferred;
                 let external = matches!(meta.dtype, DType::External(_));
                 if output.storage().is_vacant() && !deferred && !external {
-                    let count = output.layout().element_count().map_err(TensorError::from)?;
+                    let count = output.layout().element_count();
                     *output.storage_mut() = engine.allocate(meta.dtype, count)?;
                 }
                 targets.push(Target::new(output, state, meta));
@@ -374,11 +376,11 @@ fn invoke<O: Op>(
         }
     }
 
-    let mut operands = InlineVec::<Operand<'_>, 4>::new();
+    let mut operands = Slots::<Operand<'_>, 4>::new();
     for input in &*inputs {
         operands.push(input.operand());
     }
-    let call = Call::new(op, engine, &operands, Targets(targets));
+    let call = Call::new(op, engine, &operands, &mut targets);
     let outcome = catch_unwind(AssertUnwindSafe(|| op.run(call)));
     let result = outcome.unwrap_or_else(|panic| Err(engine.break_with(panic_cause(&*panic))));
     // A nested call may have broken the engine although this op went on.
@@ -400,22 +402,22 @@ fn invoke<O: Op>(
     }
 }
 
-/// An output with its layout but without storage. A deferred output has zero
-/// extents until the kernel allocates it.
+/// Adds an output with its layout but without storage. A deferred output has
+/// zero extents until the kernel allocates it.
 #[inline]
-fn vacant(meta: &Meta) -> Result<Tensor, Error> {
-    let rank = meta.dims.len();
-    let layout = if meta.extent == Extent::Deferred {
-        Layout::compact_with(rank, |_| 0)
-    } else if meta.dims.iter().all(|dim| dim.concrete().is_some()) {
-        Layout::compact_with(rank, |axis| meta.dims[axis].concrete().unwrap_or(0))
-    } else {
+fn vacant(fresh: &mut Outputs, meta: &Meta) -> Result<(), Error> {
+    let dims = &*meta.dims;
+    let known = meta.extent != Extent::Deferred;
+    if known && dims.iter().any(|dim| dim.concrete().is_none()) {
         return Err(Error::Shape);
-    };
-    Ok(Tensor::vacant(
-        meta.dtype,
-        layout.map_err(TensorError::from)?,
-    ))
+    }
+    let extent = |axis: usize| dims[axis].concrete().filter(|_| known).unwrap_or(0);
+    fresh
+        .push(Tensor::vacant(meta.dtype))
+        .layout_mut()
+        .set_compact(dims.len(), extent)
+        .map_err(TensorError::from)?;
+    Ok(())
 }
 
 #[inline]
@@ -427,7 +429,7 @@ fn support_of<'a>(
     layouts: impl Iterator<Item = Option<&'a Layout>>,
     modes: Option<&[TargetMode]>,
 ) -> Result<Support, Error> {
-    let mut request = InlineVec::<TargetMeta<'_>, 4>::new();
+    let mut request = Slots::<TargetMeta<'_>, 4>::new();
     for (index, (meta, layout)) in y.iter().zip(layouts).enumerate() {
         request.push(TargetMeta {
             meta,
@@ -471,7 +473,7 @@ fn validate_destinations(
     if outputs.len() != y.len() || modes.is_some_and(|modes| modes.len() != y.len()) {
         return Err(Error::Shape);
     }
-    let mut written = InlineVec::<Reach, 4>::new();
+    let mut written = Slots::<Reach, 4>::new();
     for (index, (output, meta)) in outputs.iter().zip(y).enumerate() {
         engine.check_access(output)?;
         let (dtype, layout) = (output.dtype(), output.layout());
@@ -483,7 +485,7 @@ fn validate_destinations(
         }
         // An external payload is opaque and never written in place.
         let size = dtype.size().ok_or(Error::Unsupported)?;
-        let span = layout.span().map_err(TensorError::from)?;
+        let span = layout.span();
         if !layout.is_injective() || !output.storage().holds(span.end, size) {
             return Err(Error::Layout);
         }
@@ -510,7 +512,7 @@ fn validate_destinations(
 /// The bytes that a guard of `tensor` borrows: the enclosing span of its
 /// layout, not the whole allocation.
 fn reach_of(tensor: &Tensor) -> Result<Reach, Error> {
-    let span = tensor.layout().span().map_err(TensorError::from)?;
+    let span = tensor.layout().span();
     tensor
         .storage()
         .reach(span, tensor.dtype().size().unwrap_or(0))
@@ -587,7 +589,7 @@ fn commit_staged(
         let mut state = TargetState::new(Origin::Caller, mode, Extent::Exact);
         let mut target = Target::new(output, &mut state, meta);
         engine.combine(result.view(), false, &mut target, mode)?;
-        engine.count_staged(result.layout().element_count().map_err(TensorError::from)?);
+        engine.count_staged(result.layout().element_count());
         if !state.written {
             return Err(Error::Unwritten);
         }

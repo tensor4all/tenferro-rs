@@ -1,15 +1,9 @@
 //! Operations and their single validated entry (K1–K5, O1–O3).
 
-use std::{
-    any::TypeId,
-    fmt::{self, Debug},
-    ops::{Deref, DerefMut},
-    ptr,
-};
+use std::{any::TypeId, fmt::Debug, ptr};
 
 use crate::{
     engine::{Engine, EngineTarget, Execution},
-    inline::InlineVec,
     layout::Layout,
     target::{Target, TargetMeta},
     tensor::View,
@@ -169,36 +163,6 @@ pub enum Operand<'a> {
     },
 }
 
-/// The validated targets of one invocation.
-///
-/// ```
-/// use tenferro_core::op::Targets;
-/// fn count(targets: &Targets<'_>) -> usize { targets.len() }
-/// ```
-pub struct Targets<'a>(pub(crate) InlineVec<Target<'a>, 4>);
-
-impl<'a> Deref for Targets<'a> {
-    type Target = [Target<'a>];
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl DerefMut for Targets<'_> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
-impl Debug for Targets<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list().entries(self.iter()).finish()
-    }
-}
-
 /// Type and address of an op. Values without size have no address to compare
 /// and are interchangeable within their type (K3a).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,7 +192,7 @@ pub struct Call<'a> {
     op: Identity,
     engine: &'a mut Engine,
     inputs: &'a [Operand<'a>],
-    targets: Targets<'a>,
+    targets: &'a mut [Target<'a>],
 }
 
 impl<'a> Call<'a> {
@@ -237,7 +201,7 @@ impl<'a> Call<'a> {
         op: &impl Op,
         engine: &'a mut Engine,
         inputs: &'a [Operand<'a>],
-        targets: Targets<'a>,
+        targets: &'a mut [Target<'a>],
     ) -> Self {
         Self {
             op: Identity::of(op),
@@ -264,7 +228,7 @@ impl<'a> Call<'a> {
     pub fn open(
         self,
         op: &impl Op,
-    ) -> Result<(Execution<'a>, &'a [Operand<'a>], Targets<'a>), Error> {
+    ) -> Result<(Execution<'a>, &'a [Operand<'a>], &'a mut [Target<'a>]), Error> {
         if self.op != Identity::of(op) {
             return Err(Error::WrongOp);
         }

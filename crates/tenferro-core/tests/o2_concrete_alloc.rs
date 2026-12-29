@@ -3,7 +3,7 @@ use std::{
     cell::Cell,
 };
 
-use tenferro_core::op::{Dims, Error, Meta, Metas, Op, Shapes};
+use tenferro_core::op::{Dim, Dims, Error, Meta, Metas, Op, Shapes};
 use tenferro_core::tensor::DType;
 
 struct CountingAlloc;
@@ -42,17 +42,11 @@ impl Op for Rank8 {
         let [x] = inputs else {
             return Err(Error::Shape);
         };
-        let mut dims = [1_usize; 8];
-        for (slot, &dim) in dims.iter_mut().zip(x.dims.as_slice()) {
-            *slot = cx
-                .mul(cx.dim(dim), cx.dim(1))?
-                .concrete()
-                .ok_or(Error::Shape)?;
+        let mut dims = [Dim::new(1); 8];
+        for (slot, &dim) in dims.iter_mut().zip(x.dims.iter()) {
+            *slot = cx.mul(dim, Dim::new(1))?;
         }
-        outputs.push(Meta {
-            dtype: DType::F64,
-            dims: Dims::new(&dims),
-        });
+        outputs.push(Meta::new(DType::F64, Dims::from(&dims[..])));
         Ok(())
     }
 
@@ -63,10 +57,7 @@ impl Op for Rank8 {
 
 #[test]
 fn concrete_inference_at_rank_eight_does_not_allocate() {
-    let input = Meta {
-        dtype: DType::F64,
-        dims: Dims::new(&[2, 3, 2, 3, 2, 3, 2, 3]),
-    };
+    let input = Meta::new(DType::F64, Dims::new(&[2, 3, 2, 3, 2, 3, 2, 3]));
     let mut shapes = Shapes::new();
     let mut metas = Metas::new();
     ALLOCS.with(|n| n.set(0));
@@ -76,5 +67,5 @@ fn concrete_inference_at_rank_eight_does_not_allocate() {
     let allocations = ALLOCS.with(Cell::get);
     assert_eq!(allocations, 0);
     assert_eq!(metas.len(), 1);
-    assert_eq!(metas[0].dims.as_slice(), input.dims.as_slice());
+    assert_eq!(metas[0].dims, input.dims);
 }

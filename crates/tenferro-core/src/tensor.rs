@@ -422,12 +422,12 @@ impl<D: Ty, R: Rk> fmt::Debug for Tensor<D, R> {
 }
 
 impl Tensor {
-    /// An output that has no storage yet.
+    /// An output that has no storage yet. The entry completes its layout.
     #[inline]
-    pub(crate) fn vacant(dtype: DType, layout: Layout) -> Self {
+    pub(crate) const fn vacant(dtype: DType) -> Self {
         Self {
             storage: Storage::Vacant,
-            layout,
+            layout: Layout::scalar(),
             dtype,
             readable: false,
             claim: PhantomData,
@@ -442,8 +442,8 @@ impl Tensor {
         &mut self.storage
     }
 
-    pub(crate) fn set_layout(&mut self, layout: Layout) {
-        self.layout = layout;
+    pub(crate) fn layout_mut(&mut self) -> &mut Layout {
+        &mut self.layout
     }
 
     /// Records that a kernel finished the output.
@@ -457,7 +457,7 @@ impl Tensor {
 
     #[inline]
     pub(crate) fn meta(&self) -> Meta {
-        Meta::new(self.dtype, Dims::new(self.layout.dims()))
+        Meta::new(self.dtype, Dims::of(&self.layout))
     }
 
     /// Exclusive elements of the layout's enclosing span, and nothing else of
@@ -473,7 +473,7 @@ impl Tensor {
         if self.dtype != T::TYPE {
             return Err(TensorError::DType);
         }
-        let span = self.layout.span()?;
+        let span = self.layout.span();
         let Storage::Host(block) = &mut self.storage else {
             return Err(TensorError::NotHost);
         };
@@ -500,8 +500,8 @@ impl Tensor {
     ///
     /// # Errors
     /// Returns the memory unchanged with [`TensorError::DType`] for an
-    /// external dtype, [`TensorError::Length`] when the layout does not fit,
-    /// or [`TensorError::Layout`] on index overflow.
+    /// external dtype, or [`TensorError::Length`] when the layout does not
+    /// fit.
     ///
     /// # Safety
     /// Every element that the layout's enclosing span covers is initialised
@@ -524,11 +524,8 @@ impl Tensor {
         let Some(size) = dtype.size() else {
             return Err((TensorError::DType, memory));
         };
-        let span = match layout.span() {
-            Ok(span) => span,
-            Err(err) => return Err((err.into(), memory)),
-        };
-        if !span
+        if !layout
+            .span()
             .end
             .checked_mul(size)
             .is_some_and(|bytes| bytes <= memory.byte_len())
@@ -608,7 +605,7 @@ impl<T: Element, const N: usize> Tensor<T, Rank<N>> {
         pool: Option<&HostPool>,
     ) -> Result<Self, TensorError> {
         let layout = Layout::compact(&dims)?;
-        if layout.span()?.end != values.len() {
+        if layout.span().end != values.len() {
             return Err(TensorError::Length);
         }
         Ok(Self {
@@ -626,8 +623,7 @@ impl<T: Element> Tensor<T> {
     ///
     /// # Errors
     /// Returns the buffer unchanged with [`TensorError::Length`] when the
-    /// layout span exceeds the allocation, or [`TensorError::Layout`] on index
-    /// overflow.
+    /// layout span exceeds the allocation.
     ///
     /// # Examples
     /// ```
@@ -640,17 +636,16 @@ impl<T: Element> Tensor<T> {
         layout: Layout,
         owner: hostbuf::Buffer<T>,
     ) -> Result<Self, (TensorError, hostbuf::Buffer<T>)> {
-        match layout.span() {
-            Ok(span) if span.end <= owner.len() => Ok(Self {
-                storage: Storage::Host(HostBlock::adopted(owner)),
-                readable: true,
-                layout,
-                dtype: T::TYPE,
-                claim: PhantomData,
-            }),
-            Ok(_) => Err((TensorError::Length, owner)),
-            Err(err) => Err((err.into(), owner)),
+        if layout.span().end > owner.len() {
+            return Err((TensorError::Length, owner));
         }
+        Ok(Self {
+            storage: Storage::Host(HostBlock::adopted(owner)),
+            readable: true,
+            layout,
+            dtype: T::TYPE,
+            claim: PhantomData,
+        })
     }
 
     /// Adopts immutable host storage without copying. On error the caller gets
@@ -658,7 +653,7 @@ impl<T: Element> Tensor<T> {
     ///
     /// # Errors
     /// Returns the owner unchanged with [`TensorError::Length`] when the layout
-    /// span exceeds the allocation, or [`TensorError::Layout`] on index overflow.
+    /// span exceeds the allocation.
     ///
     /// # Examples
     /// ```
@@ -673,17 +668,17 @@ impl<T: Element> Tensor<T> {
         layout: Layout,
         owner: ReadOnlyHost<T>,
     ) -> Result<Self, (TensorError, ReadOnlyHost<T>)> {
-        match layout.span() {
-            Ok(span) if span.end <= owner.len() => Ok(Self {
-                readable: owner.readable_prefix(span.end),
-                storage: Storage::Host(HostBlock::read_only(owner)),
-                layout,
-                dtype: T::TYPE,
-                claim: PhantomData,
-            }),
-            Ok(_) => Err((TensorError::Length, owner)),
-            Err(err) => Err((err.into(), owner)),
+        let end = layout.span().end;
+        if end > owner.len() {
+            return Err((TensorError::Length, owner));
         }
+        Ok(Self {
+            readable: owner.readable_prefix(end),
+            storage: Storage::Host(HostBlock::read_only(owner)),
+            layout,
+            dtype: T::TYPE,
+            claim: PhantomData,
+        })
     }
 }
 
@@ -909,14 +904,31 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     /// ```
     #[inline]
     pub fn map(&self) -> Result<HostGuard<'_, D, R>, TensorError> {
-        let block = self.storage.host().ok_or(TensorError::NotHost)?;
-        if !self.readable {
-            return Err(TensorError::Uninitialised);
+        self.host_block()?;
+        Ok(HostGuard(self))
+    }
+
+    /// The host block, once all elements of the span are known to be
+    /// initialised (S6).
+    #[inline]
+    fn host_block(&self) -> Result<&HostBlock, TensorError> {
+        match &self.storage {
+            Storage::Host(block) if self.readable => Ok(block),
+            Storage::Host(_) => Err(TensorError::Uninitialised),
+            _ => Err(TensorError::NotHost),
         }
-        Ok(HostGuard {
-            tensor: self,
-            block,
-        })
+    }
+
+    /// The elements of the layout's enclosing span (K3 narrowing).
+    #[inline]
+    pub(crate) fn readable_span<T: Element>(&self) -> Result<&[T], TensorError> {
+        let block = self.host_block()?;
+        if self.dtype != T::TYPE {
+            return Err(TensorError::DType);
+        }
+        // SAFETY (S6): the span is initialised, and the dtype names the
+        // element type of the block.
+        unsafe { block.span::<T>(self.layout.span()) }.ok_or(TensorError::Length)
     }
 
     /// Borrows host storage for reading and writing (K3b).
@@ -936,7 +948,7 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     /// # Ok::<(), tenferro_core::tensor::TensorError>(())
     /// ```
     pub fn map_mut(&mut self) -> Result<HostMutGuard<'_, D, R>, TensorError> {
-        self.map()?.block.check_writable()?;
+        self.host_block()?.check_writable()?;
         if !self.layout.is_injective() {
             return Err(TensorError::Aliased);
         }
@@ -995,10 +1007,7 @@ impl<T: Element> Deref for Tensor<T> {
 /// let a = Tensor::new([2, 2], &[1, 2, 3, 4]).unwrap();
 /// let _ = a.map().unwrap()[[0]];
 /// ```
-pub struct HostGuard<'a, D: Ty = Dyn, R: Rk = Dyn> {
-    tensor: &'a Tensor<D, R>,
-    block: &'a HostBlock,
-}
+pub struct HostGuard<'a, D: Ty = Dyn, R: Rk = Dyn>(&'a Tensor<D, R>);
 
 impl<T: Element, const N: usize> std::ops::Index<[usize; N]> for HostGuard<'_, T, Rank<N>> {
     type Output = T;
@@ -1019,21 +1028,14 @@ impl<T: Element, const N: usize> std::ops::Index<[usize; N]> for HostGuard<'_, T
 
 impl<D: Ty, R: Rk> HostGuard<'_, D, R> {
     fn raw<T: Element>(&self) -> Result<RawStridedRef<'_, T>, TensorError> {
-        let tensor = self.tensor;
-        if tensor.dtype != T::TYPE {
-            return Err(TensorError::DType);
-        }
-        let span = tensor.layout.span()?;
-        // SAFETY (S6): `map` checked that the span is initialised, and the
-        // dtype names the element type of the block.
-        let values = unsafe { self.block.span::<T>(span.clone()) }.ok_or(TensorError::Length)?;
-        Ok(tensor.layout.raw_span_ref(values, span.start)?)
+        let layout = &self.0.layout;
+        Ok(layout.raw_span_ref(self.0.readable_span()?, layout.span().start)?)
     }
 }
 
 impl<D: Ty, R: Rk> fmt::Debug for HostGuard<'_, D, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("HostGuard").field(self.tensor).finish()
+        f.debug_tuple("HostGuard").field(self.0).finish()
     }
 }
 
@@ -1097,7 +1099,7 @@ impl<D: Ty, R: Rk> HostMutGuard<'_, D, R> {
         if tensor.dtype != T::TYPE {
             return Err(TensorError::DType);
         }
-        let span = tensor.layout.span()?;
+        let span = tensor.layout.span();
         let start = span.start;
         let Storage::Host(block) = &mut tensor.storage else {
             return Err(TensorError::NotHost);

@@ -5,13 +5,9 @@ use std::{
     alloc::{GlobalAlloc, Layout as AllocLayout, System},
     cell::Cell,
 };
-use tenferro_core::{
-    layout::Layout,
-    op::{apply, apply_owned},
-    tensor::Tensor,
-};
+use tenferro_core::{layout::Layout, op::apply, tensor::Tensor};
 use tenferro_cpu::one_route::serial;
-use tenferro_one_route_fft::{C2c, Normalisation};
+use tenferro_one_route_fft::{C2c, Direction, Normalisation};
 
 const N: usize = 1024;
 /// Far below one transform (16 KiB) and above every bookkeeping allocation.
@@ -50,7 +46,7 @@ fn large_allocations(f: impl FnOnce()) -> usize {
 fn op() -> C2c {
     C2c {
         axis: 0,
-        inverse: false,
+        direction: Direction::Forward,
         normalisation: Normalisation::Backward,
     }
 }
@@ -70,8 +66,8 @@ fn a_strided_input_is_gathered_once_without_a_temporary() {
         .unwrap()
         .cast()
         .unwrap();
-    drop(apply(&op(), &mut engine, &[&input]).unwrap());
-    let count = large_allocations(|| drop(apply(&op(), &mut engine, &[&input]).unwrap()));
+    drop(apply(&op(), &mut engine, [&input]).unwrap());
+    let count = large_allocations(|| drop(apply(&op(), &mut engine, [&input]).unwrap()));
     assert_eq!(count, 0);
 }
 
@@ -79,11 +75,11 @@ fn a_strided_input_is_gathered_once_without_a_temporary() {
 fn a_donated_input_is_transformed_in_place() {
     let mut engine = serial();
     let input: Tensor = Tensor::new([N], &values(N)).unwrap().cast().unwrap();
-    drop(apply(&op(), &mut engine, &[&input]).unwrap());
+    drop(apply(&op(), &mut engine, [&input]).unwrap());
     let ptr = input.map().unwrap().host::<Complex64>().unwrap().ptr();
     let mut output = None;
     let count = large_allocations(|| {
-        output = Some(apply_owned(&op(), &mut engine, vec![input]).unwrap());
+        output = Some(apply(&op(), &mut engine, [input]).unwrap());
     });
     assert_eq!(count, 0);
     let output = output.unwrap();

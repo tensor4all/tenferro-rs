@@ -7,7 +7,7 @@ use crate::{
     error::Error,
     op::{Call, Meta, Metas, Op, Operand, Shapes, Support},
     target::{gather, Coeff, Target, TargetMeta, TargetMode},
-    tensor::{with_element, DType, Element, TensorError, View},
+    tensor::{with_element, DType, Element, View},
 };
 
 /// Copies its operand into the output, scaled and accumulated as the target
@@ -51,8 +51,8 @@ impl Op for Combine {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (e, x, mut y) = call.open(self)?;
-        let ([Operand::Read { view, conj }], [y]) = (x, &mut *y) else {
+        let (e, x, y) = call.open(self)?;
+        let ([Operand::Read { view, conj }], [y]) = (x, y) else {
             return Err(Error::Shape);
         };
         let mode = y.mode();
@@ -147,16 +147,14 @@ fn zip<T: Element>(
     if x.layout().dims() != y.layout().dims() {
         return Err(Error::Shape);
     }
-    let guard = x.map()?;
-    let source = guard.host::<T>()?;
-    let values = source.data();
+    let values = x.tensor().readable_span::<T>()?;
     let load = |value: T| if conj { value.conjugate() } else { value };
     let y = y.acquire_mut::<T>()?;
     if x.layout().is_contiguous() {
         y.update(|index, old| f(load(values[index]), old));
     } else {
         // Both walks visit the indices in column-major order.
-        let start = x.layout().span().map_err(TensorError::from)?.start;
+        let start = x.layout().span().start;
         let mut offsets = x.layout().offsets();
         y.update(|_, old| match offsets.next() {
             Some(offset) => f(load(values[offset - start]), old),

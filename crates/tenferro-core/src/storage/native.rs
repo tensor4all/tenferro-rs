@@ -2,8 +2,11 @@ use std::{
     alloc::{self, Layout},
     fmt,
     mem::ManuallyDrop,
-    ptr::NonNull,
-    sync::{Arc, Mutex, MutexGuard, Weak},
+    ptr::{self, NonNull},
+    sync::{
+        atomic::{AtomicPtr, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
 };
 
 use super::HostBlock;
@@ -13,12 +16,15 @@ use crate::tensor::{DType, Element, TensorError};
 const ALIGN: usize = 64;
 /// Bounds the scan for a block; the byte limit bounds the memory.
 const MAX_IDLE: usize = 32;
+/// Largest block of the lock-free slot, taken out of the byte limit.
+const SLOT_BYTES: usize = 64 << 10;
 
 /// A caller-owned cache of native host allocations.
 ///
-/// A dropped tensor returns its allocation here, from any thread and also
-/// after the engine is gone. The pool keeps the most recent blocks up to a
-/// byte limit and reuses one for a request of at least half its size.
+/// A dropped tensor returns its allocation here, from any thread. The pool
+/// keeps the most recent blocks up to a byte limit and reuses one for a
+/// request of at least half its size. When the last handle is dropped, idle
+/// blocks are freed, and the others as soon as their tensors are gone.
 ///
 /// ```
 /// use tenferro_core::{storage::HostPool, tensor::Tensor};
@@ -28,14 +34,31 @@ const MAX_IDLE: usize = 32;
 /// # Ok::<(), tenferro_core::tensor::TensorError>(())
 /// ```
 #[derive(Clone)]
-pub struct HostPool(Arc<Mutex<Idle>>);
+pub struct HostPool(Arc<Handle>);
 
-struct Idle {
-    /// Oldest first.
-    blocks: Vec<Arc<Block>>,
+/// Closes the pool with the last [`HostPool`].
+struct Handle(Arc<Shared>);
+
+/// What a block needs to find its way back.
+struct Shared {
+    /// The last small block, null if there is none, or [`CLOSED`].
+    slot: AtomicPtr<Block>,
+    idle: Mutex<Idle>,
     max_bytes: usize,
-    stats: PoolStats,
 }
+
+#[derive(Default)]
+struct Idle {
+    /// Oldest first. Every block in it holds a strong `Shared`; `close`
+    /// breaks that cycle.
+    blocks: Vec<Arc<Block>>,
+    bytes: usize,
+    allocations: u64,
+    closed: bool,
+}
+
+/// Marks the slot of a closed pool. It is never dereferenced.
+const CLOSED: *mut Block = ptr::without_provenance_mut(1);
 
 /// Counters of a [`HostPool`].
 ///
@@ -49,10 +72,8 @@ pub struct PoolStats {
     pub idle_blocks: usize,
     /// Payload bytes of those allocations.
     pub idle_bytes: usize,
-    /// Requests served from the pool.
-    pub hits: u64,
-    /// Requests that allocated.
-    pub misses: u64,
+    /// Requests that no idle block could serve.
+    pub allocations: u64,
 }
 
 impl HostPool {
@@ -62,17 +83,15 @@ impl HostPool {
     /// assert_eq!(tenferro_core::storage::HostPool::new(64).max_bytes(), 64);
     /// ```
     pub fn new(max_bytes: usize) -> Self {
-        Self(Arc::new(Mutex::new(Idle {
-            blocks: Vec::with_capacity(MAX_IDLE + 1),
+        Self(Arc::new(Handle(Arc::new(Shared {
+            slot: AtomicPtr::new(ptr::null_mut()),
+            idle: Mutex::default(),
             max_bytes,
-            stats: PoolStats::default(),
-        })))
+        }))))
     }
 
-    #[inline]
-    fn lock(pool: &Mutex<Idle>) -> MutexGuard<'_, Idle> {
-        // No user code runs under the lock, and every update is complete.
-        pool.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    fn shared(&self) -> &Arc<Shared> {
+        &self.0 .0
     }
 
     /// The byte limit.
@@ -81,16 +100,30 @@ impl HostPool {
     /// assert_eq!(tenferro_core::storage::HostPool::new(8).max_bytes(), 8);
     /// ```
     pub fn max_bytes(&self) -> usize {
-        Self::lock(&self.0).max_bytes
+        self.shared().max_bytes
     }
 
     /// Current counters.
     ///
     /// ```
-    /// assert_eq!(tenferro_core::storage::HostPool::new(8).stats().hits, 0);
+    /// assert_eq!(tenferro_core::storage::HostPool::new(8).stats().allocations, 0);
     /// ```
     pub fn stats(&self) -> PoolStats {
-        Self::lock(&self.0).stats
+        let shared = self.shared();
+        let slot = shared.take_slot(ptr::null_mut());
+        let slot_bytes = slot.as_ref().map(|block| block.layout.size());
+        let stats = {
+            let idle = shared.lock();
+            PoolStats {
+                idle_blocks: idle.blocks.len() + usize::from(slot.is_some()),
+                idle_bytes: idle.bytes + slot_bytes.unwrap_or(0),
+                allocations: idle.allocations,
+            }
+        };
+        if let Some(block) = slot {
+            Shared::give(block);
+        }
+        stats
     }
 
     /// Frees every idle block.
@@ -99,56 +132,132 @@ impl HostPool {
     /// tenferro_core::storage::HostPool::new(8).clear();
     /// ```
     pub fn clear(&self) {
-        let blocks = {
-            let mut idle = Self::lock(&self.0);
-            idle.stats.idle_blocks = 0;
-            idle.stats.idle_bytes = 0;
-            std::mem::replace(&mut idle.blocks, Vec::with_capacity(MAX_IDLE + 1))
-        };
-        drop(blocks);
+        self.shared().empty(false);
     }
 
+    #[inline]
     fn take(&self, bytes: usize) -> Option<Arc<Block>> {
-        let mut idle = Self::lock(&self.0);
-        let fits = |block: &Arc<Block>| {
-            let size = block.layout.size();
-            size >= bytes && size / 2 <= bytes
-        };
-        let Some(index) = idle.blocks.iter().rposition(fits) else {
-            idle.stats.misses += 1;
+        let shared = self.shared();
+        match shared.take_slot(ptr::null_mut()) {
+            Some(block) if block.serves(bytes) => Some(block),
+            other => shared.take_idle(bytes, other),
+        }
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        self.0.empty(true);
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Idle> {
+        // No user code runs under the lock, and every update is complete.
+        self.idle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Replaces the content of the slot. Only the holder of a [`Handle`]
+    /// calls this, so the slot is not closed yet.
+    #[inline]
+    fn take_slot(&self, next: *mut Block) -> Option<Arc<Block>> {
+        // Acquire pairs with the release in `give`: all uses of the block
+        // happen before its next use.
+        let block = self.slot.swap(next, Ordering::Acquire);
+        // SAFETY: a non-null pointer came from `Arc::into_raw` in `give`, and
+        // the swap took it out, so its count is adopted exactly once.
+        (!block.is_null()).then(|| unsafe { Arc::from_raw(block) })
+    }
+
+    #[cold]
+    fn take_idle(&self, bytes: usize, unfit: Option<Arc<Block>>) -> Option<Arc<Block>> {
+        if let Some(block) = unfit {
+            Self::store(block);
+        }
+        let mut idle = self.lock();
+        let Some(index) = idle.blocks.iter().rposition(|block| block.serves(bytes)) else {
+            idle.allocations += 1;
             return None;
         };
         let block = idle.blocks.remove(index);
-        idle.stats.hits += 1;
-        idle.stats.idle_blocks -= 1;
-        idle.stats.idle_bytes -= block.layout.size();
+        idle.bytes -= block.layout.size();
         Some(block)
     }
 
-    fn give(pool: &Mutex<Idle>, block: Arc<Block>) {
+    /// Returns a block that no tensor uses any more to its pool.
+    #[inline]
+    fn give(block: Arc<Block>) {
+        let Some(shared) = &block.pool else { return };
+        // A small pool gives its whole limit to the list.
+        if block.layout.size() > SLOT_BYTES || shared.max_bytes < 2 * SLOT_BYTES {
+            return Self::store(block);
+        }
+        // The block keeps `shared` alive up to the exchange. After it succeeds
+        // another thread may free both, so nothing is touched any more.
+        let slot = ptr::from_ref(&shared.slot);
+        let block = Arc::into_raw(block).cast_mut();
+        // SAFETY: `block` still owns a strong reference to `shared`.
+        let stored = unsafe { &*slot }.compare_exchange(
+            ptr::null_mut(),
+            block,
+            Ordering::Release,
+            Ordering::Relaxed,
+        );
+        if stored.is_err() {
+            // SAFETY: the exchange failed, so this is still the only owner.
+            Self::store(unsafe { Arc::from_raw(block) });
+        }
+    }
+
+    /// Puts a block into the list, or frees it if the pool is closed.
+    #[cold]
+    fn store(block: Arc<Block>) {
+        let Some(shared) = block.pool.clone() else {
+            return;
+        };
         let bytes = block.layout.size();
-        let mut idle = Self::lock(pool);
-        if bytes > idle.max_bytes {
+        let limit = match shared.max_bytes {
+            max if max < 2 * SLOT_BYTES => max,
+            max => max - SLOT_BYTES,
+        };
+        let mut idle = shared.lock();
+        if idle.closed || bytes > limit {
+            // Freed without the lock.
             drop(idle);
             return drop(block);
         }
         idle.blocks.push(block);
-        idle.stats.idle_blocks += 1;
-        idle.stats.idle_bytes += bytes;
-        while idle.stats.idle_bytes > idle.max_bytes || idle.blocks.len() > MAX_IDLE {
+        idle.bytes += bytes;
+        let mut evicted = Vec::new();
+        while idle.bytes > limit || idle.blocks.len() > MAX_IDLE {
             let oldest = idle.blocks.remove(0);
-            idle.stats.idle_blocks -= 1;
-            idle.stats.idle_bytes -= oldest.layout.size();
+            idle.bytes -= oldest.layout.size();
+            evicted.push(oldest);
         }
+        drop(idle);
+        drop(evicted);
+    }
+
+    /// Frees the idle blocks; a closed pool accepts none afterwards.
+    fn empty(&self, close: bool) {
+        let slot = self.take_slot(if close { CLOSED } else { ptr::null_mut() });
+        let blocks = {
+            let mut idle = self.lock();
+            idle.closed = close;
+            idle.bytes = 0;
+            std::mem::take(&mut idle.blocks)
+        };
+        drop((slot, blocks));
     }
 }
 
 impl fmt::Debug for HostPool {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let idle = Self::lock(&self.0);
         f.debug_struct("HostPool")
-            .field("max_bytes", &idle.max_bytes)
-            .field("stats", &idle.stats)
+            .field("max_bytes", &self.max_bytes())
+            .field("stats", &self.stats())
             .finish()
     }
 }
@@ -158,7 +267,16 @@ impl fmt::Debug for HostPool {
 struct Block {
     base: NonNull<u8>,
     layout: Layout,
-    pool: Option<Weak<Mutex<Idle>>>,
+    pool: Option<Arc<Shared>>,
+}
+
+impl Block {
+    /// Large enough for a request without wasting more than half.
+    #[inline]
+    fn serves(&self, bytes: usize) -> bool {
+        let size = self.layout.size();
+        size >= bytes && size / 2 <= bytes
+    }
 }
 
 // SAFETY: a Block owns its allocation. Elements are sealed Send + Sync types
@@ -231,7 +349,7 @@ impl Native {
         Ok(Arc::new(Block {
             base,
             layout,
-            pool: pool.map(|pool| Arc::downgrade(&pool.0)),
+            pool: pool.map(|pool| pool.shared().clone()),
         }))
     }
 
@@ -254,15 +372,13 @@ impl Clone for Native {
 }
 
 impl Drop for Native {
+    #[inline]
     fn drop(&mut self) {
         // SAFETY: `self.block` is initialized and taken exactly once here;
         // Native has no other Drop path.
         let block = unsafe { ManuallyDrop::take(&mut self.block) };
-        if !super::is_unique(&block) {
-            return;
-        }
-        if let Some(pool) = block.pool.as_ref().and_then(Weak::upgrade) {
-            HostPool::give(&pool, block);
+        if super::is_unique(&block) {
+            Shared::give(block);
         }
     }
 }

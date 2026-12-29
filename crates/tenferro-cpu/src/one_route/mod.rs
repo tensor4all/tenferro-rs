@@ -84,7 +84,7 @@ mod tests {
         }
 
         fn run(&self, call: Call<'_>) -> Result<(), Error> {
-            let (execution, _, mut targets) = call.open(self)?;
+            let (execution, _, targets) = call.open(self)?;
             let cpu = execution.cpu().ok_or(Error::Unsupported)?;
             let _ = cpu.pool();
             targets[0].acquire_fresh::<f64>()?.fill(1.0)

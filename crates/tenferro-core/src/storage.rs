@@ -34,13 +34,7 @@ pub(crate) enum Storage {
 }
 
 impl Storage {
-    pub(crate) fn host(&self) -> Option<&HostBlock> {
-        match self {
-            Self::Host(block) => Some(block),
-            _ => None,
-        }
-    }
-
+    #[inline]
     pub(crate) fn is_vacant(&self) -> bool {
         matches!(self, Self::Vacant)
     }
@@ -291,11 +285,13 @@ impl HostBlock {
         }
     }
 
+    #[inline]
     fn is_native(&self) -> bool {
         matches!(self.owner, Owner::Native(_))
     }
 
     /// K3b: storage that may be written through this handle alone.
+    #[inline]
     pub(crate) fn check_writable(&self) -> Result<(), TensorError> {
         let exclusive = match &self.owner {
             Owner::Native(owner) => owner.is_unique(),

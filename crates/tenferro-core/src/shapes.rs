@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-use crate::{error::Error, inline::InlineVec, tensor::DType};
+use crate::{error::Error, inline::InlineVec, layout::Layout, tensor::DType};
 
 /// A checked concrete extent, or a handle to an expression in [`Shapes`].
 ///
@@ -126,6 +126,20 @@ impl Dims {
             rank: values.len() as u8,
             dims,
         })
+    }
+
+    /// The dimensions of a layout.
+    #[inline]
+    pub(crate) fn of(layout: &Layout) -> Self {
+        match layout.inline_dims() {
+            // Whole words are copied: extents of a layout fit in `isize`, so
+            // each one is its own concrete `Dim`.
+            Some((rank, dims)) => Self(Repr::Inline {
+                rank,
+                dims: dims.map(|extent| Dim(extent as u64)),
+            }),
+            None => Self::new(layout.dims()),
+        }
     }
 
     /// Whether these are exactly the concrete extents `extents`.
@@ -616,6 +630,7 @@ impl Shapes {
     /// use tenferro_core::op::{Dim, Shapes};
     /// assert!(Shapes::new().at_least(Dim::new(3), Dim::new(2)).is_ok());
     /// ```
+    #[inline]
     pub fn at_least(&mut self, left: Dim, right: Dim) -> Result<(), Error> {
         self.guard(GuardKind::AtLeast, left, right)
     }

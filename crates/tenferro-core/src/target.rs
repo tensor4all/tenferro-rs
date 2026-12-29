@@ -393,9 +393,8 @@ impl<'a> Target<'a> {
             return Err(Error::Shape);
         }
         let layout = Layout::compact(dims).map_err(TensorError::from)?;
-        let count = layout.element_count().map_err(TensorError::from)?;
-        *self.tensor.storage_mut() = storage(self.dtype(), count)?;
-        self.tensor.set_layout(layout);
+        *self.tensor.storage_mut() = storage(self.dtype(), layout.element_count())?;
+        *self.tensor.layout_mut() = layout;
         self.state.shaped = true;
         Ok(())
     }
@@ -557,12 +556,10 @@ pub(crate) fn gather<T: Element, S>(
     put: impl Fn(&mut S, T),
 ) -> Result<(), Error> {
     let layout = x.layout();
-    if layout.element_count().map_err(TensorError::from)? != out.len() {
+    if layout.element_count() != out.len() {
         return Err(Error::Shape);
     }
-    let guard = x.map()?;
-    let source = guard.host::<T>()?;
-    let values = source.data();
+    let values = x.tensor().readable_span::<T>()?;
     let load = |value: T| if conj { value.conjugate() } else { value };
     if layout.is_contiguous() {
         // A contiguous layout reaches exactly its span.
@@ -570,7 +567,7 @@ pub(crate) fn gather<T: Element, S>(
             put(slot, load(value));
         }
     } else {
-        let start = layout.span().map_err(TensorError::from)?.start;
+        let start = layout.span().start;
         for (slot, offset) in out.iter_mut().zip(layout.offsets()) {
             put(slot, load(values[offset - start]));
         }
@@ -694,7 +691,7 @@ impl<T: Element> FreshGuard<'_, T> {
     /// }
     /// ```
     pub fn copy_from(self, source: &[T]) -> Result<(), Error> {
-        if self.layout.element_count().map_err(TensorError::from)? != source.len() {
+        if self.layout.element_count() != source.len() {
             return Err(Error::Shape);
         }
         self.write_all(|index| source[index])
@@ -704,7 +701,7 @@ impl<T: Element> FreshGuard<'_, T> {
         if !self.state.shaped {
             return Err(Error::Extent);
         }
-        let count = self.layout.element_count().map_err(TensorError::from)?;
+        let count = self.layout.element_count();
         for (index, slot) in self.values[..count].iter_mut().enumerate() {
             slot.write(value(index));
         }
@@ -740,7 +737,7 @@ pub struct WriteGuard<'g, T> {
 impl<T: Element> WriteGuard<'_, T> {
     /// The span that the layout reaches, holes included, and nothing else of
     /// the allocation (K3). Element 0 of the slice is the storage element
-    /// `layout().span()?.start`.
+    /// `layout().span().start`.
     ///
     /// ```
     /// use tenferro_core::{op::Error, target::Target};
@@ -805,7 +802,7 @@ impl<T: Element> WriteGuard<'_, T> {
         } else {
             // `values` is the span of the layout, so its first element is the
             // smallest offset.
-            let start = self.layout.span().map_or(0, |span| span.start);
+            let start = self.layout.span().start;
             for (index, offset) in self.layout.offsets().enumerate() {
                 let slot = &mut self.values[offset - start];
                 *slot = value(index, *slot);
@@ -839,7 +836,7 @@ impl<T: Element> WriteGuard<'_, T> {
     /// }
     /// ```
     pub fn copy_from(self, source: &[T]) -> Result<(), Error> {
-        if self.layout.element_count().map_err(TensorError::from)? != source.len() {
+        if self.layout.element_count() != source.len() {
             return Err(Error::Shape);
         }
         self.update(|index, _| source[index]);

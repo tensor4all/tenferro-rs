@@ -10,7 +10,7 @@ use crate::{
     combine,
     error::Error,
     op::{self, Input, Op},
-    plan::Leases,
+    plan::{Leases, Plans},
     storage::{DeviceBlock, DeviceMemory, Domain, HostPool, Native, Storage},
     target::{SubmissionToken, Target, TargetMode},
     tensor::{DType, Tensor, TensorError, View},
@@ -253,7 +253,7 @@ pub struct Engine {
     submission: u64,
     pool: HostPool,
     broken: Option<String>,
-    plans: PlanCache,
+    plans: Plans,
     shared_plans: bool,
     leases: Leases,
     scratch: Vec<(TypeId, Box<dyn Any>)>,
@@ -276,7 +276,7 @@ impl Engine {
             submission: 0,
             pool: HostPool::new(DEFAULT_POOL_BYTES),
             broken: None,
-            plans: PlanCache::new(DEFAULT_PLANS),
+            plans: Plans::new(PlanCache::new(DEFAULT_PLANS)),
             shared_plans: false,
             leases: Leases::new(DEFAULT_LEASES),
             scratch: Vec::new(),
@@ -309,7 +309,7 @@ impl Engine {
     /// ```
     #[must_use = "use the returned engine: `let engine = engine.with_plan_cache(plans);`"]
     pub fn with_plan_cache(mut self, plans: PlanCache) -> Self {
-        self.plans = plans;
+        self.plans = Plans::new(plans);
         self.shared_plans = true;
         self
     }
@@ -346,7 +346,7 @@ impl Engine {
     /// use tenferro_core::engine::{Device, Engine};
     /// struct Host;
     /// impl Device for Host {}
-    /// assert_eq!(Engine::new(Host).host_pool().stats().hits, 0);
+    /// assert_eq!(Engine::new(Host).host_pool().stats().allocations, 0);
     /// ```
     pub fn host_pool(&self) -> &HostPool {
         &self.pool
@@ -361,7 +361,7 @@ impl Engine {
     /// assert_eq!(Engine::new(Host).plan_cache().stats().cached, 0);
     /// ```
     pub fn plan_cache(&self) -> &PlanCache {
-        &self.plans
+        &self.plans.cache
     }
 
     /// Counters of the leased plans.
@@ -416,9 +416,12 @@ impl Engine {
         self.pool.clear();
         self.scratch.clear();
         self.leases = Leases::new(self.leases.limit());
-        if !self.shared_plans {
-            self.plans = PlanCache::new(self.plans.limit());
-        }
+        let plans = if self.shared_plans {
+            self.plans.cache.clone()
+        } else {
+            PlanCache::new(self.plans.cache.limit())
+        };
+        self.plans = Plans::new(plans);
         self.broken = None;
         Ok(())
     }
@@ -525,7 +528,7 @@ impl fmt::Debug for Engine {
             .field("target", &self.target)
             .field("broken", &self.broken)
             .field("pool", &self.pool)
-            .field("plans", &self.plans)
+            .field("plans", &self.plans.cache)
             .field("usage", &self.usage)
             .finish_non_exhaustive()
     }

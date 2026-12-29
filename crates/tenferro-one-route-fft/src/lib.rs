@@ -185,11 +185,11 @@ impl Op for C2c {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, mut y) = call.open(self)?;
+        let (mut e, x, y) = call.open(self)?;
         if e.cpu().is_none() {
             return Err(Error::Unsupported);
         }
-        let ([x], [y]) = (x, &mut *y) else {
+        let ([x], [y]) = (x, y) else {
             return Err(Error::Shape);
         };
         match y.dtype() {

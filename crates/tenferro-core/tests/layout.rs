@@ -2,21 +2,21 @@ use tenferro_core::layout::{Layout, LayoutError};
 
 #[test]
 fn scalar_empty_inline_and_spilled_layouts() {
-    assert_eq!(Layout::compact(&[]).unwrap().span().unwrap(), 0..1);
-    assert_eq!(Layout::compact(&[3, 0, 2]).unwrap().span().unwrap(), 0..0);
+    assert_eq!(Layout::compact(&[]).unwrap().span(), 0..1);
+    assert_eq!(Layout::compact(&[3, 0, 2]).unwrap().span(), 0..0);
     for rank in [1, 8, 9] {
         let dims = vec![2; rank];
         let layout = Layout::compact(&dims).unwrap();
         assert_eq!(layout.dims(), dims);
         assert_eq!(layout.strides()[rank - 1], 1 << (rank - 1));
-        assert_eq!(layout.span().unwrap(), 0..(1 << rank));
+        assert_eq!(layout.span(), 0..(1 << rank));
     }
 }
 
 #[test]
 fn signed_and_broadcast_strides_round_trip() {
     let layout = Layout::new(&[3, 2], &[-2, 0], 5).unwrap();
-    assert_eq!(layout.span().unwrap(), 1..6);
+    assert_eq!(layout.span(), 1..6);
     assert!(layout.raw_ref(&[0; 5]).is_err());
     let data = [0; 6];
     let raw = layout.raw_ref(&data).unwrap();
@@ -40,13 +40,15 @@ fn index_overflow_and_underflow_are_rejected() {
 fn compact_and_injective_edge_cases() {
     assert!(!Layout::new(&[2], &[1], 1).unwrap().is_compact());
     let huge = isize::MAX as usize + 1;
-    let huge_dim = Layout::new(&[huge], &[1], 0).unwrap();
-    assert!(!huge_dim.is_compact());
-    let step_overflow = Layout::new(&[2, 1 << 62], &[1, 2], 0).unwrap();
-    assert!(!step_overflow.is_compact());
-
-    let count_overflow = Layout::new(&[usize::MAX, 2], &[0, 0], 0).unwrap();
-    assert!(!count_overflow.is_injective());
+    assert_eq!(Layout::new(&[huge], &[1], 0), Err(LayoutError::IndexRange));
+    // Neither the elements of a compact layout nor those of a broadcast one
+    // may exceed the index space.
+    for strides in [[1, 2], [0, 0]] {
+        assert_eq!(
+            Layout::new(&[2, 1 << 62], &strides, 0),
+            Err(LayoutError::IndexRange)
+        );
+    }
     assert!(Layout::new(&[1], &[7], 0).unwrap().is_injective());
 
     let large_injective = Layout::new(&[2, 40_000], &[1, 3], 0).unwrap();

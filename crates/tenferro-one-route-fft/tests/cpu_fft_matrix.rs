@@ -3,10 +3,10 @@ use rustfft::{FftDirection, FftPlanner};
 use tenferro_core::{
     layout::Layout,
     op::{apply, Error},
-    tensor::{DType, Dyn, Tensor},
+    tensor::{DType, Tensor},
 };
 use tenferro_cpu::one_route::serial;
-use tenferro_one_route_fft::{C2c, Normalisation};
+use tenferro_one_route_fft::{C2c, Direction, Normalisation};
 
 const NORMS: [Normalisation; 3] = [
     Normalisation::Forward,
@@ -14,18 +14,18 @@ const NORMS: [Normalisation; 3] = [
     Normalisation::Ortho,
 ];
 
-fn op(axis: isize, inverse: bool, normalisation: Normalisation) -> C2c {
+fn op(axis: isize, direction: Direction, normalisation: Normalisation) -> C2c {
     C2c {
         axis,
-        inverse,
+        direction,
         normalisation,
     }
 }
 
-fn scale_for(n: usize, inverse: bool, normalisation: Normalisation) -> f64 {
+fn scale_for(n: usize, direction: Direction, normalisation: Normalisation) -> f64 {
     match normalisation {
-        Normalisation::Forward if !inverse => 1.0 / n as f64,
-        Normalisation::Backward if inverse => 1.0 / n as f64,
+        Normalisation::Forward if direction == Direction::Forward => 1.0 / n as f64,
+        Normalisation::Backward if direction == Direction::Inverse => 1.0 / n as f64,
         Normalisation::Ortho => 1.0 / (n as f64).sqrt(),
         _ => 1.0,
     }
@@ -35,14 +35,18 @@ fn dft(
     values: &[Complex64],
     dims: &[usize],
     axis: usize,
-    inverse: bool,
+    direction: Direction,
     normalisation: Normalisation,
 ) -> Vec<Complex64> {
     let n = dims[axis];
     let inner: usize = dims[..axis].iter().product();
     let outer: usize = dims[axis + 1..].iter().product();
-    let sign = if inverse { 1.0 } else { -1.0 };
-    let scale = scale_for(n, inverse, normalisation);
+    let sign = if direction == Direction::Inverse {
+        1.0
+    } else {
+        -1.0
+    };
+    let scale = scale_for(n, direction, normalisation);
     let mut out = vec![Complex64::new(0.0, 0.0); values.len()];
     for o in 0..outer {
         for start in 0..inner {
@@ -104,8 +108,7 @@ fn tensor_with_layout(
     Tensor::from_host_buffer(Layout::new(dims, strides, offset).unwrap(), buffer)
         .ok()
         .unwrap()
-        .cast::<Dyn, Dyn>()
-        .unwrap()
+        .into_dyn()
 }
 
 fn deterministic(len: usize) -> Vec<Complex64> {
@@ -130,26 +133,24 @@ fn c2c_matches_direct_dft_for_lengths_one_to_sixty_four() {
             .map(|z| Complex32::new(z.re as f32, z.im as f32))
             .collect();
         let input32 = Tensor::new([n], &values32).unwrap();
-        for inverse in [false, true] {
+        for direction in [Direction::Forward, Direction::Inverse] {
             for normalisation in NORMS {
-                let expected = dft(&values, &[n], 0, inverse, normalisation);
+                let expected = dft(&values, &[n], 0, direction, normalisation);
                 let out64: Tensor =
-                    apply(&op(-1, inverse, normalisation), &mut engine, &[&input64])
+                    apply(&op(-1, direction, normalisation), &mut engine, [&input64])
                         .unwrap()
-                        .cast::<Dyn, Dyn>()
-                        .unwrap();
+                        .into_dyn();
                 assert_close(&logical_c64(&out64), &expected, 1e-11);
 
                 let values32_f64: Vec<Complex64> = values32
                     .iter()
                     .map(|z| Complex64::new(z.re as f64, z.im as f64))
                     .collect();
-                let expected32 = dft(&values32_f64, &[n], 0, inverse, normalisation);
+                let expected32 = dft(&values32_f64, &[n], 0, direction, normalisation);
                 let out32: Tensor =
-                    apply(&op(-1, inverse, normalisation), &mut engine, &[&input32])
+                    apply(&op(-1, direction, normalisation), &mut engine, [&input32])
                         .unwrap()
-                        .cast::<Dyn, Dyn>()
-                        .unwrap();
+                        .into_dyn();
                 let guard = out32.map().unwrap();
                 let got32 = guard.host::<Complex32>().unwrap();
                 let count: usize = got32.dims().iter().product();
@@ -171,22 +172,21 @@ fn c2c_matches_rustfft_for_large_lengths() {
     for n in [127, 256, 1024] {
         let values = deterministic(n);
         let input = Tensor::new([n], &values).unwrap();
-        for inverse in [false, true] {
-            let direction = if inverse {
+        for direction in [Direction::Forward, Direction::Inverse] {
+            let sign = if direction == Direction::Inverse {
                 FftDirection::Inverse
             } else {
                 FftDirection::Forward
             };
-            let plan = FftPlanner::<f64>::new().plan_fft(n, direction);
+            let plan = FftPlanner::<f64>::new().plan_fft(n, sign);
             let mut reference = values.clone();
             plan.process(&mut reference);
             for normalisation in NORMS {
-                let scale = scale_for(n, inverse, normalisation);
+                let scale = scale_for(n, direction, normalisation);
                 let expected: Vec<Complex64> = reference.iter().map(|z| *z * scale).collect();
-                let out: Tensor = apply(&op(-1, inverse, normalisation), &mut engine, &[&input])
+                let out: Tensor = apply(&op(-1, direction, normalisation), &mut engine, [&input])
                     .unwrap()
-                    .cast::<Dyn, Dyn>()
-                    .unwrap();
+                    .into_dyn();
                 assert_close(&logical_c64(&out), &expected, 1e-11);
             }
         }
@@ -199,13 +199,12 @@ fn c2c_matches_rustfft_for_large_lengths() {
         let mut reference32 = values32.clone();
         plan32.process(&mut reference32);
         let out32: Tensor = apply(
-            &op(-1, false, Normalisation::Backward),
+            &op(-1, Direction::Forward, Normalisation::Backward),
             &mut engine,
-            &[&input32],
+            [&input32],
         )
         .unwrap()
-        .cast::<Dyn, Dyn>()
-        .unwrap();
+        .into_dyn();
         let guard = out32.map().unwrap();
         let raw = guard.host::<Complex32>().unwrap();
         let got: Vec<Complex64> = raw
@@ -243,19 +242,17 @@ fn c2c_covers_every_axis_of_ranks_one_to_eight() {
             let input: Tensor = Tensor::from_host_buffer(Layout::compact(&dims).unwrap(), buffer)
                 .ok()
                 .unwrap()
-                .cast::<Dyn, Dyn>()
-                .unwrap();
-            for inverse in [false, true] {
+                .into_dyn();
+            for direction in [Direction::Forward, Direction::Inverse] {
                 let out: Tensor = apply(
-                    &op(axis as isize, inverse, Normalisation::Backward),
+                    &op(axis as isize, direction, Normalisation::Backward),
                     &mut engine,
-                    &[&input],
+                    [&input],
                 )
                 .unwrap()
-                .cast::<Dyn, Dyn>()
-                .unwrap();
+                .into_dyn();
                 assert_eq!(out.layout().dims(), dims.as_slice());
-                let expected = dft(&values, &dims, axis, inverse, Normalisation::Backward);
+                let expected = dft(&values, &dims, axis, direction, Normalisation::Backward);
                 assert_close(&logical_c64(&out), &expected, 1e-11);
             }
         }
@@ -283,28 +280,38 @@ fn c2c_handles_transposed_offset_negative_and_broadcast_inputs() {
         let input = tensor_with_layout(&dims, &strides, offset, backing);
         let logical = logical_c64(&input);
         let out: Tensor = apply(
-            &op(axis as isize, false, Normalisation::Ortho),
+            &op(axis as isize, Direction::Forward, Normalisation::Ortho),
             &mut engine,
-            &[&input],
+            [&input],
         )
         .unwrap()
-        .cast::<Dyn, Dyn>()
-        .unwrap();
-        let expected = dft(&logical, &dims, axis, false, Normalisation::Ortho);
+        .into_dyn();
+        let expected = dft(
+            &logical,
+            &dims,
+            axis,
+            Direction::Forward,
+            Normalisation::Ortho,
+        );
         assert_close(&logical_c64(&out), &expected, 1e-11);
     }
 
     let broadcast = tensor_with_layout(&[3, 2], &[1, 0], 0, deterministic(3));
     let logical = logical_c64(&broadcast);
     let out: Tensor = apply(
-        &op(0, false, Normalisation::Backward),
+        &op(0, Direction::Forward, Normalisation::Backward),
         &mut engine,
-        &[&broadcast],
+        [&broadcast],
     )
     .unwrap()
-    .cast::<Dyn, Dyn>()
-    .unwrap();
-    let expected = dft(&logical, &[3, 2], 0, false, Normalisation::Backward);
+    .into_dyn();
+    let expected = dft(
+        &logical,
+        &[3, 2],
+        0,
+        Direction::Forward,
+        Normalisation::Backward,
+    );
     assert_close(&logical_c64(&out), &expected, 1e-11);
 }
 
@@ -315,51 +322,50 @@ fn c2c_validates_axes_transform_length_and_empty_batches() {
     for axis in [2isize, -3] {
         assert!(matches!(
             apply(
-                &op(axis, false, Normalisation::Backward),
+                &op(axis, Direction::Forward, Normalisation::Backward),
                 &mut engine,
-                &[&input]
+                [&input]
             ),
             Err(Error::Shape)
         ));
     }
-    let rank9 = Tensor::new([1; 9], &[Complex64::new(1.0, 0.0)]).unwrap();
-    assert!(matches!(
-        apply(
-            &op(0, false, Normalisation::Backward),
-            &mut engine,
-            &[&rank9]
-        ),
-        Err(Error::Shape)
-    ));
+    // The rank is not limited; a transform of length one is the identity.
+    let rank9 = Tensor::new([1; 9], &[Complex64::new(1.0, 2.0)]).unwrap();
+    let out = apply(
+        &op(-9, Direction::Forward, Normalisation::Backward),
+        &mut engine,
+        [&rank9],
+    )
+    .unwrap();
+    assert_eq!(logical_c64(&out), [Complex64::new(1.0, 2.0)]);
 
     let zero_transform = Tensor::new([2, 0], &[] as &[Complex64]).unwrap();
     assert!(matches!(
         apply(
-            &op(1, false, Normalisation::Backward),
+            &op(1, Direction::Forward, Normalisation::Backward),
             &mut engine,
-            &[&zero_transform]
+            [&zero_transform]
         ),
         Err(Error::Shape)
     ));
     let empty_both = Tensor::new([0, 0], &[] as &[Complex64]).unwrap();
     assert!(matches!(
         apply(
-            &op(1, false, Normalisation::Backward),
+            &op(1, Direction::Forward, Normalisation::Backward),
             &mut engine,
-            &[&empty_both]
+            [&empty_both]
         ),
         Err(Error::Shape)
     ));
 
     let empty_batch = Tensor::new([0, 4], &[] as &[Complex64]).unwrap();
     let out: Tensor = apply(
-        &op(1, false, Normalisation::Backward),
+        &op(1, Direction::Forward, Normalisation::Backward),
         &mut engine,
-        &[&empty_batch],
+        [&empty_batch],
     )
     .unwrap()
-    .cast::<Dyn, Dyn>()
-    .unwrap();
+    .into_dyn();
     assert_eq!(out.layout().dims(), &[0, 4]);
     assert_eq!(out.dtype(), DType::C64);
     assert!(out

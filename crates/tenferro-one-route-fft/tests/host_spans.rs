@@ -7,7 +7,7 @@ use tenferro_core::{
     tensor::Tensor,
 };
 use tenferro_cpu::one_route::serial;
-use tenferro_one_route_fft::{C2c, Normalisation};
+use tenferro_one_route_fft::{C2c, Direction, Normalisation};
 
 const INPUT: [Complex64; 4] = [
     Complex64::new(1.0, 1.0),
@@ -26,7 +26,7 @@ const OUTSIDE: Complex64 = Complex64::new(7.0, 7.0);
 fn op() -> C2c {
     C2c {
         axis: 0,
-        inverse: false,
+        direction: Direction::Forward,
         normalisation: Normalisation::Backward,
     }
 }

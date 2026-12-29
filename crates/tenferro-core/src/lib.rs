@@ -23,7 +23,7 @@
 //!         Ok(())
 //!     }
 //!     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-//!         let (_, x, mut y) = call.open(self)?;
+//!         let (_, x, y) = call.open(self)?;
 //!         y[0].load(x[0], |values: &mut [f64]| {
 //!             values.iter_mut().for_each(|v| *v *= 2.0);
 //!             Ok(())

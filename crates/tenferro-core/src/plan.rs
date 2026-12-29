@@ -8,7 +8,7 @@ use std::{
     hash::{BuildHasherDefault, Hash, Hasher},
     ops::{Deref, DerefMut},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, MutexGuard,
     },
 };
@@ -83,7 +83,8 @@ impl<K: Hash + Eq + Send + Sync + 'static> PlanKey for K {}
 pub struct CacheStats {
     /// Entries that lookup can find now.
     pub cached: usize,
-    /// Lookups answered from the cache.
+    /// Lookups answered from the cache. An engine that asks for the same plan
+    /// again and again keeps it at hand and does not look it up.
     pub hits: u64,
     /// Lookups that had to make a plan.
     pub misses: u64,
@@ -91,8 +92,16 @@ pub struct CacheStats {
     pub evictions: u64,
 }
 
+type Shared = Arc<dyn Any + Send + Sync>;
+
+fn hash_of<K: PlanKey>(key: &K) -> u64 {
+    let mut hasher = KeyHasher::default();
+    key.hash(&mut hasher);
+    hasher.finish()
+}
+
 struct Entry<V> {
-    key: Box<dyn Any + Send + Sync>,
+    key: Shared,
     value: V,
     used: u64,
 }
@@ -115,23 +124,17 @@ impl<V> Table<V> {
         }
     }
 
-    fn hash<K: PlanKey>(key: &K) -> u64 {
-        let mut hasher = KeyHasher::default();
-        key.hash(&mut hasher);
-        hasher.finish()
-    }
-
     /// The first value of `key` for which `pick` returns something.
     fn find<K: PlanKey, R>(
         &mut self,
         hash: u64,
         key: &K,
-        mut pick: impl FnMut(&V) -> Option<R>,
+        mut pick: impl FnMut(&Entry<V>) -> Option<R>,
     ) -> Option<R> {
         self.clock += 1;
         for entry in self.entries.get_mut(&hash).into_iter().flatten() {
             if entry.key.downcast_ref::<K>() == Some(key) {
-                if let Some(found) = pick(&entry.value) {
+                if let Some(found) = pick(entry) {
                     entry.used = self.clock;
                     self.stats.hits += 1;
                     return Some(found);
@@ -149,12 +152,21 @@ impl<V> Table<V> {
         if self.limit > 0 {
             self.stats.cached += 1;
             self.entries.entry(hash).or_default().push(Entry {
-                key: Box::new(key),
+                key: Arc::new(key),
                 value,
                 used: self.clock,
             });
         }
         evicted
+    }
+
+    /// Marks an entry as just used, if it is still there.
+    fn touch(&mut self, hash: u64, key: &Shared) {
+        for entry in self.entries.get_mut(&hash).into_iter().flatten() {
+            if Arc::ptr_eq(&entry.key, key) {
+                entry.used = self.clock;
+            }
+        }
     }
 
     fn shrink_to(&mut self, limit: usize) -> Vec<V> {
@@ -191,7 +203,11 @@ impl<V> Table<V> {
     }
 }
 
-type Plans = Table<Arc<dyn Any + Send + Sync>>;
+struct Cache {
+    table: Mutex<Table<Shared>>,
+    /// Grows whenever a plan is removed.
+    generation: AtomicU64,
+}
 
 /// A bounded cache of immutable plans that several engines can share.
 ///
@@ -205,7 +221,7 @@ type Plans = Table<Arc<dyn Any + Send + Sync>>;
 /// assert_eq!(plans.stats().cached, 0);
 /// ```
 #[derive(Clone)]
-pub struct PlanCache(Arc<Mutex<Plans>>);
+pub struct PlanCache(Arc<Cache>);
 
 impl PlanCache {
     /// Creates a cache of at most `limit` plans; zero keeps none.
@@ -214,15 +230,24 @@ impl PlanCache {
     /// assert_eq!(tenferro_core::engine::PlanCache::new(2).limit(), 2);
     /// ```
     pub fn new(limit: usize) -> Self {
-        Self(Arc::new(Mutex::new(Table::new(limit))))
+        Self(Arc::new(Cache {
+            table: Mutex::new(Table::new(limit)),
+            generation: AtomicU64::new(0),
+        }))
     }
 
-    fn lock(&self) -> MutexGuard<'_, Plans> {
+    fn lock(&self) -> MutexGuard<'_, Table<Shared>> {
         // A panic cannot leave the table half updated: no user code runs
         // under the lock except `Hash` and `Eq` of a key, before any change.
         self.0
+            .table
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Ends every engine's private use of a removed plan.
+    fn removed(&self) {
+        self.0.generation.fetch_add(1, Ordering::Release);
     }
 
     /// The configured number of plans.
@@ -247,6 +272,7 @@ impl PlanCache {
             table.limit = limit;
             table.shrink_to(limit)
         };
+        self.removed();
         drop(evicted);
     }
 
@@ -266,24 +292,90 @@ impl PlanCache {
     /// ```
     pub fn clear(&self) {
         let plans = self.lock().take_all();
+        self.removed();
         drop(plans);
+    }
+}
+
+/// An engine's access to its [`PlanCache`].
+pub(crate) struct Plans {
+    pub(crate) cache: PlanCache,
+    /// Hash of the last lookup.
+    last: u64,
+    /// The plan of the last two lookups, found again without the lock.
+    recent: Option<Recent>,
+}
+
+struct Recent {
+    generation: u64,
+    hash: u64,
+    key: Shared,
+    plan: Shared,
+}
+
+impl Plans {
+    pub(crate) fn new(cache: PlanCache) -> Self {
+        Self {
+            cache,
+            last: 0,
+            recent: None,
+        }
     }
 
     /// Finds or makes a plan. `make` runs without the lock, and so do the
     /// destructors of evicted plans.
+    #[inline]
     pub(crate) fn get<K: PlanKey, P: Any + Send + Sync, E>(
-        &self,
+        &mut self,
         key: K,
         make: impl FnOnce() -> Result<Arc<P>, E>,
     ) -> Result<Arc<P>, E> {
-        let hash = Plans::hash(&key);
-        let typed = |plan: &Arc<dyn Any + Send + Sync>| plan.clone().downcast::<P>().ok();
-        if let Some(plan) = self.lock().find(hash, &key, typed) {
+        if let Some(recent) = &self.recent {
+            if recent.key.downcast_ref::<K>() == Some(&key)
+                && recent.generation == self.cache.0.generation.load(Ordering::Acquire)
+            {
+                if let Ok(plan) = recent.plan.clone().downcast::<P>() {
+                    return Ok(plan);
+                }
+            }
+        }
+        self.look_up(key, make)
+    }
+
+    fn look_up<K: PlanKey, P: Any + Send + Sync, E>(
+        &mut self,
+        key: K,
+        make: impl FnOnce() -> Result<Arc<P>, E>,
+    ) -> Result<Arc<P>, E> {
+        let hash = hash_of(&key);
+        let generation = self.cache.0.generation.load(Ordering::Acquire);
+        let previous = self.recent.take();
+        let repeated = std::mem::replace(&mut self.last, hash) == hash;
+        let found = {
+            let mut table = self.cache.lock();
+            if let Some(previous) = &previous {
+                table.touch(previous.hash, &previous.key);
+            }
+            table.find(hash, &key, |entry| {
+                let plan = entry.value.clone().downcast::<P>().ok()?;
+                Some((plan, repeated.then(|| entry.key.clone())))
+            })
+        };
+        drop(previous);
+        if let Some((plan, key)) = found {
+            self.recent = key.map(|key| Recent {
+                generation,
+                hash,
+                key,
+                plan: plan.clone(),
+            });
             return Ok(plan);
         }
         let plan = make()?;
-        let evicted = self.lock().insert(hash, key, plan.clone());
-        drop(evicted);
+        let evicted = self.cache.lock().insert(hash, key, plan.clone());
+        if !evicted.is_empty() {
+            self.cache.removed();
+        }
         Ok(plan)
     }
 }
@@ -365,7 +457,7 @@ impl<P: fmt::Debug> fmt::Debug for Lease<P> {
 
 /// The engine-owned table of leased plans. It needs no lock: only `&mut
 /// Engine` reaches it, and a returning lease touches just its own flag.
-pub(crate) struct Leases(Table<Arc<dyn Any + Send + Sync>>);
+pub(crate) struct Leases(Table<Shared>);
 
 impl Leases {
     pub(crate) fn new(limit: usize) -> Self {
@@ -385,9 +477,10 @@ impl Leases {
         key: K,
         make: impl FnOnce() -> Result<P, E>,
     ) -> Result<Lease<P>, E> {
-        let hash = Plans::hash(&key);
-        let idle = |plan: &Arc<dyn Any + Send + Sync>| {
-            plan.clone().downcast::<Leased<P>>().ok()?.try_lease()
+        let hash = hash_of(&key);
+        let idle = |entry: &Entry<Shared>| {
+            let plan = entry.value.clone().downcast::<Leased<P>>().ok()?;
+            plan.try_lease()
         };
         if let Some(lease) = self.0.find(hash, &key, idle) {
             return Ok(lease);

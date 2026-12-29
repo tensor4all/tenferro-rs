@@ -1,16 +1,12 @@
 use num_complex::Complex64;
 use tenferro_core::{
-    engine::EngineTarget,
     layout::Layout,
-    op::{
-        apply, apply_conjugated, apply_owned, apply_owned_conjugated, run_into,
-        run_into_with_modes, Dims, Meta, Op, Support,
-    },
+    op::{apply, run_into, run_into_with_modes, Dims, Input, Meta, Op, Support},
     target::{Coeff, TargetMeta, TargetMode},
-    tensor::{DType, Dyn, Rank, Tensor},
+    tensor::{DType, Rank, Tensor},
 };
 use tenferro_cpu::one_route::serial;
-use tenferro_one_route_fft::{C2c, Normalisation};
+use tenferro_one_route_fft::{C2c, Direction, Normalisation};
 
 const INPUT: [Complex64; 4] = [
     Complex64::new(1.0, 1.0),
@@ -28,7 +24,7 @@ const EXPECTED: [Complex64; 4] = [
 fn op() -> C2c {
     C2c {
         axis: -1,
-        inverse: false,
+        direction: Direction::Forward,
         normalisation: Normalisation::Backward,
     }
 }
@@ -41,10 +37,8 @@ fn input() -> Tensor<Complex64, Rank<2>> {
 fn c2c_through_validated_cpu_entry() {
     let input = input();
     let mut engine = serial();
-    let output: Tensor<Complex64, Rank<2>> = apply(&op(), &mut engine, &[&input])
-        .unwrap()
-        .cast()
-        .unwrap();
+    let output: Tensor<Complex64, Rank<2>> =
+        apply(&op(), &mut engine, [&input]).unwrap().cast().unwrap();
     assert_eq!(output.layout().dims(), &[2, 2]);
     assert_eq!(output.map().unwrap().host().unwrap().data(), &EXPECTED);
 }
@@ -54,19 +48,18 @@ fn c2c_conjugates_borrowed_and_donated_operands() {
     let mut engine = serial();
     let input = input();
     let reference = Tensor::new([2, 2], &INPUT.map(|x| x.conj())).unwrap();
-    let expected = apply(&op(), &mut engine, &[&reference]).unwrap();
+    let expected = apply(&op(), &mut engine, [&reference]).unwrap();
     let expected_guard = expected.map().unwrap();
     let expected = expected_guard.host::<Complex64>().unwrap();
-    let borrowed = apply_conjugated(&op(), &mut engine, &input).unwrap();
+    let borrowed = apply(&op(), &mut engine, [Input::from(&input).conj()]).unwrap();
     assert_eq!(
         borrowed.map().unwrap().host::<Complex64>().unwrap().data(),
         expected.data()
     );
     assert_eq!(input.map().unwrap().host().unwrap().data(), &INPUT);
     let ptr = input.map().unwrap().host().unwrap().ptr();
-    let owned = input.cast::<Dyn, Dyn>().unwrap();
-    drop(input);
-    let donated = apply_owned_conjugated(&op(), &mut engine, owned).unwrap();
+    let owned = input.into_dyn();
+    let donated = apply(&op(), &mut engine, [Input::from(owned).conj()]).unwrap();
     let guard = donated.map().unwrap();
     let result = guard.host::<Complex64>().unwrap();
     assert_eq!(result.ptr(), ptr);
@@ -77,42 +70,23 @@ fn c2c_conjugates_borrowed_and_donated_operands() {
 fn c2c_support_reports_native_and_temporary_destinations() {
     let mut engine = serial();
     let op = op();
-    let meta = Meta {
-        dtype: DType::C64,
-        dims: Dims::new(&[2, 2]),
+    let meta = Meta::new(DType::C64, Dims::new(&[2, 2]));
+    let compact = Layout::compact(&[2, 2]).unwrap();
+    let padded = Layout::new(&[2, 2], &[1, 3], 0).unwrap();
+    let combine = TargetMode::Combine {
+        alpha: Coeff::real(1.0),
+        beta: Coeff::real(1.0),
     };
-    let target = EngineTarget::new(tenferro_core::engine::Placement::Host);
-    let compact = TargetMeta {
-        dtype: DType::C64,
-        layout: Layout::compact(&[2, 2]).unwrap(),
-        mode: TargetMode::Overwrite,
-    };
-    assert_eq!(
-        op.support(&target, std::slice::from_ref(&meta), &[compact]),
-        Support::Native
-    );
-    let padded = TargetMeta {
-        dtype: DType::C64,
-        layout: Layout::new(&[2, 2], &[1, 3], 0).unwrap(),
-        mode: TargetMode::Overwrite,
-    };
-    assert_eq!(
-        op.support(&target, std::slice::from_ref(&meta), &[padded]),
-        Support::WithTemporary
-    );
-    let combine = TargetMeta {
-        dtype: DType::C64,
-        layout: Layout::compact(&[2, 2]).unwrap(),
-        mode: TargetMode::Combine {
-            alpha: Coeff::real(1.0),
-            beta: Coeff::real(1.0),
-        },
-    };
-    assert_eq!(
-        op.support(&target, std::slice::from_ref(&meta), &[combine]),
-        Support::WithTemporary
-    );
-    let output = apply(&op, &mut engine, &[&input()]).unwrap();
+    for (layout, mode, expected) in [
+        (&compact, TargetMode::Overwrite, Support::Native),
+        (&padded, TargetMode::Overwrite, Support::WithTemporary),
+        (&compact, combine, Support::WithTemporary),
+    ] {
+        let request = [TargetMeta::host(&meta, layout, mode)];
+        let support = op.support(engine.target(), std::slice::from_ref(&meta), &request);
+        assert_eq!(support, expected);
+    }
+    let output = apply(&op, &mut engine, [&input()]).unwrap();
     assert_eq!(
         output.map().unwrap().host::<Complex64>().unwrap().data(),
         &EXPECTED
@@ -126,9 +100,8 @@ fn c2c_overwrite_padded_combine_and_donation() {
 
     let mut dest: Tensor = Tensor::new([2, 2], &[Complex64::new(f64::NAN, 0.0); 4])
         .unwrap()
-        .cast::<Dyn, Dyn>()
-        .unwrap();
-    run_into(&op(), &mut engine, &[&x], std::slice::from_mut(&mut dest)).unwrap();
+        .into_dyn();
+    run_into(&op(), &mut engine, [&x], std::slice::from_mut(&mut dest)).unwrap();
     assert_eq!(
         dest.map().unwrap().host::<Complex64>().unwrap().data(),
         &EXPECTED
@@ -146,9 +119,8 @@ fn c2c_overwrite_padded_combine_and_donation() {
         Tensor::from_host_buffer(Layout::new(&[2, 2], &[1, 3], 0).unwrap(), buffer)
             .ok()
             .unwrap()
-            .cast::<Dyn, Dyn>()
-            .unwrap();
-    run_into(&op(), &mut engine, &[&x], std::slice::from_mut(&mut padded)).unwrap();
+            .into_dyn();
+    run_into(&op(), &mut engine, [&x], std::slice::from_mut(&mut padded)).unwrap();
     {
         let guard = padded.map().unwrap();
         let data = guard.host::<Complex64>().unwrap().data();
@@ -160,16 +132,13 @@ fn c2c_overwrite_padded_combine_and_donation() {
     }
 
     let old = Complex64::new(1.0, -2.0);
-    let mut combined: Tensor = Tensor::new([2, 2], &[old; 4])
-        .unwrap()
-        .cast::<Dyn, Dyn>()
-        .unwrap();
+    let mut combined: Tensor = Tensor::new([2, 2], &[old; 4]).unwrap().into_dyn();
     let alpha = Complex64::new(2.0, 1.0);
     let beta = Complex64::new(3.0, -1.0);
     run_into_with_modes(
         &op(),
         &mut engine,
-        &[&x],
+        [&x],
         std::slice::from_mut(&mut combined),
         &[TargetMode::Combine {
             alpha: Coeff::complex(alpha.re, alpha.im),
@@ -188,9 +157,9 @@ fn c2c_overwrite_padded_combine_and_donation() {
         assert_eq!(*got, alpha * expected + beta * old);
     }
 
-    let owned: Tensor = input().cast::<Dyn, Dyn>().unwrap();
+    let owned: Tensor = input().into_dyn();
     let original = owned.map().unwrap().host::<Complex64>().unwrap().ptr();
-    let donated = apply_owned(&op(), &mut engine, vec![owned]).unwrap();
+    let donated = apply(&op(), &mut engine, [owned]).unwrap();
     assert_eq!(
         donated.map().unwrap().host::<Complex64>().unwrap().ptr(),
         original
