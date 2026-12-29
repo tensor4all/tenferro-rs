@@ -134,7 +134,7 @@ The owner chose the standard `Arc` over a count inside the payload allocation (t
 
 | Clause | State | Tests |
 | --- | --- | --- |
-| S1 storage variants | Host, test device | `native_storage.rs`, `storage.rs`, `external_payloads_pass_the_entry_and_are_released_once`; A100, for imports: `overlapping_imports_share_one_read_only_allocation_until_their_last_use`, `a_refused_import_returns_its_owner_and_leaves_nothing_behind`; failed on the A100 and changed since, see below: `an_import_crosses_to_another_engine_and_may_outlive_its_own` |
+| S1 storage variants | Host, test device | `native_storage.rs`, `storage.rs`, `external_payloads_pass_the_entry_and_are_released_once`; A100, for imports: `overlapping_imports_share_one_read_only_allocation_until_their_last_use`, `a_refused_import_returns_its_owner_and_leaves_nothing_behind`; **failed on the A100**, see below: `an_import_crosses_to_another_engine_and_may_outlive_its_own` |
 | S2 donation | Host, test device | `donation_*`, `a_kernel_cannot_keep_or_read_a_donated_operand`, `load_accepts_a_donated_operand_only_in_the_target_that_holds_it`, `compact_relabel_donates_between_different_shapes`, `a_permuted_operand_with_equal_extents_is_not_taken_over`, `a_device_op_runs_after_submission_and_reuses_a_consumed_operand` |
 | S3 device memory | Test device | `device_destinations_must_be_exclusive_writable_disjoint_and_not_quarantined`, `a_kernel_gets_the_device_its_plans_and_device_scratch`, `device_scratch_obeys_the_rules_of_an_allocation`; A100: `queued_work_does_not_read_memory_that_the_caller_changes_or_reuses`, `tensors_outlive_their_engine_and_then_return_their_memory` |
 | S4 domains | Test device | `placement_and_domain_are_checked_for_operands_and_destinations`; `transfer.rs`, with `a_transfer_between_engines_is_ordered_on_both_and_keeps_dropped_sources` and `exactly_the_elements_of_a_view_cross_and_gaps_are_gathered_on_the_source`; A100: `an_operand_of_another_engine_is_refused_before_any_work`, `a_transfer_goes_directly_and_does_not_wait_for_either_engine`, `a_dropped_source_is_not_reused_before_the_copy_has_read_it`, `a_chain_over_three_engines_and_back_is_ordered_by_the_devices`; CUDA, not run yet: `warm_calls_do_not_wait_for_a_stream_that_is_held` |
@@ -163,7 +163,7 @@ The owner chose the standard `Arc` over a count inside the payload allocation (t
 
 FFT correctness is in `fft/cpu_fft_matrix.rs`; that a strided input is gathered once and a donated one is transformed in place is in `fft/allocations.rs`. The arithmetic of batches and the making of plans are tested without a device in `crates/tenferro-one-route-fft/src/cuda`; unscaled transforms on the device are compared with the CPU in `fft/cuda_lifetime.rs`, which passed on the A100 too. All normalisations, operands with gaps, conjugates and all targets are compared in `fft/cuda_fft_matrix.rs`, in 1728 cases on the A100.
 
-**The failed test.** `an_import_crosses_to_another_engine_and_may_outlive_its_own` failed at `39d3b9d3` with both allocators ([logs](https://github.com/tensor4all/tenferro-rs/pull/3468#issuecomment-8202382278)). A call waited while the stream of the producer was held, until the test's gate gave up after ten seconds. Under the held stream the test opened an engine and made the first update of another one, which loads a module; no other test does either there. The calls that import and transfer also run under held streams in tests that passed. The likely cause is therefore one of the two cold steps, which is not proven. NVIDIA documents only that [any call of the driver may block](https://docs.nvidia.com/cuda/archive/12.6.2/cuda-driver-api/api-sync-behavior.html). The test now does both before it closes the gate, and has not run since.
+**The failed test.** `an_import_crosses_to_another_engine_and_may_outlive_its_own` failed at `39d3b9d3` with both allocators ([logs](https://github.com/tensor4all/tenferro-rs/pull/3468#issuecomment-8202382278)). A call waited while the stream of the producer was held, until the test's gate gave up after ten seconds. Under the held stream the test opened an engine and made the first update of another one, which loads a module; no other test does either there. The calls that import and transfer also run under held streams in tests that passed. The likely cause is therefore one of the two cold steps, which is not proven. NVIDIA documents only that [any call of the driver may block](https://docs.nvidia.com/cuda/archive/12.6.2/cuda-driver-api/api-sync-behavior.html). The test is unchanged until the times of `warm_calls_do_not_wait_for_a_stream_that_is_held` are known.
 
 ## Why the unsafe code is sound
 
@@ -201,7 +201,7 @@ The limit is 60 ns above a bare `rustfft` call with its output allocation, at n 
 
 ## Open: CUDA
 
-- Which cold step made the import test fail, see above, and the run of the changed test.
+- The cause of the failed import test, see above. If only a cold call waits, the contract has to say whether it may (#3453).
 - The run of the admission and failure tests. They are written.
 - The upstream test in which the source of a copy recovers while the destination still reads (#3454, fault 6).
 - The measurement that decides between waiting and retiring for cuFFT (E3).
