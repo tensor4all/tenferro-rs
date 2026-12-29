@@ -373,6 +373,14 @@ fn invoke<O: Op>(
     let mut y = Metas::new();
     let mut shapes = Shapes::new();
     op.infer(&mut shapes, &x, &mut y)?;
+    // O3: while an actual shape can still be refused, no destination of the
+    // call may change, so all of them are staged.
+    let open = y.iter().any(|y| y.extent != Extent::Exact);
+    if !open && !shapes.guards().is_empty() {
+        // A recorded guard has a symbolic side, and exact outputs give it no
+        // value later: nothing will ever decide it.
+        return Err(Error::Shape);
+    }
 
     let support = match &request {
         Request::Into { outputs, modes } => {
@@ -395,9 +403,6 @@ fn invoke<O: Op>(
 
     let mut states = Slots::<TargetState, 4>::new();
     let mut targets = Slots::<Target<'_>, 4>::new();
-    // O3: while an actual shape can still be refused, no destination of the
-    // call may change, so all of them are staged.
-    let open = y.iter().any(|y| y.extent != Extent::Exact);
     let direct = support == Support::Native && !open;
     let staged = !direct && matches!(request, Request::Into { .. });
     match &mut request {

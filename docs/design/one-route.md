@@ -21,7 +21,7 @@ The contract is [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453); 
 Before any call, device memory is checked once where it becomes a tensor or an output: size, address range, alignment for the dtype and the domain. Memory that an engine allocates for an output must also be writable, unshared and not quarantined. Two device tensors may describe bytes of one allocation; a call that finds both alive when it is admitted neither writes nor donates either of them if their memory overlaps. A refused import returns the memory to the caller.
 
 1. The engine must be usable, and every operand must be memory it may use: host or its own device domain, initialised, not quarantined.
-2. `infer` writes dtype and extents of every output. A layout is computed once.
+2. `infer` writes dtype and extents of every output. A layout is computed once. If all extents are exact, a guard that `infer` could not decide refuses the call here, because no later shape will decide it (O3).
 3. Caller destinations are checked as a set: arity, dtype, extents, injectivity, bounds, writability, exclusive ownership, coefficients, and overlap of the enclosing byte spans with every operand and every other destination. Nothing has been written when any of these refuses.
 4. `support` decides between a direct write and a staged result. The result is also staged when the final extents of any output are still open (O3).
 5. A consumed operand that an output may alias moves its storage into that output (S2). Its elements are then reachable only through that target; `load` refuses the operand in any other one.
@@ -79,7 +79,7 @@ The condition holds on this host. **It is to be decided on evo2, and no evo2 res
 | E6 raw vendor access | Open | needs the CUDA engine |
 | O1 op trait | Host | every test op uses public items only |
 | O2 shapes | Host | `shapes.rs`, `o2_concrete_alloc.rs`, `symbolic_and_concrete_inference_agree` in `fft/cpu_fft.rs` |
-| O3 extents | Host | `outputs.rs`, with `guards_and_support_are_decided_for_the_actual_shapes_before_any_caller_write` |
+| O3 extents | Host | `outputs.rs`, with `guards_and_support_are_decided_for_the_actual_shapes_before_any_caller_write` and `an_exact_call_with_an_undecided_guard_is_refused_before_the_kernel_runs` |
 
 FFT correctness is in `fft/cpu_fft_matrix.rs`; that a strided input is gathered once and a donated one is transformed in place is in `fft/allocations.rs`.
 

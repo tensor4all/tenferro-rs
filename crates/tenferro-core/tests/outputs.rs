@@ -1,6 +1,9 @@
 //! Output extents: exact, bounded and deferred (O3, K3, K4).
 
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex,
+};
 
 use tenferro_core::{
     engine::{Device, Engine, EngineTarget},
@@ -334,6 +337,68 @@ fn guards_and_support_are_decided_for_the_actual_shapes_before_any_caller_write(
                 0
             };
             assert_eq!(written, expected);
+        }
+    }
+}
+
+/// One exact output, with a guard that `infer` records beside it.
+#[derive(Debug)]
+struct Guarded {
+    guard: fn(&mut Shapes) -> Result<(), Error>,
+    support: Support,
+    runs: Arc<AtomicUsize>,
+}
+
+impl Op for Guarded {
+    fn infer(&self, cx: &mut Shapes, _: &[Meta], y: &mut Metas) -> Result<(), Error> {
+        (self.guard)(cx)?;
+        y.push(Meta::new(DType::F64, Dims::new(&[ROWS, 3])));
+        Ok(())
+    }
+
+    fn support(&self, _: &EngineTarget, _: &[Meta], _: &[TargetMeta<'_>]) -> Support {
+        self.support
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        self.runs.fetch_add(1, Ordering::Relaxed);
+        let (_, _, y) = call.open(self)?;
+        if y[0].is_fresh() {
+            return y[0].acquire_fresh::<f64>()?.fill(1.0);
+        }
+        y[0].acquire_mut::<f64>()?.fill(1.0);
+        Ok(())
+    }
+}
+
+#[test]
+fn an_exact_call_with_an_undecided_guard_is_refused_before_the_kernel_runs() {
+    type Guard = fn(&mut Shapes) -> Result<(), Error>;
+    let undecided: Guard = |cx| {
+        let unseen = cx.symbolic()?;
+        cx.at_least(unseen, Dim::new(1))
+    };
+    let decided: Guard = |cx| cx.at_least(Dim::new(3), Dim::new(1));
+    let mut engine = Engine::new(Host);
+    // `WithTemporary` commits a staged result, `Native` writes directly.
+    for support in [Support::Native, Support::WithTemporary] {
+        for (guard, refused) in [(undecided, true), (decided, false)] {
+            let runs = Arc::new(AtomicUsize::new(0));
+            let op = Guarded {
+                guard,
+                support,
+                runs: runs.clone(),
+            };
+            let mut y = [padded()];
+            let into = run_into(&op, &mut engine, NO_INPUTS, &mut y);
+            let fresh = apply(&op, &mut engine, NO_INPUTS).map(|_| ());
+            for result in [into, fresh] {
+                assert_eq!(matches!(result, Err(Error::Shape)), refused, "{result:?}");
+                assert_eq!(result.is_ok(), !refused);
+            }
+            let written = values(&y[0]).iter().filter(|&&v| v != PADDING).count();
+            assert_eq!(written, if refused { 0 } else { ROWS * 3 });
+            assert_eq!(runs.load(Ordering::Relaxed), if refused { 0 } else { 2 });
         }
     }
 }
