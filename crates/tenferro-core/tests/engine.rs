@@ -7,7 +7,7 @@ use std::sync::{
 };
 
 use tenferro_core::{
-    engine::{Device, Engine, PlanCache},
+    engine::{CacheUsage, Device, Engine, PlanCache},
     op::{apply, Call, Error, Meta, Metas, Op, Operand, Shapes},
     storage::HostPool,
     tensor::{Tensor, View},
@@ -221,6 +221,58 @@ fn recovery_discards_private_caches_and_keeps_a_shared_one() {
         assert_eq!(pool.stats().idle_blocks, 0);
         apply(&op, &mut engine, [&scalar(1.0)]).unwrap();
         assert_eq!(op.made(), if shared { 1 } else { 2 });
+    }
+}
+
+/// Uses one leased plan and scratch of two element types.
+#[derive(Debug)]
+struct Keeps;
+
+impl Op for Keeps {
+    fn infer(&self, _: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+        y.push(x[0].clone());
+        Ok(())
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (mut engine, x, y) = call.open(self)?;
+        let _lease = engine.lease("keeps", || Ok::<_, Error>(0_u8))?;
+        engine.scratch(3, 0_u32);
+        engine.scratch(2, 0.0_f64);
+        y[0].acquire_fresh::<f64>()?.fill(read(&x[0])?)
+    }
+}
+
+#[test]
+fn an_engine_reports_and_clears_all_its_caches() {
+    let shared = PlanCache::new(4);
+    for (mut engine, plans_after) in [
+        (Engine::new(Host), 0),
+        (Engine::new(Host).with_plan_cache(shared.clone()), 1),
+    ] {
+        let op = Scale::by(2);
+        for _ in 0..3 {
+            apply(&op, &mut engine, [&scalar(1.0)]).unwrap();
+        }
+        apply(&Keeps, &mut engine, [&scalar(1.0)]).unwrap();
+        let usage = engine.cache_usage();
+        assert_eq!((usage.pool_blocks, usage.scratch_bytes), (1, 28));
+        assert!(usage.pool_bytes >= 8);
+        assert_eq!((usage.plans, usage.leases), (1, 1));
+
+        engine.clear_caches();
+        let expected = CacheUsage {
+            plans: plans_after,
+            ..CacheUsage::default()
+        };
+        assert_eq!(engine.cache_usage(), expected);
+        // The engine itself no longer holds the plan it used last.
+        shared.clear();
+        assert_eq!(op.destroyed.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            value(&apply(&op, &mut engine, [&scalar(1.0)]).unwrap()),
+            2.0
+        );
     }
 }
 

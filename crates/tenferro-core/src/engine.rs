@@ -239,6 +239,28 @@ pub struct Usage {
     pub scratch_bytes: usize,
 }
 
+/// What the caches of an engine keep for reuse now.
+///
+/// ```
+/// use tenferro_core::engine::{CacheUsage, Device, Engine};
+/// struct Host;
+/// impl Device for Host {}
+/// assert_eq!(Engine::new(Host).cache_usage(), CacheUsage::default());
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CacheUsage {
+    /// Idle blocks of the host pool.
+    pub pool_blocks: usize,
+    /// Payload bytes of those blocks.
+    pub pool_bytes: usize,
+    /// Payload bytes of the scratch buffers.
+    pub scratch_bytes: usize,
+    /// Immutable plans. The cache cannot know the size of a plan.
+    pub plans: usize,
+    /// Leased plans, idle or in use.
+    pub leases: usize,
+}
+
 /// The right to execute, with the resources it needs: one concrete type for
 /// every backend. `&mut Engine` is the only lock (E2).
 ///
@@ -258,8 +280,15 @@ pub struct Engine {
     plans: Plans,
     shared_plans: bool,
     leases: Leases,
-    scratch: Vec<(TypeId, Box<dyn Any>)>,
+    scratch: Vec<Scratch>,
     usage: Usage,
+}
+
+/// One scratch buffer, a `Vec` of the element type `ty`.
+struct Scratch {
+    ty: TypeId,
+    bytes: usize,
+    buffer: Box<dyn Any>,
 }
 
 impl Engine {
@@ -390,6 +419,47 @@ impl Engine {
         self.usage
     }
 
+    /// What the pool, the scratch and the plan caches keep now.
+    ///
+    /// ```
+    /// use tenferro_core::engine::{Device, Engine};
+    /// struct Host;
+    /// impl Device for Host {}
+    /// assert_eq!(Engine::new(Host).cache_usage().pool_bytes, 0);
+    /// ```
+    pub fn cache_usage(&self) -> CacheUsage {
+        let pool = self.pool.stats();
+        CacheUsage {
+            pool_blocks: pool.idle_blocks,
+            pool_bytes: pool.idle_bytes,
+            scratch_bytes: self.scratch.iter().map(|scratch| scratch.bytes).sum(),
+            plans: self.plans.cache.stats().cached,
+            leases: self.leases.stats().cached,
+        }
+    }
+
+    /// Frees pooled buffers, scratch, leased plans and the private plan cache.
+    /// A plan cache given with [`Self::with_plan_cache`] stays; its own
+    /// [`PlanCache::clear`] empties it for every engine that shares it.
+    ///
+    /// ```
+    /// use tenferro_core::engine::{CacheUsage, Device, Engine};
+    /// struct Host;
+    /// impl Device for Host {}
+    /// let mut engine = Engine::new(Host);
+    /// engine.clear_caches();
+    /// assert_eq!(engine.cache_usage(), CacheUsage::default());
+    /// ```
+    pub fn clear_caches(&mut self) {
+        self.pool.clear();
+        self.scratch.clear();
+        self.leases.clear();
+        self.plans.forget();
+        if !self.shared_plans {
+            self.plans.cache.clear();
+        }
+    }
+
     /// Makes a broken engine usable again (E5a). It discards scratch, pooled
     /// buffers, leased plans and the private plan cache, and keeps the device
     /// and a shared plan cache. On a usable engine it does nothing.
@@ -415,15 +485,7 @@ impl Engine {
                 reason,
             });
         }
-        self.pool.clear();
-        self.scratch.clear();
-        self.leases = Leases::new(self.leases.limit());
-        let plans = if self.shared_plans {
-            self.plans.cache.clone()
-        } else {
-            PlanCache::new(self.plans.cache.limit())
-        };
-        self.plans = Plans::new(plans);
+        self.clear_caches();
         self.broken = None;
         Ok(())
     }
@@ -700,17 +762,23 @@ impl Execution<'_> {
         let engine = &mut *self.0;
         engine.usage.scratch_bytes = engine.usage.scratch_bytes.max(len * size_of::<T>());
         let key = TypeId::of::<T>();
-        let index = match engine.scratch.iter().position(|(ty, _)| *ty == key) {
+        let index = match engine.scratch.iter().position(|scratch| scratch.ty == key) {
             Some(index) => index,
             None => {
-                engine.scratch.push((key, Box::new(Vec::<T>::new())));
+                engine.scratch.push(Scratch {
+                    ty: key,
+                    bytes: 0,
+                    buffer: Box::new(Vec::<T>::new()),
+                });
                 engine.scratch.len() - 1
             }
         };
-        match engine.scratch[index].1.downcast_mut::<Vec<T>>() {
+        let scratch = &mut engine.scratch[index];
+        match scratch.buffer.downcast_mut::<Vec<T>>() {
             Some(buffer) => {
                 if buffer.len() < len {
                     buffer.resize(len, value);
+                    scratch.bytes = len * size_of::<T>();
                 }
                 &mut buffer[..len]
             }

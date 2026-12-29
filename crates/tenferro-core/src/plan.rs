@@ -322,6 +322,11 @@ impl Plans {
         }
     }
 
+    /// Drops the plan kept at hand.
+    pub(crate) fn forget(&mut self) {
+        self.recent = None;
+    }
+
     /// Finds or makes a plan. `make` runs without the lock, and so do the
     /// destructors of evicted plans.
     ///
@@ -473,8 +478,9 @@ impl Leases {
         Self(Table::new(limit))
     }
 
-    pub(crate) fn limit(&self) -> usize {
-        self.0.limit
+    /// Forgets every plan. A plan in use lives until its lease ends.
+    pub(crate) fn clear(&mut self) {
+        drop(self.0.take_all());
     }
 
     pub(crate) fn stats(&self) -> CacheStats {

@@ -52,7 +52,7 @@ Outputs are completed where they stay: first the layout, then the storage, then 
 | K4 modes | Host, test device | `native_combine_*`, `overwrite_and_beta_zero_*`, `invalid_coefficient_*`, `padded_and_combined_device_destinations_are_staged_once` |
 | K5 failures | Host | `error_halfway_*`, `two_output_failure_*` |
 | E1, E2 engine | Host, test device | `device.rs`, `engine.rs`, `cpu_resources_and_pool_accessors` in `tenferro-cpu` |
-| E3 plans and leases | Host, test device | `plans_are_shared_bounded_and_evicted_least_recently_used_first`, `a_removed_plan_is_not_found_again_even_by_an_engine_that_just_used_it` |
+| E3 plans and leases | Host, test device | `an_engine_reports_and_clears_all_its_caches`, `plans_are_shared_bounded_and_evicted_least_recently_used_first`, `a_removed_plan_is_not_found_again_even_by_an_engine_that_just_used_it` |
 | E3a retirement | Test device | `leased_plans_are_exclusive_and_outlive_eviction_and_the_engine`; callbacks and witnesses of a real runtime are open |
 | E4 lanes | Out of scope of stage 1 | |
 | E5, E5a broken engines | Host, test device | `panic_halfway_*`, `pool_worker_panic_*`, `unproven_completion_breaks_the_engine_until_the_device_recovers`, `recovery_discards_private_caches_and_keeps_a_shared_one` |
@@ -78,7 +78,9 @@ FFT correctness is in `fft/cpu_fft_matrix.rs`; that a strided input is gathered 
 | `HostPool` | Engine, or the caller through `with_host_pool` | 64 MiB of idle payload, 32 blocks in its list | `new(bytes)`, `clear`, `stats` (blocks, bytes, allocations) |
 | `PlanCache` | Engine, or shared through `with_plan_cache` | 64 plans, least recently used first | `set_limit`, `clear`, `stats` |
 | Leases | Engine | 16 plans | `with_lease_limit`, `lease_stats` |
-| Scratch | Engine | Largest request per element type | `usage().scratch_bytes`; freed by recovery and with the engine |
+| Scratch | Engine | Largest request per element type | `cache_usage`, `clear_caches` |
+
+`Engine::cache_usage` reports what all of them keep, and `Engine::clear_caches` frees it. A shared plan cache is cleared only through its own handle.
 
 An engine keeps the plan of its last two equal lookups at hand and uses it without the lock. A generation counter ends that as soon as any plan is removed from the cache. Plans are opaque, so the plan cache counts entries and not bytes.
 
