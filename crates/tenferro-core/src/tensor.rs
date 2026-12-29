@@ -1,12 +1,15 @@
 //! Tensor dtype and rank claims (T1–T7).
 
-use std::{any::Any, marker::PhantomData, ops::Deref, sync::Arc};
+use std::{marker::PhantomData, ops::Deref, sync::Arc};
 
 use num_complex::{Complex32, Complex64};
 use strided_view::RawStridedRef;
 use thiserror::Error;
 
-use crate::layout::{Layout, LayoutError};
+use crate::{
+    layout::{Layout, LayoutError},
+    storage::{HostBlock, ReadOnlyHost},
+};
 
 /// An erased dtype or rank claim.
 ///
@@ -131,13 +134,13 @@ pub enum TensorError {
     /// Runtime rank does not match the requested claim.
     #[error("rank claim does not match tensor")]
     Rank,
+    /// The backing span is not known to contain valid elements throughout.
+    #[error("host span is not known to be initialised")]
+    Uninitialised,
     /// Invalid host descriptor.
     #[error(transparent)]
     View(#[from] strided_view::StridedError),
 }
-
-// No claim reaches the storage or the geometry.
-type HostStorage = Arc<dyn Any + Send + Sync>;
 
 /// A tensor with optional dtype and rank claims. Weakening borrows the same tensor.
 ///
@@ -167,7 +170,7 @@ type HostStorage = Arc<dyn Any + Send + Sync>;
 /// ```
 #[repr(C)]
 pub struct Tensor<D: Ty = Dyn, R: Rk = Dyn> {
-    storage: HostStorage,
+    storage: HostBlock,
     layout: Layout,
     dtype: DType,
     claim: PhantomData<fn() -> (D, R)>,
@@ -189,11 +192,47 @@ impl<T: Element, const N: usize> Tensor<T, Rank<N>> {
             return Err(TensorError::Length);
         }
         Ok(Self {
-            storage: Arc::new(hostbuf::Buffer::from(values.to_vec())),
+            storage: HostBlock::Native(Arc::new(hostbuf::Buffer::from(values.to_vec()))),
             layout,
             dtype: T::TYPE,
             claim: PhantomData,
         })
+    }
+}
+
+impl<T: Element> Tensor<T> {
+    /// Adopts immutable host storage without copying. On error the caller gets
+    /// the owner back. A valid layout alone does not establish readability.
+    ///
+    /// # Errors
+    /// Rejects a layout whose span falls outside the allocation.
+    ///
+    /// # Examples
+    /// ```
+    /// use tenferro_core::{layout::Layout, storage::ReadOnlyHost, tensor::Tensor};
+    /// let ptr = std::ptr::NonNull::<i32>::dangling();
+    /// // SAFETY: the empty allocation does not borrow any elements.
+    /// let owner = unsafe { ReadOnlyHost::new(ptr, 0, false, || {}) };
+    /// let tensor = Tensor::from_read_only_host(Layout::compact(&[0]).unwrap(), owner);
+    /// assert!(tensor.is_ok());
+    /// ```
+    pub fn from_read_only_host(
+        layout: Layout,
+        owner: ReadOnlyHost<T>,
+    ) -> Result<Self, (TensorError, ReadOnlyHost<T>)> {
+        match layout.span() {
+            Ok(span) if span.end <= owner.len() => Ok(Self {
+                storage: HostBlock::ReadOnly {
+                    readable: owner.readable_prefix(span.end),
+                    owner: Arc::new(owner),
+                },
+                layout,
+                dtype: T::TYPE,
+                claim: PhantomData,
+            }),
+            Ok(_) => Err((TensorError::Length, owner)),
+            Err(err) => Err((err.into(), owner)),
+        }
     }
 }
 
@@ -254,6 +293,12 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     /// assert!(a.map().unwrap().host().is_ok());
     /// ```
     pub fn map(&self) -> Result<HostGuard<'_, D, R>, TensorError> {
+        if let HostBlock::ReadOnly {
+            readable: false, ..
+        } = &self.storage
+        {
+            return Err(TensorError::Uninitialised);
+        }
         Ok(HostGuard(self))
     }
 
@@ -295,12 +340,18 @@ pub struct HostGuard<'a, D: Ty = Dyn, R: Rk = Dyn>(&'a Tensor<D, R>);
 
 impl<D: Ty, R: Rk> HostGuard<'_, D, R> {
     fn raw<T: Element>(&self) -> Result<RawStridedRef<'_, T>, TensorError> {
-        let values = self
-            .0
-            .storage
-            .downcast_ref::<hostbuf::Buffer<T>>()
-            .ok_or(TensorError::DType)?;
-        Ok(self.0.layout.raw_ref(values.as_slice())?)
+        let values = match &self.0.storage {
+            HostBlock::Native(owner) => owner
+                .downcast_ref::<hostbuf::Buffer<T>>()
+                .ok_or(TensorError::DType)?
+                .as_slice(),
+            HostBlock::ReadOnly { owner, .. } => owner
+                .downcast_ref::<ReadOnlyHost<T>>()
+                .ok_or(TensorError::DType)?
+                .span(0..self.0.layout.span()?.end)
+                .ok_or(TensorError::Uninitialised)?,
+        };
+        Ok(self.0.layout.raw_ref(values)?)
     }
 }
 

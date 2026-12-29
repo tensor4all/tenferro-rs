@@ -56,3 +56,60 @@ fn weakening_and_strengthening_preserve_the_same_values() {
     check::<8>();
     check::<9>();
 }
+
+#[test]
+fn adopted_read_only_storage_preserves_pointer_and_releases_once() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    use tenferro_core::{layout::Layout, storage::ReadOnlyHost};
+
+    let releases = Arc::new(AtomicUsize::new(0));
+    let count = releases.clone();
+    let mut values = vec![7_i32, 8];
+    let ptr = std::ptr::NonNull::new(values.as_mut_ptr()).unwrap();
+    // SAFETY: the vector owns two valid elements, never mutated after adoption.
+    let owner = unsafe {
+        ReadOnlyHost::new(ptr, 2, true, move || {
+            drop(values);
+            count.fetch_add(1, Ordering::Relaxed);
+        })
+    };
+    let owner = match Tensor::from_read_only_host(Layout::compact(&[3]).unwrap(), owner) {
+        Err((TensorError::Length, owner)) => owner,
+        _ => panic!("out-of-bounds adoption must return the owner"),
+    };
+    let tensor = Tensor::from_read_only_host(Layout::compact(&[2]).unwrap(), owner)
+        .ok()
+        .unwrap();
+    let alias: Tensor<i32, Rank<1>> = tensor.cast().unwrap();
+    assert_eq!(alias.map().unwrap().host().unwrap().ptr(), ptr.as_ptr());
+    assert_eq!(alias.map().unwrap().host().unwrap().data(), &[7, 8]);
+    drop(tensor);
+    assert_eq!(releases.load(Ordering::Relaxed), 0);
+    drop(alias);
+    assert_eq!(releases.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn padded_foreign_tensor_requires_span_initialisation_before_mapping() {
+    use std::mem::MaybeUninit;
+    use tenferro_core::{layout::Layout, storage::ReadOnlyHost};
+
+    let mut values = Box::new([
+        MaybeUninit::new(7_i32),
+        MaybeUninit::uninit(),
+        MaybeUninit::new(8),
+    ]);
+    let ptr = std::ptr::NonNull::new(values.as_mut_ptr().cast::<i32>()).unwrap();
+    // SAFETY: the allocation remains stable and immutable, and no guarantee
+    // about the initialisation of padding is supplied.
+    let owner = unsafe { ReadOnlyHost::new(ptr, 3, false, move || drop(values)) };
+    let tensor = Tensor::from_read_only_host(Layout::new(&[2], &[2], 0).unwrap(), owner)
+        .ok()
+        .unwrap();
+    assert!(matches!(tensor.map(), Err(TensorError::Uninitialised)));
+    let erased: &Tensor = &tensor;
+    assert!(matches!(erased.map(), Err(TensorError::Uninitialised)));
+}

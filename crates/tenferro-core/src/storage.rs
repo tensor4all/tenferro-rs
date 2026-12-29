@@ -2,6 +2,17 @@
 
 use std::{any::Any, ptr::NonNull, sync::Arc};
 
+// Claims do not participate in host storage ownership. Keep immutable foreign
+// allocations separate from native buffers so they cannot become writable.
+#[derive(Clone)]
+pub(crate) enum HostBlock {
+    Native(Arc<dyn Any + Send + Sync>),
+    ReadOnly {
+        owner: Arc<dyn Any + Send + Sync>,
+        readable: bool,
+    },
+}
+
 /// Shared, type-erased ownership of an external payload. It has no byte view.
 ///
 /// # Examples
@@ -96,6 +107,14 @@ impl<T> ReadOnlyHost<T> {
             span_initialised,
             release: Some(Box::new(release)),
         }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn readable_prefix(&self, end: usize) -> bool {
+        end <= self.len && (end == 0 || self.span_initialised)
     }
 
     /// Borrow a checked span, or return `None` without forming a reference
