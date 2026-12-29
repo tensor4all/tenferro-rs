@@ -137,17 +137,6 @@ fn broadcast_mask<E: AdEmitter>(
 ) -> Result<E::Value, SemanticAdTransformError> {
     let target = value_shape_plan(builder, reference, role, "softmax mask target")?;
     let source = builder.value_metadata(mask)?.shape();
-    let same_shape = source.len() == target.shape.len()
-        && source
-            .iter()
-            .zip(&target.shape)
-            .all(|(extent, target)| match extent {
-                ShapeExtent::Exact(source) | ShapeExtent::UpperBound(source) => source == target,
-                ShapeExtent::Unknown => false,
-            });
-    if same_shape {
-        return Ok(mask);
-    }
     if source.len() > target.shape.len() {
         return Err(SemanticAdTransformError::UnsupportedMetadata {
             role,
@@ -156,7 +145,7 @@ fn broadcast_mask<E: AdEmitter>(
     }
     let leading = target.shape.len() - source.len();
     let dims = (leading..target.shape.len()).collect();
-    let broadcast = broadcast_value_in_dim_to_shape(builder, mask, &target, dims)?;
+    let broadcast = broadcast_value_in_dim_to_shape(builder, mask, &target, dims, reference)?;
     Ok(truncate_value_to_dynamic_axes(
         builder,
         broadcast,

@@ -23,6 +23,7 @@ enum Chain {
     TransposeExp,
     ExpandBroadcast,
     BoundedSingletonBroadcast,
+    EqualBoundBroadcast,
     ReshapeFlatExp,
 }
 
@@ -163,6 +164,25 @@ fn bounded_program(
                         DimExpr::Const(3),
                     ],
                     dims: vec![0, 1],
+                },
+                &[x],
+            )
+            .unwrap()[0],
+        Chain::EqualBoundBroadcast => builder
+            .add_op(
+                CoreSemanticOp::BroadcastInDim {
+                    shape: vec![
+                        DimExpr::InputDim {
+                            input_idx: 0,
+                            axis: 0,
+                        },
+                        DimExpr::InputDim {
+                            input_idx: 0,
+                            axis: 1,
+                        },
+                        DimExpr::Const(3),
+                    ],
+                    dims: vec![0, 1, 2],
                 },
                 &[x],
             )
@@ -423,10 +443,23 @@ fn bounded_singleton_broadcast_vjp_uses_runtime_extent() {
 }
 
 #[test]
+fn bounded_vjp_keeps_runtime_axis_when_bounds_are_equal() {
+    for size in [0, 2, 4] {
+        check_case(DType::F64, &[4, 4, 1], 1, size, Chain::EqualBoundBroadcast);
+    }
+}
+
+#[test]
 fn bounded_reshape_vjp_uses_runtime_extent() {
     for size in [0, 2, 4] {
         check_case(DType::F64, &[4, 3], 0, size, Chain::ReshapeFlatExp);
     }
+    check_case(DType::F64, &[4, 0], 0, 2, Chain::ReshapeFlatExp);
+}
+
+#[test]
+fn bounded_upper_bound_one_can_have_zero_runtime_extent() {
+    check_case(DType::F64, &[1, 3], 0, 0, Chain::ReduceColumns);
 }
 
 #[test]
