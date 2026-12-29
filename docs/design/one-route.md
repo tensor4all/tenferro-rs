@@ -1,6 +1,6 @@
 # One route: Stage 1 implementation status
 
-The contract is [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453); the scope and gates are in [#3454](https://github.com/tensor4all/tenferro-rs/issues/3454). The integration branch starts at `23b468cf9`. The host part is merged ([#3458](https://github.com/tensor4all/tenferro-rs/pull/3458)). The CUDA part has what the core needs for a device and an engine without any operation. CI only compiles the CUDA code, and **the device tests of the engine have not run on a GPU yet**. All device behaviour that is tested so far is that of a simulated device, so nothing here is evidence about a real one.
+The contract is [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453); the scope and gates are in [#3454](https://github.com/tensor4all/tenferro-rs/issues/3454). The integration branch starts at `23b468cf9`. The host part is merged ([#3458](https://github.com/tensor4all/tenferro-rs/pull/3458)). The CUDA part has what the core needs for a device, an engine, and a first cuFFT kernel that waits for the device in every call. CI only compiles the CUDA code. **The device tests are run by hand on an A100**; the table below says which clauses they cover. All other device behaviour is tested on a simulated device only, which is no evidence about a real one.
 
 ## Where things are
 
@@ -99,7 +99,7 @@ The owner chose the standard `Arc` over a count inside the payload allocation (t
 
 ## Clauses and tests
 
-"Host" means implemented and tested on the CPU. "Test device" means that the core's part is tested with the queue device of `tests/queue_device`, whose work runs only when it is drained; the real device part is open. "A100" means that the tests named after it passed on an A100 with both allocators at `17b22aa1` ([logs](https://github.com/tensor4all/tenferro-rs/pull/3468#issuecomment-8200844521)); they are in `crates/tenferro-gpu/tests/one_route_engine.rs`. "CUDA, not run yet" means that the code and its tests exist and compile; these are in `fft/cuda_lifetime.rs`. `gpu/` is `crates/tenferro-gpu/src/cuda/one_route`. File names without a directory are in `crates/tenferro-core/tests`; `fft/` is `crates/tenferro-one-route-fft/tests`.
+"Host" means implemented and tested on the CPU. "Test device" means that the core's part is tested with the queue device of `tests/queue_device`, whose work runs only when it is drained; the real device part is open. "A100" means that the tests named after it passed on an A100 with both allocators at `4187b356` ([logs](https://github.com/tensor4all/tenferro-rs/pull/3468#issuecomment-8201263948)); those of the engine are in `crates/tenferro-gpu/tests/one_route_engine.rs`, and those of cuFFT plans (E3, E3a) in `fft/cuda_lifetime.rs`. `gpu/` is `crates/tenferro-gpu/src/cuda/one_route`. File names without a directory are in `crates/tenferro-core/tests`; `fft/` is `crates/tenferro-one-route-fft/tests`.
 
 | Clause | State | Tests |
 | --- | --- | --- |
@@ -121,8 +121,8 @@ The owner chose the standard `Arc` over a count inside the payload allocation (t
 | K4 modes | Host, test device | `combine.rs`, `native_combine_*`, `overwrite_and_beta_zero_*`, `invalid_coefficient_*`, `padded_and_combined_device_destinations_are_staged_once`, `a_device_combines_a_conjugated_operand_and_complex_coefficients` |
 | K5 failures | Host | `error_halfway_*`, `two_output_failure_*` |
 | E1, E2 engine | Host, test device | `device.rs`, `engine.rs`, `cpu_resources_and_pool_accessors` in `tenferro-cpu` |
-| E3 plans and leases | Host, test device | `an_engine_reports_and_clears_all_its_caches`, `plans_are_shared_bounded_and_evicted_least_recently_used_first`, `a_removed_plan_is_not_found_again_even_by_an_engine_that_just_used_it`; CUDA, not run yet: `a_plan_is_given_back_only_after_the_stream_is_idle`, `extents_that_differ_only_in_blocks_share_one_plan`, `a_chain_of_transforms_in_place_reuses_its_plans_and_allocates_nothing` |
-| E3a retirement | Test device | `leased_plans_are_exclusive_and_outlive_eviction_and_the_engine`; `gpu/retire/tests.rs` for destruction outside the locks; A100: `a_shutdown_with_queued_work_destroys_what_it_kept_and_returns_its_memory`; CUDA, not run yet: `a_full_cache_destroys_every_evicted_plan_once`, `an_engine_destroys_its_plans_when_it_goes_without_a_current_context`. Retirement without a wait is open |
+| E3 plans and leases | Host, test device | `an_engine_reports_and_clears_all_its_caches`, `plans_are_shared_bounded_and_evicted_least_recently_used_first`, `a_removed_plan_is_not_found_again_even_by_an_engine_that_just_used_it`; A100: `a_plan_is_given_back_only_after_the_stream_is_idle`, `extents_that_differ_only_in_blocks_share_one_plan`, `a_chain_of_transforms_in_place_reuses_its_plans_and_allocates_nothing` |
+| E3a retirement | Test device | `leased_plans_are_exclusive_and_outlive_eviction_and_the_engine`; `gpu/retire/tests.rs` for destruction outside the locks; A100: `a_shutdown_with_queued_work_destroys_what_it_kept_and_returns_its_memory`, `a_full_cache_destroys_every_evicted_plan_once`, `an_engine_destroys_its_plans_when_it_goes_without_a_current_context`. Retirement without a wait is open |
 | E4 lanes | Out of scope of stage 1 | |
 | E5, E5a broken engines | Host, test device | `panic_halfway_*`, `pool_worker_panic_*`, `unproven_completion_breaks_the_engine_until_the_device_recovers`, `a_device_failure_outside_a_kernel_breaks_the_engine_only_if_work_may_be_left`, `a_failed_transfer_leaves_the_engine_usable_unless_completion_is_unproven`, `recovery_discards_private_caches_and_keeps_a_shared_one` |
 | E6 raw vendor access | A100 | `work_before_inside_and_after_a_raw_scope_runs_in_order`, `a_panic_inside_a_raw_scope_breaks_the_engine_until_it_recovers_in_place`, `an_error_after_the_first_enqueue_waits_once_and_leaves_the_engine_usable`, `memory_of_another_engine_is_refused_inside_a_raw_scope` |
@@ -130,7 +130,7 @@ The owner chose the standard `Arc` over a count inside the payload allocation (t
 | O2 shapes | Host | `shapes.rs`, `o2_concrete_alloc.rs`, `symbolic_and_concrete_inference_agree` in `fft/cpu_fft.rs` |
 | O3 extents | Host | `outputs.rs`, with `guards_and_support_are_decided_for_the_actual_shapes_before_any_caller_write` and `an_exact_call_with_an_undecided_guard_is_refused_before_the_kernel_runs` |
 
-FFT correctness is in `fft/cpu_fft_matrix.rs`; that a strided input is gathered once and a donated one is transformed in place is in `fft/allocations.rs`. The arithmetic of batches and the making of plans are tested without a device in `crates/tenferro-one-route-fft/src/cuda`; the device is compared with the CPU in `fft/cuda_lifetime.rs`, which has not run yet.
+FFT correctness is in `fft/cpu_fft_matrix.rs`; that a strided input is gathered once and a donated one is transformed in place is in `fft/allocations.rs`. The arithmetic of batches and the making of plans are tested without a device in `crates/tenferro-one-route-fft/src/cuda`; the device is compared with the CPU in `fft/cuda_lifetime.rs`, which passed on the A100 too.
 
 ## Why the unsafe code is sound
 
@@ -168,7 +168,6 @@ The limit is 60 ns above a bare `rustfft` call with its output allocation, at n 
 
 ## Open: CUDA
 
-- The run of `one_route_engine` on a device, once with each allocator.
 - The combine kernel, the transfer between two engines, the import of foreign memory, and the exhaustive admission and failure cases.
 - The FFT parity matrix, lifetime and failure tests listed in #3454.
 - The measurement that decides between waiting and retiring for cuFFT (E3).
