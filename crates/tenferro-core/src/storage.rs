@@ -1,0 +1,135 @@
+//! Ownership witnesses for imported storage (S1).
+
+use std::{any::Any, ptr::NonNull, sync::Arc};
+
+/// Shared, type-erased ownership of an external payload. It has no byte view.
+///
+/// # Examples
+/// ```
+/// use tenferro_core::storage::ExternalPayload;
+/// let payload = ExternalPayload::new(String::from("opaque"));
+/// assert_eq!(payload.get::<String>().map(String::as_str), Some("opaque"));
+/// assert!(payload.get::<u64>().is_none());
+/// ```
+#[derive(Clone)]
+pub struct ExternalPayload(Arc<dyn Any + Send + Sync>);
+
+impl ExternalPayload {
+    /// Own a payload without exposing its representation.
+    ///
+    /// # Examples
+    /// ```
+    /// let payload = tenferro_core::storage::ExternalPayload::new(42_u32);
+    /// assert_eq!(payload.get::<u32>(), Some(&42));
+    /// ```
+    pub fn new<T: Send + Sync + 'static>(value: T) -> Self {
+        Self(Arc::new(value))
+    }
+
+    /// Borrow the payload only when its concrete type matches.
+    ///
+    /// # Examples
+    /// ```
+    /// let payload = tenferro_core::storage::ExternalPayload::new(42_u32);
+    /// assert_eq!(payload.get::<i32>(), None);
+    /// ```
+    pub fn get<T: 'static>(&self) -> Option<&T> {
+        self.0.downcast_ref()
+    }
+}
+
+/// Immutable foreign host allocation with a release handle.
+///
+/// The logical layout is separate. Mapping a borrowed span requires evidence
+/// that every item in that span, including any padding, is initialised.
+///
+/// # Examples
+/// ```
+/// use tenferro_core::storage::ReadOnlyHost;
+/// let mut values = vec![1_i32, 2];
+/// let ptr = std::ptr::NonNull::new(values.as_mut_ptr()).unwrap();
+/// // SAFETY: the box owns two immutable, initialised elements until release.
+/// let storage = unsafe { ReadOnlyHost::new(ptr, 2, true, move || drop(values)) };
+/// assert_eq!(storage.span(0..2), Some(&[1, 2][..]));
+/// ```
+pub struct ReadOnlyHost<T> {
+    ptr: NonNull<T>,
+    len: usize,
+    span_initialised: bool,
+    release: Option<Box<dyn FnOnce() + Send + Sync>>,
+}
+
+// SAFETY (S1): the constructor requires a stable immutable allocation through
+// release. Transfer and sharing also require the corresponding traits of T.
+unsafe impl<T: Send> Send for ReadOnlyHost<T> {}
+// SAFETY (S1): only shared slices can be constructed, and T is Sync.
+unsafe impl<T: Sync> Sync for ReadOnlyHost<T> {}
+
+impl<T> ReadOnlyHost<T> {
+    /// Adopt a foreign span without constructing a writable owner.
+    ///
+    /// # Safety
+    /// `ptr` is aligned and the `len` elements fit in a single allocation
+    /// with a byte length at most `isize::MAX`. The allocation remains stable
+    /// and is not mutated until `release` runs. If `span_initialised` is true,
+    /// every element must be a valid `T` throughout that period. The release
+    /// handle must be callable on any thread. For an empty span an aligned
+    /// dangling pointer is permitted.
+    ///
+    /// # Examples
+    /// ```
+    /// use tenferro_core::storage::ReadOnlyHost;
+    /// let ptr = std::ptr::NonNull::<i32>::dangling();
+    /// // SAFETY: nothing is borrowed or released for the empty span.
+    /// let storage = unsafe { ReadOnlyHost::new(ptr, 0, false, || {}) };
+    /// assert_eq!(storage.span(0..0), Some(&[][..]));
+    /// ```
+    pub unsafe fn new(
+        ptr: NonNull<T>,
+        len: usize,
+        span_initialised: bool,
+        release: impl FnOnce() + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            ptr,
+            len,
+            span_initialised,
+            release: Some(Box::new(release)),
+        }
+    }
+
+    /// Borrow a checked span, or return `None` without forming a reference
+    /// if it is out of bounds or its initialisation is not established.
+    ///
+    /// # Examples
+    /// ```
+    /// use tenferro_core::storage::ReadOnlyHost;
+    /// let ptr = std::ptr::NonNull::<i32>::dangling();
+    /// // SAFETY: the span is empty.
+    /// let storage = unsafe { ReadOnlyHost::new(ptr, 0, false, || {}) };
+    /// assert!(storage.span(0..1).is_none());
+    /// ```
+    pub fn span(&self, range: std::ops::Range<usize>) -> Option<&[T]> {
+        let count = range.end.checked_sub(range.start)?;
+        if range.end > self.len {
+            return None;
+        }
+        if count == 0 {
+            return Some(&[]);
+        }
+        if !self.span_initialised {
+            return None;
+        }
+        // SAFETY (S1, S6): the constructor established provenance, alignment,
+        // immutability and validity for the entire span, and the range fits it.
+        Some(unsafe { std::slice::from_raw_parts(self.ptr.as_ptr().add(range.start), count) })
+    }
+}
+
+impl<T> Drop for ReadOnlyHost<T> {
+    fn drop(&mut self) {
+        if let Some(release) = self.release.take() {
+            release();
+        }
+    }
+}
