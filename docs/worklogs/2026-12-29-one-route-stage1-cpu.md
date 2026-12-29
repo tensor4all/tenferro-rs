@@ -60,3 +60,19 @@ Raw samples: `docs/worklogs/2026-12-29-one-route-cpu-fft-gate-raw-after-entry-re
 - S2 intrusive native exclusivity: the soundness argument (who can create/upgrade a reference and the Release/Acquire ordering against a last drop on another thread) is recorded in `storage/native.rs`. Miri tests cover a unique owner, a shared owner and a last reference dropped on another thread (`s2_unique_owner_writes`, `s2_shared_owner_is_rejected`, `s2_last_reference_dropped_on_another_thread`).
 - O2 concrete inference at rank 8 allocates nothing (`o2_concrete_alloc.rs`); symbolic floor division by concrete zero is rejected.
 - Gate harness: the bare arm copies the same prebuilt input into its fresh output; the constant-fill arm is reported next to it for continuity only. The n = 4 limit remains 60 ns. The authoritative evo2 run with this harness is pending bench; no evo2 number is claimed here.
+
+
+## Arc block pool and two-variant harness
+
+The native host block pool now defaults to `Arc<Block>`: the pool retains the whole `Arc` with its 64-byte aligned block, and the last `Native` handle checks `Arc::get_mut` in `Drop` and returns that `Arc` to the pool. If two threads drop the last handles at the same time, neither observes a unique handle and the block is freed by the final `Arc` drop. The earlier intrusive-count implementation is unchanged in `storage/native/intrusive.rs` and selectable with `HostPool::new_intrusive`; `Engine::with_host_pool` lets the harness build one engine per variant.
+
+`examples/cpu_overhead_gate.rs` now measures both variants in one run at n = 4, 64 and 1024, alternating the intrusive, Arc and bare arms forward/reverse per block, and prints `RAW`/`SUMMARY` rows for each variant plus a `VARIANT` row with the paired arc-minus-intrusive median difference (decision at n = 4: Arc when <= 5 ns, otherwise intrusive). Bare copies the same input and the constant-fill arm is reported next to it.
+
+Authoritative evo2 command (one process, release, baseline target features, pinned by bench through `sbatch --exclusive`):
+
+```
+cargo build --release -p tenferro-one-route-fft --example cpu_overhead_gate
+taskset -c <cpu> ./target/release/examples/cpu_overhead_gate
+```
+
+Local verification on minisforum-w7: `cargo fmt --all --check`, `cargo clippy -p tenferro-core -p tenferro-cpu -p tenferro-one-route-fft --all-targets -- -D warnings`, `cargo test -p tenferro-core`, `cargo +nightly miri test -p tenferro-core --test native_storage`, `cargo +nightly miri test -p tenferro-core --test entry`, and the release example build all pass. A pinned CPU 2 smoke run on minisforum-w7 printed all rows and zero allocations per call for both warm variants; that host is not quiet and its numbers do not decide the pool choice.

@@ -82,31 +82,50 @@ fn median(values: &mut [f64]) -> f64 {
     values[values.len() / 2]
 }
 
+struct Samples<'a> {
+    ours: &'a [f64],
+    bare: &'a [f64],
+    constant: &'a [f64],
+    aa_a: &'a [f64],
+    aa_b: &'a [f64],
+    ours_alloc: f64,
+    bare_alloc: f64,
+    constant_alloc: f64,
+}
+
 fn summary_line(
     n: usize,
     variant: &str,
     reps: usize,
     blocks: usize,
-    ours: &[f64],
-    bare: &[f64],
-    constant: &[f64],
-    aa_a: &[f64],
-    aa_b: &[f64],
-    ours_alloc: f64,
-    bare_alloc: f64,
-    constant_alloc: f64,
+    samples: &Samples<'_>,
 ) -> (String, f64, f64) {
-    let mut diffs: Vec<f64> = ours.iter().zip(bare).map(|(a, b)| a - b).collect();
+    let mut diffs: Vec<f64> = samples
+        .ours
+        .iter()
+        .zip(samples.bare)
+        .map(|(a, b)| a - b)
+        .collect();
     let diff_median = median(&mut diffs);
-    let mut constant_diffs: Vec<f64> = ours.iter().zip(constant).map(|(a, c)| a - c).collect();
+    let mut constant_diffs: Vec<f64> = samples
+        .ours
+        .iter()
+        .zip(samples.constant)
+        .map(|(a, c)| a - c)
+        .collect();
     let constant_diff_median = median(&mut constant_diffs);
-    let mut constant_copy = constant.to_vec();
+    let mut constant_copy = samples.constant.to_vec();
     let constant_median = median(&mut constant_copy);
-    let mut aa_diffs: Vec<f64> = aa_a.iter().zip(aa_b).map(|(a, b)| (a - b).abs()).collect();
+    let mut aa_diffs: Vec<f64> = samples
+        .aa_a
+        .iter()
+        .zip(samples.aa_b)
+        .map(|(a, b)| (a - b).abs())
+        .collect();
     let aa_median_abs = median(&mut aa_diffs);
-    let mut bare_copy = bare.to_vec();
+    let mut bare_copy = samples.bare.to_vec();
     let bare_median = median(&mut bare_copy);
-    let mut ours_copy = ours.to_vec();
+    let mut ours_copy = samples.ours.to_vec();
     let ours_median = median(&mut ours_copy);
     let validity = (bare_median * 0.10).max(5.0);
     let valid = aa_median_abs <= validity;
@@ -120,7 +139,8 @@ fn summary_line(
         "REPORT"
     };
     let line = format!(
-        "SUMMARY length={n} variant={variant} reps={reps} blocks={blocks} ours_median_ns={ours_median:.2} bare_median_ns={bare_median:.2} diff_median_ns={diff_median:.2} constant_median_ns={constant_median:.2} constant_diff_median_ns={constant_diff_median:.2} aa_median_abs_ns={aa_median_abs:.2} aa_limit_ns={validity:.2} valid={valid} ours_alloc_per_call={ours_alloc:.2} bare_alloc_per_call={bare_alloc:.2} constant_alloc_per_call={constant_alloc:.2} gate={gate}"
+        "SUMMARY length={n} variant={variant} reps={reps} blocks={blocks} ours_median_ns={ours_median:.2} bare_median_ns={bare_median:.2} diff_median_ns={diff_median:.2} constant_median_ns={constant_median:.2} constant_diff_median_ns={constant_diff_median:.2} aa_median_abs_ns={aa_median_abs:.2} aa_limit_ns={validity:.2} valid={valid} ours_alloc_per_call={:.2} bare_alloc_per_call={:.2} constant_alloc_per_call={:.2} gate={gate}",
+        samples.ours_alloc, samples.bare_alloc, samples.constant_alloc
     );
     (line, ours_median, diff_median)
 }
@@ -249,34 +269,29 @@ fn main() {
         }
         let constant_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / 100.0;
 
-        let (intrusive_line, intrusive_median, _) = summary_line(
-            n,
-            "intrusive",
-            reps,
-            blocks,
-            &intrusive,
-            &bare,
-            &constant,
-            &aa_a,
-            &aa_b,
-            intrusive_alloc,
+        let intrusive_samples = Samples {
+            ours: &intrusive,
+            bare: &bare,
+            constant: &constant,
+            aa_a: &aa_a,
+            aa_b: &aa_b,
+            ours_alloc: intrusive_alloc,
             bare_alloc,
             constant_alloc,
-        );
-        let (arc_line, arc_median, _) = summary_line(
-            n,
-            "arc",
-            reps,
-            blocks,
-            &arc,
-            &bare,
-            &constant,
-            &aa_a,
-            &aa_b,
-            arc_alloc,
+        };
+        let (intrusive_line, intrusive_median, _) =
+            summary_line(n, "intrusive", reps, blocks, &intrusive_samples);
+        let arc_samples = Samples {
+            ours: &arc,
+            bare: &bare,
+            constant: &constant,
+            aa_a: &aa_a,
+            aa_b: &aa_b,
+            ours_alloc: arc_alloc,
             bare_alloc,
             constant_alloc,
-        );
+        };
+        let (arc_line, arc_median, _) = summary_line(n, "arc", reps, blocks, &arc_samples);
         let mut variant_diffs: Vec<f64> = arc.iter().zip(&intrusive).map(|(a, i)| a - i).collect();
         let variant_diff_median = median(&mut variant_diffs);
         let variant_median_delta = arc_median - intrusive_median;
