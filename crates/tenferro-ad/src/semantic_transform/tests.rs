@@ -36,7 +36,14 @@ fn emitted_vjp_ops(
     rules: &SemanticExtensionRuleSet,
 ) -> Vec<String> {
     let source_ops = source.program.operations().count();
-    let emitted = emit_semantic_vjp(source, active_inputs, &[true], rules, &[]).unwrap();
+    let emitted = emit_semantic_vjp(
+        source,
+        active_inputs,
+        &[true],
+        SubprogramAd::new(rules, None),
+        &[],
+    )
+    .unwrap();
     let produced: Vec<bool> = emitted
         .outputs
         .iter()
@@ -558,26 +565,80 @@ impl ExtensionOp for CallingPair {
     }
 }
 
+/// Records the activity and the callee each rule call receives.
+#[derive(Debug, Default)]
+struct CallingPairRule {
+    seen: Mutex<Vec<(Vec<bool>, tenferro_runtime::program::Subprogram)>>,
+}
+
+impl SemanticLinearizeRule for CallingPairRule {
+    fn family_id(&self) -> &'static str {
+        FALLBACK_FAMILY
+    }
+
+    fn linearize(
+        &self,
+        request: SemanticLinearizeRequest<'_>,
+        _: &mut SemanticProgramBuilder,
+    ) -> Result<SemanticLinearizeResult, SemanticAdError> {
+        let present = request
+            .tangent_inputs()
+            .iter()
+            .map(|tangent| tangent.value().is_some())
+            .collect();
+        let callee = request.subprograms()[0].clone();
+        self.seen.lock().unwrap().push((present, callee));
+        Ok(SemanticLinearizeResult::new(
+            [request.tangent_inputs()[0]],
+            [],
+        ))
+    }
+}
+
+impl SemanticLinearTransposeRule for CallingPairRule {
+    fn family_id(&self) -> &'static str {
+        FALLBACK_FAMILY
+    }
+
+    fn residual_mask(&self) -> ResidualSpec {
+        ResidualSpec::none()
+    }
+
+    fn linear_transpose(
+        &self,
+        request: SemanticLinearTransposeRequest<'_>,
+        _: &mut SemanticProgramBuilder,
+    ) -> Result<Box<[AdValue]>, SemanticAdError> {
+        let callee = request.subprograms()[0].clone();
+        self.seen
+            .lock()
+            .unwrap()
+            .push((request.active_inputs().to_vec(), callee));
+        Ok(vec![AdValue::Absent; request.active_inputs().len()].into())
+    }
+}
+
 #[test]
-fn operations_with_sub_programs_are_not_differentiated() {
-    let rule = Arc::new(PairRule::default());
+fn rules_of_an_operation_with_sub_programs_see_its_captures() {
+    let rule = Arc::new(CallingPairRule::default());
     let rules = SemanticExtensionRuleSet::new()
         .with_linearize(rule.clone())
         .unwrap()
         .with_linear_transpose(rule.clone())
         .unwrap();
-    let callee = tenferro_runtime::TraceContext::record(&[(DType::F64, 1)], |_, inputs| {
-        Ok(vec![inputs[0].clone()])
+    let callee = tenferro_runtime::TraceContext::record(&[(DType::F64, 1)], |trace, inputs| {
+        let weight = trace.from_vec_col_major(vec![1], vec![2.0_f64])?;
+        Ok(vec![inputs[0].mul(&weight)?])
     })
     .unwrap();
     let mut builder = SemanticProgramBuilder::new();
-    let inputs: Vec<_> = (0..2)
-        .map(|_| {
+    let inputs: Vec<_> = [3, 3, 1]
+        .map(|extent| {
             builder
-                .input(ProgramInputSpec::new(DType::F64, [DimExpr::Const(3)]))
+                .input(ProgramInputSpec::new(DType::F64, [DimExpr::Const(extent)]))
                 .unwrap()
         })
-        .collect();
+        .into();
     let outputs = builder
         .add_extension_with_subprograms(
             Arc::new(CallingPair),
@@ -587,14 +648,19 @@ fn operations_with_sub_programs_are_not_differentiated() {
         .unwrap();
     let source = builder.finish(&outputs).unwrap();
 
-    for result in [
-        semantic_jvp(&source, &[true, true], &rules),
-        semantic_vjp(&source, &[true, true], &[true], &rules),
-    ] {
-        assert!(matches!(
-            result,
-            Err(SemanticAdTransformError::UnsupportedOperationVariant { .. })
-        ));
-    }
-    assert!(rule.linearize_tangents.lock().unwrap().is_empty());
+    // Two operands of the payload and one capture.
+    semantic_jvp(&source, &[true, false, true], &rules).unwrap();
+    semantic_vjp(&source, &[false, true, true], &[true], &rules).unwrap();
+    assert_eq!(
+        *rule.seen.lock().unwrap(),
+        [
+            (vec![true, false, true], callee.subprogram().clone()),
+            (vec![false, false, false], callee.subprogram().clone()),
+            (vec![false, true, true], callee.subprogram().clone()),
+        ]
+    );
+    assert!(matches!(
+        semantic_jvp(&source, &[true, false], &rules),
+        Err(SemanticAdTransformError::ActivityArity { .. })
+    ));
 }

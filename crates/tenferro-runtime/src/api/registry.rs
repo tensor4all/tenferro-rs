@@ -2635,5 +2635,18 @@ assert_eq!(y.as_slice::<f64>()?, &[1.0, 1.0, 1.0, 1.0]);
             exit_condition: "kept while extension operations carry sub-programs";
             status: retained;
         }
+        E47 {
+            symbols: [
+                "tenferro_runtime::program::Subprogram::close",
+                "tenferro_runtime::program::SemanticProgramBuilder::inline"
+            ];
+            scope: "turning a frozen program into a sub-program and applying a sub-program once while building a program (`docs/design/subprograms.md`)";
+            category: "lifecycle | builder";
+            owner_module: "tenferro_runtime::program";
+            reason: "#3345 (approved in #2691): an AD rule turns a derivative program into the sub-program of an operation it emits, or inlines it; these build programs and are not tensor operations of the grammar";
+            verification: "tenferro-runtime `program/subprogram/tests.rs`, tenferro-ad `tests/integration/subprogram_ad.rs` and the doctests of the methods";
+            exit_condition: "kept while extension operations carry sub-programs";
+            status: retained;
+        }
     }
 }

@@ -18,12 +18,12 @@ use tenferro_ops::{dim_expr::DimExpr, ShapeExtent};
 use tenferro_runtime::program::{
     CoreSemanticOp, FrozenProgram, ProgramBuildError, ProgramFinishError, ProgramImport,
     ProgramInputSpec, ProgramQueryError, ProgramValue, ProgramValueMetadata, SemanticOpRef,
-    SemanticOperationView, SemanticProgramBuilder,
+    SemanticOperationView, SemanticProgramBuilder, Subprogram,
 };
-use tenferro_runtime::{CompareDir, DType, DotGeneralConfig};
+use tenferro_runtime::{CompareDir, DType, DotGeneralConfig, RecordedProgram};
 
 use crate::ad_emitter::AdEmitter;
-use crate::semantic_extension::{AdValue, SemanticAdError, SemanticExtensionRuleSet};
+use crate::semantic_extension::{AdValue, SemanticAdError, SemanticExtensionRuleSet, SubprogramAd};
 use core_dynamic::{dynamic_shape_vjp, linearize_dynamic_shape};
 use core_indexing::{indexing_vjp, linearize_indexing};
 use core_norm::{NormBackward, NormForward};
@@ -65,8 +65,7 @@ pub enum SemanticAdTransformError {
         /// Bounded operation diagnostic.
         op: String,
     },
-    /// A future semantic operation variant is unknown to this transform, or an
-    /// active operation carries sub-programs, which it cannot differentiate yet.
+    /// A future semantic operation variant is unknown to this transform.
     #[error("semantic {role:?} does not support this semantic operation variant")]
     UnsupportedOperationVariant {
         /// Transform role.
@@ -138,6 +137,38 @@ impl SemanticAdProgram {
         self.frozen
     }
 
+    /// Close the derivative program as a sub-program.
+    ///
+    /// Its parameters are the derivative program's inputs without a tensor
+    /// binding, in order. An operation can carry the result, and
+    /// [`SemanticProgramBuilder::inline`] applies it once.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_ad::semantic_extension::SemanticExtensionRuleSet;
+    /// use tenferro_ad::semantic_transform::semantic_vjp;
+    /// use tenferro_runtime::program::{CoreSemanticOp, ProgramInputSpec, SemanticProgramBuilder};
+    /// use tenferro_runtime::DType;
+    ///
+    /// let mut builder = SemanticProgramBuilder::new();
+    /// let x = builder.input(ProgramInputSpec::new(DType::F64, [3.into()]))?;
+    /// let y = builder.add_op(CoreSemanticOp::Neg, &[x])?[0];
+    /// let source = builder.finish(&[y])?;
+    /// let vjp = semantic_vjp(&source, &[true], &[true], &SemanticExtensionRuleSet::new())?;
+    /// let pullback = vjp.into_subprogram()?;
+    /// assert_eq!(pullback.subprogram().parameter_count(), 2);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of
+    /// [`Subprogram::close`](tenferro_runtime::program::Subprogram::close).
+    pub fn into_subprogram(self) -> Result<RecordedProgram, ProgramFinishError> {
+        Subprogram::close(self.frozen)
+    }
+
     pub(crate) fn with_input_prefix_bindings_from(
         &self,
         source: &FrozenProgram,
@@ -167,8 +198,17 @@ pub fn semantic_jvp(
     active_inputs: &[bool],
     rules: &SemanticExtensionRuleSet,
 ) -> Result<SemanticAdProgram, SemanticAdTransformError> {
+    semantic_jvp_in(input, active_inputs, SubprogramAd::new(rules, None))
+}
+
+/// [`semantic_jvp`] inside a transform that may have a cache.
+pub(crate) fn semantic_jvp_in(
+    input: &FrozenProgram,
+    active_inputs: &[bool],
+    ad: SubprogramAd<'_>,
+) -> Result<SemanticAdProgram, SemanticAdTransformError> {
     let active_outputs = vec![true; input.program.outputs().len()];
-    semantic_jvp_with_saved_outputs(input, active_inputs, &active_outputs, rules, &[])
+    semantic_jvp_with_saved_outputs(input, active_inputs, &active_outputs, ad, &[])
         .map(|(program, _)| program)
 }
 
@@ -186,14 +226,14 @@ pub(crate) fn semantic_jvp_with_saved_outputs(
     input: &FrozenProgram,
     active_inputs: &[bool],
     active_outputs: &[bool],
-    rules: &SemanticExtensionRuleSet,
+    ad: SubprogramAd<'_>,
     saved_outputs: &[usize],
 ) -> Result<(SemanticAdProgram, Vec<usize>), SemanticAdTransformError> {
     let (program, saved_input_indices, _) = semantic_jvp_inner(
         input,
         active_inputs,
         active_outputs,
-        rules,
+        ad,
         None,
         saved_outputs,
         false,
@@ -217,14 +257,14 @@ pub(crate) fn semantic_jvp_with_primal_outputs_and_unpruned(
     input: &FrozenProgram,
     active_inputs: &[bool],
     primal_outputs: &[bool],
-    rules: &SemanticExtensionRuleSet,
+    ad: SubprogramAd<'_>,
 ) -> Result<(SemanticAdProgram, FrozenProgram), SemanticAdTransformError> {
     let active_outputs = vec![true; input.program.outputs().len()];
     let (program, _, unpruned) = semantic_jvp_inner(
         input,
         active_inputs,
         &active_outputs,
-        rules,
+        ad,
         Some(primal_outputs),
         &[],
         true,
@@ -236,7 +276,7 @@ fn semantic_jvp_inner(
     input: &FrozenProgram,
     active_inputs: &[bool],
     active_outputs: &[bool],
-    rules: &SemanticExtensionRuleSet,
+    ad: SubprogramAd<'_>,
     primal_mask: Option<&[bool]>,
     saved_outputs: &[usize],
     keep_unpruned: bool,
@@ -297,24 +337,18 @@ fn semantic_jvp_inner(
                 .iter()
                 .map(|value| value.map_or(AdValue::Absent, AdValue::Value))
                 .collect();
-            if operation.subprogram_count() > 0 {
-                // A rule would not see the sub-programs.
-                return Err(SemanticAdTransformError::UnsupportedOperationVariant {
-                    role: SemanticTransformRole::Jvp,
-                });
-            }
             let tangent_outputs = match operation.op() {
-                SemanticOpRef::Extension(_) => rules
-                    .linearize_operation(
-                        *operation,
-                        &mapped_values(operation.inputs(), &values),
-                        &mapped_values(operation.outputs(), &values),
-                        &tangent_inputs,
-                        live_outputs,
-                        &mut builder,
-                    )?
-                    .tangent_outputs()
-                    .into(),
+                SemanticOpRef::Extension(_) => SemanticExtensionRuleSet::linearize_operation_with(
+                    ad,
+                    *operation,
+                    &mapped_values(operation.inputs(), &values),
+                    &mapped_values(operation.outputs(), &values),
+                    &tangent_inputs,
+                    live_outputs,
+                    &mut builder,
+                )?
+                .tangent_outputs()
+                .into(),
                 SemanticOpRef::Core(op) => linearize_core(
                     op,
                     &mapped_values(operation.inputs(), &values),
@@ -389,7 +423,22 @@ pub fn semantic_vjp(
     active_outputs: &[bool],
     rules: &SemanticExtensionRuleSet,
 ) -> Result<SemanticAdProgram, SemanticAdTransformError> {
-    semantic_vjp_with_saved_outputs(input, active_inputs, active_outputs, rules, &[])
+    semantic_vjp_in(
+        input,
+        active_inputs,
+        active_outputs,
+        SubprogramAd::new(rules, None),
+    )
+}
+
+/// [`semantic_vjp`] inside a transform that may have a cache.
+pub(crate) fn semantic_vjp_in(
+    input: &FrozenProgram,
+    active_inputs: &[bool],
+    active_outputs: &[bool],
+    ad: SubprogramAd<'_>,
+) -> Result<SemanticAdProgram, SemanticAdTransformError> {
+    semantic_vjp_with_saved_outputs(input, active_inputs, active_outputs, ad, &[])
         .map(|(program, _)| program)
 }
 
@@ -400,10 +449,10 @@ pub(crate) fn semantic_vjp_with_saved_outputs(
     input: &FrozenProgram,
     active_inputs: &[bool],
     active_outputs: &[bool],
-    rules: &SemanticExtensionRuleSet,
+    ad: SubprogramAd<'_>,
     saved_outputs: &[usize],
 ) -> Result<(SemanticAdProgram, Vec<usize>), SemanticAdTransformError> {
-    let emitted = emit_semantic_vjp(input, active_inputs, active_outputs, rules, saved_outputs)?;
+    let emitted = emit_semantic_vjp(input, active_inputs, active_outputs, ad, saved_outputs)?;
     Ok((
         finish_derivative(
             emitted.builder,
@@ -427,7 +476,7 @@ fn emit_semantic_vjp(
     input: &FrozenProgram,
     active_inputs: &[bool],
     active_outputs: &[bool],
-    rules: &SemanticExtensionRuleSet,
+    ad: SubprogramAd<'_>,
     saved_outputs: &[usize],
 ) -> Result<EmittedVjp, SemanticAdTransformError> {
     validate_activity(
@@ -491,15 +540,11 @@ fn emit_semantic_vjp(
                 .iter()
                 .map(|value| value.map_or(AdValue::Absent, AdValue::Value))
                 .collect();
-            if operation.subprogram_count() > 0 {
-                return Err(SemanticAdTransformError::UnsupportedOperationVariant {
-                    role: SemanticTransformRole::Vjp,
-                });
-            }
             let cotangent_inputs = match operation.op() {
                 SemanticOpRef::Extension(op) => {
-                    if rules.lookup_primal_vjp(op.family_id()).is_some() {
-                        rules.primal_vjp_operation(
+                    if ad.rules.lookup_primal_vjp(op.family_id()).is_some() {
+                        SemanticExtensionRuleSet::primal_vjp_operation_with(
+                            ad,
                             *operation,
                             &mapped_values(operation.inputs(), &values),
                             &mapped_values(operation.outputs(), &values),
@@ -518,7 +563,8 @@ fn emit_semantic_vjp(
                             .iter()
                             .map(|value| matches!(value, AdValue::Value(_)))
                             .collect();
-                        let linearized = rules.linearize_operation(
+                        let linearized = SemanticExtensionRuleSet::linearize_operation_with(
+                            ad,
                             *operation,
                             &mapped_values(operation.inputs(), &values),
                             &mapped_values(operation.outputs(), &values),
@@ -526,7 +572,8 @@ fn emit_semantic_vjp(
                             &active_operation_outputs,
                             &mut builder,
                         )?;
-                        rules.linear_transpose_operation(
+                        SemanticExtensionRuleSet::linear_transpose_operation_with(
+                            ad,
                             *operation,
                             &mapped_values(operation.inputs(), &values),
                             &mapped_values(operation.outputs(), &values),

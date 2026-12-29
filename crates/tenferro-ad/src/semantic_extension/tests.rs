@@ -130,7 +130,8 @@ fn checked_request_accessors_cover_declared_metadata_and_errors() {
         residuals: &residuals,
         residual_mask: mask,
         provenance: operation.provenance(),
-        rules: &rules,
+        subprograms: &[],
+        ad: SubprogramAd::new(&rules, None),
     };
     assert_eq!(transpose.op().family_id(), FAMILY);
     assert!(std::ptr::eq(transpose.rule_set(), &rules));
@@ -174,7 +175,8 @@ fn checked_request_accessors_cover_declared_metadata_and_errors() {
         active_inputs: &active,
         residual_mask: mask,
         provenance: operation.provenance(),
-        rules: &rules,
+        subprograms: &[],
+        ad: SubprogramAd::new(&rules, None),
     };
     assert!(std::ptr::eq(direct.rule_set(), &rules));
     assert_eq!(direct.op().family_id(), FAMILY);

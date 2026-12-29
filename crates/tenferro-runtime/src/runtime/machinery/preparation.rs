@@ -19,8 +19,8 @@ use crate::exec::{
 };
 use crate::graph::CompiledGraph;
 use crate::program::{
-    CoreSemanticOp, FrozenProgram, ProgramBindings, ProgramShapeRelation, SemanticFingerprint,
-    SemanticOpRef, SemanticOperationView, SemanticProgram,
+    CoreSemanticOp, FrozenProgram, ProgramShapeRelation, SemanticFingerprint, SemanticOpRef,
+    SemanticOperationView, SemanticProgram,
 };
 use crate::shape_infer::infer_extension_output_meta_with_constraints;
 
@@ -1035,12 +1035,7 @@ fn prepare_callees(
                     compact_host_entry(metadata.dtype(), &shape)
                 })
                 .collect::<PreparedProgramResult<Vec<_>>>()?;
-            let program = Arc::clone(call.program.shared_program());
-            // Captures are operands, so the callee binds nothing.
-            let callee = FrozenProgram {
-                bindings: ProgramBindings::freeze(program.owner, Vec::new()),
-                program,
-            };
+            let callee = call.program.to_frozen();
             let callee_signature = InputSignature::new(entries);
             let plan = prepare_for_with_compiler_options(
                 runtime,
