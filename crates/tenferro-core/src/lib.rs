@@ -6,6 +6,8 @@
 //! # Ok::<(), tenferro_core::layout::LayoutError>(())
 //! ```
 
+pub mod engine;
 pub mod layout;
+pub mod op;
 pub mod storage;
 pub mod tensor;

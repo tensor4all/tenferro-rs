@@ -1,7 +1,7 @@
 use std::{
     alloc::{self, Layout},
     any::TypeId,
-    ptr::{self, NonNull},
+    ptr::NonNull,
     slice,
     sync::{
         atomic::{fence, AtomicUsize, Ordering},
@@ -24,6 +24,7 @@ use crate::tensor::{Element, TensorError};
 /// drop(pool);
 /// assert!(tensor.map().is_ok());
 /// ```
+#[derive(Clone)]
 pub struct HostPool(Arc<Pool>);
 
 struct Pool {
@@ -86,8 +87,16 @@ impl Native {
         values: &[T],
         pool: Option<&HostPool>,
     ) -> Result<Self, TensorError> {
+        Self::generate(values.len(), pool, |i| values[i])
+    }
+
+    pub(crate) fn generate<T: Element>(
+        len: usize,
+        pool: Option<&HostPool>,
+        mut value: impl FnMut(usize) -> T,
+    ) -> Result<Self, TensorError> {
         const { assert!(align_of::<T>() <= align_of::<Header>()) };
-        let elements = Layout::array::<T>(values.len()).map_err(|_| TensorError::HostAllocation)?;
+        let elements = Layout::array::<T>(len).map_err(|_| TensorError::HostAllocation)?;
         let (layout, offset) = Layout::new::<Header>()
             .extend(elements)
             .map_err(|_| TensorError::HostAllocation)?;
@@ -108,25 +117,37 @@ impl Native {
             // SAFETY: checked nonzero layout including the header.
             NonNull::new(unsafe { alloc::alloc(layout) }).ok_or(TensorError::HostAllocation)?
         };
+        let allocation = Allocation { base, layout };
         let header = base.cast::<Header>();
         // SAFETY (S1, S6): the allocation is exclusive, properly aligned and
         // large enough for both regions. Initialize the entire payload before
         // publishing the header; no typed references exist to stale values.
         unsafe {
-            ptr::copy_nonoverlapping(
-                values.as_ptr(),
-                base.as_ptr().add(offset).cast::<T>(),
-                values.len(),
-            );
+            let data = base.as_ptr().add(offset).cast::<T>();
+            for i in 0..len {
+                data.add(i).write(value(i));
+            }
             header.as_ptr().write(Header {
                 refs: AtomicUsize::new(1),
-                len: values.len(),
+                len,
                 element: TypeId::of::<T>(),
                 layout,
                 pool: pool.map(Arc::downgrade),
             });
         }
+        std::mem::forget(allocation);
         Ok(Self(header))
+    }
+
+    pub(crate) fn as_unique_slice_mut<T: Element>(&mut self) -> Option<&mut [T]> {
+        let header = self.header();
+        if header.refs.load(Ordering::Acquire) != 1 || header.element != TypeId::of::<T>() {
+            return None;
+        }
+        let len = header.len;
+        // SAFETY (K3b): this exclusive handle owns the sole strong reference;
+        // the type and initialized length were established at allocation.
+        Some(unsafe { slice::from_raw_parts_mut(self.0.as_ptr().add(1).cast::<T>(), len) })
     }
 
     fn header(&self) -> &Header {

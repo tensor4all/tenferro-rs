@@ -6,5 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-[dev-dependencies]
+[dependencies]
+num-complex.workspace = true
 rustfft = "6.4.1"
+tenferro-core = { path = "../tenferro-core" }
+tenferro-cpu = { path = "../tenferro-cpu" }

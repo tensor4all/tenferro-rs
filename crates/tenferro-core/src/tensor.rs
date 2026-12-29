@@ -179,6 +179,17 @@ pub struct Tensor<D: Ty = Dyn, R: Rk = Dyn> {
     claim: PhantomData<fn() -> (D, R)>,
 }
 
+impl Tensor {
+    pub(crate) fn from_native(layout: Layout, dtype: DType, block: crate::storage::Native) -> Self {
+        Self {
+            layout,
+            dtype,
+            storage: HostBlock::Native(block),
+            claim: PhantomData,
+        }
+    }
+}
+
 impl<T: Element, const N: usize> Tensor<T, Rank<N>> {
     /// Copies the values into a compact column-major host tensor.
     ///
