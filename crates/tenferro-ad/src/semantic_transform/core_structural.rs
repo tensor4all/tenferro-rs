@@ -48,15 +48,7 @@ pub(super) fn slice_vjp<E: AdEmitter>(
     let AdValue::Value(cotangent) = cotangent else {
         return Ok(vec![AdValue::Absent]);
     };
-    let input_extents: Vec<_> = builder
-        .resolved_extents(input)?
-        .iter()
-        .map(|extent| match extent {
-            ShapeExtent::Exact(DimExpr::Const(extent))
-            | ShapeExtent::UpperBound(DimExpr::Const(extent)) => Some(*extent),
-            _ => None,
-        })
-        .collect();
+    let input_extents = builder.resolved_extents(input)?;
     let rank = input_extents.len();
     if config.starts.len() != rank || config.limits.len() != rank || config.strides.len() != rank {
         return Err(metadata_error(
@@ -67,11 +59,16 @@ pub(super) fn slice_vjp<E: AdEmitter>(
     let mut edge_padding_low = Vec::with_capacity(rank);
     let mut edge_padding_high = Vec::with_capacity(rank);
     let mut interior_padding = Vec::with_capacity(rank);
-    for (axis, input_extent) in input_extents.iter().copied().enumerate() {
+    for (axis, input_extent) in input_extents.iter().enumerate() {
         let start = config.starts[axis];
         let limit = config.limits[axis];
         let stride = config.strides[axis];
-        if stride == 0 || start > limit || input_extent.is_some_and(|extent| limit > extent) {
+        let (known, bound) = match input_extent {
+            ShapeExtent::Exact(DimExpr::Const(extent)) => (Some(*extent), Some(*extent)),
+            ShapeExtent::UpperBound(DimExpr::Const(bound)) => (None, Some(*bound)),
+            _ => (None, None),
+        };
+        if stride == 0 || start > limit || bound.is_some_and(|bound| limit > bound) {
             return Err(metadata_error(
                 SemanticTransformRole::Vjp,
                 "slice config is invalid for its input shape",
@@ -98,7 +95,7 @@ pub(super) fn slice_vjp<E: AdEmitter>(
         edge_padding_low.push(usize_to_i64(start, "slice start")?);
         // An axis of unknown length is padded to its input at run time below.
         edge_padding_high.push(usize_to_i64(
-            input_extent.map_or(0, |extent| extent - start - covered),
+            known.map_or(0, |extent| extent - start - covered),
             "slice high padding",
         )?);
         interior_padding.push(usize_to_i64(stride - 1, "slice interior padding")?);
@@ -112,16 +109,13 @@ pub(super) fn slice_vjp<E: AdEmitter>(
         &[cotangent],
     )?[0];
     for (axis, input_extent) in input_extents.iter().enumerate() {
-        if input_extent.is_none() {
+        if !matches!(input_extent, ShapeExtent::Exact(DimExpr::Const(_))) {
             value = builder.add_op(CoreSemanticOp::PadToMatch { axis }, &[value, input])?[0];
         }
     }
-    Ok(vec![normalize_ad_value(
-        builder,
-        AdValue::Value(value),
-        true,
-        input,
-    )?])
+    Ok(vec![AdValue::Value(convert_to_dtype_of(
+        builder, value, input,
+    )?)])
 }
 
 pub(super) fn pad_vjp<E: AdEmitter>(
@@ -279,12 +273,9 @@ fn pad_vjp_by_opposite_edges<E: AdEmitter>(
         }),
         &[cotangent],
     )?[0];
-    Ok(vec![normalize_ad_value(
-        builder,
-        AdValue::Value(value),
-        true,
-        input,
-    )?])
+    Ok(vec![AdValue::Value(convert_to_dtype_of(
+        builder, value, input,
+    )?)])
 }
 
 pub(super) fn concatenate_vjp<E: AdEmitter>(
@@ -322,20 +313,22 @@ pub(super) fn concatenate_vjp<E: AdEmitter>(
             _ => None,
         };
         if active_inputs[input_index] {
-            let value = match (axis_offset, next_axis_offset, concrete_lengths(&extents)) {
+            result[input_index] = match (axis_offset, next_axis_offset, concrete_lengths(&extents))
+            {
                 (Some(start), Some(limit), Some(mut limits)) => {
                     let rank = limits.len();
                     let mut starts = vec![0; rank];
                     starts[axis] = start;
                     limits[axis] = limit;
-                    builder.add_op(
+                    let value = builder.add_op(
                         CoreSemanticOp::Slice(SliceConfig {
                             starts,
                             limits,
                             strides: vec![1; rank],
                         }),
                         &[cotangent],
-                    )?[0]
+                    )?[0];
+                    normalize_ad_value(builder, AdValue::Value(value), true, input)?
                 }
                 _ => {
                     let start = concatenate_start(
@@ -344,10 +337,15 @@ pub(super) fn concatenate_vjp<E: AdEmitter>(
                         axis_offset,
                         axis,
                     )?;
-                    take_window_like(builder, cotangent, start, vec![axis], input)?
+                    AdValue::Value(take_window_like(
+                        builder,
+                        cotangent,
+                        start,
+                        vec![axis],
+                        input,
+                    )?)
                 }
             };
-            result[input_index] = normalize_ad_value(builder, AdValue::Value(value), true, input)?;
         }
         axis_offset = next_axis_offset;
     }
@@ -405,7 +403,8 @@ fn concatenate_start<E: AdEmitter>(
     )?[0])
 }
 
-/// Take from `value` the window that has the run-time shape of `like`.
+/// Take from `value` the window that has the run-time shape of `like`, in the
+/// dtype of `like`.
 ///
 /// `starts` holds one index for each axis in `start_axes`; the window starts at
 /// zero on every other axis. This is `DynamicSlice` for lengths that are not
@@ -418,7 +417,7 @@ pub(super) fn take_window_like<E: AdEmitter>(
     like: E::Value,
 ) -> Result<E::Value, ProgramBuildError> {
     let rank = builder.value_metadata(like)?.shape().len();
-    Ok(builder.add_op(
+    let window = builder.add_op(
         CoreSemanticOp::GatherDynamicSliceSizes {
             offset_dims: (0..rank).collect(),
             collapsed_slice_dims: Vec::new(),
@@ -427,7 +426,8 @@ pub(super) fn take_window_like<E: AdEmitter>(
             slice_sizes: DimExpr::input_shape(2, rank),
         },
         &[value, starts, like],
-    )?[0])
+    )?[0];
+    convert_to_dtype_of(builder, window, like)
 }
 
 fn zero_like<E: AdEmitter>(

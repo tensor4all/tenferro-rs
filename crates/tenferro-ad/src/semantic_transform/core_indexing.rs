@@ -255,24 +255,26 @@ fn dynamic_update_slice_vjp<E: AdEmitter>(
             CoreSemanticOp::DynamicUpdateSlice,
             &[cotangent, zero_update, primal_inputs[2]],
         )?[0];
-        result[0] = normalize_ad_value(builder, AdValue::Value(value), true, primal_inputs[0])?;
+        result[0] = AdValue::Value(convert_to_dtype_of(builder, value, primal_inputs[0])?);
     }
     if active_inputs[1] {
         let update_extents = builder.resolved_extents(primal_inputs[1])?;
-        let value = match concrete_lengths(&update_extents) {
-            Some(slice_sizes) => builder.add_op(
-                CoreSemanticOp::DynamicSlice { slice_sizes },
-                &[cotangent, primal_inputs[2]],
-            )?[0],
-            None => core_structural::take_window_like(
+        result[1] = match concrete_lengths(&update_extents) {
+            Some(slice_sizes) => {
+                let value = builder.add_op(
+                    CoreSemanticOp::DynamicSlice { slice_sizes },
+                    &[cotangent, primal_inputs[2]],
+                )?[0];
+                normalize_ad_value(builder, AdValue::Value(value), true, primal_inputs[1])?
+            }
+            None => AdValue::Value(core_structural::take_window_like(
                 builder,
                 cotangent,
                 primal_inputs[2],
                 (0..update_extents.len()).collect(),
                 primal_inputs[1],
-            )?,
+            )?),
         };
-        result[1] = normalize_ad_value(builder, AdValue::Value(value), true, primal_inputs[1])?;
     }
     Ok(result)
 }

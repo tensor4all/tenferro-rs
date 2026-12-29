@@ -355,3 +355,227 @@ fn dynamic_update_slice_vjp_reads_symbolic_update_lengths() {
         }
     }
 }
+
+/// Check the gradients of `loss = sum(z * z)`, `z = op(truncate(x, size), rest..)`,
+/// whose first operand has a length known only as a bound along `axis`.
+///
+/// `d loss = 2 <z, dz>` and `z` is linear, so the gradients are those of `op`
+/// at the truncated input with cotangent `2 z`, padded back with zeros.
+fn check_truncated(
+    op: &CoreSemanticOp,
+    specs: Vec<Vec<DimExpr>>,
+    inputs: &[Tensor],
+    axis: usize,
+    size: usize,
+) {
+    let mut builder = SemanticProgramBuilder::new();
+    let mut operands: Vec<_> = specs
+        .into_iter()
+        .map(|shape| {
+            builder
+                .input(ProgramInputSpec::new(DType::F64, shape))
+                .unwrap()
+        })
+        .collect();
+    let size_input = builder
+        .input(ProgramInputSpec::new(DType::F64, Vec::<DimExpr>::new()))
+        .unwrap();
+    operands[0] = builder
+        .add_op(
+            CoreSemanticOp::DynamicTruncate { axis },
+            &[operands[0], size_input],
+        )
+        .unwrap()[0];
+    let z = builder.add_op(op.clone(), &operands).unwrap()[0];
+    let squares = builder.add_op(CoreSemanticOp::Mul, &[z, z]).unwrap()[0];
+    let output = builder
+        .add_op(CoreSemanticOp::ReduceSum { axes: vec![0, 1] }, &[squares])
+        .unwrap()[0];
+    let source = builder.finish(&[output]).unwrap();
+
+    // The truncated operand and the expected gradient, from concrete programs.
+    let mut limits = inputs[0].shape().to_vec();
+    limits[axis] = size;
+    let truncate = CoreSemanticOp::Slice(SliceConfig {
+        starts: vec![0; 2],
+        limits,
+        strides: vec![1; 2],
+    });
+    let head = run(&concrete(&truncate, &inputs[..1]), &[&inputs[0]]).remove(0);
+    let mut operand_values = vec![head];
+    for input in &inputs[1..] {
+        let values = input.as_slice::<f64>().unwrap().to_vec();
+        operand_values.push(Tensor::from_vec_col_major(input.shape().to_vec(), values).unwrap());
+    }
+    let program = concrete(op, &operand_values);
+    let z = run(&program, &operand_values.iter().collect::<Vec<_>>()).remove(0);
+    let doubled = z.as_slice::<f64>().unwrap().iter().map(|z| 2.0 * z);
+    let cotangent = Tensor::from_vec_col_major(z.shape().to_vec(), doubled.collect()).unwrap();
+    let mut expected = gradients(
+        &program,
+        &operand_values,
+        &vec![true; inputs.len()],
+        &cotangent,
+    );
+    expected[0] = gradients(
+        &concrete(&truncate, &inputs[..1]),
+        &inputs[..1],
+        &[true],
+        &expected[0],
+    )
+    .remove(0);
+
+    let scalar = |value: f64| Tensor::from_vec_col_major(vec![], vec![value]).unwrap();
+    let (size_value, seed) = (scalar(size as f64), scalar(1.0));
+    let mut active = vec![true; inputs.len()];
+    active.push(false);
+    let ad = AdContext::builder().build().unwrap();
+    let vjp = ad.vjp_program(&source, &active, &[true]).unwrap();
+    let mut arguments: Vec<_> = inputs.iter().collect();
+    arguments.extend([&size_value, &seed]);
+    let actual = run(vjp.frozen(), &arguments);
+    for (actual, expected) in actual.iter().zip(&expected) {
+        let context = format!("{op:?} axis {axis} size {size}");
+        assert_eq!(actual.shape(), expected.shape(), "{context}");
+        assert_eq!(
+            actual.as_slice::<f64>().unwrap(),
+            expected.as_slice::<f64>().unwrap(),
+            "{context}"
+        );
+    }
+}
+
+/// The `[4, 3]` first input declared fully symbolic, symbolic on one axis, and
+/// concrete.
+fn first_input_specs() -> [Vec<DimExpr>; 4] {
+    let symbol = |axis| DimExpr::InputDim { input_idx: 0, axis };
+    [
+        vec![symbol(0), symbol(1)],
+        vec![4.into(), symbol(1)],
+        vec![symbol(0), 3.into()],
+        vec![4.into(), 3.into()],
+    ]
+}
+
+#[test]
+fn slice_vjp_follows_bounded_lengths() {
+    // Every slice stays inside the truncated input.
+    for (limit, sizes) in [(1, vec![1, 2, 4]), (0, vec![0, 2, 4])] {
+        let op = CoreSemanticOp::Slice(SliceConfig {
+            starts: vec![0, 1],
+            limits: vec![limit, 3],
+            strides: vec![1, 2],
+        });
+        for spec in first_input_specs() {
+            for &size in &sizes {
+                check_truncated(&op, vec![spec.clone()], &[data(&[4, 3], 0)], 0, size);
+            }
+        }
+    }
+}
+
+#[test]
+fn pad_vjp_follows_bounded_lengths() {
+    for op in [pad([1, 0], [2, 1], [0, 0]), pad([2, -1], [0, 1], [0, 0])] {
+        for spec in first_input_specs() {
+            for size in [0, 2, 4] {
+                check_truncated(&op, vec![spec.clone()], &[data(&[4, 3], 0)], 0, size);
+            }
+        }
+    }
+}
+
+#[test]
+fn concatenate_vjp_follows_bounded_lengths_of_a_matrix() {
+    let second = |rows: usize| data(&[rows, 3], 1);
+    for spec in first_input_specs() {
+        for size in [0, 2, 4] {
+            let other = DimExpr::input_shape(1, 2);
+            let inputs = [data(&[4, 3], 0), second(2)];
+            check_truncated(
+                &concatenate(0, 2),
+                vec![spec.clone(), other],
+                &inputs,
+                0,
+                size,
+            );
+        }
+    }
+}
+
+#[test]
+fn concatenate_vjp_gives_each_input_its_own_dtype() {
+    let x = Tensor::from_vec_col_major(vec![2], vec![1.0_f32, 2.0]).unwrap();
+    let inputs = [x, data(&[3], 1)];
+    let source = symbolic(&concatenate(0, 2), &inputs);
+    let cotangent = Tensor::from_vec_col_major(vec![5], vec![1.0_f64, 2.0, 3.0, 4.0, 5.0]).unwrap();
+    let actual = gradients(&source, &inputs, &[true, true], &cotangent);
+    assert_eq!(actual[0].as_slice::<f32>().unwrap(), &[1.0, 2.0]);
+    assert_eq!(actual[1].as_slice::<f64>().unwrap(), &[3.0, 4.0, 5.0]);
+}
+
+/// `sum(z * z)` for `z = update_slice(a, b, [1, 1])`, where `a` or `b` is
+/// truncated to two rows.
+fn check_truncated_update(truncate_operand: bool) {
+    let mut builder = SemanticProgramBuilder::new();
+    let mut input =
+        |dtype, shape: Vec<DimExpr>| builder.input(ProgramInputSpec::new(dtype, shape)).unwrap();
+    let mut a = input(DType::F64, DimExpr::input_shape(0, 2));
+    let mut b = input(DType::F64, DimExpr::input_shape(1, 2));
+    let starts = input(DType::I64, vec![2.into()]);
+    let size = input(DType::F64, vec![]);
+    let truncated = if truncate_operand { &mut a } else { &mut b };
+    *truncated = builder
+        .add_op(
+            CoreSemanticOp::DynamicTruncate { axis: 0 },
+            &[*truncated, size],
+        )
+        .unwrap()[0];
+    let z = builder
+        .add_op(CoreSemanticOp::DynamicUpdateSlice, &[a, b, starts])
+        .unwrap()[0];
+    let squares = builder.add_op(CoreSemanticOp::Mul, &[z, z]).unwrap()[0];
+    let output = builder
+        .add_op(CoreSemanticOp::ReduceSum { axes: vec![0, 1] }, &[squares])
+        .unwrap()[0];
+    let source = builder.finish(&[output]).unwrap();
+
+    // `a` is 4 x 2 or cut to 2 x 2; `b` is 1 x 1, or 3 x 1 cut to 2 x 1.
+    let vector = |shape: &[usize], values: Vec<f64>| {
+        Tensor::from_vec_col_major(shape.to_vec(), values).unwrap()
+    };
+    let a = vector(&[4, 2], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+    let (b, expected_a, expected_b) = if truncate_operand {
+        (
+            vector(&[1, 1], vec![9.0]),
+            vec![2.0, 4.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0],
+            vec![18.0],
+        )
+    } else {
+        (
+            vector(&[3, 1], vec![9.0, 10.0, 11.0]),
+            vec![2.0, 4.0, 6.0, 8.0, 10.0, 0.0, 0.0, 16.0],
+            vec![18.0, 20.0, 0.0],
+        )
+    };
+    let inputs = [
+        a,
+        b,
+        Tensor::from_vec_col_major(vec![2], vec![1_i64, 1]).unwrap(),
+        vector(&[], vec![2.0]),
+    ];
+    let seed = vector(&[], vec![1.0]);
+    let actual = gradients(&source, &inputs, &[true, true, false, false], &seed);
+    assert_eq!(actual[0].as_slice::<f64>().unwrap(), expected_a);
+    assert_eq!(actual[1].as_slice::<f64>().unwrap(), expected_b);
+}
+
+#[test]
+fn dynamic_update_slice_vjp_follows_a_bounded_operand() {
+    check_truncated_update(true);
+}
+
+#[test]
+fn dynamic_update_slice_vjp_follows_a_bounded_update() {
+    check_truncated_update(false);
+}
