@@ -55,5 +55,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - run: rustc --version
       - run: cargo check --locked -p tenferro-gpu -p tenferro-one-route-fft --features cuda --all-targets
+      - run: cargo clippy --locked --no-deps -p tenferro-gpu -p tenferro-one-route-fft --features cuda --all-targets -- -D warnings

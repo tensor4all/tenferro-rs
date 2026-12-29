@@ -70,7 +70,9 @@ A hook that returns an ordinary error leaves the engine usable; `Error::Device` 
 
 If the wait fails as well, completion is unproven and the engine is broken.
 
-**Destruction outside the locks (E3a).** The runtime drops a finished resource under its own lock. That drop only moves the value to a list; the engine destroys the values of the list at its next submission or wait, when it holds no lock of the runtime.
+**Destruction outside the locks (E3a).** The runtime drops a finished resource under its own lock. That drop only moves the value to a list; the engine destroys the values of the list at its next submission or wait, when it holds no lock of the runtime. A kept value may own memory of the same engine.
+
+**Waiting.** Version 0.1.3 of the runtime looks for finished work before its stream barrier and not after it. The engine therefore looks a second time after the barrier, and then destroys what was kept. Only then do the counters show an idle engine.
 
 **Quarantine.** While completion is unproven, the engine refuses all work, and all memory of its domain is refused as an operand. Memory dropped in this state is kept and counted. A recovery that proves the stream idle releases it. If the engine is dropped without that proof, the memory is leaked.
 
@@ -109,7 +111,7 @@ The owner chose the standard `Arc` over a count inside the payload allocation (t
 | K5 failures | Host | `error_halfway_*`, `two_output_failure_*` |
 | E1, E2 engine | Host, test device | `device.rs`, `engine.rs`, `cpu_resources_and_pool_accessors` in `tenferro-cpu` |
 | E3 plans and leases | Host, test device | `an_engine_reports_and_clears_all_its_caches`, `plans_are_shared_bounded_and_evicted_least_recently_used_first`, `a_removed_plan_is_not_found_again_even_by_an_engine_that_just_used_it` |
-| E3a retirement | Test device | `leased_plans_are_exclusive_and_outlive_eviction_and_the_engine`; `gpu/retire/tests.rs` for destruction outside the locks; vendor plans on a real device are open |
+| E3a retirement | Test device | `leased_plans_are_exclusive_and_outlive_eviction_and_the_engine`; `gpu/retire/tests.rs` for destruction outside the locks; CUDA, not run yet: `a_shutdown_with_queued_work_destroys_what_it_kept_and_returns_its_memory`; vendor plans on a real device are open |
 | E4 lanes | Out of scope of stage 1 | |
 | E5, E5a broken engines | Host, test device | `panic_halfway_*`, `pool_worker_panic_*`, `unproven_completion_breaks_the_engine_until_the_device_recovers`, `a_device_failure_outside_a_kernel_breaks_the_engine_only_if_work_may_be_left`, `a_failed_transfer_leaves_the_engine_usable_unless_completion_is_unproven`, `recovery_discards_private_caches_and_keeps_a_shared_one` |
 | E6 raw vendor access | CUDA, not run yet | `work_before_inside_and_after_a_raw_scope_runs_in_order`, `a_panic_inside_a_raw_scope_breaks_the_engine_until_it_recovers_in_place`, `an_error_after_the_first_enqueue_waits_once_and_leaves_the_engine_usable`, `memory_of_another_engine_is_refused_inside_a_raw_scope` |

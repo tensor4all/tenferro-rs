@@ -229,9 +229,16 @@ impl Cuda {
     /// Waits for all submitted work and destroys what it kept.
     pub(super) fn synchronize(&mut self) -> Result<(), rt::Error> {
         self.barriers += 1;
-        self.runtime.synchronize()?;
+        // The runtime looks for finished work before its barrier and not after.
+        // Only the second look releases what was still running, and reports it
+        // if that work failed.
+        let idle = self
+            .runtime
+            .synchronize()
+            .and_then(|()| self.runtime.observe());
+        // Whatever is on the list is finished, also if the wait failed.
         self.retirement.drain();
-        Ok(())
+        idle
     }
 
     /// Checks that work can be submitted, and destroys what earlier work kept.

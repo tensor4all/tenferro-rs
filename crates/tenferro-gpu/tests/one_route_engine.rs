@@ -497,6 +497,57 @@ impl Drop for Kept {
     }
 }
 
+/// Two numbers made by a submission that keeps `keep`; `ran` tells whether it
+/// got as far as enqueueing.
+fn keeping(keep: Keepalive, ran: &Arc<AtomicBool>) -> Kernel {
+    let (keep, ran) = (Mutex::new(Some(keep)), Arc::clone(ran));
+    kernel(2, move |e, _, y| {
+        let keep = keep.lock().unwrap().take().into_iter().collect();
+        // SAFETY: the fill covers `y` and needs no host memory.
+        unsafe {
+            submit(e, y, keep, |scope, to| {
+                ran.store(true, Ordering::Relaxed);
+                fill(scope, to, 3, 2)
+            })
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires CUDA, and no other process on the device"]
+fn a_shutdown_with_queued_work_destroys_what_it_kept_and_returns_its_memory() {
+    on_device(|watcher| {
+        const MIB: usize = 1 << 20;
+        let mut gpu = open();
+        let len = 64 * MIB / 8;
+        let x = Tensor::new([len], &vec![1.0; len]).unwrap().into_dyn();
+        let (drops, ran) = (Arc::new(AtomicUsize::new(0)), Arc::default());
+        // The runtime of the engine keeps memory of the same engine.
+        let kept = Kept {
+            drops: Arc::clone(&drops),
+            _memory: x.to_device(&mut gpu).unwrap(),
+        };
+        let gate = Gate::close(&mut gpu);
+        let y = apply(&keeping(Keepalive::new(kept, 8), &ran), &mut gpu, NO_INPUTS);
+        drop(y.unwrap());
+        let with = free_device_bytes(watcher);
+        // The shutdown waits for the stream, so another thread opens the gate.
+        let seen = Arc::clone(&drops);
+        let opener = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            let early = seen.load(Ordering::Relaxed);
+            gate.open();
+            early
+        });
+        drop(gpu);
+        assert_eq!(opener.join().unwrap(), 0, "destroyed while work was queued");
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        let without = free_device_bytes(watcher);
+        println!("free: {with} bytes before the shutdown, {without} bytes after");
+        assert!(without >= with + 60 * MIB);
+    });
+}
+
 #[test]
 #[ignore = "requires CUDA"]
 fn a_submission_keeps_its_resources_until_it_is_complete_or_is_refused_whole() {
@@ -508,19 +559,8 @@ fn a_submission_keeps_its_resources_until_it_is_complete_or_is_refused_whole() {
                 drops: Arc::clone(&drops),
                 _memory: small.to_device(gpu).unwrap(),
             };
-            let kept = Mutex::new(Some(Keepalive::new(kept, bytes)));
-            let ran = Arc::new(AtomicBool::new(false));
-            let seen = Arc::clone(&ran);
-            let op = kernel(2, move |e, _, y| {
-                let keep = kept.lock().unwrap().take().into_iter().collect();
-                // SAFETY: the fill covers `y` and needs no host memory.
-                unsafe {
-                    submit(e, y, keep, |scope, to| {
-                        seen.store(true, Ordering::Relaxed);
-                        fill(scope, to, 3, 2)
-                    })
-                }
-            });
+            let ran = Arc::default();
+            let op = keeping(Keepalive::new(kept, bytes), &ran);
             (apply(&op, gpu, NO_INPUTS), ran.load(Ordering::Relaxed))
         };
         let idle = stats(gpu);
