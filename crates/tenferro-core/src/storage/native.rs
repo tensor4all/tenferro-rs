@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-use super::HostBlock;
+use super::{Counted, HostBlock};
 use crate::tensor::{DType, Element, TensorError};
 
 /// Every payload starts at a cache line, and so at any element's alignment.
@@ -36,7 +36,7 @@ const SLOT_BYTES: usize = 64 << 10;
 /// # Ok::<(), tenferro_core::tensor::TensorError>(())
 /// ```
 #[derive(Clone)]
-pub struct HostPool(Arc<Handle>);
+pub struct HostPool(Counted<Handle>);
 
 /// Closes the pool with the last [`HostPool`].
 struct Handle(Arc<Shared>);
@@ -55,7 +55,7 @@ struct Shared {
 struct Idle {
     /// Oldest first. Every block in it holds a strong `Shared`; `close`
     /// breaks that cycle.
-    blocks: Vec<Arc<Block>>,
+    blocks: Vec<Counted<Block>>,
     bytes: usize,
     allocations: u64,
     closed: bool,
@@ -91,7 +91,7 @@ impl HostPool {
     /// assert_eq!(tenferro_core::storage::HostPool::new(64).max_bytes(), 64);
     /// ```
     pub fn new(max_bytes: usize) -> Self {
-        Self(Arc::new(Handle(Arc::new(Shared {
+        Self(Counted::new(Handle(Arc::new(Shared {
             slot: AtomicPtr::new(ptr::null_mut()),
             idle: Mutex::default(),
             max_bytes,
@@ -145,7 +145,7 @@ impl HostPool {
     }
 
     #[inline]
-    fn take(&self, bytes: usize) -> Option<Arc<Block>> {
+    fn take(&self, bytes: usize) -> Option<Counted<Block>> {
         let shared = self.shared();
         let block = {
             let _idle = shared.lock();
@@ -159,14 +159,14 @@ impl HostPool {
     /// As [`take`](Self::take), without the lock if this is the only handle of
     /// the pool.
     #[inline]
-    fn take_mut(&mut self, bytes: usize) -> Option<Arc<Block>> {
-        if !super::is_unique(&self.0) {
+    fn take_mut(&mut self, bytes: usize) -> Option<Counted<Block>> {
+        if !self.0.is_exclusive() {
             return self.take(bytes);
         }
         let shared = self.shared();
         // SAFETY: the slot is emptied and inspected only through a `HostPool`.
-        // This is the only one, it is borrowed exclusively, and no `Weak` to a
-        // `Handle` is ever made, so no other thread does either meanwhile.
+        // This is the only one and it is borrowed exclusively, so no other
+        // thread does either meanwhile.
         shared.serve(bytes, unsafe { shared.take_slot() })
     }
 }
@@ -193,7 +193,7 @@ impl Shared {
     /// `HostPool` exclusively. Other threads may still return blocks: that only
     /// replaces a null, so between the two accesses a block stays where it is.
     #[inline]
-    unsafe fn take_slot(&self) -> Option<Arc<Block>> {
+    unsafe fn take_slot(&self) -> Option<Counted<Block>> {
         // Acquire pairs with the release in `give`: all uses of the block
         // happen before its next use.
         let block = self.slot.load(Ordering::Acquire);
@@ -201,9 +201,9 @@ impl Shared {
             return None;
         }
         self.slot.store(ptr::null_mut(), Ordering::Relaxed);
-        // SAFETY: a non-null pointer came from `Arc::into_raw` in `give`. The
+        // SAFETY: a non-null pointer came from `Counted::into_raw` in `give`. The
         // caller excludes a second taker, so its count is adopted exactly once.
-        Some(unsafe { Arc::from_raw(block) })
+        Some(unsafe { Counted::from_raw(block) })
     }
 
     /// Payload bytes of the block in the slot, which stays there.
@@ -214,14 +214,14 @@ impl Shared {
     unsafe fn slot_bytes(&self) -> Option<usize> {
         // Acquire pairs with the release in `give`.
         let block = self.slot.load(Ordering::Acquire);
-        // SAFETY: a non-null pointer came from `Arc::into_raw`, the slot owns
+        // SAFETY: a non-null pointer came from `Counted::into_raw`, the slot owns
         // its count, and the caller keeps the block in the slot.
         (!block.is_null()).then(|| unsafe { (*block).layout.size() })
     }
 
     /// Serves a request from the block of the slot or else from the list.
     #[inline]
-    fn serve(&self, bytes: usize, block: Option<Arc<Block>>) -> Option<Arc<Block>> {
+    fn serve(&self, bytes: usize, block: Option<Counted<Block>>) -> Option<Counted<Block>> {
         match block {
             Some(block) if block.serves(bytes) => Some(block),
             other => self.take_idle(bytes, other),
@@ -229,7 +229,7 @@ impl Shared {
     }
 
     #[cold]
-    fn take_idle(&self, bytes: usize, unfit: Option<Arc<Block>>) -> Option<Arc<Block>> {
+    fn take_idle(&self, bytes: usize, unfit: Option<Counted<Block>>) -> Option<Counted<Block>> {
         if let Some(block) = unfit {
             Self::store(block);
         }
@@ -245,7 +245,7 @@ impl Shared {
 
     /// Returns a block that no tensor uses any more to its pool.
     #[inline]
-    fn give(block: Arc<Block>) {
+    fn give(block: Counted<Block>) {
         let Some(shared) = &block.pool else { return };
         // A small pool gives its whole limit to the list.
         if block.layout.size() > SLOT_BYTES || shared.max_bytes < 2 * SLOT_BYTES {
@@ -254,7 +254,7 @@ impl Shared {
         // The block keeps `shared` alive up to the exchange. After it succeeds
         // another thread may free both, so nothing is touched any more.
         let slot = ptr::from_ref(&shared.slot);
-        let block = Arc::into_raw(block).cast_mut();
+        let block = Counted::into_raw(block).cast_mut();
         // SAFETY: `block` still owns a strong reference to `shared`.
         let stored = unsafe { &*slot }.compare_exchange(
             ptr::null_mut(),
@@ -264,13 +264,13 @@ impl Shared {
         );
         if stored.is_err() {
             // SAFETY: the exchange failed, so this is still the only owner.
-            Self::store(unsafe { Arc::from_raw(block) });
+            Self::store(unsafe { Counted::from_raw(block) });
         }
     }
 
     /// Puts a block into the list, or frees it if the pool is closed.
     #[cold]
-    fn store(block: Arc<Block>) {
+    fn store(block: Counted<Block>) {
         let Some(shared) = block.pool.clone() else {
             return;
         };
@@ -310,7 +310,7 @@ impl Shared {
         };
         // SAFETY: as in `take_slot`. A `HostPool` is borrowed or its last
         // handle is dropped, so the slot was not closed before.
-        let slot = (!slot.is_null()).then(|| unsafe { Arc::from_raw(slot) });
+        let slot = (!slot.is_null()).then(|| unsafe { Counted::from_raw(slot) });
         // Freed without the lock.
         drop((slot, blocks));
     }
@@ -327,7 +327,7 @@ impl fmt::Debug for HostPool {
 
 /// One aligned payload allocation. The `Arc` around this record is a second
 /// one, so a cold block takes two (S1). The pool retains the whole
-/// `Arc<Block>`, and a warm call allocates neither.
+/// `Counted<Block>`, and a warm call allocates neither.
 struct Block {
     base: NonNull<u8>,
     layout: Layout,
@@ -359,12 +359,13 @@ impl Drop for Block {
 
 /// Owned handle to a pooled native block.
 ///
-/// The strong count of the `Arc` is the reference count of S2; see
-/// [`super::is_unique`]. The last handle returns the whole `Arc` to its pool.
+/// The count of [`Counted`] is the reference count of S2, and its type explains
+/// why it proves exclusive ownership. The last handle returns the block with
+/// its count to the pool.
 /// If two last handles drop at the same time, neither may see itself alone;
 /// both then release their count and the block is freed instead of reused.
 pub(crate) struct Native {
-    block: ManuallyDrop<Arc<Block>>,
+    block: ManuallyDrop<Counted<Block>>,
 }
 
 impl Native {
@@ -422,19 +423,19 @@ impl Native {
     }
 
     #[inline]
-    fn own(block: Arc<Block>, len: usize) -> HostBlock {
+    fn own(block: Counted<Block>, len: usize) -> HostBlock {
         let block = ManuallyDrop::new(block);
         HostBlock::native(Self { block }, len)
     }
 
     #[cold]
-    fn allocate(bytes: usize, pool: Option<&HostPool>) -> Result<Arc<Block>, TensorError> {
+    fn allocate(bytes: usize, pool: Option<&HostPool>) -> Result<Counted<Block>, TensorError> {
         let layout =
             Layout::from_size_align(bytes, ALIGN).map_err(|_| TensorError::HostAllocation)?;
         // SAFETY: the layout has non-zero size.
         let base =
             NonNull::new(unsafe { alloc::alloc(layout) }).ok_or(TensorError::HostAllocation)?;
-        Ok(Arc::new(Block {
+        Ok(Counted::new(Block {
             base,
             layout,
             pool: pool.map(|pool| pool.shared().clone()),
@@ -442,8 +443,13 @@ impl Native {
     }
 
     #[inline]
-    pub(super) fn is_unique(&self) -> bool {
-        super::is_unique(&self.block)
+    pub(super) fn appears_exclusive(&self) -> bool {
+        self.block.appears_exclusive()
+    }
+
+    #[inline]
+    pub(super) fn is_exclusive(&mut self) -> bool {
+        self.block.is_exclusive()
     }
 
     pub(super) fn base(&self) -> NonNull<u8> {
@@ -454,7 +460,7 @@ impl Native {
 impl Clone for Native {
     fn clone(&self) -> Self {
         Self {
-            block: ManuallyDrop::new(Arc::clone(&self.block)),
+            block: ManuallyDrop::new(Counted::clone(&self.block)),
         }
     }
 }
@@ -464,8 +470,8 @@ impl Drop for Native {
     fn drop(&mut self) {
         // SAFETY: `self.block` is initialized and taken exactly once here;
         // Native has no other Drop path.
-        let block = unsafe { ManuallyDrop::take(&mut self.block) };
-        if super::is_unique(&block) {
+        let mut block = unsafe { ManuallyDrop::take(&mut self.block) };
+        if block.is_exclusive() {
             Shared::give(block);
         }
     }

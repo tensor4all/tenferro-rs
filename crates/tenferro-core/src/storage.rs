@@ -1,6 +1,8 @@
 //! Where bytes live and who owns them (S1–S6).
 
+mod counted;
 mod native;
+use counted::Counted;
 pub(crate) use native::Native;
 pub use native::{HostPool, PoolStats};
 
@@ -17,7 +19,7 @@ use std::{
     ptr::NonNull,
     slice,
     sync::{
-        atomic::{fence, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
         Arc,
     },
 };
@@ -39,12 +41,14 @@ impl Storage {
         matches!(self, Self::Vacant)
     }
 
-    /// K3b: storage that may be written through this handle alone.
+    /// K3b: storage that may be written through this handle alone. The answer
+    /// lasts for a caller that owns the tensor or borrows it exclusively, as
+    /// the entry does with destinations and consumed operands.
     #[inline]
     pub(crate) fn check_writable(&self) -> Result<(), Error> {
         let (writable, exclusive) = match self {
             Self::Host(block) => return Ok(block.check_writable()?),
-            Self::Device(block) => (block.0.writable, is_unique(&block.0)),
+            Self::Device(block) => (block.0.writable, block.0.appears_exclusive()),
             Self::External(_) | Self::Vacant => (false, false),
         };
         match (writable, exclusive) {
@@ -293,7 +297,7 @@ pub trait DeviceMemory: Any + fmt::Debug + Send + Sync {
 
 /// Shared ownership of device memory.
 #[derive(Clone)]
-pub(crate) struct DeviceBlock(Arc<DeviceSpan>);
+pub(crate) struct DeviceBlock(Counted<DeviceSpan>);
 
 /// Device memory with what it said when it was accepted. Later checks use
 /// these facts, so an answer cannot change between a check and its use.
@@ -324,7 +328,7 @@ impl DeviceBlock {
         if end > 0 && !(alignment.is_power_of_two() && alignment >= size) {
             return Err((TensorError::Alignment, memory));
         }
-        Ok(Self(Arc::new(DeviceSpan {
+        Ok(Self(Counted::new(DeviceSpan {
             domain: memory.domain(),
             allocation: memory.allocation(),
             offset,
@@ -372,7 +376,7 @@ pub(crate) struct HostBlock {
 #[allow(dead_code)]
 enum Owner {
     Native(Native),
-    Adopted(Arc<dyn Any + Send + Sync>),
+    Adopted(Counted<dyn Any + Send + Sync>),
     ReadOnly(Arc<dyn Any + Send + Sync>),
 }
 
@@ -396,7 +400,7 @@ impl HostBlock {
         Self {
             len: slice.len(),
             base: NonNull::from(slice).cast(),
-            owner: Owner::Adopted(Arc::new(buffer)),
+            owner: Owner::Adopted(Counted::erased(buffer)),
         }
     }
 
@@ -413,18 +417,25 @@ impl HostBlock {
         matches!(self.owner, Owner::Native(_))
     }
 
-    /// K3b: storage that may be written through this handle alone.
+    /// K3b: whether a write would be admitted now. It gives no access; the
+    /// write itself proves it again in [`span_mut`](Self::span_mut).
     #[inline]
     pub(crate) fn check_writable(&self) -> Result<(), TensorError> {
-        let exclusive = match &self.owner {
-            Owner::Native(owner) => owner.is_unique(),
-            Owner::Adopted(owner) => is_unique(owner),
-            Owner::ReadOnly(_) => return Err(TensorError::ReadOnly),
-        };
-        if exclusive {
-            Ok(())
-        } else {
-            Err(TensorError::SharedStorage)
+        match &self.owner {
+            Owner::Native(owner) => shared_unless(owner.appears_exclusive()),
+            Owner::Adopted(owner) => shared_unless(owner.appears_exclusive()),
+            Owner::ReadOnly(_) => Err(TensorError::ReadOnly),
+        }
+    }
+
+    /// S2, K3b: proves that this is the only handle of writable storage, and
+    /// stays it while it is borrowed.
+    #[inline]
+    fn prove_writable(&mut self) -> Result<(), TensorError> {
+        match &mut self.owner {
+            Owner::Native(owner) => shared_unless(owner.is_exclusive()),
+            Owner::Adopted(owner) => shared_unless(owner.is_exclusive()),
+            Owner::ReadOnly(_) => Err(TensorError::ReadOnly),
         }
     }
 
@@ -455,12 +466,13 @@ impl HostBlock {
         &mut self,
         span: Range<usize>,
     ) -> Result<&mut [MaybeUninit<T>], TensorError> {
-        self.check_writable()?;
+        self.prove_writable()?;
         if span.start > span.end || span.end > self.len {
             return Err(TensorError::Length);
         }
-        // SAFETY (K3b): this exclusive borrow holds the only handle, the span
-        // is inside the allocation, and the caller established the type.
+        // SAFETY (K3b): `prove_writable` showed that this exclusive borrow
+        // holds the only handle, the span is inside the allocation, and the
+        // caller established the type.
         Ok(unsafe {
             slice::from_raw_parts_mut(
                 self.base.cast::<MaybeUninit<T>>().as_ptr().add(span.start),
@@ -470,23 +482,13 @@ impl HostBlock {
     }
 }
 
-/// Whether `owner` is the only handle of its allocation (S2).
-///
-/// This is the check of `Arc::get_mut`. No `Weak` to these owners is ever
-/// made, and a new strong handle can only be cloned from an existing one, so
-/// a holder of `&mut` to a handle that reads a count of one stays alone. The
-/// fence pairs with the release decrement of every dropped handle, so their
-/// reads happen before a later write.
-///
-/// `Arc::get_mut` itself would also lock the weak count, an atomic exchange in
-/// every check, and it cannot decide through a shared reference.
 #[inline]
-fn is_unique<T: ?Sized>(owner: &Arc<T>) -> bool {
-    if Arc::strong_count(owner) != 1 {
-        return false;
+fn shared_unless(exclusive: bool) -> Result<(), TensorError> {
+    if exclusive {
+        Ok(())
+    } else {
+        Err(TensorError::SharedStorage)
     }
-    fence(Ordering::Acquire);
-    true
 }
 
 /// Shared, type-erased ownership of an external payload. It has no byte view;

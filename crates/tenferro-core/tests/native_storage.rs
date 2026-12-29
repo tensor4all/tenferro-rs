@@ -1,6 +1,9 @@
-use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-    Arc,
+use std::{
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    },
+    thread::JoinHandle,
 };
 
 use tenferro_core::{
@@ -155,26 +158,86 @@ fn s2_shared_owner_is_rejected() {
     );
 }
 
+/// Reads `alias` on another thread and drops it there, then raises a flag. The
+/// flag is relaxed and the caller joins only after its own write, so nothing
+/// but the reference count orders the read before that write. Miri reports a
+/// data race if the check of the count does not.
+fn read_and_drop_elsewhere(alias: Tensor) -> (Arc<AtomicBool>, JoinHandle<f64>) {
+    let dropped = Arc::new(AtomicBool::new(false));
+    let signal = dropped.clone();
+    let reader = std::thread::spawn(move || {
+        let read = alias.map().unwrap().host::<f64>().unwrap().data()[0];
+        drop(alias);
+        signal.store(true, Ordering::Relaxed);
+        read
+    });
+    (dropped, reader)
+}
+
+const RACES: usize = if cfg!(miri) { 20 } else { 1000 };
+
 #[test]
 fn s2_last_reference_dropped_on_another_thread() {
+    let pool = HostPool::new(1 << 20);
+    let mut engine = Engine::new(Host);
+    for round in 0..RACES {
+        let mut dest: Tensor = Tensor::new_in([2], &[7.0_f64; 2], &pool)
+            .unwrap()
+            .into_dyn();
+        let (dropped, reader) = read_and_drop_elsewhere(dest.cast::<Dyn, Dyn>().unwrap());
+        // Every other round asks while the alias is being used and dropped.
+        while round % 2 == 0 && !dropped.load(Ordering::Relaxed) {
+            std::thread::yield_now();
+        }
+        loop {
+            let dest = std::slice::from_mut(&mut dest);
+            match run_into(&Fill, &mut engine, NO_INPUTS, dest) {
+                Ok(()) => break,
+                Err(Error::Tensor(TensorError::SharedStorage)) => std::thread::yield_now(),
+                Err(error) => panic!("{error}"),
+            }
+        }
+        assert_eq!(reader.join().unwrap(), 7.0);
+        let guard = dest.map().unwrap();
+        assert_eq!(guard.host::<f64>().unwrap().data(), &[9.0, 8.0]);
+    }
+}
+
+#[test]
+fn s2_a_recycled_block_follows_the_last_use_on_another_thread() {
+    for (round, limit) in (0..RACES).zip([4096, 1 << 20].into_iter().cycle()) {
+        // The small pool keeps the block in its list, the large one in its slot.
+        let pool = HostPool::new(limit);
+        let mine: Tensor = Tensor::new_in([1], &[7.0_f64], &pool).unwrap().into_dyn();
+        let (dropped, reader) = read_and_drop_elsewhere(mine.cast::<Dyn, Dyn>().unwrap());
+        while round % 4 < 2 && !dropped.load(Ordering::Relaxed) {
+            std::thread::yield_now();
+        }
+        // Whichever handle is last returns the block, or both see the other one
+        // and it is freed.
+        drop(mine);
+        let next: Tensor = Tensor::new_in([1], &[9.0_f64], &pool).unwrap().into_dyn();
+        assert_eq!(reader.join().unwrap(), 7.0);
+        assert_eq!(next.map().unwrap().host::<f64>().unwrap().data(), &[9.0]);
+        assert!(pool.stats().allocations <= 2);
+    }
+}
+
+#[test]
+fn a_block_dropped_on_another_thread_is_reused() {
     let pool = HostPool::new(4096);
+    let address = |tensor: &Tensor| {
+        let guard = tensor.map().unwrap();
+        guard.host::<f64>().unwrap().data().as_ptr().addr()
+    };
     let tensor: Tensor = Tensor::new_in([1], &[7.0_f64], &pool).unwrap().into_dyn();
-    let addr = tensor
-        .map()
-        .unwrap()
-        .host::<f64>()
-        .unwrap()
-        .data()
-        .as_ptr()
-        .addr();
+    let first = address(&tensor);
     let alias = tensor.cast::<Dyn, Dyn>().unwrap();
     drop(tensor);
     std::thread::spawn(move || drop(alias)).join().unwrap();
     let reused: Tensor = Tensor::new_in([1], &[9.0_f64], &pool).unwrap().into_dyn();
-    let guard = reused.map().unwrap();
-    let data = guard.host::<f64>().unwrap().data();
-    assert_eq!(data, &[9.0]);
-    assert_eq!(data.as_ptr().addr(), addr);
+    assert_eq!(reused.map().unwrap().host::<f64>().unwrap().data(), &[9.0]);
+    assert_eq!(address(&reused), first);
 }
 
 #[test]
