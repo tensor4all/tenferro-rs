@@ -164,7 +164,8 @@ tenferro-cpu              -> tenferro-tensor, tenferro-core, tenferro-core-ops,
                               tenferro-cpu-basic,
                               tenferro-internal-cpu-kernels
 tenferro-gpu              -> tenferro-tensor, tenferro-core-ops,
-                              tenferro-cpu, tenferro-runtime
+                              tenferro-cpu, tenferro-runtime,
+                              tenferro-core (feature `cuda`)
 tenferro-internal-ops     -> tenferro-tensor, tenferro-core-ops,
                               tenferro-internal-extension-macros
 tenferro-runtime          -> tenferro-tensor, tenferro-core-ops,
