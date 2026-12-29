@@ -21,6 +21,10 @@ LLMS_LINK_RE = re.compile(r"^\s*-\s+\[([^]]+)\]\(([^)]+)\):\s*(\S.*)$", re.MULTI
 LLMS_SKILL_PATH = ".agents/skills/tenferro-compute/SKILL.md"
 LLMS_SKILL_REFERENCES_PREFIX = "skill-references/"
 LLMS_README_URL = "https://github.com/tensor4all/tenferro-rs/blob/main/README.md"
+# Cross-repository skill owned by tensor4all-meta; it has no file in this checkout.
+LLMS_META_SKILL_URL = (
+    "https://github.com/tensor4all/tensor4all-meta/blob/main/skills/using-tenferro/SKILL.md"
+)
 
 
 class LinkCollector(HTMLParser):
@@ -186,7 +190,8 @@ def check_llms_index(root: pathlib.Path, docs_site_root: pathlib.Path | None = N
             errors.append(f"docs/llms.txt has an empty description for: {label}")
         target = llms_source_path(root, url)
         if target is None:
-            errors.append(f"docs/llms.txt has an unsupported URL: {url}")
+            if url != LLMS_META_SKILL_URL:
+                errors.append(f"docs/llms.txt has an unsupported URL: {url}")
         elif not target.is_file():
             errors.append(f"docs/llms.txt target does not exist: {url} -> {target.relative_to(root)}")
 
