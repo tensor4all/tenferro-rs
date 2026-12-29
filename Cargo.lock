@@ -2155,6 +2155,7 @@ dependencies = [
  "hostbuf",
  "num-complex",
  "rustfft",
+ "strided-view",
  "tenferro-core",
  "tenferro-cpu",
 ]

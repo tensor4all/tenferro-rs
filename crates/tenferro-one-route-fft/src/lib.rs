@@ -3,6 +3,7 @@
 use num_complex::Complex;
 use rustfft::{Fft, FftNum, FftPlanner};
 use std::sync::Arc;
+use strided_view::RawStridedRef;
 use tenferro_core::{
     engine::{EngineTarget, Execution},
     op::{Alias, AliasKind, Call, Error, Meta, Metas, Op, Operand, Shapes, Support},
@@ -105,36 +106,34 @@ impl C2c {
         };
         let zero = Complex::new(T::zero(), T::zero());
         let lane_len = if inner == 1 { 0 } else { n };
-        let transform =
-            |output: &mut [Complex<T>], engine: &mut Execution<'_>| -> Result<(), Error> {
-                let (lane, scratch) = engine
-                    .scratch(lane_len + plan.0.get_inplace_scratch_len(), zero)
-                    .split_at_mut(lane_len);
-                for block in output.chunks_exact_mut(inner * n) {
-                    if inner == 1 {
-                        plan.0.process_with_scratch(block, scratch);
-                    } else {
-                        for start in 0..inner {
-                            let elements = || (start..block.len()).step_by(inner);
-                            for (dst, index) in lane.iter_mut().zip(elements()) {
-                                *dst = block[index];
-                            }
-                            plan.0.process_with_scratch(lane, scratch);
-                            for (i, &value) in lane.iter().enumerate() {
-                                block[start + i * inner] = value;
-                            }
-                        }
+        let transform = |output: &mut [Complex<T>], engine: &mut Execution<'_>| {
+            let (lane, scratch) = engine
+                .scratch(lane_len + plan.0.get_inplace_scratch_len(), zero)
+                .split_at_mut(lane_len);
+            for block in output.chunks_exact_mut(inner * n) {
+                if inner == 1 {
+                    plan.0.process_with_scratch(block, scratch);
+                    continue;
+                }
+                for start in 0..inner {
+                    for (dst, src) in lane.iter_mut().zip(block[start..].iter().step_by(inner)) {
+                        *dst = *src;
+                    }
+                    plan.0.process_with_scratch(lane, scratch);
+                    for (dst, src) in block[start..].iter_mut().step_by(inner).zip(&*lane) {
+                        *dst = *src;
                     }
                 }
-                if scale != 1.0 {
-                    let scale = T::from_f64(scale).expect("finite FFT scale");
-                    for value in output {
-                        *value = *value * scale;
-                    }
+            }
+            if scale != 1.0 {
+                let scale = T::from_f64(scale).expect("finite FFT scale");
+                for value in output {
+                    *value = *value * scale;
                 }
-                Ok(())
-            };
+            }
+        };
         let Some(x) = x else {
+            // The donated operand is already in place.
             let mut guard = y.acquire_mut::<Complex<T>>()?;
             let output = guard.as_mut_slice();
             if conj {
@@ -142,84 +141,70 @@ impl C2c {
                     *value = value.conj();
                 }
             }
-            transform(output, engine)?;
+            transform(output, engine);
             // SAFETY (K2): the initialized donated elements were transformed in place.
             unsafe { guard.finish() };
             return Ok(());
         };
-        if x.layout().is_compact() && !conj {
-            if y.is_fresh() {
-                let mut guard = y.acquire_fresh::<Complex<T>>()?;
-                {
-                    let xguard = x.map()?;
-                    let view = xguard.host::<Complex<T>>()?;
-                    let input = view.data();
-                    if input.len() != count {
-                        return Err(Error::Layout);
-                    }
-                    for (slot, &value) in guard.as_mut_slice().iter_mut().zip(input) {
-                        slot.write(value);
-                    }
-                }
-                let output = unsafe { guard.as_initialized_mut() };
-                transform(output, engine)?;
-                // SAFETY (K2): every logical element was written and transformed.
-                unsafe { guard.finish() };
-            } else {
-                let mut guard = y.acquire_mut::<Complex<T>>()?;
-                let output = guard.as_mut_slice();
-                {
-                    let xguard = x.map()?;
-                    let view = xguard.host::<Complex<T>>()?;
-                    let input = view.data();
-                    if input.len() != count {
-                        return Err(Error::Layout);
-                    }
-                    output.copy_from_slice(input);
-                }
-                transform(output, engine)?;
-                // SAFETY (K2): every logical element was written and transformed.
-                unsafe { guard.finish() };
-            }
-            return Ok(());
-        }
-        let values = {
-            let guard = x.map()?;
-            let view = guard.host::<Complex<T>>()?;
-            let view_dims = view.dims();
-            let mut values = Vec::with_capacity(count);
-            for linear in 0..count {
-                let mut rest = linear;
-                let mut offset = view.offset() as i128;
-                for (&dim, &stride) in view_dims.iter().zip(view.strides()) {
-                    offset += (rest % dim) as i128 * stride as i128;
-                    rest /= dim;
-                }
-                let value = view.data()[offset as usize];
-                values.push(if conj { value.conj() } else { value });
-            }
-            values
-        };
+        let xguard = x.map()?;
+        let view = xguard.host::<Complex<T>>()?;
         if y.is_fresh() {
             let mut guard = y.acquire_fresh::<Complex<T>>()?;
-            for (slot, value) in guard.as_mut_slice().iter_mut().zip(values) {
+            gather(&view, conj, guard.as_mut_slice(), |slot, value| {
                 slot.write(value);
-            }
-            let output = unsafe { guard.as_initialized_mut() };
-            transform(output, engine)?;
+            });
+            // SAFETY (K2): `gather` wrote every element of the compact target.
+            transform(unsafe { guard.as_initialized_mut() }, engine);
             // SAFETY (K2): every logical element was written and transformed.
             unsafe { guard.finish() };
         } else {
             let mut guard = y.acquire_mut::<Complex<T>>()?;
-            let output = guard.as_mut_slice();
-            for (slot, value) in output.iter_mut().zip(values) {
+            gather(&view, conj, guard.as_mut_slice(), |slot, value| {
                 *slot = value;
-            }
-            transform(output, engine)?;
+            });
+            transform(guard.as_mut_slice(), engine);
             // SAFETY (K2): every logical element was written and transformed.
             unsafe { guard.finish() };
         }
         Ok(())
+    }
+}
+
+/// Writes the logical elements of `x` in column-major order, once each.
+/// `out` has exactly as many slots as `x` has elements, and at least one.
+fn gather<T: FftNum, S>(
+    x: &RawStridedRef<'_, Complex<T>>,
+    conj: bool,
+    out: &mut [S],
+    put: impl Fn(&mut S, Complex<T>),
+) {
+    let (data, dims, strides) = (x.data(), x.dims(), x.strides());
+    let load = |value: Complex<T>| if conj { value.conj() } else { value };
+    let mut step = 1;
+    let compact = dims.iter().zip(strides).all(|(&dim, &stride)| {
+        let expected = step;
+        step *= dim as isize;
+        dim == 1 || stride == expected
+    });
+    if compact {
+        for (slot, &value) in out.iter_mut().zip(data) {
+            put(slot, load(value));
+        }
+        return;
+    }
+    let mut index = [0_usize; 8];
+    let mut offset = x.offset();
+    for slot in out {
+        put(slot, load(data[offset as usize]));
+        for ((i, &dim), &stride) in index.iter_mut().zip(dims).zip(strides) {
+            if *i + 1 < dim {
+                *i += 1;
+                offset += stride;
+                break;
+            }
+            offset -= stride * *i as isize;
+            *i = 0;
+        }
     }
 }
 

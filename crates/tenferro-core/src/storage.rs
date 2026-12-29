@@ -4,104 +4,152 @@ mod native;
 pub use native::HostPool;
 pub(crate) use native::Native;
 
-use crate::tensor::{DType, Element, TensorError};
-use std::{any::Any, mem::MaybeUninit, ptr::NonNull, sync::Arc};
+use crate::tensor::{Element, TensorError};
+use std::{
+    any::Any,
+    mem::MaybeUninit,
+    ops::Range,
+    ptr::NonNull,
+    slice,
+    sync::{
+        atomic::{fence, Ordering},
+        Arc,
+    },
+};
 
-// Claims do not participate in host storage ownership. Keep immutable foreign
-// allocations separate from native buffers so they cannot become writable.
+/// One host allocation shared by tensors (S1).
+///
+/// `base` is taken once, before the owner is shared. Every later reference is
+/// derived from it and covers only the requested span, so two descriptors of
+/// one foreign allocation never form references to each other's elements.
+/// The element type is the dtype of the owning tensor.
 #[derive(Clone)]
-pub(crate) enum HostBlock {
-    Native(Native),
-    Adopted {
-        owner: Arc<dyn Any + Send + Sync>,
-        len: usize,
-    },
-    ReadOnly {
-        owner: Arc<dyn Any + Send + Sync>,
-        len: usize,
-        readable: bool,
-    },
+pub(crate) struct HostBlock {
+    base: NonNull<u8>,
+    len: usize,
+    owner: Owner,
 }
 
+/// Keeps the allocation alive and decides whether it may be written.
+#[derive(Clone)]
+#[allow(dead_code)] // The read-only owner is held for its release handle.
+enum Owner {
+    Native(Native),
+    Adopted(Arc<dyn Any + Send + Sync>),
+    ReadOnly(Arc<dyn Any + Send + Sync>),
+}
+
+// SAFETY (S1): the owner is Send + Sync, elements are sealed Send + Sync
+// types, and writes need an exclusive block (`span_mut`).
+unsafe impl Send for HostBlock {}
+// SAFETY (S1): as above; a shared block only gives shared slices.
+unsafe impl Sync for HostBlock {}
+
 impl HostBlock {
-    pub(crate) fn backing_len(&self) -> usize {
-        match self {
-            HostBlock::Native(owner) => owner.len(),
-            HostBlock::Adopted { len, .. } | HostBlock::ReadOnly { len, .. } => *len,
+    pub(crate) fn native(owner: Native, len: usize) -> Self {
+        Self {
+            base: owner.base(),
+            len,
+            owner: Owner::Native(owner),
         }
+    }
+
+    pub(crate) fn adopted<T: Element>(mut buffer: hostbuf::Buffer<T>) -> Self {
+        let slice = buffer.as_mut_slice();
+        Self {
+            len: slice.len(),
+            base: NonNull::from(slice).cast(),
+            owner: Owner::Adopted(Arc::new(buffer)),
+        }
+    }
+
+    pub(crate) fn read_only<T: Element>(host: ReadOnlyHost<T>) -> Self {
+        Self {
+            base: host.ptr.cast(),
+            len: host.len,
+            owner: Owner::ReadOnly(Arc::new(host)),
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
     }
 
     pub(crate) fn is_native(&self) -> bool {
-        matches!(self, HostBlock::Native(_))
+        matches!(self.owner, Owner::Native(_))
     }
 
-    pub(crate) fn base_address(&self, dtype: DType) -> Result<usize, TensorError> {
-        macro_rules! address {
-            ($t:ty) => {{
-                match self {
-                    HostBlock::Native(owner) => owner.payload_address(),
-                    HostBlock::Adopted { owner, .. } => owner
-                        .downcast_ref::<hostbuf::Buffer<$t>>()
-                        .ok_or(TensorError::DType)?
-                        .as_slice()
-                        .as_ptr() as usize,
-                    HostBlock::ReadOnly { owner, .. } => owner
-                        .downcast_ref::<ReadOnlyHost<$t>>()
-                        .ok_or(TensorError::DType)?
-                        .base_address(),
-                }
-            }};
+    pub(crate) fn base_address(&self) -> usize {
+        self.base.as_ptr().addr()
+    }
+
+    /// K3b: storage that may be written through this handle alone.
+    pub(crate) fn check_writable(&self) -> Result<(), TensorError> {
+        let exclusive = match &self.owner {
+            Owner::Native(owner) => owner.is_unique(),
+            Owner::Adopted(owner) => is_unique(owner),
+            Owner::ReadOnly(_) => return Err(TensorError::ReadOnly),
+        };
+        if exclusive {
+            Ok(())
+        } else {
+            Err(TensorError::SharedStorage)
         }
-        Ok(match dtype {
-            DType::F32 => address!(f32),
-            DType::F64 => address!(f64),
-            DType::I32 => address!(i32),
-            DType::I64 => address!(i64),
-            DType::Bool => address!(bool),
-            DType::C32 => address!(num_complex::Complex32),
-            DType::C64 => address!(num_complex::Complex64),
+    }
+
+    /// Borrows the elements of `span`.
+    ///
+    /// # Safety
+    /// `T` is the element type of the block and every element of `span` is
+    /// initialised.
+    pub(crate) unsafe fn span<T: Element>(&self, span: Range<usize>) -> Option<&[T]> {
+        if span.start > span.end || span.end > self.len {
+            return None;
+        }
+        // SAFETY (S1, S6): the span is inside the allocation kept alive by the
+        // owner, and the caller established type and initialisation.
+        Some(unsafe {
+            slice::from_raw_parts(self.base.cast::<T>().as_ptr().add(span.start), span.len())
         })
     }
 
-    pub(crate) fn is_read_only(&self) -> bool {
-        matches!(self, HostBlock::ReadOnly { .. })
-    }
-
-    pub(crate) fn writable_exclusive(&self) -> bool {
-        match self {
-            HostBlock::Native(owner) => owner.is_unique(),
-            HostBlock::Adopted { owner, .. } => Arc::strong_count(owner) == 1,
-            HostBlock::ReadOnly { .. } => false,
+    /// Borrows the elements of `span` for writing (K3b).
+    ///
+    /// # Safety
+    /// `T` is the element type of the block. A caller that treats the elements
+    /// as initialised, or leaves them uninitialised, answers for S6 and K2.
+    pub(crate) unsafe fn span_mut<T: Element>(
+        &mut self,
+        span: Range<usize>,
+    ) -> Result<&mut [MaybeUninit<T>], TensorError> {
+        self.check_writable()?;
+        if span.start > span.end || span.end > self.len {
+            return Err(TensorError::Length);
         }
+        // SAFETY (K3b): this exclusive borrow holds the only handle, the span
+        // is inside the allocation, and the caller established the type.
+        Ok(unsafe {
+            slice::from_raw_parts_mut(
+                self.base.cast::<MaybeUninit<T>>().as_ptr().add(span.start),
+                span.len(),
+            )
+        })
     }
+}
 
-    pub(crate) fn writable_slice_mut<T: Element>(&mut self) -> Option<&mut [T]> {
-        match self {
-            HostBlock::Native(owner) => owner.as_unique_slice_mut::<T>(),
-            HostBlock::Adopted { owner, .. } => Arc::get_mut(owner)
-                .and_then(|any| (any as &mut dyn Any).downcast_mut::<hostbuf::Buffer<T>>())
-                .map(|buffer| buffer.as_mut_slice()),
-            HostBlock::ReadOnly { .. } => None,
-        }
+/// Whether `owner` is the only handle of its allocation (S2).
+///
+/// This is the check of `Arc::get_mut`. No `Weak` to these owners is ever
+/// made, and a new strong handle can only be cloned from an existing one, so
+/// a holder of `&mut` to a handle that reads a count of one stays alone. The
+/// fence pairs with the release decrement of every dropped handle, so their
+/// reads happen before a later write.
+fn is_unique<T: ?Sized>(owner: &Arc<T>) -> bool {
+    if Arc::strong_count(owner) != 1 {
+        return false;
     }
-
-    pub(crate) fn maybe_uninit_mut<T: Element>(&mut self) -> Option<&mut [MaybeUninit<T>]> {
-        match self {
-            HostBlock::Native(owner) => owner.as_maybe_uninit_mut::<T>(),
-            HostBlock::Adopted { .. } => {
-                let slice = self.writable_slice_mut::<T>()?;
-                // SAFETY (K2): MaybeUninit<T> has the same layout as T; the
-                // caller overwrites every logical element before finish.
-                Some(unsafe {
-                    std::slice::from_raw_parts_mut(
-                        slice.as_mut_ptr().cast::<MaybeUninit<T>>(),
-                        slice.len(),
-                    )
-                })
-            }
-            HostBlock::ReadOnly { .. } => None,
-        }
-    }
+    fence(Ordering::Acquire);
+    true
 }
 
 /// Shared, type-erased ownership of an external payload. It has no byte view.
@@ -206,10 +254,6 @@ impl<T> ReadOnlyHost<T> {
 
     pub(crate) fn readable_prefix(&self, end: usize) -> bool {
         end <= self.len && (end == 0 || self.span_initialised)
-    }
-
-    pub(crate) fn base_address(&self) -> usize {
-        self.ptr.as_ptr() as usize
     }
 
     /// Borrow a checked span, or return `None` without forming a reference

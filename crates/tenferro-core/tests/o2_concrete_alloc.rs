@@ -1,27 +1,28 @@
 use std::{
     alloc::{GlobalAlloc, Layout as AllocLayout, System},
-    sync::atomic::{AtomicUsize, Ordering},
+    cell::Cell,
 };
 
 use tenferro_core::op::{Dims, Error, Meta, Metas, Op, Shapes};
 use tenferro_core::tensor::DType;
 
 struct CountingAlloc;
-static ALLOCS: AtomicUsize = AtomicUsize::new(0);
+// Per thread: the test harness allocates on its own threads.
+thread_local! { static ALLOCS: Cell<usize> = const { Cell::new(0) }; }
 
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: AllocLayout) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
+        ALLOCS.with(|n| n.set(n.get() + 1));
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: AllocLayout) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
+        ALLOCS.with(|n| n.set(n.get() + 1));
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: AllocLayout, new_size: usize) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
+        ALLOCS.with(|n| n.set(n.get() + 1));
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 
@@ -68,11 +69,11 @@ fn concrete_inference_at_rank_eight_does_not_allocate() {
     };
     let mut shapes = Shapes::new();
     let mut metas = Metas::new();
-    ALLOCS.store(0, Ordering::Relaxed);
+    ALLOCS.with(|n| n.set(0));
     Rank8
         .infer(&mut shapes, std::slice::from_ref(&input), &mut metas)
         .unwrap();
-    let allocations = ALLOCS.load(Ordering::Relaxed);
+    let allocations = ALLOCS.with(Cell::get);
     assert_eq!(allocations, 0);
     assert_eq!(metas.len(), 1);
     assert_eq!(metas[0].dims.as_slice(), input.dims.as_slice());

@@ -1,6 +1,6 @@
 //! Tensor dtype and rank claims (T1–T7).
 
-use std::{marker::PhantomData, ops::Deref, sync::Arc};
+use std::{marker::PhantomData, mem::MaybeUninit, ops::Deref, ptr};
 
 use num_complex::{Complex32, Complex64};
 use strided_view::RawStridedRef;
@@ -8,7 +8,7 @@ use thiserror::Error;
 
 use crate::{
     layout::{Layout, LayoutError},
-    storage::{HostBlock, ReadOnlyHost},
+    storage::{HostBlock, Native, ReadOnlyHost},
 };
 
 /// An erased dtype or rank claim.
@@ -47,6 +47,18 @@ pub enum DType {
     C32,
     /// Double precision complex.
     C64,
+}
+
+impl DType {
+    /// Size of one element in bytes.
+    pub(crate) const fn size(self) -> usize {
+        match self {
+            Self::Bool => 1,
+            Self::F32 | Self::I32 => 4,
+            Self::F64 | Self::I64 | Self::C32 => 8,
+            Self::C64 => 16,
+        }
+    }
 }
 
 mod sealed {
@@ -182,6 +194,8 @@ pub struct Tensor<D: Ty = Dyn, R: Rk = Dyn> {
     storage: HostBlock,
     layout: Layout,
     dtype: DType,
+    /// S6: every element of the layout's enclosing span is initialised.
+    readable: bool,
     claim: PhantomData<fn() -> (D, R)>,
 }
 
@@ -191,6 +205,7 @@ impl Tensor {
             layout,
             dtype,
             storage,
+            readable: true,
             claim: PhantomData,
         }
     }
@@ -245,7 +260,8 @@ impl<T: Element, const N: usize> Tensor<T, Rank<N>> {
             return Err(TensorError::Length);
         }
         Ok(Self {
-            storage: HostBlock::Native(crate::storage::Native::copy(values, pool)?),
+            storage: Native::copy(values, pool)?,
+            readable: true,
             layout,
             dtype: T::TYPE,
             claim: PhantomData,
@@ -274,10 +290,8 @@ impl<T: Element> Tensor<T> {
     ) -> Result<Self, (TensorError, hostbuf::Buffer<T>)> {
         match layout.span() {
             Ok(span) if span.end <= owner.len() => Ok(Self {
-                storage: HostBlock::Adopted {
-                    len: owner.len(),
-                    owner: Arc::new(owner),
-                },
+                storage: HostBlock::adopted(owner),
+                readable: true,
                 layout,
                 dtype: T::TYPE,
                 claim: PhantomData,
@@ -309,11 +323,8 @@ impl<T: Element> Tensor<T> {
     ) -> Result<Self, (TensorError, ReadOnlyHost<T>)> {
         match layout.span() {
             Ok(span) if span.end <= owner.len() => Ok(Self {
-                storage: HostBlock::ReadOnly {
-                    len: owner.len(),
-                    readable: owner.readable_prefix(span.end),
-                    owner: Arc::new(owner),
-                },
+                readable: owner.readable_prefix(span.end),
+                storage: HostBlock::read_only(owner),
                 layout,
                 dtype: T::TYPE,
                 claim: PhantomData,
@@ -364,6 +375,7 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
         }
         Ok(Tensor {
             storage: self.storage.clone(),
+            readable: self.readable,
             layout: self.layout.clone(),
             dtype: self.dtype,
             claim: PhantomData,
@@ -383,45 +395,43 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     /// assert!(a.map().unwrap().host().is_ok());
     /// ```
     pub fn map(&self) -> Result<HostGuard<'_, D, R>, TensorError> {
-        if let HostBlock::ReadOnly {
-            readable: false, ..
-        } = &self.storage
-        {
+        if !self.readable {
             return Err(TensorError::Uninitialised);
         }
         Ok(HostGuard(self))
     }
 
-    pub(crate) fn is_native(&self) -> bool {
-        self.storage.is_native()
+    pub(crate) fn storage(&self) -> &HostBlock {
+        &self.storage
     }
 
-    pub(crate) fn base_address(&self) -> Result<usize, TensorError> {
-        self.storage.base_address(self.dtype)
-    }
-
-    pub(crate) fn backing_len(&self) -> usize {
-        self.storage.backing_len()
-    }
-
-    pub(crate) fn is_read_only(&self) -> bool {
-        self.storage.is_read_only()
-    }
-
-    pub(crate) fn writable_exclusive(&self) -> bool {
-        self.storage.writable_exclusive()
-    }
-
-    pub(crate) fn writable_slice_mut<T: Element>(&mut self) -> Result<&mut [T], TensorError> {
+    /// Exclusive elements of the layout's enclosing span, and nothing else of
+    /// the allocation (K3 narrowing).
+    ///
+    /// # Safety
+    /// The caller answers for S6 and K2: no uninitialised element is read, and
+    /// none is left behind in a tensor that a user can reach.
+    pub(crate) unsafe fn span_mut<T: Element>(
+        &mut self,
+    ) -> Result<&mut [MaybeUninit<T>], TensorError> {
         if self.dtype != T::TYPE {
             return Err(TensorError::DType);
         }
-        if matches!(self.storage, HostBlock::ReadOnly { .. }) {
-            return Err(TensorError::ReadOnly);
+        let span = self.layout.span()?;
+        // SAFETY: the dtype names the element type of the block; the caller
+        // answers for initialisation.
+        unsafe { self.storage.span_mut(span) }
+    }
+
+    /// Like [`Self::span_mut`] for a readable tensor.
+    pub(crate) fn initialised_span_mut<T: Element>(&mut self) -> Result<&mut [T], TensorError> {
+        if !self.readable {
+            return Err(TensorError::Uninitialised);
         }
-        self.storage
-            .writable_slice_mut::<T>()
-            .ok_or(TensorError::SharedStorage)
+        // SAFETY (S6): `readable` covers the whole span, and a `&mut [T]`
+        // cannot uninitialise an element.
+        let span = unsafe { self.span_mut::<T>()? };
+        Ok(unsafe { &mut *(ptr::from_mut(span) as *mut [T]) })
     }
 
     // T3: only the two Deref implementations call this, each dropping one
@@ -451,6 +461,9 @@ impl<T: Element> Deref for Tensor<T> {
 }
 
 /// Read-only host mapping; descriptors may not outlive this guard.
+///
+/// A descriptor borrows only the span that the layout reaches. Its offset is
+/// relative to the start of that span, not to the adopted allocation.
 ///
 /// ```
 /// use tenferro_core::tensor::Tensor;
@@ -493,19 +506,16 @@ impl<T: Element, const N: usize> std::ops::Index<[usize; N]> for HostGuard<'_, T
 
 impl<D: Ty, R: Rk> HostGuard<'_, D, R> {
     fn raw<T: Element>(&self) -> Result<RawStridedRef<'_, T>, TensorError> {
-        let values = match &self.0.storage {
-            HostBlock::Native(owner) => owner.as_slice().ok_or(TensorError::DType)?,
-            HostBlock::Adopted { owner, .. } => owner
-                .downcast_ref::<hostbuf::Buffer<T>>()
-                .ok_or(TensorError::DType)?
-                .as_slice(),
-            HostBlock::ReadOnly { owner, .. } => owner
-                .downcast_ref::<ReadOnlyHost<T>>()
-                .ok_or(TensorError::DType)?
-                .span(0..self.0.layout.span()?.end)
-                .ok_or(TensorError::Uninitialised)?,
-        };
-        Ok(self.0.layout.raw_ref(values)?)
+        let tensor = self.0;
+        if tensor.dtype != T::TYPE {
+            return Err(TensorError::DType);
+        }
+        let span = tensor.layout.span()?;
+        // SAFETY (S6): `map` checked that the span is initialised, and the
+        // dtype names the element type of the block.
+        let values =
+            unsafe { tensor.storage.span::<T>(span.clone()) }.ok_or(TensorError::Length)?;
+        Ok(tensor.layout.raw_span_ref(values, span.start)?)
     }
 }
 

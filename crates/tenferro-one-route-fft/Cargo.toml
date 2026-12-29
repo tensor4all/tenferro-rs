@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 num-complex.workspace = true
 rustfft = "6.4.1"
+strided-view.workspace = true
 tenferro-core = { path = "../tenferro-core" }
 tenferro-cpu = { path = "../tenferro-cpu" }
 

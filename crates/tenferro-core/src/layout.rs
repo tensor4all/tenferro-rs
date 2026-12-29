@@ -389,6 +389,21 @@ impl Layout {
         RawStridedRef::new(data, self.dims(), self.strides(), self.offset)
     }
 
+    /// Describes `data`, the elements of the span that starts at `start`.
+    pub(crate) fn raw_span_ref<'a, T>(
+        &'a self,
+        data: &'a [T],
+        start: usize,
+    ) -> strided_view::Result<RawStridedRef<'a, T>> {
+        // `span` starts at or below the offset, and both are non-negative.
+        RawStridedRef::new(
+            data,
+            self.dims(),
+            self.strides(),
+            self.offset - start as isize,
+        )
+    }
+
     /// Borrows an exclusive initialised slice as a checked mutable descriptor.
     ///
     /// # Errors

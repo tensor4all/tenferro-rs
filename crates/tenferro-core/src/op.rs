@@ -101,6 +101,22 @@ pub enum AliasKind {
     CompactRelabel,
 }
 
+impl AliasKind {
+    /// Whether an input laid out as `input` can hold the compact `output`.
+    fn admits(self, input: &Layout, output: &Layout) -> bool {
+        match self {
+            Self::SameLayout => input == output,
+            // Relabelling keeps every element in place, so the input must
+            // store its elements in the order the output will read them.
+            Self::CompactRelabel => {
+                input.is_compact()
+                    && output.is_compact()
+                    && input.element_count() == output.element_count()
+            }
+        }
+    }
+}
+
 /// Declaration that an output may overwrite an input (S2).
 ///
 /// ```
@@ -1167,16 +1183,14 @@ fn dispatch_outputs(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn validate_destination_parts(
+/// K3, K3b: checks `dest`, seen through `layout`, for an output `meta`.
+fn validate_destination(
     meta: &Meta,
-    dtype: DType,
+    dest: &Tensor,
     layout: &Layout,
-    backing_len: usize,
-    is_read_only: bool,
-    writable_exclusive: bool,
     mode: TargetMode,
 ) -> Result<(), Error> {
+    let dtype = dest.dtype();
     if dtype != meta.dtype {
         return Err(TensorError::DType.into());
     }
@@ -1187,60 +1201,28 @@ fn validate_destination_parts(
         return Err(Error::Layout);
     }
     let span = layout.span().map_err(TensorError::from)?;
-    if span.end > backing_len {
+    if span.end > dest.storage().len() {
         return Err(Error::Layout);
     }
-    match mode {
-        TargetMode::Overwrite => {}
-        TargetMode::Combine { alpha, beta } => {
-            alpha.validate(dtype)?;
-            beta.validate(dtype)?;
-        }
+    if let TargetMode::Combine { alpha, beta } = mode {
+        alpha.validate(dtype)?;
+        beta.validate(dtype)?;
     }
-    if is_read_only {
-        return Err(TensorError::ReadOnly.into());
-    }
-    if !writable_exclusive {
-        return Err(TensorError::SharedStorage.into());
-    }
-    Ok(())
+    Ok(dest.storage().check_writable()?)
 }
 
-fn validate_destination(meta: &Meta, dest: &Tensor, mode: TargetMode) -> Result<(), Error> {
-    validate_destination_parts(
-        meta,
-        dest.dtype(),
-        dest.layout(),
-        dest.backing_len(),
-        dest.is_read_only(),
-        dest.writable_exclusive(),
-        mode,
-    )
-}
-
-fn element_size(dtype: DType) -> usize {
-    match dtype {
-        DType::F32 | DType::I32 => 4,
-        DType::F64 | DType::I64 | DType::C32 => 8,
-        DType::Bool => 1,
-        DType::C64 => 16,
-    }
-}
-
+/// Host bytes that a guard of `tensor` borrows: the enclosing span of its
+/// layout, not the whole allocation (K3).
 fn byte_span(tensor: &Tensor) -> Result<std::ops::Range<usize>, Error> {
-    let base = tensor.base_address()?;
-    // Validate the slices that guards actually borrow, not just the logical
-    // indices. Imported read-only guards expose a prefix; the others expose
-    // the whole backing buffer until guard span narrowing is implemented.
-    let len = if tensor.is_read_only() {
-        tensor.layout().span().map_err(TensorError::from)?.end
-    } else {
-        tensor.backing_len()
+    let span = tensor.layout().span().map_err(TensorError::from)?;
+    let base = tensor.storage().base_address();
+    let address = |index: usize| {
+        index
+            .checked_mul(tensor.dtype().size())
+            .and_then(|bytes| base.checked_add(bytes))
+            .ok_or(Error::Layout)
     };
-    let bytes = len
-        .checked_mul(element_size(tensor.dtype()))
-        .ok_or(Error::Layout)?;
-    Ok(base..base.checked_add(bytes).ok_or(Error::Layout)?)
+    Ok(address(span.start)?..address(span.end)?)
 }
 
 fn ranges_overlap(a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> bool {
@@ -1277,9 +1259,6 @@ fn donation_candidate(
     meta: &Meta,
     target_meta: &TargetMeta,
 ) -> Result<Option<usize>, Error> {
-    if meta.dims.as_slice() != target_meta.layout.dims() {
-        return Ok(None);
-    }
     for alias in op.aliases() {
         if alias.output != 0 {
             continue;
@@ -1289,27 +1268,10 @@ fn donation_candidate(
         };
         // S2: only writable native storage that this handle owns exclusively
         // may be donated. Adopted foreign storage stays with its owner.
-        if !input.is_native() || input.is_read_only() || !input.writable_exclusive() {
+        if !input.storage().is_native() || !alias.kind.admits(input.layout(), &target_meta.layout) {
             continue;
         }
-        let suitable = match alias.kind {
-            AliasKind::SameLayout => input.layout() == &target_meta.layout,
-            AliasKind::CompactRelabel => input.layout().dims() == target_meta.layout.dims(),
-        };
-        if !suitable {
-            continue;
-        }
-        if validate_destination_parts(
-            meta,
-            input.dtype(),
-            &target_meta.layout,
-            input.backing_len(),
-            input.is_read_only(),
-            input.writable_exclusive(),
-            target_meta.mode,
-        )
-        .is_err()
-        {
+        if validate_destination(meta, input, &target_meta.layout, target_meta.mode).is_err() {
             continue;
         }
         let target_span = byte_span(input)?;
@@ -1404,7 +1366,7 @@ fn run_entry<const N: usize>(
                 let meta = &metas[index];
                 let dest = &destinations[index];
                 let mode = modes[index];
-                validate_destination(meta, dest, mode)?;
+                validate_destination(meta, dest, dest.layout(), mode)?;
                 target_metas.push(TargetMeta {
                     dtype: meta.dtype,
                     layout: dest.layout().clone(),
@@ -1621,13 +1583,14 @@ fn copy_typed<T: Element>(
     dest_layout: &Layout,
     count: usize,
 ) -> Result<(), Error> {
-    let dest_slice = dest.writable_slice_mut::<T>()?;
+    let start = dest_layout.span().map_err(TensorError::from)?.start;
+    let dest_slice = dest.initialised_span_mut::<T>()?;
     let guard = temp.map()?;
     let view = guard.host::<T>()?;
     let temp_data = view.data();
     let temp_layout = temp.layout().clone();
     for linear in 0..count {
-        let d = dest_layout.offset_at(linear).map_err(TensorError::from)? as usize;
+        let d = dest_layout.offset_at(linear).map_err(TensorError::from)? as usize - start;
         let s = temp_layout.offset_at(linear).map_err(TensorError::from)? as usize;
         dest_slice[d] = temp_data[s];
     }
@@ -1714,14 +1677,15 @@ fn combine_typed<T: CombineElement>(
     alpha: T,
     beta: T,
 ) -> Result<(), Error> {
-    let dest_slice = dest.writable_slice_mut::<T>()?;
+    let start = dest_layout.span().map_err(TensorError::from)?.start;
+    let dest_slice = dest.initialised_span_mut::<T>()?;
     let guard = temp.map()?;
     let view = guard.host::<T>()?;
     let temp_data = view.data();
     let temp_layout = temp.layout().clone();
     let beta_zero = beta.is_zero();
     for linear in 0..count {
-        let d = dest_layout.offset_at(linear).map_err(TensorError::from)? as usize;
+        let d = dest_layout.offset_at(linear).map_err(TensorError::from)? as usize - start;
         let s = temp_layout.offset_at(linear).map_err(TensorError::from)? as usize;
         let new = temp_data[s];
         dest_slice[d] = if beta_zero {
@@ -1750,5 +1714,26 @@ impl<'a, T, const N: usize> IntoIterator for &'a mut InlineVec<T, N> {
 
     fn into_iter(self) -> Self::IntoIter {
         self.as_mut_slice().iter_mut()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alias_kinds_check_storage_order_and_element_count() {
+        let compact = |dims: &[usize]| Layout::compact(dims).unwrap();
+        let relabel = AliasKind::CompactRelabel;
+        assert!(relabel.admits(&compact(&[2, 3]), &compact(&[6])));
+        assert!(relabel.admits(&compact(&[6]), &compact(&[3, 2])));
+        assert!(!relabel.admits(&compact(&[2, 3]), &compact(&[5])));
+        // Equal dims, but the elements are stored in the other order.
+        let permuted = compact(&[2, 3]).transpose(&[1, 0]).unwrap();
+        assert_eq!(permuted.dims(), compact(&[3, 2]).dims());
+        assert!(!relabel.admits(&permuted, &compact(&[3, 2])));
+        assert!(!relabel.admits(&Layout::new(&[6], &[1], 1).unwrap(), &compact(&[6])));
+        assert!(!AliasKind::SameLayout.admits(&compact(&[2, 3]), &compact(&[6])));
+        assert!(AliasKind::SameLayout.admits(&compact(&[2, 3]), &compact(&[2, 3])));
     }
 }

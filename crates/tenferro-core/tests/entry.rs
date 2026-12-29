@@ -154,7 +154,8 @@ fn k3_rejects_shared_read_only_and_non_injective_destinations_before_writing() {
         ),
         Err(Error::Layout)
     ));
-    assert_eq!(read_f64(&interleaved), [1.0, 2.0, 3.0, 4.0]);
+    // The layout reaches three of the four elements.
+    assert_eq!(read_f64(&interleaved), [1.0, 2.0, 3.0]);
 }
 
 #[test]
@@ -803,30 +804,64 @@ fn k3_overlap_uses_enclosing_byte_spans_across_separate_descriptors() {
 }
 
 #[test]
-fn k3_rejects_overlapping_guard_spans_even_for_disjoint_layouts() {
+fn k3_accepts_disjoint_spans_of_one_allocation() {
+    // Two owners of one allocation. Neither guard may form a reference to the
+    // other's elements; Miri checks that while the op holds both.
     let mut engine = engine();
     let mut backing = hostbuf::Buffer::from(vec![1.0_f64, 2.0, 3.0, 4.0]);
-    let ptr = std::ptr::NonNull::new(backing.as_mut_slice()[2..].as_mut_ptr()).unwrap();
-    // SAFETY: the destination keeps the allocation alive. Echo only attempts
-    // a fresh guard, which cannot write to this caller destination.
-    let owner = unsafe { ReadOnlyHost::new(ptr, 2, true, || {}) };
+    let base = std::ptr::NonNull::new(backing.as_mut_slice().as_mut_ptr()).unwrap();
+    // SAFETY: `dest` keeps the allocation alive, and nobody writes the last
+    // two elements while `input` exists.
+    let owner = unsafe { ReadOnlyHost::new(base.add(2), 2, true, || {}) };
     let input: Tensor = Tensor::from_read_only_host(Layout::compact(&[2]).unwrap(), owner)
         .ok()
         .unwrap()
         .cast()
         .unwrap();
-    let mut dest: Tensor = Tensor::from_host_buffer(Layout::compact(&[2]).unwrap(), backing)
+    // SAFETY: `backing` outlives `dest` and is not used while it exists.
+    let buffer = unsafe { hostbuf::Buffer::from_foreign(base.as_ptr(), 4, || {}) }
+        .ok()
+        .unwrap();
+    let mut dest: Tensor = Tensor::from_host_buffer(Layout::compact(&[2]).unwrap(), buffer)
         .ok()
         .unwrap()
         .cast()
         .unwrap();
-    let result = run_into(
-        &Echo,
+    run_into(
+        &HoldBoth,
         &mut engine,
         &[&input],
         std::slice::from_mut(&mut dest),
-    );
-    assert!(matches!(result, Err(Error::Overlap)));
+    )
+    .unwrap();
+    assert_eq!(read_f64(&dest), [3.0, 4.0]);
+    drop((input, dest));
+    assert_eq!(backing.as_slice(), [3.0, 4.0, 3.0, 4.0]);
+}
+
+/// Copies while the read descriptor and the write guard are both alive.
+#[derive(Debug)]
+struct HoldBoth;
+
+impl Op for HoldBoth {
+    fn infer(&self, _: &mut Shapes, inputs: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+        outputs.push(inputs[0].clone());
+        Ok(())
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (_, inputs, mut targets) = call.open(self)?;
+        let Operand::Read { view, .. } = inputs[0] else {
+            return Err(Error::Shape);
+        };
+        let guard = view.map()?;
+        let source = guard.host::<f64>()?;
+        let mut target = targets[0].acquire_mut::<f64>()?;
+        target.as_mut_slice().copy_from_slice(source.data());
+        // SAFETY (K2): both spans are compact and equally long.
+        unsafe { target.finish() };
+        Ok(())
+    }
 }
 
 #[test]
@@ -1194,7 +1229,6 @@ fn native_combine_runs_directly_and_padded_destinations_use_a_temporary() {
         Complex64::new(1.0, 0.0),
         Complex64::new(99.0, 0.0),
         Complex64::new(2.0, 0.0),
-        Complex64::new(88.0, 0.0),
     ]);
     let mut padded: Tensor = Tensor::from_host_buffer(Layout::new(&[2], &[2], 0).unwrap(), buffer)
         .ok()
@@ -1224,7 +1258,6 @@ fn native_combine_runs_directly_and_padded_destinations_use_a_temporary() {
         2.0 * Complex64::new(4.0, -1.0) + Complex64::new(2.0, 0.0)
     );
     assert_eq!(data[1], Complex64::new(99.0, 0.0));
-    assert_eq!(data[3], Complex64::new(88.0, 0.0));
 }
 
 #[derive(Debug)]
@@ -1353,4 +1386,104 @@ fn high_rank_tensors_pass_through_the_validated_entry() {
         assert_eq!(output.layout().dims(), dims.as_slice());
         assert_eq!(read_logical_f64(&output), [7.0]);
     }
+}
+
+/// Collapses its input to one axis; the output may keep the input's block.
+#[derive(Debug)]
+struct Flatten;
+
+impl Op for Flatten {
+    fn infer(&self, _: &mut Shapes, inputs: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+        outputs.push(Meta {
+            dtype: inputs[0].dtype,
+            dims: Dims::new(&[inputs[0].dims.iter().product()]),
+        });
+        Ok(())
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (_, inputs, mut targets) = call.open(self)?;
+        echo_operand(inputs[0], &mut targets[0])
+    }
+
+    fn aliases(&self) -> &[Alias] {
+        &[Alias {
+            input: 0,
+            output: 0,
+            kind: AliasKind::CompactRelabel,
+        }]
+    }
+}
+
+#[test]
+fn compact_relabel_donates_between_different_shapes() {
+    let mut engine = engine();
+    let values = [1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let input: Tensor = Tensor::new([2, 3], &values).unwrap().cast().unwrap();
+    let original = input.map().unwrap().host::<f64>().unwrap().ptr();
+    let output = apply_owned(&Flatten, &mut engine, vec![input]).unwrap();
+    assert_eq!(output.layout().dims(), &[6]);
+    assert_eq!(output.map().unwrap().host::<f64>().unwrap().ptr(), original);
+    assert_eq!(read_f64(&output), values);
+}
+
+static STASH: Mutex<Vec<Tensor>> = Mutex::new(Vec::new());
+
+/// Keeps every tensor handle that safe kernel code can obtain, then writes.
+#[derive(Debug)]
+struct Stash;
+
+impl Op for Stash {
+    fn infer(&self, _: &mut Shapes, inputs: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+        outputs.push(inputs[0].clone());
+        Ok(())
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (_, inputs, mut targets) = call.open(self)?;
+        for input in inputs {
+            if let Operand::Read { view, .. } = input {
+                STASH.lock().unwrap().push(view.cast()?);
+            }
+        }
+        if targets[0].is_donated() {
+            // The donated elements are reachable here only, as initialised
+            // values: no `MaybeUninit` access exists for them (S6).
+            assert!(matches!(
+                targets[0].acquire_fresh::<f64>(),
+                Err(Error::NotFresh)
+            ));
+        }
+        fill_target(&mut targets[0], &[5.0, 6.0])
+    }
+
+    fn aliases(&self) -> &[Alias] {
+        &[Alias {
+            input: 0,
+            output: 0,
+            kind: AliasKind::SameLayout,
+        }]
+    }
+}
+
+#[test]
+fn a_kernel_cannot_keep_or_read_a_donated_operand() {
+    let mut engine = engine();
+    let new = || -> Tensor {
+        Tensor::new([2], &[1.0_f64, 2.0])
+            .unwrap()
+            .cast::<Dyn, Dyn>()
+            .unwrap()
+    };
+    let donated = apply_owned(&Stash, &mut engine, vec![new()]).unwrap();
+    assert_eq!(read_f64(&donated), [5.0, 6.0]);
+    drop(donated);
+    assert!(STASH.lock().unwrap().is_empty());
+
+    // A borrowed operand may be kept: the handle owns its storage.
+    let input = new();
+    drop(apply(&Stash, &mut engine, &[&input]).unwrap());
+    drop(input);
+    let kept = STASH.lock().unwrap().pop().unwrap();
+    assert_eq!(read_f64(&kept), [1.0, 2.0]);
 }

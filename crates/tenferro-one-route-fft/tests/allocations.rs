@@ -1,0 +1,92 @@
+//! A warm transform allocates no element storage besides pooled outputs.
+
+use num_complex::Complex64;
+use std::{
+    alloc::{GlobalAlloc, Layout as AllocLayout, System},
+    cell::Cell,
+};
+use tenferro_core::{
+    layout::Layout,
+    op::{apply, apply_owned},
+    tensor::Tensor,
+};
+use tenferro_cpu::one_route::serial;
+use tenferro_one_route_fft::{C2c, Normalisation};
+
+const N: usize = 1024;
+/// Far below one transform (16 KiB) and above every bookkeeping allocation.
+const LARGE: usize = 4096;
+
+thread_local! { static LARGE_ALLOCATIONS: Cell<usize> = const { Cell::new(0) }; }
+
+struct Counting;
+
+fn count(size: usize) {
+    if size >= LARGE {
+        LARGE_ALLOCATIONS.with(|n| n.set(n.get() + 1));
+    }
+}
+
+// SAFETY: every request is forwarded unchanged to the system allocator.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: AllocLayout) -> *mut u8 {
+        count(layout.size());
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: AllocLayout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL: Counting = Counting;
+
+fn large_allocations(f: impl FnOnce()) -> usize {
+    let before = LARGE_ALLOCATIONS.with(Cell::get);
+    f();
+    LARGE_ALLOCATIONS.with(Cell::get) - before
+}
+
+fn op() -> C2c {
+    C2c {
+        axis: 0,
+        inverse: false,
+        normalisation: Normalisation::Backward,
+    }
+}
+
+fn values(len: usize) -> Vec<Complex64> {
+    (0..len)
+        .map(|i| Complex64::new(i as f64, 1.0 - i as f64))
+        .collect()
+}
+
+#[test]
+fn a_strided_input_is_gathered_once_without_a_temporary() {
+    let mut engine = serial();
+    let buffer = hostbuf::Buffer::from(values(2 * N));
+    let input: Tensor = Tensor::from_host_buffer(Layout::new(&[N], &[2], 0).unwrap(), buffer)
+        .ok()
+        .unwrap()
+        .cast()
+        .unwrap();
+    drop(apply(&op(), &mut engine, &[&input]).unwrap());
+    let count = large_allocations(|| drop(apply(&op(), &mut engine, &[&input]).unwrap()));
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn a_donated_input_is_transformed_in_place() {
+    let mut engine = serial();
+    let input: Tensor = Tensor::new([N], &values(N)).unwrap().cast().unwrap();
+    drop(apply(&op(), &mut engine, &[&input]).unwrap());
+    let ptr = input.map().unwrap().host::<Complex64>().unwrap().ptr();
+    let mut output = None;
+    let count = large_allocations(|| {
+        output = Some(apply_owned(&op(), &mut engine, vec![input]).unwrap());
+    });
+    assert_eq!(count, 0);
+    let output = output.unwrap();
+    let guard = output.map().unwrap();
+    assert_eq!(guard.host::<Complex64>().unwrap().ptr(), ptr);
+}

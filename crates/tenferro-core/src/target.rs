@@ -181,7 +181,7 @@ impl TargetRecord {
         len: usize,
         pool: HostPool,
     ) -> Result<Self, Error> {
-        let block = Native::uninit_dyn(dtype, len, Some(&pool))?;
+        let block = Native::uninit(dtype, len, Some(&pool))?;
         Ok(Self {
             dtype,
             layout,
@@ -191,7 +191,7 @@ impl TargetRecord {
             domain: 0,
             donated: false,
             written: false,
-            block: Some(HostBlock::Native(block)),
+            block: Some(block),
         })
     }
 
@@ -464,25 +464,26 @@ impl<'a> Target<'a> {
     }
 
     fn fresh_slice<T: Element>(&mut self) -> Result<&mut [MaybeUninit<T>], Error> {
+        if self.record.dtype != T::TYPE {
+            return Err(TensorError::DType.into());
+        }
+        let span = self.record.layout.span().map_err(TensorError::from)?;
         let block = self.record.block.as_mut().ok_or(Error::Unsupported)?;
-        block
-            .maybe_uninit_mut::<T>()
-            .ok_or_else(|| TensorError::SharedStorage.into())
+        // SAFETY (K2): the block was allocated for this dtype. Its elements
+        // reach a tensor only after the kernel finished the target.
+        Ok(unsafe { block.span_mut::<T>(span) }?)
     }
 
     fn overwrite_slice<T: Element>(&mut self) -> Result<&mut [T], Error> {
         if self.record.donated {
-            return self
-                .record
-                .block
-                .as_mut()
-                .and_then(HostBlock::writable_slice_mut::<T>)
-                .ok_or_else(|| TensorError::SharedStorage.into());
+            let span = self.fresh_slice::<T>()?;
+            // SAFETY (S2, S6): the donated operand's elements are initialised.
+            return Ok(unsafe { &mut *(std::ptr::from_mut(span) as *mut [T]) });
         }
         let TargetKind::Overwrite { tensor } = &mut self.kind else {
             return Err(Error::NotInitialised);
         };
-        Ok(tensor.writable_slice_mut::<T>()?)
+        Ok(tensor.initialised_span_mut::<T>()?)
     }
 }
 
@@ -495,8 +496,9 @@ fn copy_logical<T: Element>(
     if source.len() != count {
         return Err(Error::Shape);
     }
+    let start = layout.span().map_err(TensorError::from)?.start;
     for (linear, &value) in source.iter().enumerate() {
-        let index = layout.offset_at(linear).expect("validated layout") as usize;
+        let index = layout.offset_at(linear).expect("validated layout") as usize - start;
         put(index, value);
     }
     Ok(())
@@ -517,7 +519,7 @@ pub struct FreshGuard<'g, 'a, T: Element> {
 }
 
 impl<'g, 'a, T: Element> FreshGuard<'g, 'a, T> {
-    /// Exposes the uninitialised backing elements.
+    /// Exposes the uninitialised elements of the compact target.
     ///
     /// ```
     /// use tenferro_core::target::Target;
@@ -604,9 +606,10 @@ impl<'g, 'a, T: Element> FreshGuard<'g, 'a, T> {
         let mut guard = self;
         let layout = guard.target.record.layout.clone();
         let count = layout.element_count().expect("validated layout");
+        let start = layout.span().expect("validated layout").start;
         let slice = guard.as_mut_slice();
         for linear in 0..count {
-            let index = layout.offset_at(linear).expect("validated layout") as usize;
+            let index = layout.offset_at(linear).expect("validated layout") as usize - start;
             slice[index].write(value);
         }
         // SAFETY (K2): every logical element was written above.
@@ -653,7 +656,9 @@ pub struct WriteGuard<'g, 'a, T: Element> {
 }
 
 impl<'g, 'a, T: Element> WriteGuard<'g, 'a, T> {
-    /// Exposes the initialized backing slice.
+    /// Exposes the span that the layout reaches, holes included, and nothing
+    /// else of the allocation (K3). Element `i` of the slice is element
+    /// `layout().span().start + i` of the storage.
     ///
     /// ```
     /// use tenferro_core::target::Target;
@@ -722,9 +727,10 @@ impl<'g, 'a, T: Element> WriteGuard<'g, 'a, T> {
         let mut guard = self;
         let layout = guard.target.record.layout.clone();
         let count = layout.element_count().expect("validated layout");
+        let start = layout.span().expect("validated layout").start;
         let slice = guard.as_mut_slice();
         for linear in 0..count {
-            let index = layout.offset_at(linear).expect("validated layout") as usize;
+            let index = layout.offset_at(linear).expect("validated layout") as usize - start;
             slice[index] = value;
         }
         // SAFETY (K2): every logical element was written above.

@@ -141,7 +141,6 @@ fn c2c_overwrite_padded_combine_and_donation() {
         padding,
         Complex64::new(0.0, 0.0),
         Complex64::new(0.0, 0.0),
-        Complex64::new(88.0, 6.0),
     ]);
     let mut padded: Tensor =
         Tensor::from_host_buffer(Layout::new(&[2, 2], &[1, 3], 0).unwrap(), buffer)
@@ -158,7 +157,6 @@ fn c2c_overwrite_padded_combine_and_donation() {
         assert_eq!(data[2], padding);
         assert_eq!(data[3], EXPECTED[2]);
         assert_eq!(data[4], EXPECTED[3]);
-        assert_eq!(data[5], Complex64::new(88.0, 6.0));
     }
 
     let old = Complex64::new(1.0, -2.0);
