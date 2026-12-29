@@ -3,8 +3,8 @@
 //! It writes a compact target. The engine copies or combines the result into
 //! any other one (K4).
 //!
-//! The kernel waits once, at the end: it returns a plan to the engine only after the stream is
-//! proven idle (E3).
+//! The kernel waits once, at the end: it returns a plan to the engine only
+//! after the stream is proven idle (E3).
 
 mod ffi;
 mod lines;
