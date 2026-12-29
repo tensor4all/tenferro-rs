@@ -214,6 +214,11 @@ impl Execution<'_> {
     /// use std::sync::Arc;
     /// fn plan(e: &mut Execution<'_>) { assert_eq!(*e.plan(4, false, || Arc::new(4)), 4); }
     /// ```
+    ///
+    /// # Panics
+    /// Panics if a cached plan for the same type and key cannot be downcast,
+    /// or if the cache eviction key is missing while the cache is full (both
+    /// internal invariant violations).
     pub fn plan<P: Any + Send + Sync>(
         &mut self,
         len: usize,
@@ -242,6 +247,10 @@ impl Execution<'_> {
     /// use tenferro_core::engine::Execution;
     /// fn scratch(e: &mut Execution<'_>) { assert_eq!(e.scratch(2, 0_u32).len(), 2); }
     /// ```
+    ///
+    /// # Panics
+    /// Panics if the cached scratch entry for `T` cannot be downcast to
+    /// `Vec<T>` (an internal invariant violation).
     pub fn scratch<T: Copy + 'static>(&mut self, len: usize, value: T) -> &mut [T] {
         let buf = self
             .0

@@ -510,6 +510,10 @@ impl<'g, 'a, T: Element> FreshGuard<'g, 'a, T> {
     ///     Ok(())
     /// }
     /// ```
+    ///
+    /// # Panics
+    /// Panics if the guard no longer owns a fresh typed block (an internal
+    /// invariant violation).
     pub fn as_mut_slice(&mut self) -> &mut [MaybeUninit<T>] {
         self.target
             .fresh_slice::<T>()
@@ -533,6 +537,10 @@ impl<'g, 'a, T: Element> FreshGuard<'g, 'a, T> {
     ///     Ok(())
     /// }
     /// ```
+    ///
+    /// # Panics
+    /// Panics if the guard no longer owns a fresh typed block (an internal
+    /// invariant violation).
     pub unsafe fn as_initialized_mut(&mut self) -> &mut [T] {
         let slice = self
             .target
@@ -569,6 +577,11 @@ impl<'g, 'a, T: Element> FreshGuard<'g, 'a, T> {
     ///     Ok(())
     /// }
     /// ```
+    ///
+    /// # Panics
+    /// Panics if the target layout's element count or an element offset
+    /// overflows (an internal invariant violation; layouts are validated when
+    /// constructed).
     pub fn fill(self, value: T) {
         let mut guard = self;
         let layout = guard.target.record.layout.clone();
@@ -633,6 +646,10 @@ impl<'g, 'a, T: Element> WriteGuard<'g, 'a, T> {
     ///     Ok(())
     /// }
     /// ```
+    ///
+    /// # Panics
+    /// Panics if the guard no longer owns an exclusive writable slice (an
+    /// internal invariant violation).
     pub fn as_mut_slice(&mut self) -> &mut [T] {
         self.target
             .overwrite_slice::<T>()
@@ -678,6 +695,11 @@ impl<'g, 'a, T: Element> WriteGuard<'g, 'a, T> {
     ///     Ok(())
     /// }
     /// ```
+    ///
+    /// # Panics
+    /// Panics if the target layout's element count or an element offset
+    /// overflows (an internal invariant violation; layouts are validated when
+    /// constructed).
     pub fn fill(self, value: T) {
         let mut guard = self;
         let layout = guard.target.record.layout.clone();
