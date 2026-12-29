@@ -15,6 +15,8 @@ mod array_api;
 mod binding_validation;
 #[path = "integration/broadcast_error_parity.rs"]
 mod broadcast_error_parity;
+#[path = "integration/bounded_vjp.rs"]
+mod bounded_vjp;
 #[path = "integration/cache_management.rs"]
 mod cache_management;
 #[path = "integration/checkpoint.rs"]

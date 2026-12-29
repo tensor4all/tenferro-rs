@@ -1802,7 +1802,16 @@ fn transpose_broadcast<E: AdEmitter>(
     if perm.iter().copied().ne(0..perm.len()) {
         value = builder.add_op(CoreSemanticOp::Transpose { perm }, &[value])?[0];
     }
-    if builder.value_metadata(value)?.shape() != builder.value_metadata(primal_input)?.shape() {
+    let value_shape_after_reduction = value_shape_plan(
+        builder,
+        value,
+        SemanticTransformRole::Vjp,
+        "broadcast cotangent after reduction",
+    )?;
+    // A bounded input can make an operation mark every output axis UpperBound,
+    // even when an axis's extent expression is unchanged. That precision loss
+    // does not require reshaping the runtime value to the bound.
+    if value_shape_after_reduction.shape != input_shape.shape {
         value = reshape_value_to_shape(builder, value, &input_shape)?;
     }
     value =
@@ -2735,7 +2744,16 @@ fn normalize_ad_value<E: AdEmitter>(
     if !axes.is_empty() {
         value = builder.add_op(CoreSemanticOp::ReduceSum { axes }, &[value])?[0];
     }
-    if builder.value_metadata(value)?.shape() != target_metadata.shape() {
+    let value_shape_after_reduction = value_shape_plan(
+        builder,
+        value,
+        SemanticTransformRole::Vjp,
+        "cotangent after reduction",
+    )?;
+    // UpperBound and Exact are precision tags. Equal extent expressions mean
+    // there is no shape transformation to perform; dynamic axes are truncated
+    // to the primal's runtime size below.
+    if value_shape_after_reduction.shape != target_shape.shape {
         value = reshape_value_to_shape(builder, value, &target_shape)?;
     }
     value =
