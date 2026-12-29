@@ -258,14 +258,20 @@ fn dynamic_update_slice_vjp<E: AdEmitter>(
         result[0] = normalize_ad_value(builder, AdValue::Value(value), true, primal_inputs[0])?;
     }
     if active_inputs[1] {
-        let update_shape =
-            bounded_usize_shape(builder, primal_inputs[1], "dynamic update input", false)?;
-        let value = builder.add_op(
-            CoreSemanticOp::DynamicSlice {
-                slice_sizes: update_shape,
-            },
-            &[cotangent, primal_inputs[2]],
-        )?[0];
+        let update_extents = builder.resolved_extents(primal_inputs[1])?;
+        let value = match concrete_lengths(&update_extents) {
+            Some(slice_sizes) => builder.add_op(
+                CoreSemanticOp::DynamicSlice { slice_sizes },
+                &[cotangent, primal_inputs[2]],
+            )?[0],
+            None => core_structural::take_window_like(
+                builder,
+                cotangent,
+                primal_inputs[2],
+                (0..update_extents.len()).collect(),
+                primal_inputs[1],
+            )?,
+        };
         result[1] = normalize_ad_value(builder, AdValue::Value(value), true, primal_inputs[1])?;
     }
     Ok(result)

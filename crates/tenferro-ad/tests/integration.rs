@@ -141,5 +141,7 @@ mod symbolic_broadcast_fusion;
 mod symbolic_grad;
 #[path = "integration/symbolic_input.rs"]
 mod symbolic_input;
+#[path = "integration/symbolic_structural_vjp.rs"]
+mod symbolic_structural_vjp;
 #[path = "integration/unification_retirement_contract.rs"]
 mod unification_retirement_contract;
