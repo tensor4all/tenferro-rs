@@ -1,5 +1,5 @@
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc,
 };
 
@@ -7,7 +7,7 @@ use tenferro_core::{
     engine::{Device, Engine},
     layout::Layout,
     op::{run_into, Call, Dims, Error, Meta, Metas, Op, Shapes, NO_INPUTS},
-    storage::HostPool,
+    storage::{HostPool, PoolStats},
     tensor::{DType, Dyn, Tensor, TensorError},
 };
 
@@ -222,4 +222,32 @@ fn small_blocks_of_a_large_pool_are_reused_across_threads_and_engines() {
     std::thread::spawn(move || assert_eq!(kept.map().unwrap()[[1]], 7))
         .join()
         .unwrap();
+}
+
+#[test]
+fn counting_the_pool_leaves_its_blocks_available() {
+    let pool = HostPool::new(1 << 20);
+    let make = || Tensor::new_in([4], &[1.0_f64; 4], &pool).unwrap();
+    drop(make());
+    let counting = AtomicBool::new(true);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while counting.load(Ordering::Relaxed) {
+                let stats = pool.stats();
+                assert!(stats.idle_blocks <= 1 && stats.idle_bytes == 32 * stats.idle_blocks);
+                assert!(format!("{pool:?}").contains("allocations: 1"));
+            }
+        });
+        // One tensor at a time always finds the one block.
+        for _ in 0..if cfg!(miri) { 50 } else { 20_000 } {
+            drop(make());
+        }
+        counting.store(false, Ordering::Relaxed);
+    });
+    let expected = PoolStats {
+        idle_blocks: 1,
+        idle_bytes: 32,
+        allocations: 1,
+    };
+    assert_eq!((pool.stats(), pool.stats()), (expected, expected));
 }

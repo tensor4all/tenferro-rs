@@ -43,7 +43,9 @@ struct Handle(Arc<Shared>);
 
 /// What a block needs to find its way back.
 struct Shared {
-    /// The last small block, null if there is none, or [`CLOSED`].
+    /// The last small block, null if there is none, or [`CLOSED`]. A block is
+    /// put here without the lock. It is taken out or looked at only under the
+    /// lock, or by an exclusive borrow of the only [`HostPool`].
     slot: AtomicPtr<Block>,
     idle: Mutex<Idle>,
     max_bytes: usize,
@@ -120,20 +122,15 @@ impl HostPool {
     /// ```
     pub fn stats(&self) -> PoolStats {
         let shared = self.shared();
-        let slot = shared.take_slot(ptr::null_mut());
-        let slot_bytes = slot.as_ref().map(|block| block.layout.size());
-        let stats = {
-            let idle = shared.lock();
-            PoolStats {
-                idle_blocks: idle.blocks.len() + usize::from(slot.is_some()),
-                idle_bytes: idle.bytes + slot_bytes.unwrap_or(0),
-                allocations: idle.allocations,
-            }
-        };
-        if let Some(block) = slot {
-            Shared::give(block);
+        let idle = shared.lock();
+        // SAFETY: the lock is held, and this handle is borrowed, so no
+        // `take_mut` of an only handle runs.
+        let slot = unsafe { shared.slot_bytes() };
+        PoolStats {
+            idle_blocks: idle.blocks.len() + usize::from(slot.is_some()),
+            idle_bytes: idle.bytes + slot.unwrap_or(0),
+            allocations: idle.allocations,
         }
-        stats
     }
 
     /// Frees every idle block.
@@ -150,21 +147,27 @@ impl HostPool {
     #[inline]
     fn take(&self, bytes: usize) -> Option<Arc<Block>> {
         let shared = self.shared();
-        shared.serve(bytes, shared.take_slot(ptr::null_mut()))
+        let block = {
+            let _idle = shared.lock();
+            // SAFETY: the lock is held, and this handle is borrowed, so no
+            // `take_mut` of an only handle runs.
+            unsafe { shared.take_slot() }
+        };
+        shared.serve(bytes, block)
     }
 
-    /// As [`take`](Self::take), without an atomic exchange if this is the only
-    /// handle of the pool.
+    /// As [`take`](Self::take), without the lock if this is the only handle of
+    /// the pool.
     #[inline]
     fn take_mut(&mut self, bytes: usize) -> Option<Arc<Block>> {
         if !super::is_unique(&self.0) {
             return self.take(bytes);
         }
         let shared = self.shared();
-        // SAFETY: blocks are taken out only through a `HostPool`. This is the
-        // only one, it is borrowed exclusively, and no `Weak` to a `Handle` is
-        // ever made, so no other thread takes from the slot meanwhile.
-        shared.serve(bytes, unsafe { shared.take_slot_alone() })
+        // SAFETY: the slot is emptied and inspected only through a `HostPool`.
+        // This is the only one, it is borrowed exclusively, and no `Weak` to a
+        // `Handle` is ever made, so no other thread does either meanwhile.
+        shared.serve(bytes, unsafe { shared.take_slot() })
     }
 }
 
@@ -182,33 +185,38 @@ impl Shared {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Replaces the content of the slot. Only the holder of a [`Handle`]
-    /// calls this, so the slot is not closed yet.
-    #[inline]
-    fn take_slot(&self, next: *mut Block) -> Option<Arc<Block>> {
-        // Acquire pairs with the release in `give`: all uses of the block
-        // happen before its next use.
-        let block = self.slot.swap(next, Ordering::Acquire);
-        // SAFETY: a non-null pointer came from `Arc::into_raw` in `give`, and
-        // the swap took it out, so its count is adopted exactly once.
-        (!block.is_null()).then(|| unsafe { Arc::from_raw(block) })
-    }
-
-    /// [`take_slot`](Self::take_slot) as two plain accesses.
+    /// Takes the block of the slot with two plain accesses.
     ///
     /// # Safety
-    /// No other thread takes from the slot during the call. Others may return
-    /// blocks: that only replaces a null, so between the two accesses a block
-    /// stays where it is.
+    /// The caller is the only one who may empty the slot during the call: it
+    /// holds the lock while its `HostPool` is borrowed, or it borrows the only
+    /// `HostPool` exclusively. Other threads may still return blocks: that only
+    /// replaces a null, so between the two accesses a block stays where it is.
     #[inline]
-    unsafe fn take_slot_alone(&self) -> Option<Arc<Block>> {
+    unsafe fn take_slot(&self) -> Option<Arc<Block>> {
+        // Acquire pairs with the release in `give`: all uses of the block
+        // happen before its next use.
         let block = self.slot.load(Ordering::Acquire);
         if block.is_null() {
             return None;
         }
         self.slot.store(ptr::null_mut(), Ordering::Relaxed);
-        // SAFETY: as in `take_slot`; the caller excludes a second taker.
+        // SAFETY: a non-null pointer came from `Arc::into_raw` in `give`. The
+        // caller excludes a second taker, so its count is adopted exactly once.
         Some(unsafe { Arc::from_raw(block) })
+    }
+
+    /// Payload bytes of the block in the slot, which stays there.
+    ///
+    /// # Safety
+    /// As for [`take_slot`](Self::take_slot): nobody empties the slot meanwhile,
+    /// so the block that is found cannot be freed while it is read.
+    unsafe fn slot_bytes(&self) -> Option<usize> {
+        // Acquire pairs with the release in `give`.
+        let block = self.slot.load(Ordering::Acquire);
+        // SAFETY: a non-null pointer came from `Arc::into_raw`, the slot owns
+        // its count, and the caller keeps the block in the slot.
+        (!block.is_null()).then(|| unsafe { (*block).layout.size() })
     }
 
     /// Serves a request from the block of the slot or else from the list.
@@ -291,13 +299,19 @@ impl Shared {
 
     /// Frees the idle blocks; a closed pool accepts none afterwards.
     fn empty(&self, close: bool) {
-        let slot = self.take_slot(if close { CLOSED } else { ptr::null_mut() });
-        let blocks = {
+        let next = if close { CLOSED } else { ptr::null_mut() };
+        let (slot, blocks) = {
             let mut idle = self.lock();
+            // An exchange, because a block may be returned at the same time.
+            let slot = self.slot.swap(next, Ordering::Acquire);
             idle.closed = close;
             idle.bytes = 0;
-            std::mem::take(&mut idle.blocks)
+            (slot, std::mem::take(&mut idle.blocks))
         };
+        // SAFETY: as in `take_slot`. A `HostPool` is borrowed or its last
+        // handle is dropped, so the slot was not closed before.
+        let slot = (!slot.is_null()).then(|| unsafe { Arc::from_raw(slot) });
+        // Freed without the lock.
         drop((slot, blocks));
     }
 }
