@@ -2,7 +2,7 @@
 //! work stays queued until it is drained (S2–S5, K2, K3b, E1–E5a).
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::Rc,
     sync::{Arc, Mutex},
 };
@@ -27,6 +27,7 @@ struct Memory {
     allocation: AllocationId,
     first: usize,
     cells: Cells,
+    alignment: usize,
     writable: bool,
     lost: Arc<Mutex<Option<String>>>,
 }
@@ -38,6 +39,7 @@ impl Memory {
             allocation: AllocationId::new(),
             first: 0,
             cells: Arc::new(Mutex::new(values.to_vec())),
+            alignment: 16,
             writable: true,
             lost: Arc::default(),
         }
@@ -65,6 +67,9 @@ impl DeviceMemory for Memory {
     }
     fn byte_offset(&self) -> usize {
         8 * self.first
+    }
+    fn alignment(&self) -> usize {
+        self.alignment
     }
     fn is_writable(&self) -> bool {
         self.writable
@@ -97,6 +102,8 @@ struct Gpu {
     queue: Queue,
     combines: bool,
     recovery: Rc<RefCell<Result<(), String>>>,
+    /// Spoils new allocations.
+    defect: Rc<Cell<Option<fn(&mut Memory)>>>,
 }
 
 fn offsets(layout: &Layout) -> Vec<usize> {
@@ -140,10 +147,11 @@ impl Device for Gpu {
     }
 
     fn allocate(&mut self, bytes: usize) -> Result<Box<dyn DeviceMemory>, Error> {
-        Ok(Box::new(Memory::new(
-            self.domain,
-            &vec![f64::NAN; bytes.div_ceil(8)],
-        )))
+        let mut memory = Memory::new(self.domain, &vec![f64::NAN; bytes.div_ceil(8)]);
+        if let Some(spoil) = self.defect.get() {
+            spoil(&mut memory);
+        }
+        Ok(Box::new(memory))
     }
 
     fn combine(
@@ -176,22 +184,26 @@ struct Fixture {
     domain: Domain,
     queue: Queue,
     recovery: Rc<RefCell<Result<(), String>>>,
+    defect: Rc<Cell<Option<fn(&mut Memory)>>>,
 }
 
 fn gpu(combines: bool) -> Fixture {
     let (domain, queue) = (Domain::new(), Queue::default());
     let recovery = Rc::new(RefCell::new(Ok(())));
+    let defect = Rc::default();
     let device = Gpu {
         domain,
         queue: queue.clone(),
         combines,
         recovery: recovery.clone(),
+        defect: Rc::clone(&defect),
     };
     Fixture {
         engine: Engine::new(device),
         domain,
         queue,
         recovery,
+        defect,
     }
 }
 
@@ -386,6 +398,72 @@ fn device_destinations_must_be_exclusive_writable_disjoint_and_not_quarantined()
     // Proven completion ends the quarantine.
     *lost.lost.lock().unwrap() = None;
     apply(&Negate, &mut gpu.engine, [&lost.tensor(compact(&[1]))]).unwrap();
+}
+
+#[test]
+fn imports_are_checked_for_size_and_alignment_and_a_refusal_returns_the_memory() {
+    let domain = Domain::new();
+    let import = |alignment, first, dtype, layout| {
+        let mut memory = Memory::new(domain, &[1.0, 2.0, 3.0, 4.0]);
+        (memory.alignment, memory.first) = (alignment, first);
+        let allocation = memory.allocation;
+        // SAFETY: every bit pattern of the cells is a valid `f64` or `C64`.
+        match unsafe { Tensor::from_device(layout, dtype, Box::new(memory)) } {
+            Ok(_) => None,
+            Err((error, memory)) => {
+                assert_eq!(memory.allocation(), allocation);
+                Some(error)
+            }
+        }
+    };
+    let compact = |n| Layout::compact(&[n]).unwrap();
+    // Eight bytes are enough for `f64` but not for `C64`.
+    assert!(import(8, 0, DType::F64, compact(4)).is_none());
+    assert!(import(16, 0, DType::C64, compact(2)).is_none());
+    for alignment in [0, 8, 24] {
+        let refused = import(alignment, 0, DType::C64, compact(2));
+        assert!(matches!(refused, Some(TensorError::Alignment)));
+    }
+    // An empty tensor has no element to align.
+    assert!(import(1, 0, DType::C64, compact(0)).is_none());
+    let too_long = import(16, 1, DType::F64, compact(4));
+    assert!(matches!(too_long, Some(TensorError::Length)));
+    let external = DType::External(tenferro_core::tensor::ExternalType::of::<u8>());
+    let external = import(16, 0, external, compact(1));
+    assert!(matches!(external, Some(TensorError::DType)));
+}
+
+#[test]
+fn an_engine_refuses_allocations_that_break_the_write_contract() {
+    let mut gpu = gpu(true);
+    let x = Memory::new(gpu.domain, &[1.0, 2.0]).tensor(compact(&[2]));
+    let defects: [(fn(&mut Memory), &str); 5] = [
+        (
+            |m| m.alignment = 4,
+            "device memory is not aligned for the dtype",
+        ),
+        (|m| m.writable = false, "destination storage is read-only"),
+        (|m| m.first = 1, "backing length does not match shape"),
+        (
+            |m| m.domain = Domain::new(),
+            "device operand belongs to another domain",
+        ),
+        (
+            |m| *m.lost.lock().unwrap() = Some("reused too early".into()),
+            "device storage is quarantined: reused too early",
+        ),
+    ];
+    for (defect, message) in defects {
+        gpu.defect.set(Some(defect));
+        let error = apply(&Negate, &mut gpu.engine, [&x]).unwrap_err();
+        assert_eq!(error.to_string(), message);
+        // Nothing was submitted, and the engine is still usable.
+        assert!(gpu.queue.0.borrow().is_empty());
+    }
+    gpu.defect.set(None);
+    let y = apply(&Negate, &mut gpu.engine, [&x]).unwrap();
+    gpu.queue.drain();
+    assert_eq!(cells(&y), [-1.0, -2.0]);
 }
 
 /// Two outputs that try to finish with each other's and with stale tokens.

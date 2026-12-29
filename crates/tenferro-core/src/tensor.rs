@@ -291,7 +291,10 @@ pub enum TensorError {
     /// The layout maps several indices to one element, so it cannot be written.
     #[error("layout repeats elements")]
     Aliased,
-    /// A read-only host allocation cannot be a mutable destination.
+    /// The start of device memory is not aligned to the size of an element.
+    #[error("device memory is not aligned for the dtype")]
+    Alignment,
+    /// A read-only allocation cannot be a mutable destination.
     #[error("destination storage is read-only")]
     ReadOnly,
 }
@@ -543,13 +546,15 @@ impl Tensor {
     ///
     /// # Errors
     /// Returns the memory unchanged with [`TensorError::DType`] for an
-    /// external dtype, or [`TensorError::Length`] when the layout does not
-    /// fit.
+    /// external dtype, [`TensorError::Length`] when the layout does not fit,
+    /// or [`TensorError::Alignment`] when an element would be misaligned.
     ///
     /// # Safety
     /// Every element that the layout's enclosing span covers is initialised
     /// with a valid value of `dtype`, or will be by work that the memory's
-    /// domain orders before any later use.
+    /// domain orders before any later use. The answers of `memory` are true,
+    /// in particular [`DeviceMemory::is_writable`], which promises that no
+    /// one else reads or writes the bytes behind the core's back.
     ///
     /// # Examples
     ///
@@ -569,16 +574,9 @@ impl Tensor {
         let Some(size) = dtype.size() else {
             return Err((TensorError::DType, memory));
         };
-        if !layout
-            .span()
-            .end
-            .checked_mul(size)
-            .is_some_and(|bytes| bytes <= memory.byte_len())
-        {
-            return Err((TensorError::Length, memory));
-        }
+        let block = DeviceBlock::new(memory, layout.span().end, size)?;
         Ok(Self {
-            storage: Storage::Device(DeviceBlock::new(memory)),
+            storage: Storage::Device(block),
             layout,
             dtype,
             readable: true,

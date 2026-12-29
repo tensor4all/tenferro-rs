@@ -345,7 +345,7 @@ impl<'a> Target<'a> {
 
     pub(crate) fn domain(&self) -> Option<Domain> {
         match self.tensor.storage() {
-            Storage::Device(block) => Some(block.memory().domain()),
+            Storage::Device(block) => Some(block.domain()),
             _ => None,
         }
     }

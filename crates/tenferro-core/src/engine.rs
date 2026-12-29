@@ -213,7 +213,9 @@ pub trait Device: Any {
         EngineTarget::host()
     }
 
-    /// Allocates uninitialised memory in this device's domain.
+    /// Allocates uninitialised memory in this device's domain: writable,
+    /// aligned for every element type, and reachable through nothing else. The
+    /// engine refuses memory that says otherwise.
     ///
     /// # Examples
     ///
@@ -616,15 +618,7 @@ impl Engine {
             }
             // Only an op that names the payload's type accepts it.
             (Storage::External(_), _) => Ok(()),
-            (Storage::Device(block), Some(domain)) => {
-                let memory = block.memory();
-                if memory.domain() != domain {
-                    return Err(Error::Domain);
-                }
-                memory
-                    .quarantine()
-                    .map_or(Ok(()), |cause| Err(Error::Quarantined(cause)))
-            }
+            (Storage::Device(block), Some(domain)) => block.check_usable(domain),
             _ => Err(Error::Placement),
         }
     }
@@ -639,18 +633,15 @@ impl Engine {
                 Some(&self.pool),
             )?));
         };
-        let bytes = dtype
-            .size()
-            .and_then(|size| size.checked_mul(count))
-            .ok_or(Error::Unsupported)?;
+        let size = dtype.size().ok_or(Error::Unsupported)?;
+        let bytes = size.checked_mul(count).ok_or(Error::Unsupported)?;
         let memory = self.device.allocate(bytes)?;
-        if memory.domain() != domain {
-            return Err(Error::Domain);
-        }
-        if memory.byte_len() < bytes {
-            return Err(TensorError::Length.into());
-        }
-        Ok(Storage::Device(DeviceBlock::new(memory)))
+        let block = DeviceBlock::new(memory, count, size).map_err(|(error, _)| error)?;
+        block.check_usable(domain)?;
+        let storage = Storage::Device(block);
+        // K3b: an output is written, so it obeys the rule for destinations.
+        storage.check_writable()?;
+        Ok(storage)
     }
 
     /// K4: the one combine kernel, for the op and for staged results.
