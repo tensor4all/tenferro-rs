@@ -24,6 +24,8 @@ jobs:
   miri:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-11-25
     steps:
       - uses: actions/checkout@v6
         with:
@@ -31,6 +33,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-11-25
-          components: miri
+          components: miri, rust-src
       - run: rustc --version && cargo miri --version
       - run: cargo miri test --locked -p tenferro-core

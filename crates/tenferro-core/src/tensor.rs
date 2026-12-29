@@ -194,7 +194,8 @@ impl<T: Element, const N: usize> Tensor<T, Rank<N>> {
     /// Copies the values into a compact column-major host tensor.
     ///
     /// # Errors
-    /// Returns an error for overflowing dimensions or a mismatched value count.
+    /// Returns [`TensorError::Layout`] on invalid dimensions or index overflow,
+    /// and [`TensorError::Length`] when the value count does not match the shape.
     ///
     /// ```
     /// use tenferro_core::tensor::Tensor;
@@ -246,7 +247,9 @@ impl<T: Element> Tensor<T> {
     /// Adopts an exclusively owned writable host buffer without copying.
     ///
     /// # Errors
-    /// Returns the buffer unchanged if the layout is invalid or out of bounds.
+    /// Returns the buffer unchanged with [`TensorError::Length`] when the
+    /// layout span exceeds the allocation, or [`TensorError::Layout`] on index
+    /// overflow.
     ///
     /// # Examples
     /// ```
@@ -275,7 +278,8 @@ impl<T: Element> Tensor<T> {
     /// the owner back. A valid layout alone does not establish readability.
     ///
     /// # Errors
-    /// Rejects a layout whose span falls outside the allocation.
+    /// Returns the owner unchanged with [`TensorError::Length`] when the layout
+    /// span exceeds the allocation, or [`TensorError::Layout`] on index overflow.
     ///
     /// # Examples
     /// ```
@@ -330,7 +334,8 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     /// Shares storage with a tensor whose requested claims have been checked.
     ///
     /// # Errors
-    /// Returns an error if the dtype or rank does not satisfy the claim.
+    /// Returns [`TensorError::DType`] if the runtime dtype does not satisfy the
+    /// claim, or [`TensorError::Rank`] if the runtime rank does not match.
     ///
     /// ```
     /// use tenferro_core::tensor::Tensor;
@@ -354,8 +359,9 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     /// Borrows host storage without performing any transfer.
     ///
     /// # Errors
-    /// Non-host or unreadable storage cannot be mapped. Native host tensors
-    /// created by [`Tensor::new`] are always readable.
+    /// Returns [`TensorError::Uninitialised`] for read-only storage whose span
+    /// is not known to be initialised. Native host tensors created by
+    /// [`Tensor::new`] are always readable.
     ///
     /// ```
     /// use tenferro_core::tensor::Tensor;
@@ -430,7 +436,9 @@ impl<R: Rk> HostGuard<'_, Dyn, R> {
     /// Borrows the host descriptor after checking its element type.
     ///
     /// # Errors
-    /// Returns an error on a dtype mismatch or invalid host descriptor.
+    /// Returns [`TensorError::DType`] on a dtype mismatch,
+    /// [`TensorError::Uninitialised`] when initialisation is unproven, or
+    /// [`TensorError::Layout`] on index overflow.
     ///
     /// ```
     /// use tenferro_core::tensor::{Dyn, Tensor};
@@ -446,7 +454,8 @@ impl<T: Element, R: Rk> HostGuard<'_, T, R> {
     /// Borrows the descriptor with the already-checked element type.
     ///
     /// # Errors
-    /// Returns an error if the host descriptor cannot represent the layout.
+    /// Returns [`TensorError::Layout`] on index overflow or an invalid host
+    /// descriptor.
     ///
     /// ```
     /// use tenferro_core::tensor::Tensor;

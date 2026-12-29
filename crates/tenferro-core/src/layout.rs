@@ -39,6 +39,11 @@ pub struct Layout {
 impl Layout {
     /// Checks rank and reachable element indices, but not the backing length.
     ///
+    /// # Errors
+    /// Returns [`LayoutError::RankMismatch`] when shape and stride ranks
+    /// differ, or [`LayoutError::IndexRange`] on index overflow or a negative
+    /// reachable index.
+    ///
     /// ```
     /// use tenferro_core::layout::Layout;
     /// assert!(Layout::new(&[2], &[-1], 0).is_err());
@@ -53,6 +58,10 @@ impl Layout {
     }
 
     /// Constructs an offset-zero, column-major layout.
+    ///
+    /// # Errors
+    /// Returns [`LayoutError::IndexRange`] if a dimension does not fit in
+    /// `isize` or the compact stride product has an index overflow.
     ///
     /// ```
     /// use tenferro_core::layout::Layout;
@@ -105,6 +114,10 @@ impl Layout {
 
     /// Returns the enclosing range of reachable element indices, including holes.
     ///
+    /// # Errors
+    /// Returns [`LayoutError::RankMismatch`] when shape and stride ranks
+    /// differ, or [`LayoutError::IndexRange`] on index overflow.
+    ///
     /// ```
     /// use tenferro_core::layout::Layout;
     /// assert_eq!(Layout::new(&[2], &[3], 1).unwrap().span().unwrap(), 1..5);
@@ -114,6 +127,10 @@ impl Layout {
     }
 
     /// Borrows an initialised host slice as a checked strided descriptor.
+    ///
+    /// # Errors
+    /// Returns a `StridedError` when the layout is invalid for the slice or its
+    /// reachable span is out of bounds.
     ///
     /// ```
     /// use tenferro_core::layout::Layout;
@@ -125,6 +142,10 @@ impl Layout {
     }
 
     /// Borrows an exclusive initialised slice as a checked mutable descriptor.
+    ///
+    /// # Errors
+    /// Returns a `StridedError` when the layout is invalid, not injective, or
+    /// out of bounds for the slice.
     ///
     /// ```
     /// use tenferro_core::layout::Layout;
@@ -140,16 +161,25 @@ impl Layout {
 
     /// Copies geometry from an immutable host descriptor.
     ///
+    /// # Errors
+    /// Returns [`LayoutError::RankMismatch`] when shape and stride ranks
+    /// differ, or [`LayoutError::IndexRange`] on index overflow.
+    ///
     /// ```
     /// use tenferro_core::layout::Layout;
     /// let layout = Layout::compact(&[2]).unwrap();
     /// assert_eq!(Layout::from_raw_ref(&layout.raw_ref(&[1, 2]).unwrap()).unwrap(), layout);
     /// ```
     pub fn from_raw_ref<T>(view: &RawStridedRef<'_, T>) -> Result<Self, LayoutError> {
-        Self::new(view.dims(), view.strides(), view.offset())
+        let (dims, strides, offset) = (view.dims(), view.strides(), view.offset());
+        Self::new(dims, strides, offset)
     }
 
     /// Copies geometry from a mutable host descriptor.
+    ///
+    /// # Errors
+    /// Returns [`LayoutError::RankMismatch`] when shape and stride ranks
+    /// differ, or [`LayoutError::IndexRange`] on index overflow.
     ///
     /// ```
     /// use tenferro_core::layout::Layout;
