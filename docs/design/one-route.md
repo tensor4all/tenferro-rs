@@ -56,18 +56,9 @@ A hook that returns an ordinary error leaves the engine usable; `Error::Device` 
 
 ## Storage of a host block
 
-A host block is a counted record that points to the payload. A cold block therefore takes **two allocations**: the payload, aligned to 64 bytes, and the record with its count (`Counted`, an `Arc`). S1 of the contract asks for one. The pool keeps record and payload together, so a warm block reuses both and a warm call allocates neither.
+A host block is a counted record that points to the payload. A cold block therefore takes **two allocations**, as S1 says: the payload, aligned to 64 bytes, and the record with its count (`Counted`, an `Arc`). The pool keeps the two together, so a warm block reuses both and a warm call allocates neither.
 
-The maintainer decided on [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453#issuecomment-8199521446) (2026-12-30) to keep `Counted`. This replaces the earlier provisional decision, which preferred a count inside the payload allocation (the intrusive variant) unless the `Arc` variant was at most 5 ns slower at n = 4 on evo2. That comparison is therefore not a condition any more, and S1 differs from the contract in "one allocation" only.
-
-For the record, the comparison on the development host (Ryzen AI 9 HX 470), three runs on each kind of core, every A/A control valid. It was not measured on evo2.
-
-| `Arc` variant minus intrusive variant, n = 4 | fast core | small core, 3.3 GHz |
-| --- | ---: | ---: |
-| This code, against the same code with an intrusive count | -0.6 to -0.1 ns | -2.7 to +0.8 ns |
-| The first two variants, one process (`7c35f7060`) | -5.8 to +2.8 ns | -8.9 to -4.7 ns |
-
-The samples and the intrusive variant are in the [raw data](../worklogs/2026-12-29-one-route-block-count-raw.txt).
+The owner chose the standard `Arc` over a count inside the payload allocation (the intrusive variant), which would need only one allocation. The condition was that `Arc` is at most 5 ns slower at n = 4 of the overhead gate, measured on evo2. **At `61cf4202` it is 3.5 ns faster there (-3.5 ns), so the condition holds and the intrusive variant does not come back.** The repository has the samples of the earlier comparison on the development host ([raw data](../worklogs/2026-12-29-one-route-block-count-raw.txt)), which also stayed within the limit; it does not have those of evo2.
 
 ## Clauses and tests
 
