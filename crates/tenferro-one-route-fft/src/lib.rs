@@ -30,6 +30,8 @@ use tenferro_cpu::one_route::CpuExt;
 
 /// Sign of the exponent.
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_one_route_fft::Direction;
 /// assert_ne!(Direction::Forward, Direction::Inverse);
@@ -44,8 +46,22 @@ pub enum Direction {
 
 /// Scaling convention for a complex transform.
 ///
+/// # Examples
+///
 /// ```
-/// let _ = tenferro_one_route_fft::Normalisation::Backward;
+/// use tenferro_core::{op::apply, tensor::Tensor};
+/// use tenferro_one_route_fft::{C2c, Direction, Normalisation};
+/// let x = Tensor::new([4], &[num_complex::Complex64::new(1.0, 0.0); 4])?.into_dyn();
+/// let op = C2c {
+///     axis: 0,
+///     direction: Direction::Forward,
+///     normalisation: Normalisation::Ortho,
+/// };
+/// let y = apply(&op, &mut tenferro_cpu::one_route::serial(), [&x])?;
+/// // The sum is divided by the square root of the length.
+/// let sum = y.map()?.host::<num_complex::Complex64>()?.data()[0];
+/// assert!((sum.re - 2.0).abs() < 1e-12);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Normalisation {
@@ -58,6 +74,8 @@ pub enum Normalisation {
 }
 
 /// Complex FFT along one axis.
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_one_route_fft::{C2c, Direction, Normalisation};

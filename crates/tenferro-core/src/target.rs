@@ -13,6 +13,8 @@ use crate::{
 
 /// A scalar coefficient for a `Combine` target.
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::target::Coeff;
 /// let c = Coeff::complex(1.0, -2.0);
@@ -29,6 +31,8 @@ pub struct Coeff {
 impl Coeff {
     /// Creates a real coefficient.
     ///
+    /// # Examples
+    ///
     /// ```
     /// let c = tenferro_core::target::Coeff::real(0.5);
     /// assert_eq!(c.im, 0.0);
@@ -39,6 +43,8 @@ impl Coeff {
 
     /// Creates a complex coefficient.
     ///
+    /// # Examples
+    ///
     /// ```
     /// let c = tenferro_core::target::Coeff::complex(0.5, 0.25);
     /// assert_eq!(c.re, 0.5);
@@ -48,6 +54,8 @@ impl Coeff {
     }
 
     /// Returns whether both components are zero.
+    ///
+    /// # Examples
     ///
     /// ```
     /// assert!(tenferro_core::target::Coeff::real(0.0).is_zero());
@@ -76,6 +84,8 @@ impl Coeff {
 
 /// How an output updates its destination (K4).
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::target::{Coeff, TargetMode};
 /// let mode = TargetMode::Combine {
@@ -99,6 +109,8 @@ pub enum TargetMode {
 
 /// Destination metadata passed to [`crate::op::Op::support`] (O1, K4). It has
 /// no access to storage.
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::{
@@ -129,6 +141,8 @@ pub struct TargetMeta<'a> {
 impl<'a> TargetMeta<'a> {
     /// Describes a host destination.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::{layout::Layout, op::Meta, target::{TargetMeta, TargetMode}};
     /// fn overwrite<'a>(meta: &'a Meta, layout: &'a Layout) -> TargetMeta<'a> {
@@ -147,6 +161,8 @@ impl<'a> TargetMeta<'a> {
     /// Whether a compact result can be written here without further work: the
     /// request is an exact overwrite of a compact or fresh destination.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::target::TargetMeta;
     /// fn direct(y: &[TargetMeta<'_>]) -> bool { y.iter().all(TargetMeta::is_compact_overwrite) }
@@ -158,6 +174,8 @@ impl<'a> TargetMeta<'a> {
 
 /// Proof that an engine created one submission for one acquisition of a
 /// device target (K2). It is consumed by [`Target::finish_enqueued`].
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::target::SubmissionToken;
@@ -221,6 +239,8 @@ impl TargetState {
 
 /// An exclusive destination of a validated invocation.
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::target::Target;
 /// fn takes_target(_: &mut Target<'_>) {}
@@ -244,6 +264,8 @@ impl<'a> Target<'a> {
     /// The validated layout. A deferred output has zero extents until
     /// [`Execution::allocate`](crate::engine::Execution::allocate).
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::{layout::Layout, target::Target};
     /// fn layout<'a>(t: &'a Target<'_>) -> &'a Layout { t.layout() }
@@ -254,6 +276,8 @@ impl<'a> Target<'a> {
     }
 
     /// The validated dtype.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::{target::Target, tensor::DType};
@@ -266,6 +290,8 @@ impl<'a> Target<'a> {
 
     /// Whether the elements are still uninitialised.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::target::Target;
     /// fn fresh(t: &Target<'_>) -> bool { t.is_fresh() }
@@ -276,7 +302,9 @@ impl<'a> Target<'a> {
     }
 
     /// Whether the target holds the operand
-    /// [`Operand::InTarget`](crate::op::Operand::InTarget).
+    /// [`Operand::InTarget`].
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::target::Target;
@@ -292,6 +320,8 @@ impl<'a> Target<'a> {
     /// This is [`TargetMode::Overwrite`] when the entry stages the result;
     /// only a natively supported combine shows its coefficients.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::target::{Target, TargetMode};
     /// fn overwrite(t: &Target<'_>) -> bool { t.mode() == TargetMode::Overwrite }
@@ -302,6 +332,8 @@ impl<'a> Target<'a> {
     }
 
     /// The device memory, if it is a backend's `M`.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::{storage::DeviceMemory, target::Target};
@@ -334,6 +366,8 @@ impl<'a> Target<'a> {
     /// # Safety
     /// The enqueued writes cover every logical element with valid values.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::{op::Error, target::{SubmissionToken, Target}};
     /// fn finish(t: &mut Target<'_>, token: SubmissionToken) -> Result<(), Error> {
@@ -354,6 +388,8 @@ impl<'a> Target<'a> {
     /// # Errors
     /// Returns [`TensorError::DType`] unless the payload has the type that
     /// the op inferred, and [`Error::NotFresh`] for a caller destination.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::{op::Error, storage::ExternalPayload, target::Target};
@@ -406,6 +442,8 @@ impl<'a> Target<'a> {
     /// [`Error::Extent`] for a deferred output without storage, and a
     /// [`TensorError`] for another dtype or device memory.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::{op::Error, target::Target};
     /// fn ones(t: &mut Target<'_>) -> Result<(), Error> {
@@ -445,6 +483,8 @@ impl<'a> Target<'a> {
     /// Returns [`Error::NotInitialised`] for a fresh target, and a
     /// [`TensorError`] for another dtype or device memory.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::{op::Error, target::Target};
     /// fn ones(t: &mut Target<'_>) -> Result<(), Error> {
@@ -478,6 +518,8 @@ impl<'a> Target<'a> {
     /// Returns [`Error::Layout`] for a non-compact target, [`Error::Shape`]
     /// when the element counts differ, a [`TensorError`] for another dtype or
     /// device memory, and any error of `update`.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::{op::{Error, Operand}, target::Target};
@@ -580,6 +622,8 @@ pub(crate) fn gather<T: Element, S>(
 /// Dropping or forgetting it without `finish` leaves the output incomplete,
 /// which the entry reports.
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::{op::Error, target::Target};
 /// fn fills(t: &mut Target<'_>) -> Result<(), Error> {
@@ -597,6 +641,8 @@ pub struct FreshGuard<'g, T> {
 impl<T: Element> FreshGuard<'_, T> {
     /// The elements in column-major order: the capacity of a bounded output,
     /// otherwise exactly the elements of the target.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::{op::Error, target::Target};
@@ -616,6 +662,8 @@ impl<T: Element> FreshGuard<'_, T> {
     /// # Errors
     /// Returns [`Error::Extent`] if the output is not bounded or already has
     /// its extents, and [`Error::Shape`] if they exceed the capacity.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::{op::Error, target::Target};
@@ -648,6 +696,8 @@ impl<T: Element> FreshGuard<'_, T> {
     /// output these are the first elements, as many as the published extents
     /// have.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::{op::Error, target::Target};
     /// fn one(t: &mut Target<'_>) -> Result<(), Error> {
@@ -668,6 +718,8 @@ impl<T: Element> FreshGuard<'_, T> {
     /// # Errors
     /// Returns [`Error::Extent`] for a bounded output without its extents.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::{op::Error, target::Target};
     /// fn ones(t: &mut Target<'_>) -> Result<(), Error> {
@@ -683,6 +735,8 @@ impl<T: Element> FreshGuard<'_, T> {
     /// # Errors
     /// Returns [`Error::Shape`] when the number of values differs, and
     /// [`Error::Extent`] for a bounded output without its extents.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::{op::Error, target::Target};
@@ -720,6 +774,8 @@ impl<T> fmt::Debug for FreshGuard<'_, T> {
 
 /// Write access to an initialised target (K2, K3b).
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::{op::Error, target::Target};
 /// fn fills(t: &mut Target<'_>) -> Result<(), Error> {
@@ -739,6 +795,8 @@ impl<T: Element> WriteGuard<'_, T> {
     /// the allocation (K3). Element 0 of the slice is the storage element
     /// `layout().span().start`.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::{op::Error, target::Target};
     /// fn first(t: &mut Target<'_>) -> Result<f32, Error> {
@@ -751,6 +809,8 @@ impl<T: Element> WriteGuard<'_, T> {
     }
 
     /// The validated layout.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::{op::Error, target::Target};
@@ -767,6 +827,8 @@ impl<T: Element> WriteGuard<'_, T> {
     ///
     /// # Safety
     /// Every logical element holds a valid result.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::{op::Error, target::Target};
@@ -785,6 +847,8 @@ impl<T: Element> WriteGuard<'_, T> {
 
     /// Updates every logical element, in column-major order, and finishes the
     /// target. `value` receives the position and the old element.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::{op::Error, target::Target};
@@ -813,6 +877,8 @@ impl<T: Element> WriteGuard<'_, T> {
 
     /// Writes `value` to every logical element and finishes the target.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::{op::Error, target::Target};
     /// fn ones(t: &mut Target<'_>) -> Result<(), Error> {
@@ -828,6 +894,8 @@ impl<T: Element> WriteGuard<'_, T> {
     ///
     /// # Errors
     /// Returns [`Error::Shape`] when the number of values differs.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::{op::Error, target::Target};

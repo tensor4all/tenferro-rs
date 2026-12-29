@@ -65,6 +65,8 @@ impl Hasher for Identity {
 /// A value that identifies a plan. Its type is part of the identity, so each
 /// op family uses its own key type and cannot collide with another.
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::engine::PlanKey;
 /// fn accepts(_: impl PlanKey) {}
@@ -74,6 +76,8 @@ pub trait PlanKey: Hash + Eq + Send + Sync + 'static {}
 impl<K: Hash + Eq + Send + Sync + 'static> PlanKey for K {}
 
 /// Counters of one cache since its creation.
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::engine::{CacheStats, PlanCache};
@@ -211,6 +215,8 @@ struct Cache {
 
 /// A bounded cache of immutable plans that several engines can share.
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::engine::{Device, Engine, PlanCache};
 /// struct Host;
@@ -225,6 +231,8 @@ pub struct PlanCache(Arc<Cache>);
 
 impl PlanCache {
     /// Creates a cache of at most `limit` plans; zero keeps none.
+    ///
+    /// # Examples
     ///
     /// ```
     /// assert_eq!(tenferro_core::engine::PlanCache::new(2).limit(), 2);
@@ -252,6 +260,8 @@ impl PlanCache {
 
     /// The configured number of plans.
     ///
+    /// # Examples
+    ///
     /// ```
     /// assert_eq!(tenferro_core::engine::PlanCache::new(3).limit(), 3);
     /// ```
@@ -260,6 +270,8 @@ impl PlanCache {
     }
 
     /// Changes the limit and evicts the least recently used plans beyond it.
+    ///
+    /// # Examples
     ///
     /// ```
     /// let plans = tenferro_core::engine::PlanCache::new(3);
@@ -278,6 +290,8 @@ impl PlanCache {
 
     /// Current counters.
     ///
+    /// # Examples
+    ///
     /// ```
     /// assert_eq!(tenferro_core::engine::PlanCache::new(3).stats().hits, 0);
     /// ```
@@ -286,6 +300,8 @@ impl PlanCache {
     }
 
     /// Forgets every plan. A plan in use lives until its last user drops it.
+    ///
+    /// # Examples
     ///
     /// ```
     /// tenferro_core::engine::PlanCache::new(3).clear();
@@ -427,6 +443,8 @@ impl<P> Leased<P> {
 /// Device work that uses the plan keeps the lease until its completion is
 /// proven. Dropping the lease returns the plan to the engine, or destroys it
 /// if it was evicted or the engine is gone.
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::engine::{Execution, Lease};

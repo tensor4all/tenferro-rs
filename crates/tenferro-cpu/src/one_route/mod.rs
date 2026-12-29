@@ -4,6 +4,8 @@ use tenferro_core::engine::{Device, Engine, Execution};
 
 /// CPU resources, optionally holding a caller-supplied pool.
 ///
+/// # Examples
+///
 /// ```
 /// let _ = tenferro_cpu::one_route::serial();
 /// ```
@@ -19,6 +21,8 @@ impl std::fmt::Debug for Cpu {
 }
 
 /// Checked CPU access for a validated execution borrow.
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::engine::Execution;
@@ -39,6 +43,8 @@ impl CpuExt for Execution<'_> {
 impl Cpu {
     /// Borrows the caller's pool, if supplied.
     ///
+    /// # Examples
+    ///
     /// ```
     /// fn is_serial(cpu: &tenferro_cpu::one_route::Cpu) -> bool { cpu.pool().is_none() }
     /// ```
@@ -49,6 +55,8 @@ impl Cpu {
 
 /// Constructs a calling-thread CPU engine with no pool.
 ///
+/// # Examples
+///
 /// ```
 /// let _ = tenferro_cpu::one_route::serial();
 /// ```
@@ -57,6 +65,8 @@ pub fn serial() -> Engine {
 }
 
 /// Constructs a CPU engine owning the caller's pool. FFT runs on the calling thread.
+///
+/// # Examples
 ///
 /// ```
 /// let pool = threadteam::Pool::builder().threads(1).build().unwrap();

@@ -118,6 +118,8 @@ impl Reach {
 
 /// Identity of one ordered device stream and its memory (S3).
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::storage::Domain;
 /// assert_ne!(Domain::new(), Domain::new());
@@ -127,6 +129,8 @@ pub struct Domain(NonZeroU64);
 
 impl Domain {
     /// Creates a domain that differs from every other one of the process.
+    ///
+    /// # Examples
     ///
     /// ```
     /// let domain = tenferro_core::storage::Domain::new();
@@ -148,6 +152,8 @@ fn next_id() -> NonZeroU64 {
 
 /// Identity of one device allocation, shared by overlapping imports of it.
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::storage::AllocationId;
 /// assert_ne!(AllocationId::new(), AllocationId::new());
@@ -157,6 +163,8 @@ pub struct AllocationId(NonZeroU64);
 
 impl AllocationId {
     /// Creates a new identity. A reused address starts with a new one.
+    ///
+    /// # Examples
     ///
     /// ```
     /// let _ = tenferro_core::storage::AllocationId::new();
@@ -176,6 +184,8 @@ impl AllocationId {
 /// Dropping the box is the release: on any thread, the implementation hands
 /// the allocation and its completion frontier to retirement state that may
 /// outlive the engine.
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::storage::{AllocationId, DeviceMemory, Domain};

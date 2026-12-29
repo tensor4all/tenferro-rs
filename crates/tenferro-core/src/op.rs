@@ -18,6 +18,8 @@ pub use crate::{
 
 /// Whether an operation can produce the requested destinations.
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::op::Support;
 /// assert_ne!(Support::Native, Support::WithTemporary);
@@ -34,6 +36,8 @@ pub enum Support {
 
 /// How an output may reuse an operand's storage (S2). Fresh outputs are
 /// compact, so both conditions ask for a compact operand.
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::op::AliasKind;
@@ -65,6 +69,8 @@ impl AliasKind {
 
 /// Declaration that an output may overwrite a consumed operand (S2).
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::op::{Alias, AliasKind};
 /// let alias = Alias { input: 0, output: 0, kind: AliasKind::SameLayout };
@@ -84,6 +90,8 @@ pub struct Alias {
 ///
 /// There is no registration. A type that implements the trait is ready to
 /// use; see the [crate example](crate).
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::op::Op;
@@ -130,6 +138,8 @@ pub trait Op: Debug + Send + Sync + 'static {
 ///
 /// A donated operand has no view: its elements are reachable only through the
 /// target that took its storage, so no reader can remain (S2).
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::{op::Operand, tensor::Tensor};
@@ -183,6 +193,8 @@ impl Identity {
 /// A validated invocation. Only the entry can make one, it cannot be cloned,
 /// and only the op that was validated can open it (K3a).
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::op::Call;
 /// fn takes_call(_: Call<'_>) {}
@@ -216,6 +228,8 @@ impl<'a> Call<'a> {
     /// # Errors
     /// Returns [`Error::WrongOp`] for a different op type or a different
     /// non-zero-sized instance.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::op::{Call, Error, Op};

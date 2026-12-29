@@ -24,21 +24,33 @@ use crate::{
 
 /// An erased dtype or rank claim.
 ///
+/// # Examples
+///
 /// ```
-/// let _: Option<tenferro_core::tensor::Tensor<tenferro_core::tensor::Dyn>> = None;
+/// use tenferro_core::tensor::{Dyn, Tensor};
+/// let erased: Tensor<Dyn, Dyn> = Tensor::new([2], &[1.0, 2.0])?.into_dyn();
+/// assert_eq!(erased.layout().dims(), [2]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug)]
 pub struct Dyn;
 
 /// A compile-time rank claim.
 ///
+/// # Examples
+///
 /// ```
-/// let _: Option<tenferro_core::tensor::Rank<9>> = None;
+/// use tenferro_core::tensor::{Rank, Tensor};
+/// let matrix: Tensor<f64, Rank<2>> = Tensor::new([1, 2], &[1.0, 2.0])?;
+/// assert_eq!(matrix.layout().dims(), [1, 2]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug)]
 pub struct Rank<const N: usize>;
 
 /// Runtime element type of a tensor (T5).
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::tensor::{DType, Tensor};
@@ -103,6 +115,8 @@ pub(crate) use with_element;
 
 /// Identity of an external payload type.
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::tensor::ExternalType;
 /// struct Tropical;
@@ -119,6 +133,8 @@ struct TypeEntry {
 
 impl ExternalType {
     /// The identity of `T`.
+    ///
+    /// # Examples
     ///
     /// ```
     /// let _ = tenferro_core::tensor::ExternalType::of::<String>();
@@ -155,6 +171,8 @@ mod sealed {
 
 /// Sealed dtype claim, either a native element or [`Dyn`].
 ///
+/// # Examples
+///
 /// ```
 /// fn accepts<D: tenferro_core::tensor::Ty>() {}
 /// accepts::<f64>();
@@ -165,6 +183,8 @@ pub trait Ty: sealed::Ty {
 }
 
 /// Sealed rank claim, either [`Rank<N>`] or [`Dyn`].
+///
+/// # Examples
 ///
 /// ```
 /// fn accepts<R: tenferro_core::tensor::Rk>() {}
@@ -177,6 +197,8 @@ pub trait Rk: sealed::Rk {
 
 /// Sealed native host element type.
 ///
+/// # Examples
+///
 /// ```
 /// fn accepts<T: tenferro_core::tensor::Element>() {}
 /// accepts::<bool>();
@@ -186,6 +208,8 @@ pub trait Element: Ty + Copy + Send + Sync + 'static {
     const TYPE: DType;
 
     /// The complex conjugate, which is the value itself unless it is complex.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::tensor::Element;
@@ -228,6 +252,8 @@ elements!(f32 => F32, f64 => F64, i32 => I32, i64 => I64, bool => Bool,
           Complex64 => C64 { fn conjugate(self) -> Self { self.conj() } });
 
 /// An invalid tensor layout, claim, or host mapping.
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::tensor::{Tensor, TensorError};
@@ -272,6 +298,8 @@ pub enum TensorError {
 
 /// A tensor with optional dtype and rank claims. Weakening borrows the same tensor.
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::tensor::{Rank, Tensor};
 /// let a = Tensor::new([1], &[1.0_f64]).unwrap();
@@ -308,6 +336,8 @@ pub struct Tensor<D: Ty = Dyn, R: Rk = Dyn> {
 
 /// A borrowed tensor: storage and layout, without element access.
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::tensor::Tensor;
 /// let a = Tensor::new([2], &[1.0, 2.0])?;
@@ -321,6 +351,8 @@ pub struct View<'a>(&'a Tensor);
 impl<'a> View<'a> {
     /// The runtime element type.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::tensor::{DType, Tensor};
     /// assert_eq!(Tensor::new([], &[1_i32])?.view().dtype(), DType::I32);
@@ -332,6 +364,8 @@ impl<'a> View<'a> {
     }
 
     /// The geometry, with offsets relative to the storage.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::tensor::Tensor;
@@ -349,6 +383,8 @@ impl<'a> View<'a> {
     /// Returns [`TensorError::NotHost`] or [`TensorError::Uninitialised`], as
     /// [`Tensor::map`] does.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::tensor::Tensor;
     /// assert!(Tensor::new([1], &[1_i32])?.view().map().is_ok());
@@ -360,6 +396,8 @@ impl<'a> View<'a> {
     }
 
     /// A tensor that shares the storage and may outlive the borrow.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::tensor::Tensor;
@@ -375,6 +413,8 @@ impl<'a> View<'a> {
 
     /// The device memory, if it is a backend's `M`.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::{storage::DeviceMemory, tensor::View};
     /// fn memory<'a, M: DeviceMemory>(x: View<'a>) -> Option<&'a M> { x.device() }
@@ -384,6 +424,8 @@ impl<'a> View<'a> {
     }
 
     /// The external payload, if it is a `T`.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::{storage::ExternalPayload, tensor::Tensor};
@@ -509,6 +551,8 @@ impl Tensor {
     /// with a valid value of `dtype`, or will be by work that the memory's
     /// domain orders before any later use.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::{layout::Layout, storage::DeviceMemory, tensor::{DType, Tensor}};
     /// fn import(memory: Box<dyn DeviceMemory>, n: usize) -> Option<Tensor> {
@@ -551,6 +595,8 @@ impl<const N: usize> Tensor<Dyn, Rank<N>> {
     /// # Errors
     /// Returns [`TensorError::Layout`] on index overflow.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::{storage::ExternalPayload, tensor::{DType, ExternalType, Tensor}};
     /// let a = Tensor::from_external([2], ExternalPayload::new(vec![1_u8, 2]))?;
@@ -575,6 +621,8 @@ impl<T: Element, const N: usize> Tensor<T, Rank<N>> {
     /// # Errors
     /// Returns [`TensorError::Layout`] on invalid dimensions or index overflow,
     /// and [`TensorError::Length`] when the value count does not match the shape.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::tensor::Tensor;
@@ -688,6 +736,8 @@ impl<T: Element> Tensor<T> {
 impl<D: Ty, R: Rk> Tensor<D, R> {
     /// Returns the physical dtype, regardless of claims.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::tensor::{DType, Tensor};
     /// assert_eq!(Tensor::new([], &[0_i64]).unwrap().dtype(), DType::I64);
@@ -697,6 +747,8 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     }
 
     /// Borrows the tensor geometry.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::tensor::Tensor;
@@ -711,6 +763,8 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     /// # Errors
     /// Returns [`TensorError::DType`] if the runtime dtype does not satisfy the
     /// claim, or [`TensorError::Rank`] if the runtime rank does not match.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::tensor::Tensor;
@@ -741,6 +795,8 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
 
     /// Borrows this tensor without its claims.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::tensor::Tensor;
     /// assert_eq!(Tensor::new([1], &[3])?.view().layout().dims(), &[1]);
@@ -752,6 +808,8 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     }
 
     /// Drops the claims of an owned tensor. To borrow without them, coerce.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::tensor::Tensor;
@@ -778,6 +836,8 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     /// Returns [`TensorError::Layout`] when the element counts differ or the
     /// elements are not contiguous; there is no hidden copy.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::tensor::{Rank, Tensor};
     /// let a = Tensor::new([2, 3], &[1, 2, 3, 4, 5, 6])?;
@@ -794,6 +854,8 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
 
     /// Shares the storage with the order of the axes reversed: the transpose
     /// of a matrix.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::tensor::Tensor;
@@ -812,6 +874,8 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     /// # Errors
     /// Returns [`TensorError::Layout`] unless `perm` permutes the axes.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::tensor::Tensor;
     /// let a = Tensor::new([1, 2, 3], &[0; 6])?;
@@ -828,6 +892,8 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     /// # Errors
     /// Returns [`TensorError::Layout`] for an axis, range or step that does
     /// not fit.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::tensor::Tensor;
@@ -850,6 +916,8 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     /// # Errors
     /// Returns [`TensorError::Layout`] for axes or extents that do not fit.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::tensor::Tensor;
     /// let a = Tensor::new([2], &[1, 2])?;
@@ -866,6 +934,8 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
 
     /// The device memory, if it is a backend's `M`.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::{storage::DeviceMemory, tensor::Tensor};
     /// fn on_device<M: DeviceMemory>(x: &Tensor) -> bool { x.device::<M>().is_some() }
@@ -878,6 +948,8 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     }
 
     /// The external payload, if it is a `T`.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::{storage::ExternalPayload, tensor::Tensor};
@@ -899,6 +971,8 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     /// Returns [`TensorError::NotHost`] for device memory and external
     /// payloads, and [`TensorError::Uninitialised`] for read-only storage
     /// whose span is not known to be initialised.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::tensor::Tensor;
@@ -940,6 +1014,8 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     /// As for [`map`](Self::map), and [`TensorError::SharedStorage`] or
     /// [`TensorError::ReadOnly`] unless this tensor alone owns writable
     /// storage. A layout that repeats elements is [`TensorError::Aliased`].
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::tensor::Tensor;
@@ -989,6 +1065,8 @@ impl<T: Element> Deref for Tensor<T> {
 ///
 /// A descriptor borrows only the span that the layout reaches. Its offset is
 /// relative to the start of that span, not to the adopted allocation.
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::tensor::Tensor;
@@ -1050,6 +1128,8 @@ impl<R: Rk> HostGuard<'_, Dyn, R> {
     /// [`TensorError::Uninitialised`] when initialisation is unproven, or
     /// [`TensorError::Layout`] on index overflow.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::tensor::{Dyn, Tensor};
     /// let a: Tensor = Tensor::new([1], &[3_i32]).unwrap().cast::<Dyn, Dyn>().unwrap();
@@ -1067,6 +1147,8 @@ impl<T: Element, R: Rk> HostGuard<'_, T, R> {
     /// Returns [`TensorError::Layout`] on index overflow or an invalid host
     /// descriptor.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::tensor::Tensor;
     /// let a = Tensor::new([1], &[3_i32]).unwrap();
@@ -1083,6 +1165,8 @@ impl<T: Element, R: Rk> HostGuard<'_, T, R> {
 /// Writes go straight into the tensor. [`commit`](Self::commit) states that
 /// the update is complete; without it the values are initialised but
 /// unspecified, as after a failed operation (K5).
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::tensor::Tensor;
@@ -1115,6 +1199,8 @@ impl<D: Ty, R: Rk> HostMutGuard<'_, D, R> {
 
     /// States that the update is complete.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::tensor::Tensor;
     /// Tensor::new([1], &[1])?.map_mut()?.commit();
@@ -1128,6 +1214,8 @@ impl<R: Rk> HostMutGuard<'_, Dyn, R> {
     ///
     /// # Errors
     /// Returns [`TensorError::DType`] on a dtype mismatch.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::tensor::Tensor;
@@ -1145,6 +1233,8 @@ impl<T: Element, R: Rk> HostMutGuard<'_, T, R> {
     ///
     /// # Errors
     /// Returns [`TensorError::View`] for an invalid host descriptor.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::tensor::Tensor;

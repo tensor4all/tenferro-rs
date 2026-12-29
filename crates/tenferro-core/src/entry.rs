@@ -22,6 +22,8 @@ use crate::{
 /// An owned tensor is consumed. An output that the op declares as an alias
 /// takes over its storage if nobody else holds it (S2).
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::{op::Input, tensor::Tensor};
 /// let x = Tensor::new([1], &[1.0])?;
@@ -46,6 +48,8 @@ enum Source<'a> {
 
 /// The operands of an op that has none.
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::{engine::Engine, op::{apply, Error, Op, NO_INPUTS}, tensor::Tensor};
 /// fn run(op: &impl Op, e: &mut Engine) -> Result<Tensor, Error> { apply(op, e, NO_INPUTS) }
@@ -55,6 +59,8 @@ pub const NO_INPUTS: [Input<'static>; 0] = [];
 impl Input<'_> {
     /// The operand's complex conjugate. Nothing is computed here: the kernel
     /// receives the flag.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::{engine::Engine, op::{apply, Error, Input, Op}, tensor::Tensor};
@@ -142,6 +148,8 @@ impl fmt::Debug for Input<'_> {
 /// Returns [`Error::Shape`] if the op does not have exactly one output, and
 /// otherwise the errors of [`apply_outputs`].
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::{engine::Engine, op::{apply, Error, Op}, tensor::Tensor};
 /// fn run(op: &impl Op, e: &mut Engine, x: Tensor) -> Result<Tensor, Error> {
@@ -169,6 +177,8 @@ where
 /// [`Error::Unwritten`] if the kernel leaves an output incomplete, and errors
 /// of the kernel. A panic in the kernel is [`Error::EngineBroken`], and so is
 /// every call until [`Engine::recover`].
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::{engine::Engine, op::{apply_outputs, Error, Op}, tensor::Tensor};
@@ -204,6 +214,8 @@ where
 /// [`Error::Layout`], [`Error::Overlap`] or a [`TensorError`] (dtype, shared
 /// or read-only storage) if a destination cannot take its output.
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::{engine::Engine, op::{run_into, Error, Op}, tensor::Tensor};
 /// fn run(op: &impl Op, e: &mut Engine, x: &Tensor, y: &mut Tensor) -> Result<(), Error> {
@@ -237,6 +249,8 @@ where
 /// # Errors
 /// As for [`run_into`], and [`Error::Coefficient`] for a coefficient that the
 /// output dtype cannot represent.
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::{engine::Engine, op::{run_into_with_modes, Error, Op}};

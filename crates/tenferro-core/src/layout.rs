@@ -9,6 +9,8 @@ use thiserror::Error;
 
 /// A layout cannot describe a valid range of element indices.
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::layout::{Layout, LayoutError};
 /// assert_eq!(Layout::new(&[2], &[], 0), Err(LayoutError::RankMismatch));
@@ -34,6 +36,8 @@ pub enum LayoutError {
 }
 
 /// Shape, signed element strides and an offset relative to the backing slice.
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::layout::Layout;
@@ -129,6 +133,8 @@ impl Layout {
     /// differ, or [`LayoutError::IndexRange`] on index overflow or a negative
     /// reachable index.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::layout::Layout;
     /// assert!(Layout::new(&[2], &[-1], 0).is_err());
@@ -155,6 +161,8 @@ impl Layout {
     /// # Errors
     /// Returns [`LayoutError::IndexRange`] if a dimension does not fit in
     /// `isize` or the compact stride product has an index overflow.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::layout::Layout;
@@ -229,6 +237,8 @@ impl Layout {
 
     /// Returns whether this is the offset-zero column-major compact layout.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::layout::Layout;
     /// assert!(Layout::compact(&[2, 3]).unwrap().is_compact());
@@ -242,6 +252,8 @@ impl Layout {
     /// Whether the elements follow each other in column-major order from the
     /// offset on. The stride of an axis with one element does not matter.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::layout::Layout;
     /// assert!(Layout::new(&[2, 1, 3], &[1, 7, 2], 4).unwrap().is_contiguous());
@@ -253,6 +265,8 @@ impl Layout {
     }
 
     /// Returns the logical extents, one per axis.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::layout::Layout;
@@ -273,6 +287,8 @@ impl Layout {
 
     /// Returns signed strides in elements.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::layout::Layout;
     /// assert_eq!(Layout::new(&[2], &[0], 0).unwrap().strides(), &[0]);
@@ -282,6 +298,8 @@ impl Layout {
     }
 
     /// Returns the backing index of the logical origin.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::layout::Layout;
@@ -297,6 +315,8 @@ impl Layout {
     /// Returns [`LayoutError::Permutation`] unless `perm` is a permutation of
     /// `0..rank`, or [`LayoutError::IndexRange`] if the reordered geometry
     /// overflows.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::layout::Layout;
@@ -321,6 +341,8 @@ impl Layout {
     }
 
     /// Reverses the order of the axes.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::layout::Layout;
@@ -353,6 +375,8 @@ impl Layout {
     /// elements are not contiguous, and [`LayoutError::IndexRange`] on
     /// overflow.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::layout::Layout;
     /// let layout = Layout::compact(&[2, 3]).unwrap();
@@ -378,6 +402,8 @@ impl Layout {
     /// # Errors
     /// Returns [`LayoutError::Bounds`] for an axis, range or step that does
     /// not fit.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::layout::Layout;
@@ -428,6 +454,8 @@ impl Layout {
     /// input axis, [`LayoutError::Permutation`] if it names one twice, and
     /// [`LayoutError::Bounds`] if an axis or extent does not fit.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::layout::Layout;
     /// let row = Layout::compact(&[3]).unwrap();
@@ -456,6 +484,8 @@ impl Layout {
 
     /// Returns the enclosing range of reachable element indices, including holes.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::layout::Layout;
     /// assert_eq!(Layout::new(&[2], &[3], 1).unwrap().span(), 1..5);
@@ -466,6 +496,8 @@ impl Layout {
     }
 
     /// Returns whether distinct logical indices reach distinct element positions.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::layout::Layout;
@@ -500,6 +532,8 @@ impl Layout {
     /// # Errors
     /// Returns a `StridedError` when the layout is invalid for the slice or its
     /// reachable span is out of bounds.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::layout::Layout;
@@ -541,6 +575,8 @@ impl Layout {
     /// Returns a `StridedError` when the layout is invalid, not injective, or
     /// out of bounds for the slice.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::layout::Layout;
     /// let layout = Layout::compact(&[2]).unwrap();
@@ -559,6 +595,8 @@ impl Layout {
     /// Returns [`LayoutError::RankMismatch`] when shape and stride ranks
     /// differ, or [`LayoutError::IndexRange`] on index overflow.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::layout::Layout;
     /// let layout = Layout::compact(&[2]).unwrap();
@@ -574,6 +612,8 @@ impl Layout {
     /// # Errors
     /// Returns [`LayoutError::RankMismatch`] when shape and stride ranks
     /// differ, or [`LayoutError::IndexRange`] on index overflow.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::layout::Layout;

@@ -26,6 +26,8 @@ const SLOT_BYTES: usize = 64 << 10;
 /// request of at least half its size. When the last handle is dropped, idle
 /// blocks are freed, and the others as soon as their tensors are gone.
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::{storage::HostPool, tensor::Tensor};
 /// let pool = HostPool::new(4096);
@@ -62,6 +64,8 @@ const CLOSED: *mut Block = ptr::without_provenance_mut(1);
 
 /// Counters of a [`HostPool`].
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::storage::{HostPool, PoolStats};
 /// assert_eq!(HostPool::new(0).stats(), PoolStats::default());
@@ -78,6 +82,8 @@ pub struct PoolStats {
 
 impl HostPool {
     /// Creates a pool that keeps at most `max_bytes` of idle payload.
+    ///
+    /// # Examples
     ///
     /// ```
     /// assert_eq!(tenferro_core::storage::HostPool::new(64).max_bytes(), 64);
@@ -96,6 +102,8 @@ impl HostPool {
 
     /// The byte limit.
     ///
+    /// # Examples
+    ///
     /// ```
     /// assert_eq!(tenferro_core::storage::HostPool::new(8).max_bytes(), 8);
     /// ```
@@ -104,6 +112,8 @@ impl HostPool {
     }
 
     /// Current counters.
+    ///
+    /// # Examples
     ///
     /// ```
     /// assert_eq!(tenferro_core::storage::HostPool::new(8).stats().allocations, 0);
@@ -127,6 +137,8 @@ impl HostPool {
     }
 
     /// Frees every idle block.
+    ///
+    /// # Examples
     ///
     /// ```
     /// tenferro_core::storage::HostPool::new(8).clear();

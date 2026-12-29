@@ -13,6 +13,8 @@ use crate::{error::Error, inline::InlineVec, layout::Layout, tensor::DType};
 
 /// A checked concrete extent, or a handle to an expression in [`Shapes`].
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::op::{Dim, Shapes};
 /// let mut shapes = Shapes::new();
@@ -37,6 +39,8 @@ impl Dim {
     /// A concrete extent. An extent above `isize::MAX` cannot describe memory;
     /// it becomes a handle without owner, which every use rejects.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::op::{Dim, Shapes};
     /// let huge = Dim::new(usize::MAX);
@@ -53,6 +57,8 @@ impl Dim {
     }
 
     /// The extent, unless this is a symbolic handle.
+    ///
+    /// # Examples
     ///
     /// ```
     /// assert_eq!(tenferro_core::op::Dim::new(3).concrete(), Some(3));
@@ -89,6 +95,8 @@ impl fmt::Debug for Dim {
 
 /// Dimensions of a shape, inline for up to eight axes.
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::op::{Dim, Dims};
 /// assert_eq!(*Dims::new(&[2, 3]), [Dim::new(2), Dim::new(3)]);
@@ -104,6 +112,8 @@ enum Repr {
 
 impl Dims {
     /// Concrete dimensions.
+    ///
+    /// # Examples
     ///
     /// ```
     /// assert_eq!(tenferro_core::op::Dims::new(&[4]).len(), 1);
@@ -143,6 +153,8 @@ impl Dims {
     }
 
     /// Whether these are exactly the concrete extents `extents`.
+    ///
+    /// # Examples
     ///
     /// ```
     /// assert!(tenferro_core::op::Dims::new(&[4, 2]).is(&[4, 2]));
@@ -200,6 +212,8 @@ impl fmt::Debug for Dims {
 
 /// When the extents of an output are known (O3).
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::{op::{Dims, Extent, Meta}, tensor::DType};
 /// assert_eq!(Meta::new(DType::F64, Dims::new(&[2])).extent, Extent::Exact);
@@ -216,6 +230,8 @@ pub enum Extent {
 }
 
 /// Dtype and shape of one operand or output.
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::{op::{Dims, Meta}, tensor::DType};
@@ -235,6 +251,8 @@ pub struct Meta {
 impl Meta {
     /// Describes an exact shape.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::{op::{Dims, Meta}, tensor::DType};
     /// assert_eq!(Meta::new(DType::I32, Dims::new(&[])).dims.len(), 0);
@@ -250,6 +268,8 @@ impl Meta {
 
     /// Reads the dimensions as `extent` says.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::{op::{Dims, Extent, Meta}, tensor::DType};
     /// let meta = Meta::new(DType::I64, Dims::new(&[8])).with_extent(Extent::Bounded);
@@ -264,6 +284,8 @@ impl Meta {
 
 /// Entry-owned storage that `infer` writes output metadata into (O1).
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::{op::{Dims, Meta, Metas}, tensor::DType};
 /// let mut metas = Metas::new();
@@ -275,6 +297,8 @@ pub struct Metas(InlineVec<Meta, 4>);
 impl Metas {
     /// Creates empty storage.
     ///
+    /// # Examples
+    ///
     /// ```
     /// assert!(tenferro_core::op::Metas::new().is_empty());
     /// ```
@@ -284,6 +308,8 @@ impl Metas {
     }
 
     /// Appends the metadata of the next output.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::{op::{Dims, Meta, Metas}, tensor::DType};
@@ -324,6 +350,8 @@ impl fmt::Debug for Metas {
 
 /// Guard kind recorded by [`Shapes::same`] and [`Shapes::at_least`].
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::op::GuardKind;
 /// assert_ne!(GuardKind::Same, GuardKind::AtLeast);
@@ -346,6 +374,8 @@ impl GuardKind {
 }
 
 /// A condition on symbolic extents that inference could not decide.
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::op::{Dim, GuardKind, Shapes};
@@ -403,6 +433,8 @@ enum ShapeExpr {
 /// record an expression, and conditions on them become guards; both are
 /// evaluated by [`bind`](Self::bind).
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::op::{Dim, Shapes};
 /// let mut shapes = Shapes::new();
@@ -427,6 +459,8 @@ static NEXT_OWNER: AtomicU32 = AtomicU32::new(1);
 impl Shapes {
     /// Creates an empty context.
     ///
+    /// # Examples
+    ///
     /// ```
     /// assert!(tenferro_core::op::Shapes::new().guards().is_empty());
     /// ```
@@ -444,6 +478,8 @@ impl Shapes {
     ///
     /// # Errors
     /// Returns [`Error::Shape`] when no more handles can be made.
+    ///
+    /// # Examples
     ///
     /// ```
     /// let mut shapes = tenferro_core::op::Shapes::new();
@@ -470,6 +506,8 @@ impl Shapes {
     }
 
     /// The guards recorded so far.
+    ///
+    /// # Examples
     ///
     /// ```
     /// assert_eq!(tenferro_core::op::Shapes::new().guards().len(), 0);
@@ -506,6 +544,8 @@ impl Shapes {
     /// # Errors
     /// Returns [`Error::Shape`] on overflow or for a foreign handle.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::op::{Dim, Shapes};
     /// assert_eq!(Shapes::new().add(Dim::new(2), Dim::new(3)).unwrap(), Dim::new(5));
@@ -518,6 +558,8 @@ impl Shapes {
     ///
     /// # Errors
     /// Returns [`Error::Shape`] on underflow or for a foreign handle.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::op::{Dim, Shapes};
@@ -532,6 +574,8 @@ impl Shapes {
     /// # Errors
     /// Returns [`Error::Shape`] on overflow or for a foreign handle.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::op::{Dim, Shapes};
     /// assert_eq!(Shapes::new().mul(Dim::new(4), Dim::new(3)).unwrap(), Dim::new(12));
@@ -544,6 +588,8 @@ impl Shapes {
     ///
     /// # Errors
     /// Returns [`Error::Shape`] on division by zero or for a foreign handle.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::op::{Dim, Shapes};
@@ -558,6 +604,8 @@ impl Shapes {
     /// # Errors
     /// Returns [`Error::Shape`] for a foreign handle.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::op::{Dim, Shapes};
     /// assert_eq!(Shapes::new().min(Dim::new(2), Dim::new(3)).unwrap(), Dim::new(2));
@@ -571,6 +619,8 @@ impl Shapes {
     /// # Errors
     /// Returns [`Error::Shape`] for a foreign handle.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::op::{Dim, Shapes};
     /// assert_eq!(Shapes::new().max(Dim::new(2), Dim::new(3)).unwrap(), Dim::new(3));
@@ -583,6 +633,8 @@ impl Shapes {
     ///
     /// # Errors
     /// Returns [`Error::Shape`] on overflow or for a foreign handle.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::op::{Dim, Dims, Shapes};
@@ -612,6 +664,8 @@ impl Shapes {
     /// Returns [`Error::Shape`] for different concrete extents or a foreign
     /// handle.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::op::{Dim, Shapes};
     /// assert!(Shapes::new().same(Dim::new(2), Dim::new(3)).is_err());
@@ -625,6 +679,8 @@ impl Shapes {
     /// # Errors
     /// Returns [`Error::Shape`] if concrete extents violate it, or for a
     /// foreign handle.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::op::{Dim, Shapes};
@@ -641,6 +697,8 @@ impl Shapes {
     /// # Errors
     /// Returns [`Error::Shape`] for a wrong number of inputs or when a guard
     /// fails or cannot be evaluated.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::op::{Dim, Shapes};
@@ -685,6 +743,8 @@ impl Shapes {
 
 /// Concrete values of the symbolic extents of one [`Shapes`].
 ///
+/// # Examples
+///
 /// ```
 /// let mut shapes = tenferro_core::op::Shapes::new();
 /// let n = shapes.symbolic()?;
@@ -703,6 +763,8 @@ impl Bindings {
     /// # Errors
     /// Returns [`Error::Shape`] for a foreign handle or an expression that
     /// overflowed, underflowed or divided by zero.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::op::{Dim, Shapes};

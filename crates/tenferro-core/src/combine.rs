@@ -13,6 +13,8 @@ use crate::{
 /// Copies its operand into the output, scaled and accumulated as the target
 /// mode says.
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::{engine::{Device, Engine}, op::{run_into_with_modes, Combine}};
 /// use tenferro_core::{target::{Coeff, TargetMode}, tensor::Tensor};

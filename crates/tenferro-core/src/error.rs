@@ -2,6 +2,8 @@ use crate::tensor::TensorError;
 
 /// Failure of validation or execution.
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::op::Error;
 /// assert_eq!(Error::Shape.to_string(), "invalid operation shape or arity");

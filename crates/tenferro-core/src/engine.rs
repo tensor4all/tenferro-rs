@@ -25,6 +25,8 @@ const DEFAULT_LEASES: usize = 16;
 
 /// Where memory lives and an engine executes.
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::engine::{EngineTarget, Placement};
 /// assert_eq!(EngineTarget::host().placement(), Placement::Host);
@@ -39,6 +41,8 @@ pub enum Placement {
 
 /// Something that an engine can do beyond its placement. A crate that defines
 /// one uses its own name as a prefix.
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::engine::{Capability, EngineTarget};
@@ -56,6 +60,8 @@ impl Capability {
 
     /// Names a capability.
     ///
+    /// # Examples
+    ///
     /// ```
     /// let _ = tenferro_core::engine::Capability::new("example.fft");
     /// ```
@@ -66,6 +72,8 @@ impl Capability {
 
 /// Placement, domain and capabilities for support decisions. It holds no live
 /// engine or stream (E1).
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::{engine::EngineTarget, storage::Domain};
@@ -83,6 +91,8 @@ pub struct EngineTarget {
 impl EngineTarget {
     /// A host target.
     ///
+    /// # Examples
+    ///
     /// ```
     /// assert!(tenferro_core::engine::EngineTarget::host().is_host());
     /// ```
@@ -94,6 +104,8 @@ impl EngineTarget {
     }
 
     /// A device target whose stream orders `domain`.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::{engine::{EngineTarget, Placement}, storage::Domain};
@@ -109,6 +121,8 @@ impl EngineTarget {
 
     /// Adds a capability.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::engine::{Capability, EngineTarget};
     /// assert!(EngineTarget::host().with(Capability::COMBINE).has(Capability::COMBINE));
@@ -121,6 +135,8 @@ impl EngineTarget {
 
     /// Whether the engine has a capability.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::engine::{Capability, EngineTarget};
     /// assert!(!EngineTarget::host().has(Capability::new("example.fft")));
@@ -130,6 +146,8 @@ impl EngineTarget {
     }
 
     /// The placement of operands and outputs.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::engine::{EngineTarget, Placement};
@@ -144,6 +162,8 @@ impl EngineTarget {
 
     /// The device domain, or `None` for a host target.
     ///
+    /// # Examples
+    ///
     /// ```
     /// assert_eq!(tenferro_core::engine::EngineTarget::host().domain(), None);
     /// ```
@@ -152,6 +172,8 @@ impl EngineTarget {
     }
 
     /// Whether this is a host target.
+    ///
+    /// # Examples
     ///
     /// ```
     /// assert!(tenferro_core::engine::EngineTarget::host().is_host());
@@ -167,6 +189,8 @@ impl EngineTarget {
 }
 
 /// The backend part of an engine. The defaults describe a host backend.
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::engine::{Device, Engine};
@@ -222,6 +246,8 @@ pub trait Device: Any {
 
 /// What the entry and kernels moved besides the results themselves.
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::engine::{Device, Engine, Usage};
 /// struct Host;
@@ -240,6 +266,8 @@ pub struct Usage {
 }
 
 /// What the caches of an engine keep for reuse now.
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::engine::{CacheUsage, Device, Engine};
@@ -263,6 +291,8 @@ pub struct CacheUsage {
 
 /// The right to execute, with the resources it needs: one concrete type for
 /// every backend. `&mut Engine` is the only lock (E2).
+///
+/// # Examples
 ///
 /// ```
 /// use tenferro_core::engine::{Device, Engine};
@@ -294,6 +324,8 @@ struct Scratch {
 impl Engine {
     /// Creates an engine with private caches.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::engine::{Device, Engine};
     /// struct Host;
@@ -317,6 +349,8 @@ impl Engine {
 
     /// Uses the caller's pool for host outputs.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::{engine::{Device, Engine}, storage::HostPool};
     /// struct Host;
@@ -331,6 +365,8 @@ impl Engine {
 
     /// Shares a cache of immutable plans with other engines. Recovery keeps a
     /// shared cache.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::engine::{Device, Engine, PlanCache};
@@ -347,6 +383,8 @@ impl Engine {
 
     /// Keeps at most `limit` leased plans for reuse.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::engine::{Device, Engine};
     /// struct Host;
@@ -361,6 +399,8 @@ impl Engine {
 
     /// Placement, domain and capabilities for support decisions.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::engine::{Device, Engine};
     /// struct Host;
@@ -372,6 +412,8 @@ impl Engine {
     }
 
     /// The host pool of this engine.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::engine::{Device, Engine};
@@ -385,6 +427,8 @@ impl Engine {
 
     /// The cache of immutable plans.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::engine::{Device, Engine};
     /// struct Host;
@@ -396,6 +440,8 @@ impl Engine {
     }
 
     /// Counters of the leased plans.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::engine::{Device, Engine};
@@ -409,6 +455,8 @@ impl Engine {
 
     /// Packing, staging and scratch since the engine was created.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::engine::{Device, Engine};
     /// struct Host;
@@ -420,6 +468,8 @@ impl Engine {
     }
 
     /// What the pool, the scratch and the plan caches keep now.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::engine::{Device, Engine};
@@ -441,6 +491,8 @@ impl Engine {
     /// Frees pooled buffers, scratch, leased plans and the private plan cache.
     /// A plan cache given with [`Self::with_plan_cache`] stays; its own
     /// [`PlanCache::clear`] empties it for every engine that shares it.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::engine::{CacheUsage, Device, Engine};
@@ -467,6 +519,8 @@ impl Engine {
     /// # Errors
     /// Returns [`Error::RecoveryFailed`] if the backend cannot recover. The
     /// engine then stays broken with its original cause.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::engine::{Device, Engine};
@@ -601,6 +655,8 @@ impl fmt::Debug for Engine {
 /// The engine as a kernel sees it. It cannot be replaced, so the validated
 /// engine stays the one that executes and publishes (K3a).
 ///
+/// # Examples
+///
 /// ```
 /// use tenferro_core::engine::Execution;
 /// fn uses_execution(_: Execution<'_>) {}
@@ -614,6 +670,8 @@ pub struct Execution<'a>(pub(crate) &'a mut Engine);
 
 impl Execution<'_> {
     /// The backend, if it is a `D`.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::engine::{Device, Execution};
@@ -632,6 +690,8 @@ impl Execution<'_> {
     /// # Errors
     /// Returns [`Error::EngineBroken`] if the nested kernel panics; the current
     /// call then fails with it as well. Otherwise as for [`op::apply`].
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::{engine::Execution, op::{Error, Op}, tensor::{Tensor, View}};
@@ -653,6 +713,8 @@ impl Execution<'_> {
     /// storage, [`Error::Shape`] if the extents contradict the known ones, and
     /// allocation errors.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::{engine::Execution, op::Error, target::Target};
     /// fn three(e: &mut Execution<'_>, y: &mut Target<'_>) -> Result<(), Error> {
@@ -671,6 +733,8 @@ impl Execution<'_> {
     /// Returns [`Error::Placement`] unless the target is memory of this
     /// engine's device, and [`Error::EngineBroken`] on a broken engine.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::{engine::Execution, op::Error, target::{SubmissionToken, Target}};
     /// fn token(e: &mut Execution<'_>, y: &mut Target<'_>) -> Result<SubmissionToken, Error> {
@@ -684,6 +748,8 @@ impl Execution<'_> {
     /// Breaks the engine because the completion of issued device work cannot
     /// be proven (E5), and returns the error to propagate. The first cause is
     /// kept.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::{engine::Execution, op::Error};
@@ -701,6 +767,8 @@ impl Execution<'_> {
     /// # Errors
     /// Returns the error of `make`, such as [`Error::Unsupported`], when no plan
     /// is cached.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use std::sync::Arc;
@@ -725,6 +793,8 @@ impl Execution<'_> {
     /// Returns the error of `make`, such as [`Error::Unsupported`], when no idle
     /// plan is cached.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use tenferro_core::{engine::{Execution, Lease}, op::Error};
     /// fn work_area(e: &mut Execution<'_>) -> Result<Lease<Vec<u8>>, Error> {
@@ -742,6 +812,8 @@ impl Execution<'_> {
     /// Adds input elements that the kernel rearranged to
     /// [`Usage::packed`].
     ///
+    /// # Examples
+    ///
     /// ```
     /// fn note(e: &mut tenferro_core::engine::Execution<'_>) { e.count_packed(16); }
     /// ```
@@ -752,6 +824,8 @@ impl Execution<'_> {
 
     /// Borrows reusable, initialised scratch. New elements are `value`, others
     /// keep what the last user left.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tenferro_core::engine::Execution;
