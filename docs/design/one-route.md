@@ -201,8 +201,9 @@ The limit is 60 ns above a bare `rustfft` call with its output allocation, at n 
 
 ## Open: CUDA
 
-- The run of the tests of transfers between engines and of imports.
-- The exhaustive admission and failure cases, and the failure tests listed in #3454.
+- The cause of the failed import test, see above.
+- The run of the admission and failure tests. They are written.
+- The upstream test in which the source of a copy recovers while the destination still reads (#3454, fault 6).
 - The measurement that decides between waiting and retiring for cuFFT (E3).
 
 These run on the project's A100 host.
