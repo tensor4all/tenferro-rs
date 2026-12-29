@@ -4,12 +4,14 @@
 //! [`Tensor::to_device`] and [`Tensor::to_host`]; a kernel reaches the stream
 //! through [`CudaExt::with_raw`]. [`CudaExt::update`] scales and copies between
 //! arbitrary layouts; the engine uses it too, for the targets of K4 and for
-//! elements with gaps.
+//! elements with gaps. [`Tensor::to_engine`] copies between two engines, and
+//! [`CudaExt::import`] borrows memory of another library.
 //!
 //! The engine is independent of [`CudaEngine`](super::CudaEngine): it has a
 //! stream and memory of its own and no submission lock.
 //!
 //! [`Tensor::to_device`]: tenferro_core::tensor::Tensor::to_device
+//! [`Tensor::to_engine`]: tenferro_core::tensor::Tensor::to_engine
 //! [`Tensor::to_host`]: tenferro_core::tensor::Tensor::to_host
 //!
 //! # Examples
@@ -29,12 +31,14 @@
 
 mod combine;
 mod context;
+mod import;
 mod memory;
 mod raw;
 mod retire;
 mod transfer;
 
 use std::{
+    any::Any,
     fmt,
     sync::{Arc, Mutex},
 };
@@ -52,9 +56,12 @@ use tenferro_core::{
 pub use context::Context;
 pub use memory::Memory;
 pub use raw::{Keepalive, Scope};
+pub use t4a_cuda_runtime::{ForeignOwner, ReadyOn};
 
 use super::{runtime::open_configured, CudaDeviceError, CudaDeviceId};
 use combine::Kernels;
+use cudarc::driver::sys;
+use import::Imports;
 use memory::{Buffer, ALIGNMENT};
 use retire::Retirement;
 
@@ -88,9 +95,12 @@ pub fn open(device: CudaDeviceId) -> Result<Engine, CudaDeviceError> {
         arch: format!("sm_{}{}", capability.major, capability.minor),
         domain: Domain::new(),
         kernels: Kernels::default(),
+        imports: Imports::default(),
         retirement: Retirement::new(),
         staging: None,
         barriers: 0,
+        direct_copies: 0,
+        staged_copies: 0,
     }))
 }
 
@@ -111,11 +121,14 @@ pub struct Cuda {
     arch: String,
     domain: Domain,
     kernels: Kernels,
+    imports: Imports,
     retirement: Arc<Retirement<Buffer>>,
     /// Pinned host memory of the last download, kept for the next one. The
     /// lock is never contended: it only makes the share of a submission `Send`.
     staging: Option<Arc<Mutex<rt::PinnedHostBuffer>>>,
     barriers: u64,
+    direct_copies: u64,
+    staged_copies: u64,
 }
 
 /// Where device memory comes from.
@@ -153,6 +166,10 @@ pub struct DeviceStats {
     pub live_allocations: usize,
     /// Device bytes of those allocations.
     pub live_bytes: usize,
+    /// Imports whose memory is not dropped. The other counts leave them out.
+    pub live_imports: usize,
+    /// Device bytes that those imports reach.
+    pub imported_bytes: usize,
     /// Host bytes that unfinished work holds.
     pub pending_bytes: usize,
     /// Records of unfinished work, as the runtime counts them.
@@ -169,6 +186,16 @@ pub struct DeviceStats {
     pub quarantined_bytes: usize,
     /// How often the engine waited until its stream was idle.
     pub barriers: u64,
+    /// How often the runtime waited on the host for work of its stream. The
+    /// barriers are among them.
+    pub host_waits: u64,
+    /// How often the runtime looked whether older work is complete, because
+    /// new work did not fit (S5).
+    pub pressure_polls: u64,
+    /// Copies from another engine on the same GPU.
+    pub direct_copies: u64,
+    /// Copies from an engine on another GPU, which go through the host.
+    pub staged_copies: u64,
     /// Launches of catalogue kernels, which are those of
     /// [`CudaExt::update`] and of the engine itself.
     pub launches: u64,
@@ -190,6 +217,8 @@ impl Cuda {
             allocator: self.allocator,
             live_allocations: stats.live_allocations,
             live_bytes: stats.live_bytes,
+            live_imports: stats.foreign_live,
+            imported_bytes: stats.foreign_live_bytes,
             pending_bytes: stats.pending_bytes,
             pending_records: stats.pending_records,
             cached_bytes: stats
@@ -200,6 +229,10 @@ impl Cuda {
             quarantined_allocations,
             quarantined_bytes,
             barriers: self.barriers,
+            host_waits: stats.retirement.host_waits,
+            pressure_polls: stats.retirement.pressure_polls,
+            direct_copies: self.direct_copies,
+            staged_copies: self.staged_copies,
             launches: stats.retirement.launches,
         }
     }
@@ -284,6 +317,12 @@ impl Device for Cuda {
 
     fn download(&mut self, x: View<'_>, y: HostBytes<'_>) -> Result<(), Error> {
         self.receive(x, y)
+    }
+
+    fn copy_from(&mut self, source: &mut dyn Device, x: View<'_>) -> Result<Tensor, Error> {
+        let source: &mut dyn Any = source;
+        let source = source.downcast_mut::<Cuda>().ok_or(Error::Unsupported)?;
+        self.fetch(source, x)
     }
 
     fn recover(&mut self) -> Result<(), String> {
@@ -443,6 +482,62 @@ pub trait CudaExt {
         mode: TargetMode,
     ) -> Result<(), Error>;
 
+    /// Borrows device memory of another library without a copy (S1).
+    ///
+    /// The memory is read-only: it is never a destination and never donated.
+    /// All imports of this engine that reach into one allocation share its
+    /// identity while any of them lives. `ready` orders the writes of the
+    /// producer before the work of this engine.
+    ///
+    /// The engine calls [`ForeignOwner::release`] once, after the last work
+    /// that uses the memory, from a later call or when it is dropped. If
+    /// completion cannot be proven, it never does.
+    ///
+    /// # Errors
+    /// Returns the owner, not released, with [`Error::Device`] if the address
+    /// is not accessible memory of this GPU and context or too many imports are
+    /// alive, [`Error::Placement`] on an engine of another backend, and
+    /// [`Error::EngineBroken`] if the engine cannot be used any more.
+    ///
+    /// # Safety
+    /// - All `bytes` from `address` on are initialised device memory, by writes
+    ///   that `ready` covers, and stay allocated until `owner` is released.
+    /// - Nobody writes them before that.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::{engine::Execution, layout::Layout, op::Error, tensor::{DType, Tensor}};
+    /// use tenferro_gpu::cuda::one_route::{CudaExt, ForeignOwner, ReadyOn};
+    ///
+    /// /// Keeps an array of the producer alive.
+    /// struct Producer(std::sync::Arc<[u8]>);
+    /// impl ForeignOwner for Producer {
+    ///     fn release(self: Box<Self>) {}
+    /// }
+    ///
+    /// /// # Safety
+    /// /// `address` holds `len` finished numbers that `owner` keeps unchanged.
+    /// unsafe fn adopt(
+    ///     e: &mut Execution<'_>, address: u64, len: usize, owner: Producer,
+    /// ) -> Result<Tensor, Error> {
+    ///     // SAFETY: forwarded to the caller.
+    ///     let memory = unsafe { e.import(address, 8 * len, ReadyOn::synchronized(), owner) };
+    ///     let memory = memory.map_err(|(error, _owner)| error)?;
+    ///     let layout = Layout::compact(&[len]).map_err(|_| Error::Layout)?;
+    ///     // SAFETY: all elements are initialised.
+    ///     let x = unsafe { Tensor::from_device(layout, DType::F64, Box::new(memory)) };
+    ///     x.map_err(|(error, _)| error.into())
+    /// }
+    /// ```
+    unsafe fn import<O: ForeignOwner + 'static>(
+        &mut self,
+        address: sys::CUdeviceptr,
+        bytes: usize,
+        ready: ReadyOn,
+        owner: O,
+    ) -> Result<Memory, (Error, O)>;
+
     /// Waits until all work of the engine is complete, and destroys what it
     /// kept. [`DeviceStats::barriers`] counts the waits.
     ///
@@ -497,6 +592,25 @@ impl CudaExt for Execution<'_> {
         // SAFETY: forwarded to the caller.
         let result = unsafe { cuda.update(dtype, x, conj, y, mode) };
         report(self, result)
+    }
+
+    unsafe fn import<O: ForeignOwner + 'static>(
+        &mut self,
+        address: sys::CUdeviceptr,
+        bytes: usize,
+        ready: ReadyOn,
+        owner: O,
+    ) -> Result<Memory, (Error, O)> {
+        let Some(cuda) = self.device_mut::<Cuda>() else {
+            return Err((Error::Placement, owner));
+        };
+        // SAFETY: forwarded to the caller.
+        match unsafe { cuda.import(address, bytes, ready, owner) } {
+            Err((Error::EngineBroken(cause), owner)) => {
+                Err((self.completion_unproven(cause), owner))
+            }
+            result => result,
+        }
     }
 
     fn wait(&mut self) -> Result<(), Error> {

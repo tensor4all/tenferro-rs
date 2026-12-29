@@ -663,20 +663,20 @@ impl std::fmt::Debug for ForeignLease {
 
 /// Allocation identities of the live foreign allocations of one runtime, by reported base.
 ///
-/// Overlapping imports must report one [`AllocationId`], or the alias checks would treat them as
+/// Overlapping imports must report one identity `I`, or the alias checks would treat them as
 /// distinct memory. The runtime already gives them one shared borrow record `R` and starts a new
 /// one once the allocation has been released, so an entry is valid exactly while its record is
 /// the import's record: a base address the producer's allocator reuses gets a fresh identity.
 #[derive(Debug)]
-pub(crate) struct ForeignIdentities<R> {
-    entries: HashMap<u64, (AllocationId, Weak<R>)>,
+pub(crate) struct ForeignIdentities<R, I = AllocationId> {
+    entries: HashMap<u64, (I, Weak<R>)>,
     /// Entry count at which dead records are swept, so a sweep is amortized over the inserts.
     sweep_at: usize,
 }
 
 const MIN_IDENTITY_SWEEP: usize = 64;
 
-impl<R> Default for ForeignIdentities<R> {
+impl<R, I> Default for ForeignIdentities<R, I> {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
@@ -685,18 +685,13 @@ impl<R> Default for ForeignIdentities<R> {
     }
 }
 
-impl<R> ForeignIdentities<R> {
+impl<R, I: Clone> ForeignIdentities<R, I> {
     /// The identity of the allocation at `base` that `record` tracks.
-    fn identity(
-        &mut self,
-        base: u64,
-        record: &Arc<R>,
-        fresh: impl FnOnce() -> AllocationId,
-    ) -> AllocationId {
+    fn identity(&mut self, base: u64, record: &Arc<R>, fresh: impl FnOnce() -> I) -> I {
         if let Some((id, known)) = self.entries.get(&base) {
             // A `Weak` keeps the record's address reserved, so equal pointers are one record.
             if std::ptr::eq(known.as_ptr(), Arc::as_ptr(record)) {
-                return *id;
+                return id.clone();
             }
         }
         if self.entries.len() >= self.sweep_at {
@@ -705,7 +700,8 @@ impl<R> ForeignIdentities<R> {
             self.sweep_at = (2 * self.entries.len()).max(MIN_IDENTITY_SWEEP);
         }
         let id = fresh();
-        self.entries.insert(base, (id, Arc::downgrade(record)));
+        self.entries
+            .insert(base, (id.clone(), Arc::downgrade(record)));
         id
     }
 }
@@ -875,11 +871,11 @@ impl CudaEngine {
 }
 
 /// The identity of an imported allocation, shared by its overlapping imports.
-pub(crate) fn foreign_identity(
-    identities: &mut ForeignIdentities<t4a_cuda_runtime::ForeignBorrowRecord>,
+pub(crate) fn foreign_identity<I: Clone>(
+    identities: &mut ForeignIdentities<t4a_cuda_runtime::ForeignBorrowRecord, I>,
     allocation: &t4a_cuda_runtime::ForeignAllocation,
-    fresh: impl FnOnce() -> AllocationId,
-) -> AllocationId {
+    fresh: impl FnOnce() -> I,
+) -> I {
     if allocation.range_bytes() == 0 {
         // An empty import has no address to share.
         return fresh();

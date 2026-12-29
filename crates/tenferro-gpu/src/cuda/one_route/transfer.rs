@@ -1,4 +1,4 @@
-//! Transfers between the host and the memory of one engine (S4).
+//! Transfers between the host and one engine, and between two engines (S4).
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -8,10 +8,16 @@ use tenferro_core::{
     engine::HostBytes,
     layout::Layout,
     op::Error,
+    storage::DeviceMemory,
+    target::TargetMode,
     tensor::{DType, Tensor, View},
 };
 
-use super::{memory::Buffer, raw::Keepalive, Cuda, Memory};
+use super::{
+    memory::Buffer,
+    raw::{describe, Keepalive},
+    Cuda, Memory,
+};
 
 type Staging = Arc<Mutex<rt::PinnedHostBuffer>>;
 
@@ -72,6 +78,68 @@ impl Cuda {
         // a readable tensor are valid.
         unsafe { y.finish() };
         Ok(())
+    }
+
+    /// Copies the contiguous elements of `x` from the memory of `source`. The
+    /// runtime orders the copy on both streams, and keeps what it needs of
+    /// either until the copy is complete.
+    pub(super) fn fetch(&mut self, source: &mut Self, x: View<'_>) -> Result<Tensor, Error> {
+        source.prepare()?;
+        self.prepare()?;
+        let memory = x.device::<Memory>().ok_or(Error::Placement)?;
+        if !x.layout().is_contiguous() {
+            return Err(Error::Layout);
+        }
+        let layout = Layout::compact(x.layout().dims()).map_err(|_| Error::Layout)?;
+        let size = x.dtype().size().ok_or(Error::Unsupported)?;
+        let bytes = layout.span().len().checked_mul(size).ok_or(Error::Layout)?;
+        let part;
+        let whole = if memory.byte_len() == bytes {
+            memory
+        } else {
+            // The runtime copies whole buffers only.
+            part = source.memory(bytes)?;
+            let (from, to) = ((memory, x.layout()), (&part, &layout));
+            // SAFETY: the elements of a tensor are initialised, and `part` is
+            // new memory for exactly these elements.
+            unsafe { source.update(x.dtype(), from, false, to, TargetMode::Overwrite) }?;
+            &part
+        };
+        let copy = |buffer: &rt::Buffer| self.runtime.copy_between(&mut source.runtime, buffer);
+        // SAFETY: `whole` holds the elements of `x` and no other byte. They are
+        // the initialised elements of a tensor, or the update above wrote them,
+        // so the work that writes them is on the stream of `source`.
+        let (buffer, route) = match unsafe { whole.with_filled(copy) }? {
+            // Nobody waits for the copy, so its event is not needed.
+            Ok((buffer, _, route)) => (buffer, route),
+            Err(error) => return Err(self.copy_failed(source, error)),
+        };
+        match route {
+            rt::CopyRoute::SameDevice => self.direct_copies += 1,
+            rt::CopyRoute::Staged => self.staged_copies += 1,
+        }
+        let memory = Box::new(self.wrap(Buffer::Filled(buffer)));
+        // SAFETY: the enqueued copy fills the memory with the elements of the
+        // compact `layout`, before all later work of this stream.
+        let tensor = unsafe { Tensor::from_device(layout, x.dtype(), memory) };
+        tensor.map_err(|(error, _)| error.into())
+    }
+
+    /// As [`refused`](Self::refused), for a call that involves two runtimes. The
+    /// error does not say which one failed, so both have to prove themselves.
+    fn copy_failed(&mut self, source: &mut Self, error: rt::Error) -> Error {
+        match error {
+            rt::Error::Async { .. } | rt::Error::Broken { .. } => {
+                source.unproven(error.to_string());
+                self.unproven(error.to_string())
+            }
+            // The copy runs here, so it is over before the source is asked.
+            rt::Error::Driver { .. } => {
+                let error = self.settle(describe(error));
+                source.settle(error)
+            }
+            error => describe(error),
+        }
     }
 
     /// Pinned memory for `bytes`, but at most one chunk of the runtime.

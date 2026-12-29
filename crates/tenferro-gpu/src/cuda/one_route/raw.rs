@@ -104,11 +104,12 @@ impl Scope<'_> {
     /// fn source(scope: &Scope<'_>, x: &Memory) -> Result<u64, Error> { scope.read(x) }
     /// ```
     pub fn read(&self, memory: &Memory) -> Result<sys::CUdeviceptr, Error> {
-        match memory.buffer() {
-            Buffer::Fresh(buffer) => self.raw.register_uninit(buffer),
-            Buffer::Filled(buffer) => self.raw.register(buffer),
-        }
-        .map_err(describe)
+        memory
+            .with(|buffer| match buffer {
+                Buffer::Fresh(buffer) => self.raw.register_uninit(buffer),
+                Buffer::Filled(buffer) => self.raw.register(buffer),
+            })?
+            .map_err(describe)
     }
 
     /// The device address of memory that the work writes, as [`read`](Self::read).
@@ -125,11 +126,12 @@ impl Scope<'_> {
     /// fn destination(scope: &Scope<'_>, y: &Memory) -> Result<u64, Error> { scope.write(y) }
     /// ```
     pub fn write(&self, memory: &Memory) -> Result<sys::CUdeviceptr, Error> {
-        match memory.buffer() {
-            Buffer::Fresh(buffer) => self.raw.register_uninit(buffer),
-            Buffer::Filled(buffer) => self.raw.register_write(buffer),
-        }
-        .map_err(describe)
+        memory
+            .with(|buffer| match buffer {
+                Buffer::Fresh(buffer) => self.raw.register_uninit(buffer),
+                Buffer::Filled(buffer) => self.raw.register_write(buffer),
+            })?
+            .map_err(describe)
     }
 }
 
@@ -215,7 +217,7 @@ impl Cuda {
 
     /// Waits until the stream is idle after `error`, which then is an ordinary
     /// one. If that fails, the engine is broken by `error` (E5).
-    fn settle(&mut self, error: Error) -> Error {
+    pub(super) fn settle(&mut self, error: Error) -> Error {
         match self.synchronize() {
             Ok(()) => error,
             Err(reason) => self.unproven(format!("{error}; completion is unproven: {reason}")),
