@@ -156,7 +156,7 @@ impl C2c {
             let lane_len = if inner == 1 { 0 } else { n };
             let zero = Complex::new(T::zero(), T::zero());
             let (lane, scratch) = e
-                .scratch(lane_len + plan.0.get_inplace_scratch_len(), zero)
+                .scratch(lane_len + plan.0.get_inplace_scratch_len(), zero)?
                 .split_at_mut(lane_len);
             if inner == 1 {
                 // The batch is contiguous: the plan takes all transforms.

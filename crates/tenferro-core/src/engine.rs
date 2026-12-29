@@ -862,16 +862,22 @@ impl Execution<'_> {
     /// Borrows reusable, initialised scratch. New elements are `value`, others
     /// keep what the last user left.
     ///
+    /// # Errors
+    /// Returns [`TensorError::HostAllocation`] if the request is larger than
+    /// the address space or memory is exhausted. The engine stays usable and
+    /// keeps the scratch it has.
+    ///
     /// # Examples
     ///
     /// ```
-    /// use tenferro_core::engine::Execution;
-    /// fn scratch(e: &mut Execution<'_>) -> usize { e.scratch(2, 0_u32).len() }
+    /// use tenferro_core::{engine::Execution, op::Error};
+    /// fn scratch(e: &mut Execution<'_>) -> Result<usize, Error> {
+    ///     Ok(e.scratch(2, 0_u32)?.len())
+    /// }
     /// ```
     #[inline]
-    pub fn scratch<T: Copy + 'static>(&mut self, len: usize, value: T) -> &mut [T] {
+    pub fn scratch<T: Copy + 'static>(&mut self, len: usize, value: T) -> Result<&mut [T], Error> {
         let engine = &mut *self.0;
-        engine.usage.scratch_bytes = engine.usage.scratch_bytes.max(len * size_of::<T>());
         let key = TypeId::of::<T>();
         let index = match engine.scratch.iter().position(|scratch| scratch.ty == key) {
             Some(index) => index,
@@ -888,10 +894,16 @@ impl Execution<'_> {
         match scratch.buffer.downcast_mut::<Vec<T>>() {
             Some(buffer) => {
                 if buffer.len() < len {
+                    buffer
+                        .try_reserve_exact(len - buffer.len())
+                        .map_err(|_| TensorError::HostAllocation)?;
                     buffer.resize(len, value);
                     scratch.bytes = len * size_of::<T>();
                 }
-                &mut buffer[..len]
+                let scratch = &mut buffer[..len];
+                let used = &mut engine.usage.scratch_bytes;
+                *used = size_of_val(scratch).max(*used);
+                Ok(scratch)
             }
             None => unreachable!("scratch is stored under its own type"),
         }

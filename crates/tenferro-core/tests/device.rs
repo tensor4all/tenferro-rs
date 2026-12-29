@@ -80,6 +80,9 @@ impl DeviceMemory for Memory {
 }
 
 type Job = Box<dyn FnOnce()>;
+/// Changes what new device memory says about itself.
+type Defect = fn(&mut Memory);
+type DefectSlot = Rc<Cell<Option<Defect>>>;
 
 /// Work runs, in order, when the queue is drained.
 #[derive(Clone, Default)]
@@ -103,7 +106,7 @@ struct Gpu {
     combines: bool,
     recovery: Rc<RefCell<Result<(), String>>>,
     /// Spoils new allocations.
-    defect: Rc<Cell<Option<fn(&mut Memory)>>>,
+    defect: DefectSlot,
 }
 
 fn offsets(layout: &Layout) -> Vec<usize> {
@@ -184,7 +187,7 @@ struct Fixture {
     domain: Domain,
     queue: Queue,
     recovery: Rc<RefCell<Result<(), String>>>,
-    defect: Rc<Cell<Option<fn(&mut Memory)>>>,
+    defect: DefectSlot,
 }
 
 fn gpu(combines: bool) -> Fixture {
@@ -437,7 +440,7 @@ fn imports_are_checked_for_size_and_alignment_and_a_refusal_returns_the_memory()
 fn an_engine_refuses_allocations_that_break_the_write_contract() {
     let mut gpu = gpu(true);
     let x = Memory::new(gpu.domain, &[1.0, 2.0]).tensor(compact(&[2]));
-    let defects: [(fn(&mut Memory), &str); 5] = [
+    let defects: [(Defect, &str); 5] = [
         (
             |m| m.alignment = 4,
             "device memory is not aligned for the dtype",

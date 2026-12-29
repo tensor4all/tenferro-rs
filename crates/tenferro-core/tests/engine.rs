@@ -237,8 +237,8 @@ impl Op for Keeps {
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         let (mut engine, x, y) = call.open(self)?;
         let _lease = engine.lease("keeps", || Ok::<_, Error>(0_u8))?;
-        engine.scratch(3, 0_u32);
-        engine.scratch(2, 0.0_f64);
+        engine.scratch(3, 0_u32)?;
+        engine.scratch(2, 0.0_f64)?;
         y[0].acquire_fresh::<f64>()?.fill(read(&x[0])?)
     }
 }
@@ -274,6 +274,44 @@ fn an_engine_reports_and_clears_all_its_caches() {
             2.0
         );
     }
+}
+
+/// Asks for scratch that no address space can hold, or for `f64` elements.
+#[derive(Debug)]
+struct Greedy(usize);
+
+impl Op for Greedy {
+    fn infer(&self, _: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+        y.push(x[0].clone());
+        Ok(())
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (mut e, x, y) = call.open(self)?;
+        let scratch = e.scratch(self.0, read(&x[0])?)?;
+        let last = scratch[self.0 - 1];
+        y[0].acquire_fresh::<f64>()?.fill(last)
+    }
+}
+
+#[test]
+fn scratch_that_cannot_exist_is_an_error_and_not_a_panic() {
+    use tenferro_core::tensor::TensorError;
+    let mut engine = Engine::new(Host);
+    apply(&Greedy(4), &mut engine, [&scalar(1.0)]).unwrap();
+    // The byte count of the second length wraps around to eight.
+    for len in [usize::MAX, usize::MAX / 8 + 2, isize::MAX as usize / 8 + 1] {
+        let result = apply(&Greedy(len), &mut engine, [&scalar(2.0)]);
+        assert!(matches!(
+            result,
+            Err(Error::Tensor(TensorError::HostAllocation))
+        ));
+    }
+    // The engine is not broken, and the scratch from before is still there.
+    let y = apply(&Greedy(4), &mut engine, [&scalar(3.0)]).unwrap();
+    assert_eq!(value(&y), 1.0);
+    assert_eq!(engine.usage().scratch_bytes, 32);
+    assert_eq!(engine.cache_usage().scratch_bytes, 32);
 }
 
 static OTHER: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
@@ -333,7 +371,7 @@ impl Op for AddOne {
         use num_complex::Complex64;
         let (mut e, x, y) = call.open(self)?;
         y[0].load(x[0], |values: &mut [Complex64]| {
-            let scratch = e.scratch(values.len(), Complex64::default());
+            let scratch = e.scratch(values.len(), Complex64::default())?;
             scratch.copy_from_slice(values);
             for (value, copy) in values.iter_mut().zip(scratch) {
                 *value = *copy + 1.0;
