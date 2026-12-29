@@ -396,8 +396,12 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
         Ok(HostGuard(self))
     }
 
-    pub(crate) fn storage_identity(&self) -> usize {
-        self.storage.identity()
+    pub(crate) fn is_native(&self) -> bool {
+        self.storage.is_native()
+    }
+
+    pub(crate) fn base_address(&self) -> Result<usize, TensorError> {
+        self.storage.base_address(self.dtype)
     }
 
     pub(crate) fn backing_len(&self) -> usize {

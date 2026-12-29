@@ -16,6 +16,8 @@ fn dim_arithmetic_checks_overflow_underflow_and_division_by_zero() {
     assert!(shapes.sub(shapes.dim(1), shapes.dim(2)).is_err());
     assert!(shapes.mul(shapes.dim(usize::MAX), shapes.dim(2)).is_err());
     assert!(shapes.floor_div(shapes.dim(1), shapes.dim(0)).is_err());
+    let symbol = shapes.symbolic();
+    assert!(shapes.floor_div(symbol, shapes.dim(0)).is_err());
 }
 
 #[test]

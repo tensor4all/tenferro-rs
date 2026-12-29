@@ -77,6 +77,28 @@ struct Header {
 
 pub(crate) struct Native(NonNull<Header>);
 
+// S2 intrusive exclusivity soundness:
+//
+// Who can create a reference: the only operation that increments `refs` is
+// `Native::clone`, which requires an existing `Native` handle (there is no
+// `Weak<Header>` and no constructor from a raw pointer). `HostPool` receives an
+// allocation only after the final drop destroys the header. A caller holding
+// `&mut Native` through `&mut Tensor` has exclusive Rust access to that handle,
+// so it cannot race with cloning that handle. Another thread can hold a separate
+// handle only when `refs >= 2`; it cannot clone a reference into existence after
+// the count has reached 1.
+//
+// Memory ordering: `clone` increments with Relaxed (it publishes no payload
+// data). Every non-final drop decrements with Release; the final drop decrements
+// with Release and then fences Acquire before reading the header or recycling
+// the allocation. `is_unique` and `unique_payload` load with Acquire. If that
+// load observes 1, every other strong reference's Release decrement precedes the
+// load in the modification order, and the Acquire load synchronizes with that
+// release sequence. All accesses through the dropped handles therefore
+// happen-before subsequent writes through the exclusive borrow. If another drop
+// races after the load, the count was still >= 2 and the load cannot observe 1.
+// Thus observing 1 proves exclusive ownership for the duration of the borrow.
+
 // SAFETY: Native owns a strong reference to an immutable initialized payload
 // of sealed Send + Sync elements. Only the atomic refcount is mutated in place.
 unsafe impl Send for Native {}
@@ -181,8 +203,9 @@ impl Native {
         self.header().len
     }
 
-    pub(crate) fn identity(&self) -> usize {
-        self.0.as_ptr() as usize
+    pub(crate) fn payload_address(&self) -> usize {
+        // SAFETY: the payload starts immediately after the aligned header.
+        unsafe { self.0.as_ptr().add(1) as usize }
     }
 
     fn unique_payload<T: Element>(&self) -> Option<(NonNull<T>, usize)> {

@@ -45,14 +45,46 @@ impl HostBlock {
         }
     }
 
-    pub(crate) fn identity(&self) -> usize {
-        match self {
-            HostBlock::Native(owner) => owner.identity(),
-            HostBlock::Adopted { owner, .. } | HostBlock::ReadOnly { owner, .. } => {
-                Arc::as_ptr(owner) as *const () as usize
-            }
-            HostBlock::Borrowed { ptr, .. } => ptr.as_ptr() as usize,
+    pub(crate) fn is_native(&self) -> bool {
+        matches!(self, HostBlock::Native(_))
+    }
+
+    pub(crate) fn base_address(&self, dtype: DType) -> Result<usize, TensorError> {
+        macro_rules! address {
+            ($t:ty) => {{
+                match self {
+                    HostBlock::Native(owner) => owner.payload_address(),
+                    HostBlock::Adopted { owner, .. } => owner
+                        .downcast_ref::<hostbuf::Buffer<$t>>()
+                        .ok_or(TensorError::DType)?
+                        .as_slice()
+                        .as_ptr() as usize,
+                    HostBlock::ReadOnly { owner, .. } => owner
+                        .downcast_ref::<ReadOnlyHost<$t>>()
+                        .ok_or(TensorError::DType)?
+                        .base_address(),
+                    HostBlock::Borrowed {
+                        ptr,
+                        dtype: block_dtype,
+                        ..
+                    } => {
+                        if *block_dtype != <$t>::TYPE {
+                            return Err(TensorError::DType);
+                        }
+                        ptr.as_ptr() as usize
+                    }
+                }
+            }};
         }
+        Ok(match dtype {
+            DType::F32 => address!(f32),
+            DType::F64 => address!(f64),
+            DType::I32 => address!(i32),
+            DType::I64 => address!(i64),
+            DType::Bool => address!(bool),
+            DType::C32 => address!(num_complex::Complex32),
+            DType::C64 => address!(num_complex::Complex64),
+        })
     }
 
     pub(crate) fn is_read_only(&self) -> bool {
@@ -236,6 +268,10 @@ impl<T> ReadOnlyHost<T> {
 
     pub(crate) fn readable_prefix(&self, end: usize) -> bool {
         end <= self.len && (end == 0 || self.span_initialised)
+    }
+
+    pub(crate) fn base_address(&self) -> usize {
+        self.ptr.as_ptr() as usize
     }
 
     /// Borrow a checked span, or return `None` without forming a reference

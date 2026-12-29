@@ -3,9 +3,11 @@
 //! Predeclared rules:
 //! - One process, one thread, release build, baseline target features, no
 //!   `target-cpu` override. The harness process is pinned by the caller.
-//! - Both arms use the same deterministic compact input, the same provider
-//!   plan, warm scratch, output ownership, allocation and drop policy. The bare
-//!   arm is `rustfft` plus one fresh output `Vec` allocation.
+//! - The gate compares against a bare arm that copies the same prebuilt compact
+//!   input into its fresh output `Vec`, with the same provider plan, warm
+//!   scratch, output ownership, allocation and drop policy. A constant-fill
+//!   bare arm is measured and reported next to it for continuity only; it is
+//!   not used by the gate.
 //! - 30 balanced blocks per length; order alternates inside each block. Each
 //!   sample is the mean per call of one block. The reported difference is the
 //!   median of the 30 paired per-call differences.
@@ -58,6 +60,12 @@ fn bare_call(values: &[Complex64], plan: &std::sync::Arc<dyn Fft<f64>>, scratch:
     std::hint::black_box(data);
 }
 
+fn constant_call(n: usize, plan: &std::sync::Arc<dyn Fft<f64>>, scratch: &mut [Complex64]) {
+    let mut data = vec![Complex64::new(1.0, 0.5); n];
+    plan.process_with_scratch(&mut data, scratch);
+    std::hint::black_box(data);
+}
+
 fn ours_call(op: &C2c, engine: &mut tenferro_core::engine::Engine, input: &Tensor) {
     let out = apply(op, engine, &[input]).unwrap();
     std::hint::black_box(out);
@@ -91,13 +99,15 @@ fn main() {
         for _ in 0..200 {
             ours_call(&op, &mut engine, &input);
             bare_call(&values, &plan, &mut scratch);
+            constant_call(n, &plan, &mut scratch);
         }
 
         let mut ours = Vec::with_capacity(blocks);
         let mut bare = Vec::with_capacity(blocks);
+        let mut constant = Vec::with_capacity(blocks);
         let mut aa_a = Vec::with_capacity(blocks);
         let mut aa_b = Vec::with_capacity(blocks);
-        println!("RAW length={n} block arm ours_ns bare_ns aa_a_ns aa_b_ns");
+        println!("RAW length={n} block arm ours_ns bare_ns constant_ns aa_a_ns aa_b_ns");
         for block in 0..blocks {
             let (a, b) = if block % 2 == 0 {
                 let t = Instant::now();
@@ -134,17 +144,27 @@ fn main() {
                 bare_call(&values, &plan, &mut scratch);
             }
             let aa2 = t.elapsed().as_nanos() as f64 / reps as f64;
+            let t = Instant::now();
+            for _ in 0..reps {
+                constant_call(n, &plan, &mut scratch);
+            }
+            let c = t.elapsed().as_nanos() as f64 / reps as f64;
             println!(
-                "RAW length={n} block={block} order={} ours_ns={a:.2} bare_ns={b:.2} aa_a_ns={aa1:.2} aa_b_ns={aa2:.2}",
+                "RAW length={n} block={block} order={} ours_ns={a:.2} bare_ns={b:.2} constant_ns={c:.2} aa_a_ns={aa1:.2} aa_b_ns={aa2:.2}",
                 if block % 2 == 0 { "AB" } else { "BA" }
             );
             ours.push(a);
             bare.push(b);
+            constant.push(c);
             aa_a.push(aa1);
             aa_b.push(aa2);
         }
         let mut diffs: Vec<f64> = ours.iter().zip(&bare).map(|(a, b)| a - b).collect();
         let diff_median = median(&mut diffs);
+        let mut constant_diffs: Vec<f64> = ours.iter().zip(&constant).map(|(a, c)| a - c).collect();
+        let constant_diff_median = median(&mut constant_diffs);
+        let mut constant_copy = constant.clone();
+        let constant_median = median(&mut constant_copy);
         let mut aa_diffs: Vec<f64> = aa_a.iter().zip(&aa_b).map(|(a, b)| (a - b).abs()).collect();
         let aa_median_abs = median(&mut aa_diffs);
         let mut bare_copy = bare.clone();
@@ -164,6 +184,11 @@ fn main() {
             bare_call(&values, &plan, &mut scratch);
         }
         let bare_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / 100.0;
+        ALLOCS.store(0, Ordering::Relaxed);
+        for _ in 0..100 {
+            constant_call(n, &plan, &mut scratch);
+        }
+        let constant_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / 100.0;
         let gate = if n == 4 {
             if diff_median <= 60.0 {
                 "PASS"
@@ -174,7 +199,7 @@ fn main() {
             "REPORT"
         };
         let line = format!(
-            "SUMMARY length={n} reps={reps} blocks={blocks} ours_median_ns={ours_median:.2} bare_median_ns={bare_median:.2} diff_median_ns={diff_median:.2} aa_median_abs_ns={aa_median_abs:.2} aa_limit_ns={validity:.2} valid={valid} ours_alloc_per_call={ours_alloc:.2} bare_alloc_per_call={bare_alloc:.2} gate={gate}"
+            "SUMMARY length={n} reps={reps} blocks={blocks} ours_median_ns={ours_median:.2} bare_median_ns={bare_median:.2} diff_median_ns={diff_median:.2} constant_median_ns={constant_median:.2} constant_diff_median_ns={constant_diff_median:.2} aa_median_abs_ns={aa_median_abs:.2} aa_limit_ns={validity:.2} valid={valid} ours_alloc_per_call={ours_alloc:.2} bare_alloc_per_call={bare_alloc:.2} constant_alloc_per_call={constant_alloc:.2} gate={gate}"
         );
         println!("{line}");
         decision.push(line);

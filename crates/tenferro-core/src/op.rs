@@ -365,6 +365,9 @@ impl Shapes {
     fn binary(&mut self, op: DimOp, left: Dim, right: Dim) -> Result<Dim, Error> {
         let left_value = self.check(left)?;
         let right_value = self.check(right)?;
+        if matches!(op, DimOp::FloorDiv) && right_value == Some(0) {
+            return Err(Error::Shape);
+        }
         if let (Some(a), Some(b)) = (left_value, right_value) {
             let value = match op {
                 DimOp::Add => a.checked_add(b),
@@ -1102,34 +1105,55 @@ fn dispatch_outputs(
     Ok(())
 }
 
-fn validate_destination(meta: &Meta, dest: &Tensor, mode: TargetMode) -> Result<(), Error> {
-    if dest.dtype() != meta.dtype {
+#[allow(clippy::too_many_arguments)]
+fn validate_destination_parts(
+    meta: &Meta,
+    dtype: DType,
+    layout: &Layout,
+    backing_len: usize,
+    is_read_only: bool,
+    writable_exclusive: bool,
+    mode: TargetMode,
+) -> Result<(), Error> {
+    if dtype != meta.dtype {
         return Err(TensorError::DType.into());
     }
-    if dest.layout().dims() != meta.dims.as_slice() {
+    if layout.dims() != meta.dims.as_slice() {
         return Err(Error::Shape);
     }
-    if !dest.layout().is_injective() {
+    if !layout.is_injective() {
         return Err(Error::Layout);
     }
-    let span = dest.layout().span().map_err(TensorError::from)?;
-    if span.end > dest.backing_len() {
+    let span = layout.span().map_err(TensorError::from)?;
+    if span.end > backing_len {
         return Err(Error::Layout);
     }
     match mode {
         TargetMode::Overwrite => {}
         TargetMode::Combine { alpha, beta } => {
-            alpha.validate(dest.dtype())?;
-            beta.validate(dest.dtype())?;
+            alpha.validate(dtype)?;
+            beta.validate(dtype)?;
         }
     }
-    if dest.is_read_only() {
+    if is_read_only {
         return Err(TensorError::ReadOnly.into());
     }
-    if !dest.writable_exclusive() {
+    if !writable_exclusive {
         return Err(TensorError::SharedStorage.into());
     }
     Ok(())
+}
+
+fn validate_destination(meta: &Meta, dest: &Tensor, mode: TargetMode) -> Result<(), Error> {
+    validate_destination_parts(
+        meta,
+        dest.dtype(),
+        dest.layout(),
+        dest.backing_len(),
+        dest.is_read_only(),
+        dest.writable_exclusive(),
+        mode,
+    )
 }
 
 fn element_size(dtype: DType) -> usize {
@@ -1141,46 +1165,51 @@ fn element_size(dtype: DType) -> usize {
     }
 }
 
-fn byte_span(tensor: &Tensor) -> Result<std::ops::Range<usize>, Error> {
-    let span = tensor.layout().span().map_err(TensorError::from)?;
-    let size = element_size(tensor.dtype());
+fn byte_span_for(
+    layout: &Layout,
+    dtype: DType,
+    backing_len: usize,
+    base_address: usize,
+) -> Result<std::ops::Range<usize>, Error> {
+    let span = layout.span().map_err(TensorError::from)?;
+    let size = element_size(dtype);
     let start = span.start.checked_mul(size).ok_or(Error::Layout)?;
     let end = span.end.checked_mul(size).ok_or(Error::Layout)?;
-    if end
-        > tensor
-            .backing_len()
-            .checked_mul(size)
-            .ok_or(Error::Layout)?
-    {
+    let backing_bytes = backing_len.checked_mul(size).ok_or(Error::Layout)?;
+    if end > backing_bytes {
         return Err(Error::Layout);
     }
+    let start = base_address.checked_add(start).ok_or(Error::Layout)?;
+    let end = base_address.checked_add(end).ok_or(Error::Layout)?;
     Ok(start..end)
 }
 
+fn byte_span(tensor: &Tensor) -> Result<std::ops::Range<usize>, Error> {
+    let base = tensor.base_address().map_err(Error::Tensor)?;
+    byte_span_for(tensor.layout(), tensor.dtype(), tensor.backing_len(), base)
+}
+
 fn ranges_overlap(a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> bool {
-    a.start < b.end && b.start < a.end
+    !a.is_empty() && !b.is_empty() && a.start < b.end && b.start < a.end
 }
 
 fn validate_overlaps<'a>(
     inputs: impl IntoIterator<Item = &'a Tensor>,
     destinations: &[&Tensor],
 ) -> Result<(), Error> {
-    let mut spans = InlineVec::<(&Tensor, std::ops::Range<usize>, bool), 8>::new();
+    let mut spans = InlineVec::<(std::ops::Range<usize>, bool), 8>::new();
     for input in inputs {
-        spans.push((input, byte_span(input)?, false));
+        spans.push((byte_span(input)?, false));
     }
     for dest in destinations {
-        spans.push((*dest, byte_span(dest)?, true));
+        spans.push((byte_span(dest)?, true));
     }
     let spans = spans.as_slice();
     for i in 0..spans.len() {
         for j in (i + 1)..spans.len() {
-            let (a, span_a, dest_a) = &spans[i];
-            let (b, span_b, dest_b) = &spans[j];
-            if a.storage_identity() == b.storage_identity()
-                && (*dest_a || *dest_b)
-                && ranges_overlap(span_a, span_b)
-            {
+            let (span_a, dest_a) = &spans[i];
+            let (span_b, dest_b) = &spans[j];
+            if (*dest_a || *dest_b) && ranges_overlap(span_a, span_b) {
                 return Err(Error::Overlap);
             }
         }
@@ -1192,10 +1221,10 @@ fn donation_candidate(
     op: &impl Op,
     owned: &[Tensor],
     meta: &Meta,
-    output_layout: &Layout,
-) -> Option<usize> {
-    if meta.dims.as_slice() != output_layout.dims() {
-        return None;
+    target_meta: &TargetMeta,
+) -> Result<Option<usize>, Error> {
+    if meta.dims.as_slice() != target_meta.layout.dims() {
+        return Ok(None);
     }
     for alias in op.aliases() {
         if alias.output != 0 {
@@ -1204,36 +1233,53 @@ fn donation_candidate(
         let Some(input) = owned.get(alias.input) else {
             continue;
         };
-        if input.dtype() != meta.dtype || input.is_read_only() || !input.writable_exclusive() {
+        // S2: only writable native storage that this handle owns exclusively
+        // may be donated. Adopted foreign storage stays with its owner.
+        if !input.is_native() || input.is_read_only() || !input.writable_exclusive() {
             continue;
         }
         let suitable = match alias.kind {
-            AliasKind::SameLayout => input.layout() == output_layout,
-            AliasKind::CompactRelabel => input.layout().dims() == output_layout.dims(),
+            AliasKind::SameLayout => input.layout() == &target_meta.layout,
+            AliasKind::CompactRelabel => input.layout().dims() == target_meta.layout.dims(),
         };
         if !suitable {
             continue;
         }
-        let identity = input.storage_identity();
-        if owned
-            .iter()
-            .enumerate()
-            .any(|(index, other)| index != alias.input && other.storage_identity() == identity)
+        if validate_destination_parts(
+            meta,
+            input.dtype(),
+            &target_meta.layout,
+            input.backing_len(),
+            input.is_read_only(),
+            input.writable_exclusive(),
+            target_meta.mode,
+        )
+        .is_err()
         {
             continue;
         }
-        let Ok(span) = input.layout().span() else {
-            continue;
-        };
-        let Ok(end) = output_layout.span() else {
-            continue;
-        };
-        if span.end > input.backing_len() || end.end > input.backing_len() {
-            continue;
+        let base = input.base_address().map_err(Error::Tensor)?;
+        let target_span = byte_span_for(
+            &target_meta.layout,
+            target_meta.dtype,
+            input.backing_len(),
+            base,
+        )?;
+        let mut overlap = false;
+        for (index, other) in owned.iter().enumerate() {
+            if index == alias.input {
+                continue;
+            }
+            if ranges_overlap(&target_span, &byte_span(other)?) {
+                overlap = true;
+                break;
+            }
         }
-        return Some(alias.input);
+        if !overlap {
+            return Ok(Some(alias.input));
+        }
     }
-    None
+    Ok(None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1333,17 +1379,17 @@ fn run_entry<const N: usize>(
         return Err(Error::Unsupported);
     }
 
-    let mut donated_block: Option<(usize, HostBlock)> = None;
+    let mut donated_block: Option<HostBlock> = None;
     if outputs.is_none() && count == 1 {
         if let Some(owned) = owned_inputs.as_deref_mut() {
-            if let Some(index) = donation_candidate(op, owned, &metas[0], &target_metas[0].layout) {
+            if let Some(index) = donation_candidate(op, owned, &metas[0], &target_metas[0])? {
                 let borrowed = owned[index].borrowed_storage()?;
                 let layout = owned[index].layout().clone();
                 let dtype = owned[index].dtype();
                 let borrowed_tensor = Tensor::from_block(layout, dtype, borrowed);
                 let original = std::mem::replace(&mut owned[index], borrowed_tensor);
                 let (block, _, _) = original.into_parts();
-                donated_block = Some((index, block));
+                donated_block = Some(block);
             }
         }
     }
@@ -1366,9 +1412,8 @@ fn run_entry<const N: usize>(
             }
             (_, _, Support::Unsupported) => unreachable!("checked above"),
         };
-        if let Some((donated_index, _)) = &donated_block {
-            if *donated_index == index {
-                let (_, block) = donated_block.take().expect("checked donation index");
+        if index == 0 {
+            if let Some(block) = donated_block.take() {
                 records.push(TargetRecord::donated(meta.dtype, layout, block));
                 continue;
             }

@@ -52,3 +52,11 @@ Orientation run on minisforum-w5 after the refactor (not the authoritative gate 
 | 1024 | 3866.20 ns | 3133.95 ns | 735.90 ns | 20.05 ns | true | 0 | 1 |
 
 Raw samples: `docs/worklogs/2026-12-29-one-route-cpu-fft-gate-raw-after-entry-refactor.txt`. Load average before the run was 9.29 / 10.32 / 8.24; pinned to CPU 2. The minisforum numbers are orientation only and do not decide the 60 ns gate.
+
+## Audit fixes before the evo2 gate
+
+- Donation now goes through the common destination validation (`validate_destination_parts`) and rejects adopted external storage, shared/read-only storage, insufficient extent and overlap with any other input's enclosing byte span. Tests: `donation_does_not_reuse_adopted_external_storage` and `donation_is_skipped_when_another_owned_input_overlaps_its_span` (the first failed at `6cfc1574a`).
+- Host overlap validation compares absolute enclosing byte spans across separately described descriptors, not just matching storage identities, and treats empty spans as non-overlapping. Tests: `k3_overlap_uses_enclosing_byte_spans_across_separate_descriptors` and `k3_overlap_rejects_interleaved_views_on_enclosing_spans` (both failed at `6cfc1574a`).
+- S2 intrusive native exclusivity: the soundness argument (who can create/upgrade a reference and the Release/Acquire ordering against a last drop on another thread) is recorded in `storage/native.rs`. Miri tests cover a unique owner, a shared owner and a last reference dropped on another thread (`s2_unique_owner_writes`, `s2_shared_owner_is_rejected`, `s2_last_reference_dropped_on_another_thread`).
+- O2 concrete inference at rank 8 allocates nothing (`o2_concrete_alloc.rs`); symbolic floor division by concrete zero is rejected.
+- Gate harness: the bare arm copies the same prebuilt input into its fresh output; the constant-fill arm is reported next to it for continuity only. The n = 4 limit remains 60 ns. The authoritative evo2 run with this harness is pending bench; no evo2 number is claimed here.

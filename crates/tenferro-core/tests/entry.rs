@@ -728,6 +728,125 @@ impl Op for TwoEcho {
 }
 
 #[test]
+fn donation_does_not_reuse_adopted_external_storage() {
+    let mut engine = engine();
+    let buffer = hostbuf::Buffer::from(vec![7.0_f64, 8.0]);
+    let input: Tensor = Tensor::from_host_buffer(Layout::compact(&[2]).unwrap(), buffer)
+        .ok()
+        .unwrap()
+        .cast::<Dyn, Dyn>()
+        .unwrap();
+    let original = input.map().unwrap().host::<f64>().unwrap().ptr();
+    let output = apply_owned(&Echo, &mut engine, vec![input]).unwrap();
+    assert_ne!(output.map().unwrap().host::<f64>().unwrap().ptr(), original);
+    assert_eq!(read_f64(&output), [7.0, 8.0]);
+}
+
+#[test]
+fn k3_overlap_uses_enclosing_byte_spans_across_separate_descriptors() {
+    #[derive(Debug)]
+    struct OverlapProbe;
+    impl Op for OverlapProbe {
+        fn infer(&self, _: &mut Shapes, _: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+            outputs.push(Meta {
+                dtype: DType::F64,
+                dims: Dims::new(&[3]),
+            });
+            Ok(())
+        }
+        fn run(&self, _: Call<'_>) -> Result<(), Error> {
+            Err(Error::Unsupported)
+        }
+    }
+
+    let mut engine = engine();
+    let mut buffer = hostbuf::Buffer::from(vec![10.0_f64, 20.0, 30.0]);
+    let ptr = std::ptr::NonNull::new(buffer.as_mut_slice().as_mut_ptr()).unwrap();
+    // SAFETY: the backing buffer stays alive and immutable for the duration of
+    // this test; OverlapProbe never writes.
+    let owner = unsafe { ReadOnlyHost::new(ptr, 3, true, || {}) };
+    let input: Tensor = Tensor::from_read_only_host(Layout::new(&[2], &[1], 1).unwrap(), owner)
+        .ok()
+        .unwrap()
+        .cast::<Dyn, Dyn>()
+        .unwrap();
+    let mut dest: Tensor = Tensor::from_host_buffer(Layout::compact(&[3]).unwrap(), buffer)
+        .ok()
+        .unwrap()
+        .cast::<Dyn, Dyn>()
+        .unwrap();
+    let result = run_into(
+        &OverlapProbe,
+        &mut engine,
+        &[&input],
+        std::slice::from_mut(&mut dest),
+    );
+    assert!(matches!(result, Err(Error::Overlap)));
+    assert_eq!(read_f64(&dest), [10.0, 20.0, 30.0]);
+}
+
+#[test]
+fn k3_overlap_rejects_interleaved_views_on_enclosing_spans() {
+    let mut engine = engine();
+    // Two separately described views over one allocation. Their logical
+    // elements are interleaved (0,2 and 1,3), but the enclosing spans overlap.
+    let mut backing = hostbuf::Buffer::from(vec![1.0_f64, 2.0, 3.0, 4.0]);
+    let ptr = std::ptr::NonNull::new(backing.as_mut_slice().as_mut_ptr()).unwrap();
+    // SAFETY: the adopted destination keeps the allocation alive and the test
+    // asserts rejection before any write.
+    let owner = unsafe { ReadOnlyHost::new(ptr, 4, true, || {}) };
+    let input: Tensor = Tensor::from_read_only_host(Layout::new(&[2], &[2], 0).unwrap(), owner)
+        .ok()
+        .unwrap()
+        .cast::<Dyn, Dyn>()
+        .unwrap();
+    let mut dest: Tensor = Tensor::from_host_buffer(Layout::new(&[2], &[2], 1).unwrap(), backing)
+        .ok()
+        .unwrap()
+        .cast::<Dyn, Dyn>()
+        .unwrap();
+    let result = run_into(
+        &constant(&[2], 5.0),
+        &mut engine,
+        &[&input],
+        std::slice::from_mut(&mut dest),
+    );
+    assert!(matches!(result, Err(Error::Overlap)));
+    assert_eq!(read_logical_f64(&dest), [2.0, 4.0]);
+}
+
+#[test]
+fn donation_is_skipped_when_another_owned_input_overlaps_its_span() {
+    let mut engine = engine();
+    let donor: Tensor = Tensor::new([2], &[1.0_f64, 2.0])
+        .unwrap()
+        .cast::<Dyn, Dyn>()
+        .unwrap();
+    let donor_ptr = donor.map().unwrap().host::<f64>().unwrap().ptr();
+    // SAFETY: `donor` keeps the allocation alive; after overlap rejection the
+    // op writes to a fresh output and leaves `donor` unchanged.
+    let owner = unsafe {
+        ReadOnlyHost::new(
+            std::ptr::NonNull::new(donor_ptr.cast_mut()).unwrap(),
+            2,
+            true,
+            || {},
+        )
+    };
+    let overlapping: Tensor = Tensor::from_read_only_host(Layout::compact(&[2]).unwrap(), owner)
+        .ok()
+        .unwrap()
+        .cast::<Dyn, Dyn>()
+        .unwrap();
+    let output = apply_owned(&TwoEcho, &mut engine, vec![donor, overlapping]).unwrap();
+    assert_ne!(
+        output.map().unwrap().host::<f64>().unwrap().ptr(),
+        donor_ptr
+    );
+    assert_eq!(read_f64(&output), [1.0, 2.0]);
+}
+
+#[test]
 fn donation_happens_only_when_s2_holds_and_result_matches() {
     let mut engine = engine();
     let input: Tensor = Tensor::new([2], &[1.0_f64, 2.0])
