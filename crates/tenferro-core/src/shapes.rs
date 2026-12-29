@@ -713,21 +713,55 @@ impl Shapes {
         if inputs.len() != self.inputs {
             return Err(Error::Shape);
         }
+        let input = |expr: &ShapeExpr| match *expr {
+            ShapeExpr::Input(index) => Dim::new(inputs[index]).concrete(),
+            ShapeExpr::Binary { .. } => None,
+        };
+        self.evaluate(self.exprs.iter().map(input).collect())
+    }
+
+    /// O3: checks the extents that a kernel found, given with the dims that
+    /// `infer` declared for them, against each other and against the guards.
+    ///
+    /// A guard that these extents do not determine fails: nothing else will
+    /// ever decide it.
+    pub(crate) fn check_actual(
+        &self,
+        found: impl Iterator<Item = (Dim, usize)>,
+    ) -> Result<(), Error> {
+        let mut extents = vec![None; self.exprs.len()];
+        for (dim, actual) in found {
+            let declared = match (self.check(dim)?, dim.kind()) {
+                (None, DimKind::Symbolic { id, .. }) => extents[id as usize].replace(actual),
+                (concrete, _) => concrete,
+            };
+            if declared.is_some_and(|declared| declared != actual) {
+                return Err(Error::Shape);
+            }
+        }
+        self.evaluate(extents).map(|_| ())
+    }
+
+    /// Completes the known `extents`, one slot per expression, and checks the
+    /// guards. A known extent that contradicts its expression is an error.
+    fn evaluate(&self, extents: Vec<Option<usize>>) -> Result<Bindings, Error> {
         let mut bound = Bindings {
             owner: self.owner,
-            extents: Vec::with_capacity(self.exprs.len()),
+            extents,
         };
-        for expr in &self.exprs {
+        for (index, expr) in self.exprs.iter().enumerate() {
             // An operand was recorded before its expression. A failed operand
             // fails the expressions that use it, and no others.
-            let extent = match *expr {
-                ShapeExpr::Input(index) => Dim::new(inputs[index]).concrete(),
-                ShapeExpr::Binary { op, left, right } => bound
-                    .extent(left)
-                    .and_then(|a| Ok(op.eval(a, bound.extent(right)?)))
-                    .unwrap_or(None),
+            let ShapeExpr::Binary { op, left, right } = *expr else {
+                continue;
             };
-            bound.extents.push(extent);
+            if let (Ok(a), Ok(b)) = (bound.extent(left), bound.extent(right)) {
+                let value = op.eval(a, b);
+                let known = std::mem::replace(&mut bound.extents[index], value);
+                if known.is_some() && known != value {
+                    return Err(Error::Shape);
+                }
+            }
         }
         for guard in &self.guards {
             if !guard

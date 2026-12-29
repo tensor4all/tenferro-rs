@@ -3,14 +3,14 @@
 use std::sync::Mutex;
 
 use tenferro_core::{
-    engine::{Device, Engine},
+    engine::{Device, Engine, EngineTarget},
     layout::Layout,
     op::{
-        apply, apply_outputs, run_into, run_into_with_modes, Call, Dims, Error, Extent, Meta,
-        Metas, Op, Shapes, NO_INPUTS,
+        apply, apply_outputs, run_into, run_into_with_modes, Call, Dim, Dims, Error, Extent, Meta,
+        Metas, Op, Shapes, Support, NO_INPUTS,
     },
     storage::HostPool,
-    target::{Coeff, TargetMode},
+    target::{Coeff, TargetMeta, TargetMode},
     tensor::{DType, Tensor},
 };
 
@@ -165,8 +165,12 @@ const PADDING: f64 = 99.0;
 
 /// A `[2, 3]` destination with a hole after every column.
 fn padded() -> Tensor {
-    let buffer = hostbuf::Buffer::from(vec![PADDING; 8]);
-    Tensor::from_host_buffer(Layout::new(&[ROWS, 3], &[1, 3], 0).unwrap(), buffer)
+    padded_with(3)
+}
+
+fn padded_with(cols: usize) -> Tensor {
+    let buffer = hostbuf::Buffer::from(vec![PADDING; 3 * cols - 1]);
+    Tensor::from_host_buffer(Layout::new(&[ROWS, cols], &[1, 3], 0).unwrap(), buffer)
         .ok()
         .unwrap()
         .into_dyn()
@@ -233,4 +237,103 @@ fn a_bounded_result_is_combined_once_its_shape_is_accepted() {
     run_into_with_modes(&op, &mut engine, NO_INPUTS, &mut y, &[mode]).unwrap();
     let combined = [0.0, 2.0, 0.0, 4.0, 6.0, 0.0, 8.0, 10.0].map(|v| v + PADDING);
     assert_eq!(values(&y[0]), combined);
+}
+
+/// Two deferred outputs whose columns `infer` relates to each other.
+#[derive(Debug)]
+struct Related {
+    columns: fn(&mut Shapes) -> Result<[Dim; 2], Error>,
+    actual: [usize; 2],
+    /// No kernel for a second output of this many columns.
+    refused: Option<usize>,
+}
+
+impl Op for Related {
+    fn infer(&self, cx: &mut Shapes, _: &[Meta], y: &mut Metas) -> Result<(), Error> {
+        for cols in (self.columns)(cx)? {
+            let dims = Dims::from(&[Dim::new(ROWS), cols][..]);
+            y.push(Meta::new(DType::F64, dims).with_extent(Extent::Deferred));
+        }
+        Ok(())
+    }
+
+    fn support(&self, _: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        // The extents are open in the first request and exact in the second.
+        match y[1].meta.dims[1].concrete() {
+            Some(cols) if self.refused == Some(cols) => Support::Unsupported,
+            _ => Support::Native,
+        }
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (mut e, _, y) = call.open(self)?;
+        for (y, cols) in y.iter_mut().zip(self.actual) {
+            e.allocate(y, &[ROWS, cols])?;
+            y.acquire_fresh::<f64>()?.fill(1.0)?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn guards_and_support_are_decided_for_the_actual_shapes_before_any_caller_write() {
+    type Columns = fn(&mut Shapes) -> Result<[Dim; 2], Error>;
+    let equal: Columns = |cx| {
+        let (a, b) = (cx.symbolic()?, cx.symbolic()?);
+        cx.same(a, b)?;
+        Ok([a, b])
+    };
+    let one_symbol: Columns = |cx| cx.symbolic().map(|a| [a, a]);
+    let one_more: Columns = |cx| {
+        let a = cx.symbolic()?;
+        Ok([a, cx.add(a, Dim::new(1))?])
+    };
+    let undetermined: Columns = |cx| {
+        let (a, b, unseen) = (cx.symbolic()?, cx.symbolic()?, cx.symbolic()?);
+        cx.at_least(unseen, a)?;
+        Ok([a, b])
+    };
+    let mut engine = Engine::new(Host);
+    let cases = [
+        (equal, [3, 2], None, "invalid operation shape or arity"),
+        (one_symbol, [3, 2], None, "invalid operation shape or arity"),
+        (one_more, [3, 3], None, "invalid operation shape or arity"),
+        (
+            undetermined,
+            [3, 3],
+            None,
+            "invalid operation shape or arity",
+        ),
+        (one_more, [2, 3], Some(3), "unsupported invocation"),
+        (equal, [3, 3], None, ""),
+        (one_symbol, [2, 2], None, ""),
+        (one_more, [2, 3], Some(2), ""),
+    ];
+    for (columns, actual, refused, message) in cases {
+        let op = Related {
+            columns,
+            actual,
+            refused,
+        };
+        // Every destination has the shape that the kernel finds, so only the
+        // guard or the support decision can refuse the call.
+        let mut y = actual.map(padded_with);
+        let into = run_into(&op, &mut engine, NO_INPUTS, &mut y);
+        let fresh = apply_outputs(&op, &mut engine, NO_INPUTS).map(|_| ());
+        for result in [into, fresh] {
+            assert_eq!(
+                result.map_or_else(|e| e.to_string(), |()| String::new()),
+                message
+            );
+        }
+        for y in &y {
+            let written = values(y).iter().filter(|&&v| v != PADDING).count();
+            let expected = if message.is_empty() {
+                y.layout().dims().iter().product()
+            } else {
+                0
+            };
+            assert_eq!(written, expected);
+        }
+    }
 }

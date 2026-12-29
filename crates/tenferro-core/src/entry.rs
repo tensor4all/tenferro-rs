@@ -11,7 +11,7 @@ use crate::{
     error::Error,
     inline::{InlineVec, Slots},
     layout::Layout,
-    op::{Call, Extent, Meta, Metas, Op, Operand, Shapes, Support},
+    op::{Call, Combine, Extent, Meta, Metas, Op, Operand, Shapes, Support},
     storage::{Reach, Storage},
     target::{Origin, Target, TargetMeta, TargetMode, TargetState},
     tensor::{DType, Rk, Tensor, TensorError, Ty, View},
@@ -333,7 +333,8 @@ fn invoke<O: Op>(
         x.push(input.tensor().meta());
     }
     let mut y = Metas::new();
-    op.infer(&mut Shapes::new(), &x, &mut y)?;
+    let mut shapes = Shapes::new();
+    op.infer(&mut shapes, &x, &mut y)?;
 
     let support = match &request {
         Request::Into { outputs, modes } => {
@@ -358,7 +359,8 @@ fn invoke<O: Op>(
     let mut targets = Slots::<Target<'_>, 4>::new();
     // O3: while an actual shape can still be refused, no destination of the
     // call may change, so all of them are staged.
-    let direct = support == Support::Native && y.iter().all(|y| y.extent == Extent::Exact);
+    let open = y.iter().any(|y| y.extent != Extent::Exact);
+    let direct = support == Support::Native && !open;
     let staged = !direct && matches!(request, Request::Into { .. });
     match &mut request {
         Request::Into { outputs, modes } if !staged => {
@@ -416,12 +418,57 @@ fn invoke<O: Op>(
         // and a fresh output is compact, so its span has no other elements.
         unsafe { output.set_readable() };
     }
-    match request {
-        Request::Into { outputs, modes } if staged => {
-            commit_staged(engine, &y, fresh, outputs, modes)
-        }
-        _ => Ok(()),
+    if !open && !staged {
+        return Ok(());
     }
+    let mut destinations = match request {
+        Request::Into { outputs, modes } => Some((outputs, modes)),
+        Request::One | Request::All => None,
+    };
+    if open {
+        let requested = destinations
+            .as_ref()
+            .map(|(outputs, modes)| (&**outputs, *modes));
+        accept_actual(op, engine, &x, &y, &shapes, fresh, requested)?;
+    }
+    match &mut destinations {
+        Some((outputs, modes)) => commit_staged(engine, &y, fresh, outputs, *modes),
+        None => Ok(()),
+    }
+}
+
+/// O3: decides again, for the actual shapes, what was provisional while some
+/// extents were open. All outputs are accepted, or no caller byte changes.
+#[cold]
+fn accept_actual(
+    op: &impl Op,
+    engine: &Engine,
+    x: &[Meta],
+    y: &[Meta],
+    shapes: &Shapes,
+    fresh: &[Tensor],
+    destinations: Option<(&[Tensor], Option<&[TargetMode]>)>,
+) -> Result<(), Error> {
+    let deferred = y.iter().zip(fresh);
+    shapes.check_actual(
+        deferred
+            .filter(|(meta, _)| meta.extent == Extent::Deferred)
+            .flat_map(|(meta, output)| {
+                let actual = output.layout().dims().iter().copied();
+                meta.dims.iter().copied().zip(actual)
+            }),
+    )?;
+    let mut actual = Metas::new();
+    for output in fresh {
+        actual.push(output.meta());
+    }
+    let (written, modes) = destinations.unwrap_or((fresh, None));
+    let mut shaped = written.iter().zip(actual.iter());
+    if !shaped.all(|(output, meta)| meta.dims.is(output.layout().dims())) {
+        return Err(Error::Shape);
+    }
+    let layouts = written.iter().map(|output| Some(output.layout()));
+    support_of(op, engine, x, &actual, layouts, modes).map(|_| ())
 }
 
 /// Adds an output with its layout but without storage. A deferred output has
@@ -594,7 +641,9 @@ fn donate(
     Ok(())
 }
 
-/// O3, K4: checks all actual shapes, then updates the destinations.
+/// K4, O3: updates the destinations from the staged results, whose shapes were
+/// accepted. The combine kernel has to take all of them before the first one
+/// changes.
 fn commit_staged(
     engine: &mut Engine,
     y: &[Meta],
@@ -602,9 +651,11 @@ fn commit_staged(
     outputs: &mut [Tensor],
     modes: Option<&[TargetMode]>,
 ) -> Result<(), Error> {
-    let mut pairs = outputs.iter().zip(staged);
-    if !pairs.all(|(output, result)| output.layout().dims() == result.layout().dims()) {
-        return Err(Error::Shape);
+    for (index, (output, result)) in outputs.iter().zip(staged).enumerate() {
+        let x = [result.meta()];
+        let layout = std::iter::once(Some(output.layout()));
+        let mode = [mode_of(modes, index)];
+        support_of(&Combine, engine, &x, &x, layout, Some(&mode))?;
     }
     for (index, ((output, result), meta)) in outputs.iter_mut().zip(staged).zip(y).enumerate() {
         let mode = mode_of(modes, index);
