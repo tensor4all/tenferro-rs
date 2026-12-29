@@ -7,7 +7,7 @@ The contract is [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453); 
 | Clauses | Status |
 | --- | --- |
 | S1–S6, including S5a | Not verified. The retirement fixture models completion but does not exercise provider admission, quarantine, transfers, or allocation lifetime. |
-| T1–T7 | Not implemented. |
+| T1–T7 | Partial: native host tensors carry dtype and rank claims, support checked casts and read-only weakening, and map owned and read-only host storage. See `tensor_claims.rs` and the tensor doctests. Device and external tensor integration, shape transforms and mutable mappings are not implemented. |
 | K1–K5, including K3a and K3b | Not implemented. |
 | E1–E6, including E3a and E5a | `delayed_fft_eviction_and_shutdown_retire_outside_runtime_lock` checks that an evicted plan stays owned until its queued FFT completes and then drops outside the simulated runtime lock. No production engine is tested. The E4 lane split is out of scope. |
 | O1–O3 | Not implemented. |
