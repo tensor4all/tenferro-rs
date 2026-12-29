@@ -1,0 +1,50 @@
+use super::*;
+
+#[test]
+fn named_libraries_come_before_the_default_ones() {
+    let named = candidates(Some(OsStr::new("/a/libcufft.so::/b/libcufft.so")));
+    assert_eq!(named[..2], ["/a/libcufft.so", "/b/libcufft.so"]);
+    assert_eq!(named[2..], SONAMES);
+    assert_eq!(candidates(None), SONAMES);
+}
+
+#[test]
+fn a_missing_library_is_a_device_error_that_names_every_attempt() {
+    let paths = ["/missing/libcufft-a.so", "/missing/libcufft-b.so"].map(OsString::from);
+    let Err(Error::Device(text)) = Cufft::open(&paths) else {
+        panic!("the libraries do not exist");
+    };
+    assert!(text.contains("libcufft-a.so") && text.contains("libcufft-b.so"));
+}
+
+#[test]
+fn a_library_without_the_functions_is_refused() {
+    // The C library is present wherever these tests run.
+    let Err(Error::Device(text)) = Cufft::open(&["libc.so.6".into()]) else {
+        panic!("the C library has no cuFFT functions");
+    };
+    assert!(text.contains("cufftGetVersion"));
+}
+
+#[test]
+fn a_status_names_the_function_and_the_reason() {
+    assert!(check("cufftCreate", 0).is_ok());
+    let Err(Error::Device(text)) = check("cufftExecC2C", 13) else {
+        panic!("status 13 is a failure");
+    };
+    assert_eq!(text, "cufftExecC2C failed with status 13 (NO_WORKSPACE)");
+}
+
+#[test]
+#[ignore = "requires the cuFFT library"]
+fn cufft_has_every_function() {
+    let cufft = Cufft::load().unwrap();
+    let mut version = 0;
+    // SAFETY: the call writes one integer.
+    check("cufftGetVersion", unsafe {
+        (cufft.get_version)(&mut version)
+    })
+    .unwrap();
+    println!("cuFFT {version}");
+    assert!(version >= 10_000);
+}

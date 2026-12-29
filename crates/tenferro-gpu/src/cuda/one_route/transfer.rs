@@ -32,7 +32,7 @@ impl Cuda {
             Ok(buffer) => buffer,
             Err(error) => return Err(self.refused(error)),
         };
-        let memory = Box::new(self.memory(Buffer::Filled(buffer)));
+        let memory = Box::new(self.wrap(Buffer::Filled(buffer)));
         // SAFETY: the enqueued copy fills the memory with the elements of the
         // compact `layout`, before all later work of the stream.
         let tensor = unsafe { Tensor::from_device(layout, dtype, memory) };

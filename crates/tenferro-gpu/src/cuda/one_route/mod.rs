@@ -26,6 +26,7 @@
 //! }
 //! ```
 
+mod context;
 mod memory;
 mod raw;
 mod retire;
@@ -45,6 +46,7 @@ use tenferro_core::{
     tensor::{DType, Tensor, View},
 };
 
+pub use context::Context;
 pub use memory::Memory;
 pub use raw::{Keepalive, Scope};
 
@@ -189,7 +191,48 @@ impl Cuda {
         }
     }
 
-    fn memory(&self, buffer: Buffer) -> Memory {
+    /// Allocates uninitialised device memory that a kernel owns, such as the
+    /// work area of a vendor plan. It never becomes a tensor.
+    ///
+    /// Memory for one call only is
+    /// [`Execution::device_scratch`](tenferro_core::engine::Execution::device_scratch).
+    ///
+    /// # Errors
+    /// Returns [`Error::Device`] if the memory is not available, and
+    /// [`Error::EngineBroken`] while the completion of earlier work is unproven.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::op::Error;
+    /// use tenferro_gpu::cuda::one_route::{Cuda, Memory};
+    /// fn work_area(cuda: &mut Cuda) -> Result<Memory, Error> { cuda.memory(1024) }
+    /// ```
+    pub fn memory(&mut self, bytes: usize) -> Result<Memory, Error> {
+        self.prepare()?;
+        match self.runtime.alloc_uninit(bytes, ALIGNMENT) {
+            Ok(buffer) => Ok(self.wrap(Buffer::Fresh(buffer))),
+            Err(error) => Err(self.refused(error)),
+        }
+    }
+
+    /// The context in which all work of this engine runs.
+    ///
+    /// # Errors
+    /// Returns [`Error::Device`] if the driver refuses it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::op::Error;
+    /// use tenferro_gpu::cuda::one_route::Cuda;
+    /// fn is_healthy(cuda: &Cuda) -> Result<(), Error> { cuda.context()?.enter(|| ()) }
+    /// ```
+    pub fn context(&self) -> Result<Context, Error> {
+        Context::retain(self.runtime.ordinal())
+    }
+
+    fn wrap(&self, buffer: Buffer) -> Memory {
         Memory::new(buffer, self.domain, &self.retirement)
     }
 }
@@ -200,11 +243,7 @@ impl Device for Cuda {
     }
 
     fn allocate(&mut self, bytes: usize) -> Result<Box<dyn DeviceMemory>, Error> {
-        self.prepare()?;
-        match self.runtime.alloc_uninit(bytes, ALIGNMENT) {
-            Ok(buffer) => Ok(Box::new(self.memory(Buffer::Fresh(buffer)))),
-            Err(error) => Err(self.refused(error)),
-        }
+        Ok(Box::new(Cuda::memory(self, bytes)?))
     }
 
     fn upload(&mut self, bytes: &[u8], layout: Layout, dtype: DType) -> Result<Tensor, Error> {
@@ -324,6 +363,30 @@ pub trait CudaExt {
         keep: Vec<Keepalive>,
         enqueue: impl FnOnce(&Scope<'_>) -> Result<R, Error>,
     ) -> Result<R, Error>;
+
+    /// Waits until all work of the engine is complete, and destroys what it
+    /// kept. [`DeviceStats::barriers`] counts the waits.
+    ///
+    /// # Errors
+    /// Returns [`Error::EngineBroken`] if completion cannot be proven, which
+    /// also breaks the engine, and [`Error::Placement`] on an engine of another
+    /// backend.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::{engine::{Execution, Lease}, op::Error};
+    /// use tenferro_gpu::cuda::one_route::CudaExt;
+    /// fn finish<P>(e: &mut Execution<'_>, plan: Lease<P>) -> Result<(), Error> {
+    ///     if let Err(error) = e.wait() {
+    ///         // The device may still use the plan, so nobody else may.
+    ///         std::mem::forget(plan);
+    ///         return Err(error);
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
+    fn wait(&mut self) -> Result<(), Error>;
 }
 
 impl CudaExt for Execution<'_> {
@@ -341,6 +404,14 @@ impl CudaExt for Execution<'_> {
         // SAFETY: forwarded to the caller.
         match unsafe { cuda.submit(keep, enqueue) } {
             // The kernel cannot hide it by dropping the error.
+            Err(Error::EngineBroken(cause)) => Err(self.completion_unproven(cause)),
+            result => result,
+        }
+    }
+
+    fn wait(&mut self) -> Result<(), Error> {
+        let cuda = self.device_mut::<Cuda>().ok_or(Error::Placement)?;
+        match cuda.finish() {
             Err(Error::EngineBroken(cause)) => Err(self.completion_unproven(cause)),
             result => result,
         }

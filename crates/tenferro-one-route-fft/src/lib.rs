@@ -1,4 +1,5 @@
-//! Stage 1 complex FFT for the validated host route.
+//! Stage 1 complex FFT for the validated route: on the host, and with the
+//! feature `cuda` on a CUDA engine.
 //!
 //! ```
 //! use num_complex::Complex64;
@@ -17,13 +18,16 @@
 //! # Ok::<(), tenferro_core::op::Error>(())
 //! ```
 
+#[cfg(feature = "cuda")]
+pub mod cuda;
+
 use num_complex::Complex;
 use rustfft::{Fft, FftDirection, FftNum, FftPlanner};
 use std::sync::Arc;
 use tenferro_core::{
-    engine::Execution,
-    op::{Alias, AliasKind, Call, Dim, Error, Meta, Metas, Op, Operand, Shapes},
-    target::Target,
+    engine::{EngineTarget, Execution},
+    op::{Alias, AliasKind, Call, Dim, Error, Meta, Metas, Op, Operand, Shapes, Support},
+    target::{Target, TargetMeta},
     tensor::{DType, Element},
 };
 use tenferro_cpu::one_route::CpuExt;
@@ -210,14 +214,36 @@ impl Op for C2c {
         }]
     }
 
+    /// The CUDA kernel does not scale yet, and a device without it refuses
+    /// the call in `run`.
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        let direct = y.iter().all(TargetMeta::is_compact_overwrite);
+        if target.is_host() {
+            if direct {
+                Support::Native
+            } else {
+                Support::WithTemporary
+            }
+        } else if cfg!(feature = "cuda") && direct && self.scale(1).is_none() {
+            Support::Native
+        } else {
+            Support::Unsupported
+        }
+    }
+
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         let (mut e, x, y) = call.open(self)?;
-        if e.cpu().is_none() {
-            return Err(Error::Unsupported);
-        }
         let ([x], [y]) = (x, y) else {
             return Err(Error::Shape);
         };
+        if e.cpu().is_none() {
+            #[cfg(feature = "cuda")]
+            if self.scale(1).is_none() {
+                let axis = self.axis(y.layout().dims().len())?;
+                return cuda::transform(&mut e, axis, self.direction, *x, y);
+            }
+            return Err(Error::Unsupported);
+        }
         match y.dtype() {
             DType::C32 => self.host::<f32>(&mut e, *x, y),
             DType::C64 => self.host::<f64>(&mut e, *x, y),

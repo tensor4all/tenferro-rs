@@ -241,6 +241,13 @@ impl Cuda {
         idle
     }
 
+    /// Waits for all submitted work, on behalf of a kernel.
+    pub(super) fn finish(&mut self) -> Result<(), Error> {
+        self.prepare()?;
+        self.synchronize()
+            .map_err(|error| self.unproven(error.to_string()))
+    }
+
     /// Checks that work can be submitted, and destroys what earlier work kept.
     pub(super) fn prepare(&mut self) -> Result<(), Error> {
         if let Some(cause) = self.retirement.lost() {

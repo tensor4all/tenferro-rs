@@ -2154,6 +2154,7 @@ name = "tenferro-one-route-fft"
 version = "0.19.0"
 dependencies = [
  "hostbuf",
+ "libloading 0.8.9",
  "num-complex",
  "rustfft",
  "tenferro-core",
