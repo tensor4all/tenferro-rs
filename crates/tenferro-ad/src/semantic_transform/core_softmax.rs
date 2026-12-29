@@ -135,15 +135,33 @@ fn broadcast_mask<E: AdEmitter>(
     reference: E::Value,
     role: SemanticTransformRole,
 ) -> Result<E::Value, SemanticAdTransformError> {
-    let target = builder.value_metadata(reference)?.shape().to_vec();
+    let target = value_shape_plan(builder, reference, role, "softmax mask target")?;
     let source = builder.value_metadata(mask)?.shape();
-    if source == target.as_slice() {
+    let same_shape = source.len() == target.shape.len()
+        && source
+            .iter()
+            .zip(&target.shape)
+            .all(|(extent, target)| match extent {
+                ShapeExtent::Exact(source) | ShapeExtent::UpperBound(source) => source == target,
+                ShapeExtent::Unknown => false,
+            });
+    if same_shape {
         return Ok(mask);
     }
-    let dims = (target.len() - source.len()..target.len()).collect();
-    let shape = shape_plan(&target, role, "softmax mask target")?;
-    Ok(broadcast_value_in_dim_to_shape(
-        builder, mask, &shape, dims,
+    if source.len() > target.shape.len() {
+        return Err(SemanticAdTransformError::UnsupportedMetadata {
+            role,
+            message: "softmax mask rank exceeds the reference rank".into(),
+        });
+    }
+    let leading = target.shape.len() - source.len();
+    let dims = (leading..target.shape.len()).collect();
+    let broadcast = broadcast_value_in_dim_to_shape(builder, mask, &target, dims)?;
+    Ok(truncate_value_to_dynamic_axes(
+        builder,
+        broadcast,
+        reference,
+        &target.dynamic_axes,
     )?)
 }
 

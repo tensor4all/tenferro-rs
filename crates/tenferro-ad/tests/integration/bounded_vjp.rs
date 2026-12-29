@@ -19,8 +19,11 @@ enum Chain {
     BroadcastMultiply,
     Reverse,
     ReduceRows,
+    ReduceColumns,
     TransposeExp,
     ExpandBroadcast,
+    BoundedSingletonBroadcast,
+    ReshapeFlatExp,
 }
 
 impl Chain {
@@ -30,7 +33,8 @@ impl Chain {
 
     fn rank(self, input_rank: usize) -> usize {
         match self {
-            Self::ReduceRows => input_rank - 1,
+            Self::ReduceRows | Self::ReduceColumns => input_rank - 1,
+            Self::ReshapeFlatExp => 1,
             Self::ExpandBroadcast => input_rank + 1,
             _ => input_rank,
         }
@@ -120,6 +124,9 @@ fn bounded_program(
         Chain::ReduceRows => builder
             .add_op(CoreSemanticOp::ReduceSum { axes: vec![0] }, &[x])
             .unwrap()[0],
+        Chain::ReduceColumns => builder
+            .add_op(CoreSemanticOp::ReduceSum { axes: vec![1] }, &[x])
+            .unwrap()[0],
         Chain::TransposeExp => {
             let transposed = builder
                 .add_op(CoreSemanticOp::Transpose { perm: vec![1, 0] }, &[x])
@@ -145,6 +152,39 @@ fn bounded_program(
                 &[x],
             )
             .unwrap()[0],
+        Chain::BoundedSingletonBroadcast => builder
+            .add_op(
+                CoreSemanticOp::BroadcastInDim {
+                    shape: vec![
+                        DimExpr::InputDim {
+                            input_idx: 0,
+                            axis: 0,
+                        },
+                        DimExpr::Const(3),
+                    ],
+                    dims: vec![0, 1],
+                },
+                &[x],
+            )
+            .unwrap()[0],
+        Chain::ReshapeFlatExp => {
+            let flattened_extent = DimExpr::Mul(
+                Box::new(DimExpr::InputDim {
+                    input_idx: 0,
+                    axis: 0,
+                }),
+                Box::new(DimExpr::Const(shape[1])),
+            );
+            let flattened = builder
+                .add_op(
+                    CoreSemanticOp::Reshape {
+                        to_shape: vec![flattened_extent],
+                    },
+                    &[x],
+                )
+                .unwrap()[0];
+            builder.add_op(CoreSemanticOp::Exp, &[flattened]).unwrap()[0]
+        }
     };
     let value_rank = chain.rank(shape.len());
     let conjugated = if dtype == DType::C64 {
@@ -209,6 +249,88 @@ fn input(dtype: DType, shape: &[usize], seed: usize) -> Tensor {
         )
         .unwrap(),
         _ => unreachable!("bounded VJP cases use only F64 and C64"),
+    }
+}
+
+fn bounded_masked_softmax_program(size: usize, dynamic: bool) -> FrozenProgram {
+    let mut builder = SemanticProgramBuilder::new();
+    let mut x = builder
+        .input(ProgramInputSpec::new(
+            DType::F64,
+            [DimExpr::Const(4), DimExpr::Const(3)],
+        ))
+        .unwrap();
+    let mask = builder
+        .input(ProgramInputSpec::new(
+            DType::Bool,
+            [DimExpr::Const(1), DimExpr::Const(3)],
+        ))
+        .unwrap();
+    let size_input = builder
+        .input(ProgramInputSpec::new(DType::F64, Vec::<DimExpr>::new()))
+        .unwrap();
+    if dynamic {
+        x = builder
+            .add_op(
+                CoreSemanticOp::DynamicTruncate { axis: 0 },
+                &[x, size_input],
+            )
+            .unwrap()[0];
+    } else {
+        x = builder
+            .add_op(
+                CoreSemanticOp::Slice(SliceConfig {
+                    starts: vec![0, 0],
+                    limits: vec![size, 3],
+                    strides: vec![1, 1],
+                }),
+                &[x],
+            )
+            .unwrap()[0];
+    }
+    let softmax = builder
+        .add_op(
+            CoreSemanticOp::Softmax {
+                axis: 1,
+                log: false,
+                masked: true,
+            },
+            &[x, mask],
+        )
+        .unwrap()[0];
+    let squared = builder
+        .add_op(CoreSemanticOp::Mul, &[softmax, softmax])
+        .unwrap()[0];
+    let output = builder
+        .add_op(CoreSemanticOp::ReduceSum { axes: vec![0, 1] }, &[squared])
+        .unwrap()[0];
+    builder.finish(&[output]).unwrap()
+}
+
+fn check_bounded_masked_softmax(size: usize) {
+    let source = bounded_masked_softmax_program(size, true);
+    let reference = bounded_masked_softmax_program(size, false);
+    let inputs = vec![
+        input(DType::F64, &[4, 3], 0),
+        Tensor::from_vec_col_major(vec![1, 3], vec![true; 3]).unwrap(),
+        Tensor::from_vec_col_major(vec![], vec![size as f64]).unwrap(),
+    ];
+    let seed = Tensor::from_vec_col_major(vec![], vec![1.0_f64]).unwrap();
+    let actual = gradients(&source, &inputs, &[true, false, false], &seed);
+    let expected = gradients(&reference, &inputs, &[true, false, false], &seed);
+    assert_eq!(actual.len(), expected.len());
+    assert_eq!(actual[0].shape(), expected[0].shape());
+    for (index, (&actual, &expected)) in actual[0]
+        .as_slice::<f64>()
+        .unwrap()
+        .iter()
+        .zip(expected[0].as_slice::<f64>().unwrap())
+        .enumerate()
+    {
+        assert!(
+            (actual - expected).abs() <= 1e-12,
+            "masked softmax size={size} gradient[{index}]: {actual} != {expected}"
+        );
     }
 }
 
@@ -277,5 +399,39 @@ fn bounded_vjps_match_direct_short_slice_gradients() {
     }
     for size in [0, 2, 3] {
         check_case(DType::C64, &[3, 2], 0, size, Chain::Conj);
+    }
+}
+
+#[test]
+fn bounded_vjp_keeps_runtime_extent_when_reducing_other_axis() {
+    for size in [0, 2, 4] {
+        check_case(DType::F64, &[4, 3], 0, size, Chain::ReduceColumns);
+    }
+}
+
+#[test]
+fn bounded_singleton_broadcast_vjp_uses_runtime_extent() {
+    for size in [2, 4] {
+        check_case(
+            DType::F64,
+            &[4, 1],
+            0,
+            size,
+            Chain::BoundedSingletonBroadcast,
+        );
+    }
+}
+
+#[test]
+fn bounded_reshape_vjp_uses_runtime_extent() {
+    for size in [0, 2, 4] {
+        check_case(DType::F64, &[4, 3], 0, size, Chain::ReshapeFlatExp);
+    }
+}
+
+#[test]
+fn bounded_masked_softmax_vjp_matches_direct_short_slice() {
+    for size in [2, 4] {
+        check_bounded_masked_softmax(size);
     }
 }
