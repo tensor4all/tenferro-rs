@@ -186,13 +186,21 @@ pub struct Tensor<D: Ty = Dyn, R: Rk = Dyn> {
 }
 
 impl Tensor {
-    pub(crate) fn from_native(layout: Layout, dtype: DType, block: crate::storage::Native) -> Self {
+    pub(crate) fn from_block(layout: Layout, dtype: DType, storage: HostBlock) -> Self {
         Self {
             layout,
             dtype,
-            storage: HostBlock::Native(block),
+            storage,
             claim: PhantomData,
         }
+    }
+
+    pub(crate) fn into_parts(self) -> (HostBlock, Layout, DType) {
+        (self.storage, self.layout, self.dtype)
+    }
+
+    pub(crate) fn borrowed_storage(&self) -> Result<HostBlock, TensorError> {
+        self.storage.borrowed(self.dtype)
     }
 }
 
@@ -389,49 +397,31 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     }
 
     pub(crate) fn storage_identity(&self) -> usize {
-        match &self.storage {
-            HostBlock::Native(owner) => owner.identity(),
-            HostBlock::Adopted { owner, .. } | HostBlock::ReadOnly { owner, .. } => {
-                Arc::as_ptr(owner) as *const () as usize
-            }
-        }
+        self.storage.identity()
     }
 
     pub(crate) fn backing_len(&self) -> usize {
-        match &self.storage {
-            HostBlock::Native(owner) => owner.len(),
-            HostBlock::Adopted { len, .. } | HostBlock::ReadOnly { len, .. } => *len,
-        }
+        self.storage.backing_len()
     }
 
     pub(crate) fn is_read_only(&self) -> bool {
-        matches!(self.storage, HostBlock::ReadOnly { .. })
+        self.storage.is_read_only()
     }
 
     pub(crate) fn writable_exclusive(&self) -> bool {
-        match &self.storage {
-            HostBlock::Native(owner) => owner.is_unique(),
-            HostBlock::Adopted { owner, .. } => Arc::strong_count(owner) == 1,
-            HostBlock::ReadOnly { .. } => false,
-        }
+        self.storage.writable_exclusive()
     }
 
     pub(crate) fn writable_slice_mut<T: Element>(&mut self) -> Result<&mut [T], TensorError> {
         if self.dtype != T::TYPE {
             return Err(TensorError::DType);
         }
-        match &mut self.storage {
-            HostBlock::Native(owner) => owner
-                .as_unique_slice_mut::<T>()
-                .ok_or(TensorError::SharedStorage),
-            HostBlock::Adopted { owner, .. } => Arc::get_mut(owner)
-                .and_then(|any| {
-                    (any as &mut dyn std::any::Any).downcast_mut::<hostbuf::Buffer<T>>()
-                })
-                .map(|buffer| buffer.as_mut_slice())
-                .ok_or(TensorError::SharedStorage),
-            HostBlock::ReadOnly { .. } => Err(TensorError::ReadOnly),
+        if matches!(self.storage, HostBlock::ReadOnly { .. }) {
+            return Err(TensorError::ReadOnly);
         }
+        self.storage
+            .writable_slice_mut::<T>()
+            .ok_or(TensorError::SharedStorage)
     }
 
     // T3: only the two Deref implementations call this, each dropping one
@@ -483,6 +473,23 @@ impl<D: Ty, R: Rk> HostGuard<'_, D, R> {
                 .ok_or(TensorError::DType)?
                 .span(0..self.0.layout.span()?.end)
                 .ok_or(TensorError::Uninitialised)?,
+            HostBlock::Borrowed { ptr, len, dtype } => {
+                if *dtype != T::TYPE {
+                    return Err(TensorError::DType);
+                }
+                let end = self.0.layout.span()?.end;
+                if end > *len {
+                    return Err(TensorError::Layout(LayoutError::IndexRange));
+                }
+                if *len == 0 {
+                    &[]
+                } else {
+                    // SAFETY (S1, K1): a borrowed view is created only for the
+                    // donated input of one validated call and the donated target
+                    // keeps the allocation alive throughout that call.
+                    unsafe { std::slice::from_raw_parts(ptr.cast::<T>().as_ptr(), *len) }
+                }
+            }
         };
         Ok(self.0.layout.raw_ref(values)?)
     }

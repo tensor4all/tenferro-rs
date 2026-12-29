@@ -1,9 +1,9 @@
 //! Validated invocation entry and operation trait (K1–K5, K3a, K3b).
 
 use crate::{
-    engine::{Engine, Execution},
+    engine::{Engine, EngineTarget, Execution},
     layout::Layout,
-    target::{Coeff, Target, TargetMode, TargetRecord, TargetState},
+    target::{Coeff, Target, TargetMeta, TargetMode, TargetRecord, TargetState},
     tensor::{DType, Element, Tensor, TensorError},
 };
 use std::{
@@ -77,6 +77,53 @@ pub struct Meta {
     pub dims: Vec<usize>,
 }
 
+/// Whether an operation can produce the requested destination directly.
+///
+/// ```
+/// use tenferro_core::op::Support;
+/// assert_ne!(Support::Native, Support::WithTemporary);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Support {
+    /// The requested result is written without staging a full result.
+    Native,
+    /// The result needs a temporary for K4, the destination layout or O3.
+    WithTemporary,
+    /// The invocation is not supported on this target.
+    Unsupported,
+}
+
+/// How an output may reuse an input's storage (S2, K4).
+///
+/// ```
+/// use tenferro_core::op::AliasKind;
+/// assert_eq!(AliasKind::SameLayout, AliasKind::SameLayout);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AliasKind {
+    /// The output keeps the input's layout.
+    SameLayout,
+    /// The output relabels the input as a compact layout.
+    CompactRelabel,
+}
+
+/// Declaration that an output may overwrite an input (S2).
+///
+/// ```
+/// use tenferro_core::op::{Alias, AliasKind};
+/// let alias = Alias { input: 0, output: 0, kind: AliasKind::SameLayout };
+/// assert_eq!(alias.output, 0);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Alias {
+    /// Input operand index.
+    pub input: usize,
+    /// Output destination index.
+    pub output: usize,
+    /// Layout condition for reusing the input storage.
+    pub kind: AliasKind,
+}
+
 /// An operation with validated host outputs.
 ///
 /// ```
@@ -96,6 +143,38 @@ pub trait Op: Debug + Send + Sync + 'static {
     /// Returns [`Error::Unsupported`] when the engine is unavailable, or any
     /// kernel error, including [`Error::Unwritten`] for an incomplete target.
     fn run(&self, call: Call<'_>) -> Result<(), Error>;
+
+    /// Reports whether the complete invocation can write the requested
+    /// destinations directly.
+    ///
+    /// The default stages only `Combine` requests, matching K4's fallback.
+    ///
+    /// ```
+    /// use tenferro_core::op::{Op, Support};
+    /// fn support(op: &impl Op, target: &tenferro_core::engine::EngineTarget) -> Support {
+    ///     op.support(target, &[], &[])
+    /// }
+    /// ```
+    fn support(&self, _target: &EngineTarget, _inputs: &[Meta], outputs: &[TargetMeta]) -> Support {
+        if outputs
+            .iter()
+            .all(|output| matches!(output.mode, TargetMode::Overwrite))
+        {
+            Support::Native
+        } else {
+            Support::WithTemporary
+        }
+    }
+
+    /// Declares outputs that may reuse an owned input's storage (S2).
+    ///
+    /// ```
+    /// use tenferro_core::op::{Alias, Op};
+    /// fn aliases(op: &impl Op) -> &[Alias] { op.aliases() }
+    /// ```
+    fn aliases(&self) -> &[Alias] {
+        &[]
+    }
 }
 
 /// A single-use invocation bound to the validated operation instance.
@@ -187,6 +266,123 @@ pub fn apply(op: &impl Op, engine: &mut Engine, inputs: &[&Tensor]) -> Result<Te
     }
     let mut outputs = invoke(op, engine, inputs, metas, None, &[])?;
     outputs.pop().ok_or(Error::Shape)
+}
+
+/// Runs an op through the validated entry with owned inputs, donating a
+/// suitable input storage when S2 holds.
+///
+/// # Errors
+/// Rejects invalid metadata or storage and propagates execution failures.
+///
+/// ```
+/// use tenferro_core::{engine::Engine, op::{apply_owned, Error, Op}, tensor::Tensor};
+/// fn run(op: &impl Op, e: &mut Engine, x: Tensor) -> Result<Tensor, Error> {
+///     apply_owned(op, e, vec![x])
+/// }
+/// ```
+pub fn apply_owned(
+    op: &impl Op,
+    engine: &mut Engine,
+    inputs: Vec<Tensor>,
+) -> Result<Tensor, Error> {
+    let metas = {
+        let refs: Vec<&Tensor> = inputs.iter().collect();
+        prepare(op, engine, &refs)?
+    };
+    if metas.len() != 1 {
+        return Err(Error::Shape);
+    }
+    if let Some(index) = donation_candidate(op, &inputs, &metas[0]) {
+        return invoke_donated(op, engine, inputs, metas, index);
+    }
+    let refs: Vec<&Tensor> = inputs.iter().collect();
+    let mut outputs = invoke(op, engine, &refs, metas, None, &[])?;
+    outputs.pop().ok_or(Error::Shape)
+}
+
+fn donation_candidate(op: &impl Op, inputs: &[Tensor], meta: &Meta) -> Option<usize> {
+    let compact = Layout::compact(&meta.dims).ok()?;
+    for alias in op.aliases() {
+        if alias.output != 0 {
+            continue;
+        }
+        let Some(input) = inputs.get(alias.input) else {
+            continue;
+        };
+        if input.dtype() != meta.dtype
+            || input.layout() != &compact
+            || input.is_read_only()
+            || !input.writable_exclusive()
+        {
+            continue;
+        }
+        let identity = input.storage_identity();
+        if inputs
+            .iter()
+            .enumerate()
+            .any(|(index, other)| index != alias.input && other.storage_identity() == identity)
+        {
+            continue;
+        }
+        let Ok(span) = input.layout().span() else {
+            continue;
+        };
+        if span.end > input.backing_len() {
+            continue;
+        }
+        return Some(alias.input);
+    }
+    None
+}
+
+fn invoke_donated(
+    op: &impl Op,
+    engine: &mut Engine,
+    mut inputs: Vec<Tensor>,
+    metas: Vec<Meta>,
+    index: usize,
+) -> Result<Tensor, Error> {
+    let _ = metas.into_iter().next().ok_or(Error::Shape)?;
+    let borrowed = inputs[index].borrowed_storage()?;
+    let layout = inputs[index].layout().clone();
+    let dtype = inputs[index].dtype();
+    let borrowed_tensor = Tensor::from_block(layout.clone(), dtype, borrowed);
+    let original = std::mem::replace(&mut inputs[index], borrowed_tensor);
+    let (block, _, _) = original.into_parts();
+    let mut records = vec![TargetRecord::donated(dtype, layout, block)];
+    let input_refs: Vec<&Tensor> = inputs.iter().collect();
+    let outcome = {
+        let call = Call {
+            op: identity(op),
+            engine,
+            inputs: &input_refs,
+            targets: Targets(vec![Target::fresh(&mut records[0])]),
+        };
+        catch_unwind(AssertUnwindSafe(|| op.run(call)))
+    };
+    match outcome {
+        Ok(result) => result?,
+        Err(payload) => {
+            let cause = panic_cause(payload.as_ref());
+            engine.broken = Some(cause.clone());
+            return Err(Error::EngineBroken(cause));
+        }
+    }
+    let record = records.pop().ok_or(Error::Shape)?;
+    if !record.written {
+        return Err(Error::Unwritten);
+    }
+    let block = record.block.ok_or(Error::Unwritten)?;
+    Ok(Tensor::from_block(record.layout, record.dtype, block))
+}
+
+fn panic_cause(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("non-string kernel panic")
+        .to_owned()
 }
 
 /// Runs an op through the validated entry and publishes every fresh output.
@@ -349,13 +545,23 @@ fn invoke(
         return Err(Error::Shape);
     }
     let count = metas.len();
-    let mut records = Vec::with_capacity(count);
-    let pool = engine.pool.clone();
+    let input_metas: Vec<Meta> = inputs
+        .iter()
+        .map(|input| Meta {
+            dtype: input.dtype(),
+            dims: input.layout().dims().to_vec(),
+        })
+        .collect();
+    let mut target_metas = Vec::with_capacity(count);
     match &outputs {
         None => {
             for meta in &metas {
                 let layout = Layout::compact(&meta.dims).map_err(TensorError::from)?;
-                records.push(TargetRecord::fresh(meta.dtype, layout, pool.clone())?);
+                target_metas.push(TargetMeta {
+                    dtype: meta.dtype,
+                    layout,
+                    mode: TargetMode::Overwrite,
+                });
             }
         }
         Some(outputs) => {
@@ -368,21 +574,57 @@ fn invoke(
             let refs: Vec<&Tensor> = outputs.iter().collect();
             validate_overlaps(inputs, &refs)?;
             for ((meta, dest), &mode) in metas.iter().zip(outputs.iter()).zip(modes) {
-                match mode {
-                    TargetMode::Overwrite => {
+                target_metas.push(TargetMeta {
+                    dtype: meta.dtype,
+                    layout: dest.layout().clone(),
+                    mode,
+                });
+            }
+        }
+    }
+    let support = op.support(&engine.engine_target(), &input_metas, &target_metas);
+    if matches!(support, Support::Unsupported) {
+        return Err(Error::Unsupported);
+    }
+
+    let pool = engine.pool.clone();
+    let mut records = Vec::with_capacity(count);
+    match &outputs {
+        None => {
+            for meta in &metas {
+                let layout = Layout::compact(&meta.dims).map_err(TensorError::from)?;
+                records.push(TargetRecord::fresh(meta.dtype, layout, pool.clone())?);
+            }
+        }
+        Some(outputs) => {
+            for ((meta, dest), &mode) in metas.iter().zip(outputs.iter()).zip(modes) {
+                let state = match (mode, support) {
+                    (TargetMode::Overwrite, Support::Native) => TargetState::Overwrite,
+                    (TargetMode::Overwrite, Support::WithTemporary) => TargetState::StagedOverwrite,
+                    (TargetMode::Combine { alpha, beta }, Support::Native) => {
+                        TargetState::NativeCombine { alpha, beta }
+                    }
+                    (TargetMode::Combine { alpha, beta }, Support::WithTemporary) => {
+                        TargetState::Combine { alpha, beta }
+                    }
+                    (_, Support::Unsupported) => unreachable!("checked above"),
+                };
+                match state {
+                    TargetState::Overwrite | TargetState::NativeCombine { .. } => {
                         records.push(TargetRecord::caller(
                             meta.dtype,
                             dest.layout().clone(),
-                            TargetState::Overwrite,
+                            state,
                             pool.clone(),
                         ));
                     }
-                    TargetMode::Combine { alpha, beta } => {
+                    TargetState::StagedOverwrite | TargetState::Combine { .. } => {
                         let layout = Layout::compact(&meta.dims).map_err(TensorError::from)?;
                         let mut record = TargetRecord::fresh(meta.dtype, layout, pool.clone())?;
-                        record.state = TargetState::Combine { alpha, beta };
+                        record.state = state;
                         records.push(record);
                     }
+                    TargetState::Fresh => unreachable!("fresh state is built below"),
                 }
             }
         }
@@ -401,13 +643,9 @@ fn invoke(
             for &mode in modes {
                 let record = slot_iter.next().expect("record count matches modes");
                 let out = out_iter.next().expect("output count matches modes");
-                match mode {
-                    TargetMode::Overwrite => {
-                        targets.push(Target::overwrite(record, out));
-                    }
-                    TargetMode::Combine { .. } => {
-                        targets.push(Target::fresh(record));
-                    }
+                match (mode, support) {
+                    (_, Support::Native) => targets.push(Target::overwrite(record, out)),
+                    _ => targets.push(Target::fresh(record)),
                 }
             }
         }
@@ -423,12 +661,7 @@ fn invoke(
     match outcome {
         Ok(result) => result?,
         Err(payload) => {
-            let cause = payload
-                .downcast_ref::<String>()
-                .map(String::as_str)
-                .or_else(|| payload.downcast_ref::<&str>().copied())
-                .unwrap_or("non-string kernel panic")
-                .to_owned();
+            let cause = panic_cause(payload.as_ref());
             engine.broken = Some(cause.clone());
             return Err(Error::EngineBroken(cause));
         }
@@ -441,22 +674,65 @@ fn invoke(
     let mut results = Vec::with_capacity(count);
     for (index, record) in records.into_iter().enumerate() {
         match record.state {
-            TargetState::Fresh | TargetState::Combine { .. } => {
+            TargetState::Fresh => {
                 let block = record.block.ok_or(Error::Unwritten)?;
-                let tensor = Tensor::from_native(record.layout, record.dtype, block);
-                match record.state {
-                    TargetState::Fresh => results.push(tensor),
-                    TargetState::Combine { alpha, beta } => {
-                        let outputs = outputs.as_deref_mut().ok_or(Error::Shape)?;
-                        combine_into(&mut outputs[index], &tensor, alpha, beta)?;
-                    }
-                    TargetState::Overwrite => unreachable!(),
-                }
+                results.push(Tensor::from_block(record.layout, record.dtype, block));
             }
-            TargetState::Overwrite => {}
+            TargetState::Overwrite | TargetState::NativeCombine { .. } => {}
+            TargetState::StagedOverwrite => {
+                let block = record.block.ok_or(Error::Unwritten)?;
+                let temp = Tensor::from_block(record.layout, record.dtype, block);
+                let dest = outputs
+                    .as_mut()
+                    .and_then(|outputs| outputs.get_mut(index))
+                    .ok_or(Error::Shape)?;
+                copy_into(dest, &temp)?;
+            }
+            TargetState::Combine { alpha, beta } => {
+                let block = record.block.ok_or(Error::Unwritten)?;
+                let temp = Tensor::from_block(record.layout, record.dtype, block);
+                let dest = outputs
+                    .as_mut()
+                    .and_then(|outputs| outputs.get_mut(index))
+                    .ok_or(Error::Shape)?;
+                combine_into(dest, &temp, alpha, beta)?;
+            }
         }
     }
     Ok(results)
+}
+
+fn copy_into(dest: &mut Tensor, temp: &Tensor) -> Result<(), Error> {
+    let layout = dest.layout().clone();
+    let count = layout.element_count().expect("validated layout");
+    match dest.dtype() {
+        DType::F32 => copy_typed::<f32>(dest, temp, &layout, count),
+        DType::F64 => copy_typed::<f64>(dest, temp, &layout, count),
+        DType::I32 => copy_typed::<i32>(dest, temp, &layout, count),
+        DType::I64 => copy_typed::<i64>(dest, temp, &layout, count),
+        DType::Bool => copy_typed::<bool>(dest, temp, &layout, count),
+        DType::C32 => copy_typed::<num_complex::Complex32>(dest, temp, &layout, count),
+        DType::C64 => copy_typed::<num_complex::Complex64>(dest, temp, &layout, count),
+    }
+}
+
+fn copy_typed<T: Element>(
+    dest: &mut Tensor,
+    temp: &Tensor,
+    dest_layout: &Layout,
+    count: usize,
+) -> Result<(), Error> {
+    let dest_slice = dest.writable_slice_mut::<T>()?;
+    let guard = temp.map()?;
+    let view = guard.host::<T>()?;
+    let temp_data = view.data();
+    let temp_layout = temp.layout().clone();
+    for linear in 0..count {
+        let d = dest_layout.offset_at(linear).map_err(TensorError::from)? as usize;
+        let s = temp_layout.offset_at(linear).map_err(TensorError::from)? as usize;
+        dest_slice[d] = temp_data[s];
+    }
+    Ok(())
 }
 
 fn combine_into(dest: &mut Tensor, temp: &Tensor, alpha: Coeff, beta: Coeff) -> Result<(), Error> {

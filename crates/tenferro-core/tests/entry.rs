@@ -2,12 +2,15 @@ use std::sync::Mutex;
 
 use num_complex::Complex64;
 use tenferro_core::{
-    engine::{Device, Engine},
+    engine::{Device, Engine, EngineTarget},
     layout::Layout,
-    op::{apply, apply_outputs, run_into, run_into_with_modes, Call, Error, Meta, Op},
+    op::{
+        apply, apply_outputs, apply_owned, run_into, run_into_with_modes, Alias, AliasKind, Call,
+        Error, Meta, Op, Support,
+    },
     storage::ReadOnlyHost,
-    target::{Coeff, Target, TargetMode},
-    tensor::{DType, Dyn, Tensor, TensorError},
+    target::{Coeff, Target, TargetMeta, TargetMode},
+    tensor::{DType, Dyn, Element, Tensor, TensorError},
 };
 
 #[derive(Debug)]
@@ -623,4 +626,536 @@ fn apply_outputs_returns_all_fresh_outputs_and_counter_checks() {
     assert_eq!(read_f64(&outputs[0]), [1.0, 2.0]);
     assert_eq!(read_f64(&outputs[1]), [3.0]);
     assert!(matches!(apply(&Two, &mut engine, &[]), Err(Error::Shape)));
+}
+
+fn read_logical_f64(tensor: &Tensor) -> Vec<f64> {
+    let guard = tensor.map().unwrap();
+    let view = guard.host::<f64>().unwrap();
+    let count: usize = view.dims().iter().product();
+    let mut values = Vec::with_capacity(count);
+    for linear in 0..count {
+        let mut rest = linear;
+        let mut offset = view.offset() as i128;
+        for (&dim, &stride) in view.dims().iter().zip(view.strides()) {
+            offset += (rest % dim) as i128 * stride as i128;
+            rest /= dim;
+        }
+        values.push(view.data()[offset as usize]);
+    }
+    values
+}
+
+fn linear_offset(layout: &Layout, linear: usize) -> usize {
+    let mut rest = linear;
+    let mut offset = layout.offset() as i128;
+    for (&dim, &stride) in layout.dims().iter().zip(layout.strides()) {
+        offset += (rest % dim) as i128 * stride as i128;
+        rest /= dim;
+    }
+    offset as usize
+}
+
+#[derive(Debug)]
+struct Echo;
+
+impl Op for Echo {
+    fn infer(&self, inputs: &[&Tensor]) -> Result<Vec<Meta>, Error> {
+        let [x] = inputs else {
+            return Err(Error::Shape);
+        };
+        if x.dtype() != DType::F64 {
+            return Err(Error::Unsupported);
+        }
+        Ok(vec![Meta {
+            dtype: x.dtype(),
+            dims: x.layout().dims().to_vec(),
+        }])
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (_, inputs, mut targets) = call.open(self)?;
+        let values = read_logical_f64(inputs[0]);
+        targets[0].acquire_fresh::<f64>()?.copy_from(&values)
+    }
+
+    fn aliases(&self) -> &[Alias] {
+        &[Alias {
+            input: 0,
+            output: 0,
+            kind: AliasKind::SameLayout,
+        }]
+    }
+}
+
+#[derive(Debug)]
+struct TwoEcho;
+
+impl Op for TwoEcho {
+    fn infer(&self, inputs: &[&Tensor]) -> Result<Vec<Meta>, Error> {
+        let [x, _] = inputs else {
+            return Err(Error::Shape);
+        };
+        Ok(vec![Meta {
+            dtype: x.dtype(),
+            dims: x.layout().dims().to_vec(),
+        }])
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (_, inputs, mut targets) = call.open(self)?;
+        let values = read_logical_f64(inputs[0]);
+        targets[0].acquire_fresh::<f64>()?.copy_from(&values)
+    }
+
+    fn aliases(&self) -> &[Alias] {
+        &[Alias {
+            input: 0,
+            output: 0,
+            kind: AliasKind::SameLayout,
+        }]
+    }
+}
+
+#[test]
+fn donation_happens_only_when_s2_holds_and_result_matches() {
+    let mut engine = engine();
+    let input: Tensor = Tensor::new([2], &[1.0_f64, 2.0])
+        .unwrap()
+        .cast::<Dyn, Dyn>()
+        .unwrap();
+    let original = input.map().unwrap().host::<f64>().unwrap().ptr();
+    let donated = apply_owned(&Echo, &mut engine, vec![input]).unwrap();
+    assert_eq!(
+        donated.map().unwrap().host::<f64>().unwrap().ptr(),
+        original
+    );
+    assert_eq!(read_f64(&donated), [1.0, 2.0]);
+
+    let shared: Tensor = Tensor::new([2], &[1.0_f64, 2.0])
+        .unwrap()
+        .cast::<Dyn, Dyn>()
+        .unwrap();
+    let alias = shared.cast::<Dyn, Dyn>().unwrap();
+    let original = shared.map().unwrap().host::<f64>().unwrap().ptr();
+    let not_donated = apply_owned(&Echo, &mut engine, vec![shared]).unwrap();
+    assert_ne!(
+        not_donated.map().unwrap().host::<f64>().unwrap().ptr(),
+        original
+    );
+    assert_eq!(read_f64(&not_donated), [1.0, 2.0]);
+    assert_eq!(read_f64(&alias), [1.0, 2.0]);
+
+    let first: Tensor = Tensor::new([2], &[3.0_f64, 4.0])
+        .unwrap()
+        .cast::<Dyn, Dyn>()
+        .unwrap();
+    let second = first.cast::<Dyn, Dyn>().unwrap();
+    let original = first.map().unwrap().host::<f64>().unwrap().ptr();
+    let repeated = apply_owned(&TwoEcho, &mut engine, vec![first, second]).unwrap();
+    assert_ne!(
+        repeated.map().unwrap().host::<f64>().unwrap().ptr(),
+        original
+    );
+    assert_eq!(read_f64(&repeated), [3.0, 4.0]);
+
+    let mut values = vec![5.0_f64, 6.0];
+    let ptr = std::ptr::NonNull::new(values.as_mut_ptr()).unwrap();
+    // SAFETY: the vector stays alive and immutable until release.
+    let owner = unsafe { ReadOnlyHost::new(ptr, 2, true, move || drop(values)) };
+    let read_only: Tensor = Tensor::from_read_only_host(Layout::compact(&[2]).unwrap(), owner)
+        .ok()
+        .unwrap()
+        .cast::<Dyn, Dyn>()
+        .unwrap();
+    let original = read_only.map().unwrap().host::<f64>().unwrap().ptr();
+    let copied = apply_owned(&Echo, &mut engine, vec![read_only]).unwrap();
+    assert_ne!(copied.map().unwrap().host::<f64>().unwrap().ptr(), original);
+    assert_eq!(read_f64(&copied), [5.0, 6.0]);
+
+    let buffer = hostbuf::Buffer::from(vec![7.0_f64, 0.0, 8.0, 0.0]);
+    let padded: Tensor = Tensor::from_host_buffer(Layout::new(&[2], &[2], 0).unwrap(), buffer)
+        .ok()
+        .unwrap()
+        .cast::<Dyn, Dyn>()
+        .unwrap();
+    let original = padded.map().unwrap().host::<f64>().unwrap().ptr();
+    let compacted = apply_owned(&Echo, &mut engine, vec![padded]).unwrap();
+    assert_ne!(
+        compacted.map().unwrap().host::<f64>().unwrap().ptr(),
+        original
+    );
+    assert_eq!(read_f64(&compacted), [7.0, 8.0]);
+    let borrowed = apply(&Echo, &mut engine, &[&compacted]).unwrap();
+    assert_eq!(read_f64(&borrowed), read_f64(&compacted));
+}
+
+trait TestScalar: Element {
+    fn from_parts(re: f64, im: f64) -> Self;
+    fn scale(new: Self, alpha: Self) -> Self;
+    fn combine(new: Self, old: Self, alpha: Self, beta: Self) -> Self;
+    fn zero() -> Self;
+    fn is_zero(self) -> bool;
+}
+impl TestScalar for f64 {
+    fn from_parts(re: f64, _im: f64) -> Self {
+        re
+    }
+    fn scale(new: Self, alpha: Self) -> Self {
+        alpha * new
+    }
+    fn combine(new: Self, old: Self, alpha: Self, beta: Self) -> Self {
+        alpha * new + beta * old
+    }
+    fn zero() -> Self {
+        0.0
+    }
+    fn is_zero(self) -> bool {
+        self == 0.0
+    }
+}
+impl TestScalar for Complex64 {
+    fn from_parts(re: f64, im: f64) -> Self {
+        Complex64::new(re, im)
+    }
+    fn scale(new: Self, alpha: Self) -> Self {
+        alpha * new
+    }
+    fn combine(new: Self, old: Self, alpha: Self, beta: Self) -> Self {
+        alpha * new + beta * old
+    }
+    fn zero() -> Self {
+        Complex64::new(0.0, 0.0)
+    }
+    fn is_zero(self) -> bool {
+        self.re == 0.0 && self.im == 0.0
+    }
+}
+
+#[derive(Debug)]
+struct NativeCombine;
+
+fn combine_typed<T: TestScalar>(x: &Tensor, target: &mut Target<'_>) -> Result<(), Error> {
+    let values = {
+        let guard = x.map()?;
+        let view = guard.host::<T>()?;
+        let count: usize = view.dims().iter().product();
+        let mut values = Vec::with_capacity(count);
+        for linear in 0..count {
+            let mut rest = linear;
+            let mut offset = view.offset() as i128;
+            for (&dim, &stride) in view.dims().iter().zip(view.strides()) {
+                offset += (rest % dim) as i128 * stride as i128;
+                rest /= dim;
+            }
+            values.push(view.data()[offset as usize]);
+        }
+        values
+    };
+    let mode = target.mode();
+    let (alpha, beta) = match mode {
+        TargetMode::Combine { alpha, beta } => (
+            T::from_parts(alpha.re, alpha.im),
+            T::from_parts(beta.re, beta.im),
+        ),
+        TargetMode::Overwrite => (T::from_parts(1.0, 0.0), T::zero()),
+    };
+    let beta_zero = beta.is_zero();
+    let layout = target.layout().clone();
+    if target.is_fresh() {
+        let mut guard = target.acquire_fresh::<T>()?;
+        for (linear, &new) in values.iter().enumerate() {
+            let index = linear_offset(&layout, linear);
+            let value = if beta_zero {
+                T::scale(new, alpha)
+            } else {
+                T::combine(new, T::zero(), alpha, beta)
+            };
+            guard.as_mut_slice()[index].write(value);
+        }
+        // SAFETY (K2): every logical element was written above.
+        unsafe { guard.finish() };
+    } else {
+        let mut guard = target.acquire_mut::<T>()?;
+        let slice = guard.as_mut_slice();
+        for (linear, &new) in values.iter().enumerate() {
+            let index = linear_offset(&layout, linear);
+            slice[index] = if beta_zero {
+                T::scale(new, alpha)
+            } else {
+                T::combine(new, slice[index], alpha, beta)
+            };
+        }
+        // SAFETY (K2): every logical element was written above.
+        unsafe { guard.finish() };
+    }
+    Ok(())
+}
+
+impl Op for NativeCombine {
+    fn infer(&self, inputs: &[&Tensor]) -> Result<Vec<Meta>, Error> {
+        let [x] = inputs else {
+            return Err(Error::Shape);
+        };
+        if !matches!(x.dtype(), DType::F64 | DType::C64) {
+            return Err(Error::Unsupported);
+        }
+        Ok(vec![Meta {
+            dtype: x.dtype(),
+            dims: x.layout().dims().to_vec(),
+        }])
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (_, inputs, mut targets) = call.open(self)?;
+        match inputs[0].dtype() {
+            DType::F64 => combine_typed::<f64>(inputs[0], &mut targets[0]),
+            DType::C64 => combine_typed::<Complex64>(inputs[0], &mut targets[0]),
+            _ => Err(Error::Unsupported),
+        }
+    }
+
+    fn support(&self, target: &EngineTarget, inputs: &[Meta], outputs: &[TargetMeta]) -> Support {
+        if !target.is_host()
+            || inputs.len() != 1
+            || outputs.len() != 1
+            || !matches!(outputs[0].dtype, DType::F64 | DType::C64)
+        {
+            return Support::Unsupported;
+        }
+        match Layout::compact(outputs[0].layout.dims()) {
+            Ok(compact) if compact == outputs[0].layout => Support::Native,
+            Ok(_) => Support::WithTemporary,
+            Err(_) => Support::Unsupported,
+        }
+    }
+}
+
+#[test]
+fn native_combine_runs_directly_and_padded_destinations_use_a_temporary() {
+    let mut engine = engine();
+    let x = Tensor::new([2], &[2.0_f64, 4.0]).unwrap();
+    let meta = Meta {
+        dtype: DType::F64,
+        dims: vec![2],
+    };
+    let compact = TargetMeta {
+        dtype: DType::F64,
+        layout: Layout::compact(&[2]).unwrap(),
+        mode: TargetMode::Combine {
+            alpha: Coeff::real(3.0),
+            beta: Coeff::real(0.0),
+        },
+    };
+    assert_eq!(
+        NativeCombine.support(
+            &engine.engine_target(),
+            std::slice::from_ref(&meta),
+            &[compact]
+        ),
+        Support::Native
+    );
+    let padded_meta = TargetMeta {
+        dtype: DType::F64,
+        layout: Layout::new(&[2], &[2], 0).unwrap(),
+        mode: TargetMode::Combine {
+            alpha: Coeff::real(1.0),
+            beta: Coeff::real(1.0),
+        },
+    };
+    assert_eq!(
+        NativeCombine.support(
+            &engine.engine_target(),
+            std::slice::from_ref(&meta),
+            &[padded_meta]
+        ),
+        Support::WithTemporary
+    );
+
+    let mut dest: Tensor = Tensor::new([2], &[f64::NAN, 7.0])
+        .unwrap()
+        .cast::<Dyn, Dyn>()
+        .unwrap();
+    run_into_with_modes(
+        &NativeCombine,
+        &mut engine,
+        &[&x],
+        std::slice::from_mut(&mut dest),
+        &[TargetMode::Combine {
+            alpha: Coeff::real(3.0),
+            beta: Coeff::real(0.0),
+        }],
+    )
+    .unwrap();
+    assert_eq!(read_f64(&dest), [6.0, 12.0]);
+
+    let cx = Tensor::new([1], &[Complex64::new(2.0, 3.0)]).unwrap();
+    let mut cdest: Tensor = Tensor::new([1], &[Complex64::new(1.0, 2.0)])
+        .unwrap()
+        .cast::<Dyn, Dyn>()
+        .unwrap();
+    let alpha = Complex64::new(2.0, 1.0);
+    let beta = Complex64::new(0.5, -1.0);
+    run_into_with_modes(
+        &NativeCombine,
+        &mut engine,
+        &[&cx],
+        std::slice::from_mut(&mut cdest),
+        &[TargetMode::Combine {
+            alpha: Coeff::complex(alpha.re, alpha.im),
+            beta: Coeff::complex(beta.re, beta.im),
+        }],
+    )
+    .unwrap();
+    let expected = alpha * Complex64::new(2.0, 3.0) + beta * Complex64::new(1.0, 2.0);
+    assert_eq!(
+        cdest.map().unwrap().host::<Complex64>().unwrap().data(),
+        &[expected]
+    );
+
+    let buffer = hostbuf::Buffer::from(vec![
+        Complex64::new(1.0, 0.0),
+        Complex64::new(99.0, 0.0),
+        Complex64::new(2.0, 0.0),
+        Complex64::new(88.0, 0.0),
+    ]);
+    let mut padded: Tensor = Tensor::from_host_buffer(Layout::new(&[2], &[2], 0).unwrap(), buffer)
+        .ok()
+        .unwrap()
+        .cast::<Dyn, Dyn>()
+        .unwrap();
+    let cx2 = Tensor::new([2], &[Complex64::new(3.0, 1.0), Complex64::new(4.0, -1.0)]).unwrap();
+    run_into_with_modes(
+        &NativeCombine,
+        &mut engine,
+        &[&cx2],
+        std::slice::from_mut(&mut padded),
+        &[TargetMode::Combine {
+            alpha: Coeff::real(2.0),
+            beta: Coeff::real(1.0),
+        }],
+    )
+    .unwrap();
+    let raw = padded.map().unwrap();
+    let data = raw.host::<Complex64>().unwrap().data();
+    assert_eq!(
+        data[0],
+        2.0 * Complex64::new(3.0, 1.0) + Complex64::new(1.0, 0.0)
+    );
+    assert_eq!(
+        data[2],
+        2.0 * Complex64::new(4.0, -1.0) + Complex64::new(2.0, 0.0)
+    );
+    assert_eq!(data[1], Complex64::new(99.0, 0.0));
+    assert_eq!(data[3], Complex64::new(88.0, 0.0));
+}
+
+#[derive(Debug)]
+struct TokenProbe;
+
+impl Op for TokenProbe {
+    fn infer(&self, _: &[&Tensor]) -> Result<Vec<Meta>, Error> {
+        Ok(vec![
+            Meta {
+                dtype: DType::F64,
+                dims: vec![1],
+            },
+            Meta {
+                dtype: DType::F64,
+                dims: vec![1],
+            },
+        ])
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (mut engine, _, mut targets) = call.open(self)?;
+        let first_token = engine.submission_token(&mut targets[0])?;
+        let second_token = engine.submission_token(&mut targets[1])?;
+        assert!(matches!(
+            unsafe { targets[1].finish_enqueued(first_token) },
+            Err(Error::WrongTarget)
+        ));
+        assert!(matches!(
+            unsafe { targets[0].finish_enqueued(second_token) },
+            Err(Error::WrongTarget)
+        ));
+        let stale = engine.submission_token(&mut targets[0])?;
+        let current = engine.submission_token(&mut targets[0])?;
+        assert!(matches!(
+            unsafe { targets[0].finish_enqueued(stale) },
+            Err(Error::StaleToken)
+        ));
+        // SAFETY: the destinations are already initialized caller outputs.
+        unsafe { targets[0].finish_enqueued(current)? };
+        // SAFETY: the destination is already initialized.
+        unsafe { targets[1].finish_enqueued(second_token)? };
+        Ok(())
+    }
+}
+
+#[test]
+fn submission_tokens_bind_target_and_generation() {
+    let mut engine = engine();
+    let mut outputs: [Tensor; 2] = [
+        Tensor::new([1], &[1.0_f64])
+            .unwrap()
+            .cast::<Dyn, Dyn>()
+            .unwrap(),
+        Tensor::new([1], &[2.0_f64])
+            .unwrap()
+            .cast::<Dyn, Dyn>()
+            .unwrap(),
+    ];
+    run_into(&TokenProbe, &mut engine, &[], &mut outputs).unwrap();
+    assert_eq!(read_f64(&outputs[0]), [1.0]);
+    assert_eq!(read_f64(&outputs[1]), [2.0]);
+}
+
+#[derive(Debug)]
+struct PoolPanic;
+
+impl Op for PoolPanic {
+    fn infer(&self, _: &[&Tensor]) -> Result<Vec<Meta>, Error> {
+        Ok(vec![Meta {
+            dtype: DType::F64,
+            dims: vec![2],
+        }])
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (_, _, _targets) = call.open(self)?;
+        let worker = std::thread::spawn(|| -> Result<(), Error> { panic!("pool worker panic") });
+        let Err(payload) = worker.join() else {
+            return Err(Error::Unsupported);
+        };
+        std::panic::resume_unwind(payload);
+    }
+}
+
+#[test]
+fn pool_worker_panic_breaks_engine_and_recovery_restores_it() {
+    let mut engine = engine();
+    let input = Tensor::new([2], &[1.0_f64, 2.0]).unwrap();
+    let mut dest: Tensor = Tensor::new([2], &[3.0_f64, 4.0])
+        .unwrap()
+        .cast::<Dyn, Dyn>()
+        .unwrap();
+    let result = run_into(
+        &PoolPanic,
+        &mut engine,
+        &[&input],
+        std::slice::from_mut(&mut dest),
+    );
+    let Err(Error::EngineBroken(cause)) = result else {
+        panic!("expected broken engine");
+    };
+    assert!(cause.contains("pool worker panic"));
+    assert_eq!(read_f64(&input), [1.0, 2.0]);
+    assert_eq!(read_f64(&dest), [3.0, 4.0]);
+    assert!(matches!(
+        apply(&constant(&[1], 5.0), &mut engine, &[]),
+        Err(Error::EngineBroken(_))
+    ));
+    engine.recover();
+    let ok = apply(&constant(&[1], 5.0), &mut engine, &[]).unwrap();
+    assert_eq!(read_f64(&ok), [5.0]);
 }

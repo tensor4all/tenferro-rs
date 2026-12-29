@@ -9,7 +9,7 @@ use std::{
 use crate::{
     layout::Layout,
     op::Error,
-    storage::{HostPool, Native},
+    storage::{HostBlock, HostPool, Native},
     tensor::{DType, Element, Tensor, TensorError},
 };
 
@@ -118,7 +118,34 @@ pub enum TargetMode {
 pub(crate) enum TargetState {
     Fresh,
     Overwrite,
+    NativeCombine { alpha: Coeff, beta: Coeff },
+    StagedOverwrite,
     Combine { alpha: Coeff, beta: Coeff },
+}
+
+/// Destination metadata passed to [`crate::op::Op::support`] (O1, K4).
+///
+/// ```
+/// use tenferro_core::{
+///     layout::Layout,
+///     target::{TargetMeta, TargetMode},
+///     tensor::DType,
+/// };
+/// let meta = TargetMeta {
+///     dtype: DType::F64,
+///     layout: Layout::compact(&[2]).unwrap(),
+///     mode: TargetMode::Overwrite,
+/// };
+/// assert_eq!(meta.dtype, DType::F64);
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct TargetMeta {
+    /// Requested destination dtype.
+    pub dtype: DType,
+    /// Requested destination layout.
+    pub layout: Layout,
+    /// Requested update mode.
+    pub mode: TargetMode,
 }
 
 /// A token binding an enqueued completion to one target generation (K2).
@@ -141,8 +168,9 @@ pub(crate) struct TargetRecord {
     pub(crate) state: TargetState,
     id: u64,
     generation: u64,
+    domain: u64,
     pub(crate) written: bool,
-    pub(crate) block: Option<Native>,
+    pub(crate) block: Option<HostBlock>,
 }
 
 impl TargetRecord {
@@ -158,9 +186,23 @@ impl TargetRecord {
             state: TargetState::Fresh,
             id: NEXT_TARGET.fetch_add(1, Ordering::Relaxed),
             generation: 0,
+            domain: 0,
+            written: false,
+            block: Some(HostBlock::Native(block)),
+        })
+    }
+
+    pub(crate) fn donated(dtype: DType, layout: Layout, block: HostBlock) -> Self {
+        Self {
+            dtype,
+            layout,
+            state: TargetState::Fresh,
+            id: NEXT_TARGET.fetch_add(1, Ordering::Relaxed),
+            generation: 0,
+            domain: 0,
             written: false,
             block: Some(block),
-        })
+        }
     }
 
     pub(crate) fn caller(
@@ -175,6 +217,7 @@ impl TargetRecord {
             state,
             id: NEXT_TARGET.fetch_add(1, Ordering::Relaxed),
             generation: 0,
+            domain: 0,
             written: false,
             block: None,
         }
@@ -182,6 +225,7 @@ impl TargetRecord {
 
     fn acquire(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.domain = 0;
         self.written = false;
     }
 }
@@ -235,6 +279,44 @@ impl<'a> Target<'a> {
     /// ```
     pub fn dtype(&self) -> DType {
         self.record.dtype
+    }
+
+    /// Returns whether this target is fresh and still exposes uninitialised
+    /// elements.
+    ///
+    /// ```
+    /// use tenferro_core::target::Target;
+    /// fn fresh(t: &Target<'_>) -> bool { t.is_fresh() }
+    /// ```
+    pub fn is_fresh(&self) -> bool {
+        matches!(self.kind, TargetKind::Fresh)
+    }
+
+    /// Returns the requested update mode visible to a kernel.
+    ///
+    /// A staged temporary is always presented as [`TargetMode::Overwrite`];
+    /// only a natively supported combine exposes its coefficients.
+    ///
+    /// ```
+    /// use tenferro_core::target::{Target, TargetMode};
+    /// fn overwrite(t: &Target<'_>) -> bool { matches!(t.mode(), TargetMode::Overwrite) }
+    /// ```
+    pub fn mode(&self) -> TargetMode {
+        match self.record.state {
+            TargetState::NativeCombine { alpha, beta } => TargetMode::Combine { alpha, beta },
+            _ => TargetMode::Overwrite,
+        }
+    }
+
+    pub(crate) fn prepare_submission(&mut self, domain: u64, submission: u64) -> SubmissionToken {
+        self.record.acquire();
+        self.record.domain = domain;
+        SubmissionToken {
+            target: self.record.id,
+            generation: self.record.generation,
+            domain,
+            submission,
+        }
     }
 
     /// Acquires a write guard for a fresh target.
@@ -336,37 +418,29 @@ impl<'a> Target<'a> {
     /// use tenferro_core::target::Target;
     /// fn finish(t: &mut Target<'_>, token: tenferro_core::target::SubmissionToken)
     ///     -> Result<(), tenferro_core::op::Error> {
-    ///     t.finish_enqueued(token)
+    ///     unsafe { t.finish_enqueued(token) }
     /// }
     /// ```
-    pub fn finish_enqueued(&mut self, token: SubmissionToken) -> Result<(), Error> {
+    /// # Safety
+    /// The enqueued writes cover every logical element with valid values.
+    pub unsafe fn finish_enqueued(&mut self, token: SubmissionToken) -> Result<(), Error> {
         if token.target != self.record.id {
             return Err(Error::WrongTarget);
         }
         if token.generation != self.record.generation || self.record.generation == 0 {
             return Err(Error::StaleToken);
         }
-        if token.domain == 0 || token.submission == 0 {
+        if token.domain == 0 || token.submission == 0 || token.domain != self.record.domain {
             return Err(Error::WrongTarget);
         }
         self.record.written = true;
         Ok(())
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn token(&self, domain: u64, submission: u64) -> SubmissionToken {
-        SubmissionToken {
-            target: self.record.id,
-            generation: self.record.generation,
-            domain,
-            submission,
-        }
-    }
-
     fn fresh_slice<T: Element>(&mut self) -> Result<&mut [MaybeUninit<T>], Error> {
         let block = self.record.block.as_mut().ok_or(Error::Unsupported)?;
         block
-            .as_maybe_uninit_mut::<T>()
+            .maybe_uninit_mut::<T>()
             .ok_or_else(|| TensorError::SharedStorage.into())
     }
 
@@ -638,26 +712,17 @@ mod tests {
         let mut first = Target::fresh(&mut first_record);
         let mut second = Target::fresh(&mut second_record);
 
-        {
-            let _guard = first.acquire_fresh::<f32>().unwrap();
-        }
-        let first_token = first.token(1, 1);
-
-        {
-            let _guard = second.acquire_fresh::<f32>().unwrap();
-        }
-        let second_token = second.token(1, 1);
+        let first_token = first.prepare_submission(1, 1);
+        let second_token = second.prepare_submission(1, 1);
         assert!(matches!(
-            first.finish_enqueued(second_token),
+            unsafe { first.finish_enqueued(second_token) },
             Err(Error::WrongTarget)
         ));
-        assert!(first.finish_enqueued(first_token).is_ok());
+        assert!(unsafe { first.finish_enqueued(first_token) }.is_ok());
 
-        {
-            let _guard = first.acquire_fresh::<f32>().unwrap();
-        }
+        let _new = first.prepare_submission(1, 2);
         assert!(matches!(
-            first.finish_enqueued(first_token),
+            unsafe { first.finish_enqueued(first_token) },
             Err(Error::StaleToken)
         ));
     }

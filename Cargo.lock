@@ -2152,6 +2152,7 @@ dependencies = [
 name = "tenferro-one-route-fft"
 version = "0.19.0"
 dependencies = [
+ "hostbuf",
  "num-complex",
  "rustfft",
  "tenferro-core",

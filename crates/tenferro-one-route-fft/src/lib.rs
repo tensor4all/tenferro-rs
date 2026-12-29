@@ -4,10 +4,10 @@ use num_complex::Complex;
 use rustfft::{Fft, FftNum, FftPlanner};
 use std::sync::Arc;
 use tenferro_core::{
-    engine::Execution,
+    engine::{EngineTarget, Execution},
     layout::Layout,
-    op::{Call, Error, Meta, Op},
-    target::Target,
+    op::{Alias, AliasKind, Call, Error, Meta, Op, Support},
+    target::{Target, TargetMeta, TargetMode},
     tensor::{DType, Element, Tensor, TensorError},
 };
 use tenferro_cpu::one_route::CpuExt;
@@ -64,43 +64,50 @@ impl C2c {
     where
         Complex<T>: Element,
     {
-        let guard = x.map()?;
-        let view = guard.host::<Complex<T>>()?;
-        let dims = view.dims();
-        let axis = self.axis(dims)?;
-        let n = dims[axis];
-        y.initialize(
-            |mut i| {
+        let (dims, values) = {
+            let guard = x.map()?;
+            let view = guard.host::<Complex<T>>()?;
+            let dims = view.dims().to_vec();
+            let count: usize = dims.iter().product();
+            let mut values = Vec::with_capacity(count);
+            for linear in 0..count {
+                let mut rest = linear;
                 let mut offset = view.offset() as i128;
                 for (&dim, &stride) in dims.iter().zip(view.strides()) {
-                    offset += (i % dim) as i128 * stride as i128;
-                    i /= dim;
+                    offset += (rest % dim) as i128 * stride as i128;
+                    rest /= dim;
                 }
-                view.data()[offset as usize]
-            },
-            |output| {
-                if output.is_empty() {
-                    return Ok(());
-                }
-                let inner: usize = dims[..axis].iter().product();
-                let plan = engine.plan(n, self.inverse, || {
-                    Arc::new(Plan(FftPlanner::<T>::new().plan_fft(
-                        n,
-                        if self.inverse {
-                            rustfft::FftDirection::Inverse
-                        } else {
-                            rustfft::FftDirection::Forward
-                        },
-                    )))
-                });
-                let scale = match self.normalisation {
-                    Normalisation::Ortho => 1.0 / (n as f64).sqrt(),
-                    Normalisation::Forward if !self.inverse => 1.0 / n as f64,
-                    Normalisation::Backward if self.inverse => 1.0 / n as f64,
-                    _ => 1.0,
-                };
-                let zero = Complex::new(T::zero(), T::zero());
-                let lane_len = if inner == 1 { 0 } else { n };
+                values.push(view.data()[offset as usize]);
+            }
+            (dims, values)
+        };
+        let axis = self.axis(&dims)?;
+        let n = dims[axis];
+        let expected = Layout::compact(&dims).map_err(TensorError::from)?;
+        if y.layout() != &expected {
+            return Err(Error::Layout);
+        }
+        let inner: usize = dims[..axis].iter().product();
+        let plan = engine.plan(n, self.inverse, || {
+            Arc::new(Plan(FftPlanner::<T>::new().plan_fft(
+                n,
+                if self.inverse {
+                    rustfft::FftDirection::Inverse
+                } else {
+                    rustfft::FftDirection::Forward
+                },
+            )))
+        });
+        let scale = match self.normalisation {
+            Normalisation::Ortho => 1.0 / (n as f64).sqrt(),
+            Normalisation::Forward if !self.inverse => 1.0 / n as f64,
+            Normalisation::Backward if self.inverse => 1.0 / n as f64,
+            _ => 1.0,
+        };
+        let zero = Complex::new(T::zero(), T::zero());
+        let lane_len = if inner == 1 { 0 } else { n };
+        let transform =
+            |output: &mut [Complex<T>], engine: &mut Execution<'_>| -> Result<(), Error> {
                 let (lane, scratch) = engine
                     .scratch(lane_len + plan.0.get_inplace_scratch_len(), zero)
                     .split_at_mut(lane_len);
@@ -127,8 +134,27 @@ impl C2c {
                     }
                 }
                 Ok(())
-            },
-        )
+            };
+        if y.is_fresh() {
+            let mut guard = y.acquire_fresh::<Complex<T>>()?;
+            for (slot, value) in guard.as_mut_slice().iter_mut().zip(values) {
+                slot.write(value);
+            }
+            let output = unsafe { guard.as_initialized_mut() };
+            transform(output, engine)?;
+            // SAFETY (K2): every logical element was written and transformed.
+            unsafe { guard.finish() };
+        } else {
+            let mut guard = y.acquire_mut::<Complex<T>>()?;
+            let output = guard.as_mut_slice();
+            for (slot, value) in output.iter_mut().zip(values) {
+                *slot = value;
+            }
+            transform(output, engine)?;
+            // SAFETY (K2): every logical element was written and transformed.
+            unsafe { guard.finish() };
+        }
+        Ok(())
     }
 }
 
@@ -148,6 +174,33 @@ impl Op for C2c {
             dtype: x.dtype(),
             dims: x.layout().dims().to_vec(),
         }])
+    }
+
+    fn support(&self, target: &EngineTarget, inputs: &[Meta], outputs: &[TargetMeta]) -> Support {
+        if !target.is_host()
+            || inputs.len() != 1
+            || outputs.len() != 1
+            || !matches!(outputs[0].dtype, DType::C32 | DType::C64)
+        {
+            return Support::Unsupported;
+        }
+        let output = &outputs[0];
+        if !matches!(output.mode, TargetMode::Overwrite) {
+            return Support::WithTemporary;
+        }
+        match Layout::compact(output.layout.dims()) {
+            Ok(compact) if compact == output.layout => Support::Native,
+            Ok(_) => Support::WithTemporary,
+            Err(_) => Support::Unsupported,
+        }
+    }
+
+    fn aliases(&self) -> &[Alias] {
+        &[Alias {
+            input: 0,
+            output: 0,
+            kind: AliasKind::SameLayout,
+        }]
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {

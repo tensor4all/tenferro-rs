@@ -11,3 +11,6 @@ num-complex.workspace = true
 rustfft = "6.4.1"
 tenferro-core = { path = "../tenferro-core" }
 tenferro-cpu = { path = "../tenferro-cpu" }
+
+[dev-dependencies]
+hostbuf.workspace = true

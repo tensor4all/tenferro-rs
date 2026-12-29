@@ -4,7 +4,8 @@ mod native;
 pub use native::HostPool;
 pub(crate) use native::Native;
 
-use std::{any::Any, ptr::NonNull, sync::Arc};
+use crate::tensor::{DType, Element, TensorError};
+use std::{any::Any, mem::MaybeUninit, ptr::NonNull, sync::Arc};
 
 // Claims do not participate in host storage ownership. Keep immutable foreign
 // allocations separate from native buffers so they cannot become writable.
@@ -20,6 +21,117 @@ pub(crate) enum HostBlock {
         len: usize,
         readable: bool,
     },
+    /// Non-owning read view used only while a donated target owns the block.
+    Borrowed {
+        ptr: NonNull<u8>,
+        len: usize,
+        dtype: DType,
+    },
+}
+
+// SAFETY: the borrowed variant is created and dropped inside one validated
+// invocation, while the donated target keeps the allocation alive on the same
+// thread. All owning variants are Send and Sync.
+unsafe impl Send for HostBlock {}
+unsafe impl Sync for HostBlock {}
+
+impl HostBlock {
+    pub(crate) fn backing_len(&self) -> usize {
+        match self {
+            HostBlock::Native(owner) => owner.len(),
+            HostBlock::Adopted { len, .. }
+            | HostBlock::ReadOnly { len, .. }
+            | HostBlock::Borrowed { len, .. } => *len,
+        }
+    }
+
+    pub(crate) fn identity(&self) -> usize {
+        match self {
+            HostBlock::Native(owner) => owner.identity(),
+            HostBlock::Adopted { owner, .. } | HostBlock::ReadOnly { owner, .. } => {
+                Arc::as_ptr(owner) as *const () as usize
+            }
+            HostBlock::Borrowed { ptr, .. } => ptr.as_ptr() as usize,
+        }
+    }
+
+    pub(crate) fn is_read_only(&self) -> bool {
+        matches!(
+            self,
+            HostBlock::ReadOnly { .. } | HostBlock::Borrowed { .. }
+        )
+    }
+
+    pub(crate) fn writable_exclusive(&self) -> bool {
+        match self {
+            HostBlock::Native(owner) => owner.is_unique(),
+            HostBlock::Adopted { owner, .. } => Arc::strong_count(owner) == 1,
+            HostBlock::ReadOnly { .. } | HostBlock::Borrowed { .. } => false,
+        }
+    }
+
+    pub(crate) fn writable_slice_mut<T: Element>(&mut self) -> Option<&mut [T]> {
+        match self {
+            HostBlock::Native(owner) => owner.as_unique_slice_mut::<T>(),
+            HostBlock::Adopted { owner, .. } => Arc::get_mut(owner)
+                .and_then(|any| (any as &mut dyn Any).downcast_mut::<hostbuf::Buffer<T>>())
+                .map(|buffer| buffer.as_mut_slice()),
+            HostBlock::ReadOnly { .. } | HostBlock::Borrowed { .. } => None,
+        }
+    }
+
+    pub(crate) fn maybe_uninit_mut<T: Element>(&mut self) -> Option<&mut [MaybeUninit<T>]> {
+        match self {
+            HostBlock::Native(owner) => owner.as_maybe_uninit_mut::<T>(),
+            HostBlock::Adopted { .. } => {
+                let slice = self.writable_slice_mut::<T>()?;
+                // SAFETY (K2): MaybeUninit<T> has the same layout as T; the
+                // caller overwrites every logical element before finish.
+                Some(unsafe {
+                    std::slice::from_raw_parts_mut(
+                        slice.as_mut_ptr().cast::<MaybeUninit<T>>(),
+                        slice.len(),
+                    )
+                })
+            }
+            HostBlock::ReadOnly { .. } | HostBlock::Borrowed { .. } => None,
+        }
+    }
+
+    pub(crate) fn borrowed(&self, dtype: DType) -> Result<Self, TensorError> {
+        macro_rules! ptr {
+            ($t:ty) => {{
+                match self {
+                    HostBlock::Native(owner) => {
+                        owner.as_slice::<$t>().ok_or(TensorError::DType)?.as_ptr() as *mut u8
+                    }
+                    HostBlock::Adopted { owner, .. } => owner
+                        .downcast_ref::<hostbuf::Buffer<$t>>()
+                        .ok_or(TensorError::DType)?
+                        .as_slice()
+                        .as_ptr() as *mut u8,
+                    HostBlock::ReadOnly { .. } | HostBlock::Borrowed { .. } => {
+                        return Err(TensorError::ReadOnly)
+                    }
+                }
+            }};
+        }
+        let ptr = match dtype {
+            DType::F32 => ptr!(f32),
+            DType::F64 => ptr!(f64),
+            DType::I32 => ptr!(i32),
+            DType::I64 => ptr!(i64),
+            DType::Bool => ptr!(bool),
+            DType::C32 => ptr!(num_complex::Complex32),
+            DType::C64 => ptr!(num_complex::Complex64),
+        };
+        Ok(HostBlock::Borrowed {
+            // SAFETY: a slice pointer from a live allocation is never null.
+            ptr: unsafe { NonNull::new_unchecked(ptr) },
+            len: self.backing_len(),
+            dtype,
+        })
+    }
 }
 
 /// Shared, type-erased ownership of an external payload. It has no byte view.

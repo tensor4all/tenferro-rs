@@ -6,11 +6,11 @@ The contract is [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453); 
 
 | Clauses | Status |
 | --- | --- |
-| S1–S6, including S5a | Not verified. The retirement fixture models completion but does not exercise provider admission, quarantine, transfers, or allocation lifetime. |
-| T1–T7 | Partial: native host tensors carry dtype and rank claims, support checked casts and read-only weakening, and map owned and read-only host storage. See `tensor_claims.rs` and the tensor doctests. Device and external tensor integration, shape transforms and mutable mappings are not implemented. |
-| K1–K5, including K3a and K3b | Partial: one validated entry with fresh and caller overwrite targets, K2 write guards and finish tracking, K3/K3b destination validation and overlap checks, K4 combine fallback, and E5 panic recovery. Donation, direct native `Combine`, device targets and pool-worker panic evidence remain. See `entry.rs` and the target doctests. |
-| E1–E6, including E3a and E5a | `delayed_fft_eviction_and_shutdown_retire_outside_runtime_lock` checks that an evicted plan stays owned until its queued FFT completes and then drops outside the simulated runtime lock. No production engine is tested. The E4 lane split is out of scope. |
-| O1–O3 | Not implemented. |
+| S1–S6, including S5a | Host S1/S2 and S6 checks are implemented: 64-byte pooled native blocks, writable adoption, read-only adoption with initialisation proofs, and S2 donation through `apply_owned`. Device allocation retirement, provider admission, quarantine and transfers (S3–S5a) are pending the CUDA engine. |
+| T1–T7 | Partial: native host tensors carry dtype and rank claims, support checked casts and read-only weakening, and map owned, adopted and read-only host storage. See `tensor_claims.rs` and the tensor doctests. Device and external tensor integration, shape transforms and mutable mappings are not implemented. |
+| K1–K5, including K3a and K3b | Partial: one validated entry with fresh and caller targets, K2 write guards, device submission tokens, finish tracking, K3/K3b destination validation and overlap checks, native and staged `Combine`, S2 donation, and E5 panic recovery on the calling thread and from a joined pool worker. See `entry.rs`, `cpu_fft.rs` and the target doctests. |
+| E1–E6, including E3a and E5a | CPU `serial()` and pooled `engine(pool)` run the FFT on the calling thread through the validated entry. `delayed_fft_eviction_and_shutdown_retire_outside_runtime_lock` checks that an evicted plan stays owned until its queued FFT completes and then drops outside the simulated runtime lock. The CUDA engine and real E3a/E5a evidence remain. The E4 lane split is out of scope. |
+| O1–O3 | Partial: `support` distinguishes `Native` compact overwrites from `WithTemporary` padded destinations and `Combine`, and the FFT op runs on the CPU engine. O3 deferred outputs and the remaining support inventory are not implemented. |
 
 ## Host implementation boundary
 
