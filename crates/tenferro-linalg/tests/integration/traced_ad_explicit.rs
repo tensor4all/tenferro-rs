@@ -3371,3 +3371,53 @@ fn svd_and_eigh_spectrum_broadcast_matches_fd() {
         1.0e-6,
     );
 }
+
+#[test]
+fn single_precision_spectrum_hvps_match_eigenvector_curvature() {
+    let ad = ad_context();
+    let trace = TraceContext::new();
+    // For diag(1, 1 + gap) with symmetric off-diagonal perturbation t,
+    // the initially zero component of the first vector has squared magnitude
+    // t²/gap² + O(t⁴). SVD orders the same positive spectrum in reverse.
+    for dtype in [DType::F32, DType::C32] {
+        let matrix = |data: Vec<f32>| {
+            let shape = [2, 2, 2, 2];
+            let input = if dtype == DType::C32 {
+                let data = data
+                    .into_iter()
+                    .map(num_complex::Complex32::from)
+                    .collect::<Vec<_>>();
+                Tensor::from_vec_col_major(shape, data).unwrap()
+            } else {
+                Tensor::from_vec_col_major(shape, data).unwrap()
+            };
+            trace.from_tensor_concrete_shape(input).unwrap()
+        };
+        let gaps = [2.0_f32, 3.0, 4.0, 5.0];
+        let a = matrix(gaps.iter().flat_map(|g| [1.0, 0.0, 0.0, 1.0 + g]).collect());
+        let da = matrix([0.0, 1.0, 1.0, 0.0].repeat(4));
+        for (op, vectors, mask) in [
+            ("eigh", a.eigh().unwrap().vectors, [0.0, 1.0, 0.0, 0.0]),
+            ("svd", a.svd().unwrap().u, [1.0, 0.0, 0.0, 0.0]),
+        ] {
+            let weight = matrix(mask.repeat(4));
+            let squared = (&vectors * &vectors.conj().unwrap()).unwrap();
+            let loss = reduce_all(&(&weight * &squared).unwrap());
+            let grad = ad.grad(&loss, &a).unwrap();
+            let hvp = ad.jvp(&grad, &a, &da).unwrap();
+            let result = eval(&hvp.convert(DType::C64).unwrap());
+            assert_eq!(result.shape(), &[2, 2, 2, 2]);
+            let (blocks, rest) = get_c64_data(&result).as_chunks::<4>();
+            assert!(rest.is_empty());
+            assert_eq!(blocks.len(), gaps.len());
+            for (batch, (&gap, block)) in gaps.iter().zip(blocks).enumerate() {
+                let expected = 2.0 / f64::from(gap).powi(2);
+                let curvature = block[1] + block[2];
+                assert!(
+                    (curvature - expected).norm() < 1.0e-6,
+                    "{op} {dtype:?} batch {batch}: got {curvature}, expected {expected}"
+                );
+            }
+        }
+    }
+}
