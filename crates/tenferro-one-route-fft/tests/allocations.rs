@@ -67,8 +67,13 @@ fn a_strided_input_is_gathered_once_without_a_temporary() {
         .cast()
         .unwrap();
     drop(apply(&op(), &mut engine, [&input]).unwrap());
+    let before = engine.usage();
     let count = large_allocations(|| drop(apply(&op(), &mut engine, [&input]).unwrap()));
     assert_eq!(count, 0);
+    // One element movement per element: gathered into the output, not staged.
+    let after = engine.usage();
+    assert_eq!(after.packed - before.packed, N as u64);
+    assert_eq!(after.staged, 0);
 }
 
 #[test]
@@ -82,6 +87,8 @@ fn a_donated_input_is_transformed_in_place() {
         output = Some(apply(&op(), &mut engine, [input]).unwrap());
     });
     assert_eq!(count, 0);
+    // Nothing moved: no gather, no staged result, and the same address.
+    assert_eq!((engine.usage().packed, engine.usage().staged), (0, 0));
     let output = output.unwrap();
     let guard = output.map().unwrap();
     assert_eq!(guard.host::<Complex64>().unwrap().ptr(), ptr);
