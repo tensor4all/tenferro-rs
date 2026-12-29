@@ -583,7 +583,7 @@ pub(crate) fn derive_vjp(
             &frozen,
             &active_inputs,
             &active_outputs,
-            &ctx.semantic_extension_rules,
+            ctx.subprogram_ad(),
             saved_outputs,
         )
         .map_err(map)?;
@@ -1412,7 +1412,7 @@ pub(crate) fn derive_jvp(
             &frozen,
             &active_inputs,
             &active_outputs,
-            &ctx.semantic_extension_rules,
+            ctx.subprogram_ad(),
         )
         .map_err(map)?;
     let tangent_output_count = derivative.derivative_output_indices()[..outputs]
@@ -1448,7 +1448,7 @@ fn derive_jvp_fragment_inner(ctx: &EagerRuntime, key: &VariantKey) -> Result<Jvp
             &frozen,
             &active_inputs,
             &active_outputs,
-            &ctx.semantic_extension_rules,
+            ctx.subprogram_ad(),
             &saved_outputs,
         )
         .map_err(map)?;

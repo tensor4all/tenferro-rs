@@ -131,6 +131,8 @@ mod signed_axes;
 mod softmax_semantic_ops;
 #[path = "integration/staging_surface_contract.rs"]
 mod staging_surface_contract;
+#[path = "integration/subprogram_ad.rs"]
+mod subprogram_ad;
 #[path = "integration/sym_dim.rs"]
 mod sym_dim;
 #[path = "integration/symbolic_broadcast_fusion.rs"]
