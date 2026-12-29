@@ -78,7 +78,18 @@ If the wait fails as well, completion is unproven and the engine is broken.
 
 **Transfers.** An upload is copied to pinned memory of the runtime first. A download goes through one pinned buffer in chunks of at most 8 MiB, and waits for each of them. The engine keeps that buffer for the next download.
 
-Leases are unchanged: a leased plan is exclusive until the lease is dropped. No CUDA code uses them yet.
+**Vendor plans.** `Cuda::memory` allocates device memory that a kernel owns, `Cuda::context` lends the context to a destructor that may run after the engine is gone, and `CudaExt::wait` waits until the stream is idle. None of them needs a lock of the runtime at the time a plan is destroyed.
+
+### The FFT on cuFFT
+
+`C2c` in `tenferro-one-route-fft` has a CUDA kernel behind the feature `cuda`. It loads cuFFT at run time; `TENFERRO_CUFFT_PATH` names libraries to try first. So far it serves **unscaled transforms of compact operands**. Scaling, conjugated operands and operands with gaps need the combine kernel and are `Unsupported`.
+
+- **Key.** Precision, direction, length, batch, stride, distance, in place or not, and the limit of the work area. The number of blocks is not in it: axis 1 of `[3,5,1]` and `[3,5,2]` use one plan, once and twice.
+- **Batches.** A cuFFT batch has one distance, but the lines of a middle axis need two. The larger of the extents before and after the axis becomes the batch, and the other one is the number of launches. A batch whose work area would exceed 256 MiB is split, and what is left over gets a plan of its own. If a single line of a batch needs more, the call fails before it launches anything.
+- **Ownership.** A plan owns its work area and its context, and cuFFT is never unloaded. The kernel leases the plans, launches, waits until the stream is idle, and only then drops the leases (E3). The leases of the core are unchanged. NVIDIA's documentation does not say whether a plan may be destroyed while its work is pending, so nothing here relies on that.
+- **Failure.** If a launch fails, the engine has waited and the plans are given back. If completion cannot be proven, the plans are never found or destroyed again, also after a recovery.
+
+`cuda::plan_stats` counts the plans that the process created, destroyed and quarantined; `Engine::lease_stats` counts reuses. `Engine::with_lease_limit` sets how many plans an engine keeps. Whether the wait stays or plans retire without it is open (E3).
 
 ## Storage of a host block
 
@@ -88,7 +99,7 @@ The owner chose the standard `Arc` over a count inside the payload allocation (t
 
 ## Clauses and tests
 
-"Host" means implemented and tested on the CPU. "Test device" means that the core's part is tested with the queue device of `tests/queue_device`, whose work runs only when it is drained; the real device part is open. "CUDA, not run yet" means that the code and its tests exist and compile. These tests are in `crates/tenferro-gpu/tests/one_route_engine.rs`; `gpu/` is `crates/tenferro-gpu/src/cuda/one_route`. File names without a directory are in `crates/tenferro-core/tests`; `fft/` is `crates/tenferro-one-route-fft/tests`.
+"Host" means implemented and tested on the CPU. "Test device" means that the core's part is tested with the queue device of `tests/queue_device`, whose work runs only when it is drained; the real device part is open. "CUDA, not run yet" means that the code and its tests exist and compile. These tests are in `crates/tenferro-gpu/tests/one_route_engine.rs` unless `fft/cuda_lifetime.rs` is named; `gpu/` is `crates/tenferro-gpu/src/cuda/one_route`. File names without a directory are in `crates/tenferro-core/tests`; `fft/` is `crates/tenferro-one-route-fft/tests`.
 
 | Clause | State | Tests |
 | --- | --- | --- |
@@ -110,8 +121,8 @@ The owner chose the standard `Arc` over a count inside the payload allocation (t
 | K4 modes | Host, test device | `combine.rs`, `native_combine_*`, `overwrite_and_beta_zero_*`, `invalid_coefficient_*`, `padded_and_combined_device_destinations_are_staged_once`, `a_device_combines_a_conjugated_operand_and_complex_coefficients` |
 | K5 failures | Host | `error_halfway_*`, `two_output_failure_*` |
 | E1, E2 engine | Host, test device | `device.rs`, `engine.rs`, `cpu_resources_and_pool_accessors` in `tenferro-cpu` |
-| E3 plans and leases | Host, test device | `an_engine_reports_and_clears_all_its_caches`, `plans_are_shared_bounded_and_evicted_least_recently_used_first`, `a_removed_plan_is_not_found_again_even_by_an_engine_that_just_used_it` |
-| E3a retirement | Test device | `leased_plans_are_exclusive_and_outlive_eviction_and_the_engine`; `gpu/retire/tests.rs` for destruction outside the locks; CUDA, not run yet: `a_shutdown_with_queued_work_destroys_what_it_kept_and_returns_its_memory`; vendor plans on a real device are open |
+| E3 plans and leases | Host, test device | `an_engine_reports_and_clears_all_its_caches`, `plans_are_shared_bounded_and_evicted_least_recently_used_first`, `a_removed_plan_is_not_found_again_even_by_an_engine_that_just_used_it`; CUDA, not run yet: `a_plan_is_given_back_only_after_the_stream_is_idle`, `extents_that_differ_only_in_blocks_share_one_plan`, `a_chain_of_transforms_in_place_reuses_its_plans_and_allocates_nothing`, all three in `fft/cuda_lifetime.rs` |
+| E3a retirement | Test device | `leased_plans_are_exclusive_and_outlive_eviction_and_the_engine`; `gpu/retire/tests.rs` for destruction outside the locks; CUDA, not run yet: `a_shutdown_with_queued_work_destroys_what_it_kept_and_returns_its_memory`; `a_full_cache_destroys_every_evicted_plan_once`, `an_engine_destroys_its_plans_when_it_goes_without_a_current_context` in `fft/cuda_lifetime.rs`. Retirement without a wait is open |
 | E4 lanes | Out of scope of stage 1 | |
 | E5, E5a broken engines | Host, test device | `panic_halfway_*`, `pool_worker_panic_*`, `unproven_completion_breaks_the_engine_until_the_device_recovers`, `a_device_failure_outside_a_kernel_breaks_the_engine_only_if_work_may_be_left`, `a_failed_transfer_leaves_the_engine_usable_unless_completion_is_unproven`, `recovery_discards_private_caches_and_keeps_a_shared_one` |
 | E6 raw vendor access | CUDA, not run yet | `work_before_inside_and_after_a_raw_scope_runs_in_order`, `a_panic_inside_a_raw_scope_breaks_the_engine_until_it_recovers_in_place`, `an_error_after_the_first_enqueue_waits_once_and_leaves_the_engine_usable`, `memory_of_another_engine_is_refused_inside_a_raw_scope` |
@@ -119,7 +130,7 @@ The owner chose the standard `Arc` over a count inside the payload allocation (t
 | O2 shapes | Host | `shapes.rs`, `o2_concrete_alloc.rs`, `symbolic_and_concrete_inference_agree` in `fft/cpu_fft.rs` |
 | O3 extents | Host | `outputs.rs`, with `guards_and_support_are_decided_for_the_actual_shapes_before_any_caller_write` and `an_exact_call_with_an_undecided_guard_is_refused_before_the_kernel_runs` |
 
-FFT correctness is in `fft/cpu_fft_matrix.rs`; that a strided input is gathered once and a donated one is transformed in place is in `fft/allocations.rs`.
+FFT correctness is in `fft/cpu_fft_matrix.rs`; that a strided input is gathered once and a donated one is transformed in place is in `fft/allocations.rs`. The arithmetic of batches and the making of plans are tested without a device in `crates/tenferro-one-route-fft/src/cuda`; the device is compared with the CPU in `fft/cuda_lifetime.rs`, which has not run yet.
 
 ## Why the unsafe code is sound
 
