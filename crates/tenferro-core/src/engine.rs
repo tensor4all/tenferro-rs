@@ -1,13 +1,10 @@
 //! Caller-owned execution resources (E1–E5a).
 
-use std::{
-    any::{Any, TypeId},
-    fmt,
-    sync::Arc,
-};
+use std::{any::Any, fmt, sync::Arc};
 
 use crate::{
     combine,
+    erased::Erased,
     error::Error,
     op::{self, Input, Op},
     plan::{Leases, Plans},
@@ -354,7 +351,7 @@ pub struct CacheUsage {
 /// assert!(engine.recover().is_ok());
 /// ```
 pub struct Engine {
-    device: Box<dyn Device>,
+    device: Erased<Box<dyn Device>>,
     target: EngineTarget,
     submission: u64,
     pool: HostPool,
@@ -366,12 +363,11 @@ pub struct Engine {
     usage: Usage,
 }
 
-/// One scratch buffer, a `Vec` of the element type `ty`.
+/// One scratch buffer, a `Vec` of its element type.
 #[derive(Debug)]
 struct Scratch {
-    ty: TypeId,
     bytes: usize,
-    buffer: Box<dyn Any>,
+    buffer: Erased<Box<dyn Any>>,
 }
 
 impl Engine {
@@ -388,7 +384,7 @@ impl Engine {
     pub fn new(device: impl Device) -> Self {
         Self {
             target: device.target(),
-            device: Box::new(device),
+            device: Erased::device(device),
             submission: 0,
             pool: HostPool::new(DEFAULT_POOL_BYTES),
             broken: None,
@@ -587,7 +583,7 @@ impl Engine {
         let Some(cause) = &self.broken else {
             return Ok(());
         };
-        if let Err(reason) = self.device.recover() {
+        if let Err(reason) = self.device.get_mut().recover() {
             return Err(Error::RecoveryFailed {
                 cause: cause.clone(),
                 reason,
@@ -638,7 +634,7 @@ impl Engine {
         };
         let size = dtype.size().ok_or(Error::Unsupported)?;
         let bytes = size.checked_mul(count).ok_or(Error::Unsupported)?;
-        let memory = self.device.allocate(bytes)?;
+        let memory = self.device.get_mut().allocate(bytes)?;
         let block = DeviceBlock::new(memory, count, size).map_err(|(error, _)| error)?;
         block.check_usable(domain)?;
         let storage = Storage::Device(block);
@@ -662,7 +658,7 @@ impl Engine {
             return Err(Error::Unsupported);
         }
         let token = self.token(y)?;
-        self.device.combine(x, y, mode, token)
+        self.device.get_mut().combine(x, y, mode, token)
     }
 
     pub(crate) fn count_staged(&mut self, elements: usize) {
@@ -721,7 +717,7 @@ impl Execution<'_> {
     /// ```
     #[inline]
     pub fn device<D: Device>(&self) -> Option<&D> {
-        (&*self.0.device as &dyn Any).downcast_ref()
+        self.0.device.downcast_ref()
     }
 
     /// Runs another op through the public entry (K3a). Operands of the
@@ -985,14 +981,13 @@ fn scratch<'a, T: Copy + 'static>(
     len: usize,
     value: T,
 ) -> Result<&'a mut [T], Error> {
-    let key = TypeId::of::<T>();
-    let index = match buffers.iter().position(|scratch| scratch.ty == key) {
+    let of_type = |scratch: &Scratch| scratch.buffer.is::<Vec<T>>();
+    let index = match buffers.iter().position(of_type) {
         Some(index) => index,
         None => {
             buffers.push(Scratch {
-                ty: key,
                 bytes: 0,
-                buffer: Box::new(Vec::<T>::new()),
+                buffer: Erased::empty_vec::<T>(),
             });
             buffers.len() - 1
         }

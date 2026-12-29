@@ -97,7 +97,10 @@ pub struct C2c {
 }
 
 /// Plans of different precision differ in type, so the key does not name it.
-struct Plan<T>(Arc<dyn Fft<T>>);
+struct Plan<T> {
+    fft: Arc<dyn Fft<T>>,
+    scratch_len: usize,
+}
 
 impl C2c {
     #[inline]
@@ -140,9 +143,9 @@ impl C2c {
                 Direction::Forward => FftDirection::Forward,
                 Direction::Inverse => FftDirection::Inverse,
             };
-            Ok(Arc::new(Plan(
-                FftPlanner::<T>::new().plan_fft(n, direction),
-            )))
+            let fft = FftPlanner::<T>::new().plan_fft(n, direction);
+            let scratch_len = fft.get_inplace_scratch_len();
+            Ok(Arc::new(Plan { fft, scratch_len }))
         })?;
         let scale = match self.scale(n) {
             Some(scale) => Some(T::from_f64(scale).ok_or(Error::Unsupported)?),
@@ -160,17 +163,17 @@ impl C2c {
             let lane_len = if inner == 1 { 0 } else { n };
             let zero = Complex::new(T::zero(), T::zero());
             let (lane, scratch) = work
-                .scratch(lane_len + plan.0.get_inplace_scratch_len(), zero)?
+                .scratch(lane_len + plan.scratch_len, zero)?
                 .split_at_mut(lane_len);
             if inner == 1 {
                 // The batch is contiguous: the plan takes all transforms.
-                plan.0.process_with_scratch(values, scratch);
+                plan.fft.process_with_scratch(values, scratch);
             } else {
                 for block in values.chunks_exact_mut(inner * n) {
                     for start in 0..inner {
                         let source = block[start..].iter().step_by(inner);
                         lane.iter_mut().zip(source).for_each(|(slot, &v)| *slot = v);
-                        plan.0.process_with_scratch(lane, scratch);
+                        plan.fft.process_with_scratch(lane, scratch);
                         let target = block[start..].iter_mut().step_by(inner);
                         target.zip(&*lane).for_each(|(slot, &v)| *slot = v);
                     }

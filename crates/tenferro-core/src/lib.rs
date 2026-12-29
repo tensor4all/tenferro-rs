@@ -40,6 +40,7 @@
 mod combine;
 pub mod engine;
 mod entry;
+mod erased;
 mod error;
 mod inline;
 pub mod layout;

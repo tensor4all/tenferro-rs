@@ -1,7 +1,7 @@
 //! Bounded caches of numerical plans and of leased vendor plans (E3, E3a).
 
 use std::{
-    any::{Any, TypeId},
+    any::Any,
     cell::UnsafeCell,
     collections::HashMap,
     fmt,
@@ -12,6 +12,8 @@ use std::{
         Arc, Mutex, MutexGuard,
     },
 };
+
+use crate::erased::Shared;
 
 /// Multiplicative hash for short internal keys; collisions only cost a scan.
 #[derive(Default)]
@@ -96,8 +98,6 @@ pub struct CacheStats {
     pub evictions: u64,
 }
 
-type Shared = Arc<dyn Any + Send + Sync>;
-
 fn hash_of<K: PlanKey>(key: &K) -> u64 {
     let mut hasher = KeyHasher::default();
     key.hash(&mut hasher);
@@ -156,7 +156,7 @@ impl<V> Table<V> {
         if self.limit > 0 {
             self.stats.cached += 1;
             self.entries.entry(hash).or_default().push(Entry {
-                key: Arc::new(key),
+                key: Shared::shared(Arc::new(key)),
                 value,
                 used: self.clock,
             });
@@ -167,7 +167,7 @@ impl<V> Table<V> {
     /// Marks an entry as just used, if it is still there.
     fn touch(&mut self, hash: u64, key: &Shared) {
         for entry in self.entries.get_mut(&hash).into_iter().flatten() {
-            if Arc::ptr_eq(&entry.key, key) {
+            if entry.key.ptr_eq(key) {
                 entry.used = self.clock;
             }
         }
@@ -327,8 +327,6 @@ struct Recent {
     hash: u64,
     key: Shared,
     plan: Shared,
-    /// Type of `plan`, known without a call through its vtable.
-    plan_ty: TypeId,
 }
 
 impl Plans {
@@ -358,8 +356,8 @@ impl Plans {
         make: impl FnOnce() -> Result<Arc<P>, E>,
     ) -> Result<Arc<P>, E> {
         if self.holds::<K, P>(&key) {
-            let plan = self.recent.as_ref().map(|recent| recent.plan.clone());
-            if let Some(Ok(plan)) = plan.map(Arc::downcast) {
+            let recent = self.recent.as_ref();
+            if let Some(plan) = recent.and_then(|recent| recent.plan.downcast()) {
                 return Ok(plan);
             }
         }
@@ -390,7 +388,7 @@ impl Plans {
         self.recent.as_ref().is_some_and(|recent| {
             recent.key.downcast_ref::<K>() == Some(key)
                 && recent.generation == self.cache.0.generation.load(Ordering::Acquire)
-                && recent.plan_ty == TypeId::of::<P>()
+                && recent.plan.is::<P>()
         })
     }
 
@@ -414,7 +412,7 @@ impl Plans {
                 table.touch(previous.hash, &previous.key);
             }
             table.find(hash, &key, |entry| {
-                let plan = entry.value.clone().downcast::<P>().ok()?;
+                let plan = entry.value.downcast::<P>()?;
                 Some((plan, repeated.then(|| entry.key.clone())))
             })
         };
@@ -424,13 +422,15 @@ impl Plans {
                 generation,
                 hash,
                 key,
-                plan: plan.clone(),
-                plan_ty: TypeId::of::<P>(),
+                plan: Shared::shared(plan.clone()),
             });
             return Ok(plan);
         }
         let plan = make()?;
-        let evicted = self.cache.lock().insert(hash, key, plan.clone());
+        let evicted = self
+            .cache
+            .lock()
+            .insert(hash, key, Shared::shared(plan.clone()));
         if !evicted.is_empty() {
             self.cache.removed();
         }
@@ -575,7 +575,7 @@ impl Leases {
     ) -> Result<Lease<P>, E> {
         let hash = hash_of(&key);
         let idle = |entry: &Entry<Shared>| {
-            let plan = entry.value.clone().downcast::<Leased<P>>().ok()?;
+            let plan = entry.value.downcast::<Leased<P>>()?;
             plan.try_lease()
         };
         if let Some(lease) = self.0.find(hash, &key, idle) {
@@ -585,7 +585,7 @@ impl Leases {
             busy: AtomicBool::new(true),
             plan: UnsafeCell::new(make()?),
         });
-        drop(self.0.insert(hash, key, plan.clone()));
+        drop(self.0.insert(hash, key, Shared::shared(plan.clone())));
         Ok(Lease(plan))
     }
 }
