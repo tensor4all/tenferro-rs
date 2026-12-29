@@ -94,12 +94,51 @@ pub struct Alias {
 /// # Examples
 ///
 /// ```
-/// use tenferro_core::op::Op;
-/// fn takes_op(_: &impl Op) {}
+/// use tenferro_core::{
+///     engine::{Device, Engine},
+///     op::{apply, Call, Error, Meta, Metas, Op, Operand, Shapes},
+///     tensor::Tensor,
+/// };
+///
+/// /// Fills its output with the first element of its operand.
+/// #[derive(Debug)]
+/// struct First;
+///
+/// impl Op for First {
+///     fn infer(&self, _: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+///         y.push(x[0].clone());
+///         Ok(())
+///     }
+///
+///     fn run(&self, call: Call<'_>) -> Result<(), Error> {
+///         let (_, x, y) = call.open(self)?;
+///         let Operand::Read { view, .. } = &x[0] else {
+///             return Err(Error::Unsupported);
+///         };
+///         let first = view.map()?.host::<f64>()?.data()[0];
+///         y[0].acquire_fresh::<f64>()?.fill(first)
+///     }
+/// }
+///
+/// struct Host;
+/// impl Device for Host {}
+/// let x = Tensor::new([2], &[3.0, 4.0])?.into_dyn();
+/// let y = apply(&First, &mut Engine::new(Host), [&x])?;
+/// assert_eq!(y.map()?.host::<f64>()?.data(), [3.0, 3.0]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub trait Op: Debug + Send + Sync + 'static {
     /// Checks the operands and appends the dtype and shape of every output.
     /// Written with `cx`, it serves concrete and symbolic shapes (O1, O2).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::op::{Error, Meta, Metas, Op, Shapes};
+    /// fn outputs(op: &impl Op, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+    ///     op.infer(cx, x, y)
+    /// }
+    /// ```
     ///
     /// # Errors
     /// Returns [`Error::Shape`] or [`Error::Unsupported`] when the operands do
@@ -109,6 +148,14 @@ pub trait Op: Debug + Send + Sync + 'static {
     /// Executes a validated invocation and finishes every target. The first
     /// step is [`Call::open`].
     ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::op::{Call, Error, Op};
+    /// // Only the op that the entry validated can open the call.
+    /// fn forward(op: &impl Op, call: Call<'_>) -> Result<(), Error> { op.run(call) }
+    /// ```
+    ///
     /// # Errors
     /// Returns [`Error::Unsupported`] when the engine has no kernel for the
     /// operation, and kernel errors.
@@ -117,6 +164,15 @@ pub trait Op: Debug + Send + Sync + 'static {
     /// Reports how the complete invocation can be served. It runs no kernel.
     ///
     /// The default is a kernel that writes compact results on the host.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::{engine::EngineTarget, op::{Meta, Op, Support}, target::TargetMeta};
+    /// fn is_direct(op: &impl Op, x: &[Meta], y: &[TargetMeta<'_>]) -> bool {
+    ///     matches!(op.support(&EngineTarget::host(), x, y), Support::Native)
+    /// }
+    /// ```
     fn support(&self, target: &EngineTarget, x: &[Meta], y: &[TargetMeta<'_>]) -> Support {
         let _ = x;
         if !target.is_host() {
@@ -129,6 +185,13 @@ pub trait Op: Debug + Send + Sync + 'static {
     }
 
     /// Declares outputs that may reuse a consumed operand's storage (S2).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::op::Op;
+    /// fn may_reuse_an_operand(op: &impl Op) -> bool { !op.aliases().is_empty() }
+    /// ```
     fn aliases(&self) -> &[Alias] {
         &[]
     }

@@ -31,6 +31,14 @@ impl std::fmt::Debug for Cpu {
 /// ```
 pub trait CpuExt {
     /// Returns the CPU resources when this is a CPU execution.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::engine::Execution;
+    /// use tenferro_cpu::one_route::CpuExt;
+    /// fn has_pool(e: &Execution<'_>) -> bool { e.cpu().is_some_and(|cpu| cpu.pool().is_some()) }
+    /// ```
     fn cpu(&self) -> Option<&Cpu>;
 }
 

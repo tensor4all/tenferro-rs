@@ -201,27 +201,69 @@ impl AllocationId {
 /// ```
 pub trait DeviceMemory: Any + fmt::Debug + Send + Sync {
     /// The domain whose stream orders all work on this memory.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::storage::{DeviceMemory, Domain};
+    /// fn domain(memory: &dyn DeviceMemory) -> Domain { memory.domain() }
+    /// ```
     fn domain(&self) -> Domain;
 
     /// The allocation that these bytes are part of.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::storage::{AllocationId, DeviceMemory};
+    /// fn allocation(memory: &dyn DeviceMemory) -> AllocationId { memory.allocation() }
+    /// ```
     fn allocation(&self) -> AllocationId;
 
     /// Usable bytes from [`byte_offset`](Self::byte_offset) on.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::storage::DeviceMemory;
+    /// fn byte_len(memory: &dyn DeviceMemory) -> usize { memory.byte_len() }
+    /// ```
     fn byte_len(&self) -> usize;
 
     /// Start of these bytes within the allocation. Only imports that share an
     /// allocation need another value than zero.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::storage::DeviceMemory;
+    /// fn byte_offset(memory: &dyn DeviceMemory) -> usize { memory.byte_offset() }
+    /// ```
     fn byte_offset(&self) -> usize {
         0
     }
 
     /// Whether kernels may write here. Imports are read-only.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::storage::DeviceMemory;
+    /// fn is_writable(memory: &dyn DeviceMemory) -> bool { memory.is_writable() }
+    /// ```
     fn is_writable(&self) -> bool {
         true
     }
 
     /// Why the memory must not be used now, if work that may write it has no
     /// proven completion (S5).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::storage::DeviceMemory;
+    /// fn quarantine(memory: &dyn DeviceMemory) -> Option<String> { memory.quarantine() }
+    /// ```
     fn quarantine(&self) -> Option<String> {
         None
     }

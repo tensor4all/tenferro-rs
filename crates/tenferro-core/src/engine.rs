@@ -200,11 +200,29 @@ impl EngineTarget {
 /// ```
 pub trait Device: Any {
     /// Describes the backend. The engine asks once, when it is created.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::engine::Device;
+    /// struct Host;
+    /// impl Device for Host {}
+    /// assert!(Host.target().is_host());
+    /// ```
     fn target(&self) -> EngineTarget {
         EngineTarget::host()
     }
 
     /// Allocates uninitialised memory in this device's domain.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::{engine::Device, op::Error};
+    /// struct Host;
+    /// impl Device for Host {}
+    /// assert!(matches!(Host.allocate(8), Err(Error::Unsupported)));
+    /// ```
     ///
     /// # Errors
     /// Returns [`Error::Unsupported`] unless the backend has device memory,
@@ -217,6 +235,25 @@ pub trait Device: Any {
     /// Enqueues `y = alpha * x + beta * y`, or a copy for
     /// [`TargetMode::Overwrite`], and finishes `y` with `token` (K4). It is
     /// called only with [`Capability::COMBINE`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::{
+    ///     engine::Device,
+    ///     op::Error,
+    ///     target::{SubmissionToken, Target, TargetMode},
+    ///     tensor::View,
+    /// };
+    /// fn copy(
+    ///     device: &mut impl Device,
+    ///     x: View<'_>,
+    ///     y: &mut Target<'_>,
+    ///     token: SubmissionToken,
+    /// ) -> Result<(), Error> {
+    ///     device.combine(x, y, TargetMode::Overwrite, token)
+    /// }
+    /// ```
     ///
     /// # Errors
     /// Returns [`Error::Unsupported`] unless the backend overrides it, and the
@@ -234,6 +271,15 @@ pub trait Device: Any {
 
     /// Proves the completion of all work that can reach quarantined memory and
     /// releases it, without replacing domain, stream or context (E5a).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::engine::Device;
+    /// struct Host;
+    /// impl Device for Host {}
+    /// assert!(Host.recover().is_ok());
+    /// ```
     ///
     /// # Errors
     /// Returns the reason when completion cannot be proven or the backend no
