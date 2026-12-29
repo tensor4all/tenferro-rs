@@ -763,11 +763,14 @@ host	tenferro-gpu	capability::tests::indexed_cuda_capability_lookup_matches_line
 host	tenferro-gpu	capability::tests::the_cpu_and_cuda_tables_cover_the_same_operations
 host	tenferro-gpu	capability::tests::the_descriptor_helpers_set_the_axes_and_output_dtypes
 host	tenferro-gpu	capability::tests::the_guide_table_is_rendered_from_the_capability_table
+host	tenferro-gpu	cuda::cutensor::tests::a_committed_plan_retires_its_handles_when_destroyed_and_not_when_guard_drops
 gpu	tenferro-gpu	cuda::cutensor::tests::a_contraction_gives_its_workspace_back_to_the_pool_after_the_call
 gpu	tenferro-gpu	cuda::cutensor::tests::a_fresh_handle_reports_zero_workspace_bytes
 gpu	tenferro-gpu	cuda::cutensor::tests::a_handle_takes_the_bound_of_its_device
 host	tenferro-gpu	cuda::cutensor::tests::a_large_device_caches_128_plans_and_a_small_one_32
+host	tenferro-gpu	cuda::cutensor::tests::a_refused_plan_build_destroys_every_acquired_handle_in_reverse_order
 host	tenferro-gpu	cuda::cutensor::tests::buffer_free_contraction_descriptor_validates_and_hashes_without_output_buffer
+host	tenferro-gpu	cuda::cutensor::tests::plan_handle_counters_and_failure_hooks_are_isolated_per_thread
 gpu	tenferro-gpu	cuda::cutensor::tests::with_a_recommendation_that_fits_no_plan_falls_back
 gpu	tenferro-gpu	cuda::cutensor::tests::with_the_caching_allocator_tensors_and_workspaces_share_it_and_are_reused
 gpu	tenferro-gpu	cuda::cutensor::tests::without_a_recommendation_the_plan_takes_the_minimum_and_records_why
