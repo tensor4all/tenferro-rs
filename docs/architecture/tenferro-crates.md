@@ -179,7 +179,6 @@ tenferro-ad               -> tenferro-runtime, tenferro-internal-ops,
 tenferro-linalg           -> tenferro-runtime,
                               tenferro-tensor, tenferro-cpu
 tenferro-mpi              -> tenferro-tensor
-tenferro-one-route-fft    -> tenferro-core, tenferro-cpu
 ```
 
 Additional internal dependencies:
