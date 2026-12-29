@@ -1,3 +1,5 @@
+use std::any::Any;
+
 use crate::tensor::TensorError;
 
 /// Failure of validation or execution.
@@ -70,7 +72,22 @@ pub enum Error {
         /// Why the backend could not recover.
         reason: String,
     },
+    /// A device or its driver refused or failed an operation, and no work is
+    /// left whose completion is unknown. The engine stays usable (E5).
+    #[error("device error: {0}")]
+    Device(String),
     /// The tensor cannot be constructed or mapped.
     #[error(transparent)]
     Tensor(#[from] TensorError),
+}
+
+/// The message of a panic, as the cause that broke an engine (E5).
+#[cold]
+pub(crate) fn panic_cause(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("non-string kernel panic")
+        .to_owned()
 }

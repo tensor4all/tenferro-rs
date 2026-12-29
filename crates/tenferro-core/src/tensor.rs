@@ -966,10 +966,7 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     /// ```
     #[inline]
     pub fn device<M: DeviceMemory>(&self) -> Option<&M> {
-        let Storage::Device(block) = &self.storage else {
-            return None;
-        };
-        (block.memory() as &dyn std::any::Any).downcast_ref()
+        self.storage.device()
     }
 
     /// The external payload, if it is a `T`.

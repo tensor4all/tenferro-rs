@@ -1,11 +1,17 @@
 //! Caller-owned execution resources (E1–E5a).
 
-use std::{any::Any, fmt, sync::Arc};
+use std::{
+    any::Any,
+    fmt,
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::Arc,
+};
 
 use crate::{
     combine,
     erased::Erased,
-    error::Error,
+    error::{panic_cause, Error},
+    layout::Layout,
     op::{self, Input, Op},
     plan::{Leases, Plans},
     storage::{DeviceBlock, DeviceMemory, Domain, HostPool, Native, Storage},
@@ -13,7 +19,10 @@ use crate::{
     tensor::{DType, Tensor, TensorError, View},
 };
 
-pub use crate::plan::{CacheStats, Lease, PlanCache, PlanKey, PlanRef};
+pub use crate::{
+    plan::{CacheStats, Lease, PlanCache, PlanKey, PlanRef},
+    transfer::HostBytes,
+};
 
 /// Idle host memory an engine keeps unless the caller supplies a pool.
 const DEFAULT_POOL_BYTES: usize = 64 << 20;
@@ -191,6 +200,18 @@ impl EngineTarget {
 
 /// The backend part of an engine. The defaults describe a host backend.
 ///
+/// An engine calls [`allocate`](Self::allocate), [`combine`](Self::combine),
+/// [`upload`](Self::upload) and [`download`](Self::download) only while it is
+/// usable. After an ordinary error it stays usable (E5). Two outcomes break it:
+/// a panic, and [`Error::EngineBroken`], which a backend returns when it cannot
+/// prove the completion of work that it issued.
+///
+/// Kernels borrow the backend exclusively through
+/// [`Execution::device_mut`]. Its unsafe code may rely on being the backend
+/// whose domain the entry validated only if safe code cannot put another value
+/// in its place (K3a). Such a type therefore has no public constructor: its
+/// crate builds the [`Engine`] itself and never hands out a value of the type.
+///
 /// # Examples
 ///
 /// ```
@@ -237,7 +258,9 @@ pub trait Device: Any {
 
     /// Enqueues `y = alpha * x + beta * y`, or a copy for
     /// [`TargetMode::Overwrite`], and finishes `y` with `token` (K4). It is
-    /// called only with [`Capability::COMBINE`].
+    /// called only with [`Capability::COMBINE`]. With `conj`, the complex
+    /// conjugate of `x` takes the place of `x`; it is set only for complex
+    /// dtypes.
     ///
     /// # Examples
     ///
@@ -254,7 +277,7 @@ pub trait Device: Any {
     ///     y: &mut Target<'_>,
     ///     token: SubmissionToken,
     /// ) -> Result<(), Error> {
-    ///     device.combine(x, y, TargetMode::Overwrite, token)
+    ///     device.combine(x, false, y, TargetMode::Overwrite, token)
     /// }
     /// ```
     ///
@@ -264,11 +287,77 @@ pub trait Device: Any {
     fn combine(
         &mut self,
         x: View<'_>,
+        conj: bool,
         y: &mut Target<'_>,
         mode: TargetMode,
         token: SubmissionToken,
     ) -> Result<(), Error> {
-        let _ = (x, y, mode, token);
+        let _ = (x, conj, y, mode, token);
+        Err(Error::Unsupported)
+    }
+
+    /// Copies `bytes`, the elements of the compact `layout`, into new memory of
+    /// this device's domain, for [`Tensor::to_device`]. The memory obeys the
+    /// rules of [`allocate`](Self::allocate). `bytes` is never empty.
+    ///
+    /// The copy may still be queued on return. But `bytes` belongs to the
+    /// caller, who may change it at once: queued work must read a staging copy
+    /// (S4).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::{
+    ///     engine::Device, layout::Layout, op::Error, storage::DeviceMemory,
+    ///     tensor::{DType, Tensor},
+    /// };
+    /// struct Gpu { /* stream */ }
+    /// # fn enqueue_copy(_: &[u8]) -> Result<Box<dyn DeviceMemory>, Error> { Err(Error::Unsupported) }
+    /// impl Device for Gpu {
+    ///     fn upload(&mut self, bytes: &[u8], layout: Layout, dtype: DType) -> Result<Tensor, Error> {
+    ///         let memory = enqueue_copy(bytes)?;
+    ///         // SAFETY: the stream orders the copy, which fills the memory,
+    ///         // before any later use.
+    ///         let tensor = unsafe { Tensor::from_device(layout, dtype, memory) };
+    ///         tensor.map_err(|(error, _)| error.into())
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`Error::Unsupported`] unless the backend overrides it, and the
+    /// backend's error if the copy cannot be enqueued.
+    fn upload(&mut self, bytes: &[u8], layout: Layout, dtype: DType) -> Result<Tensor, Error> {
+        let _ = (bytes, layout, dtype);
+        Err(Error::Unsupported)
+    }
+
+    /// Copies the elements of `x`, which are contiguous, to the host, for
+    /// [`Tensor::to_host`]. On return all of them are there and `y` is
+    /// finished, because a host tensor has no pending work (S4). `x` is never
+    /// empty.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::{engine::{Device, HostBytes}, op::Error, tensor::View};
+    /// struct Gpu { /* stream */ }
+    /// # fn copy_and_wait(_: View<'_>, _: &mut [std::mem::MaybeUninit<u8>]) -> Result<(), Error> { Ok(()) }
+    /// impl Device for Gpu {
+    ///     fn download(&mut self, x: View<'_>, mut y: HostBytes<'_>) -> Result<(), Error> {
+    ///         copy_and_wait(x, y.as_mut_slice())?;
+    ///         // SAFETY: the copy is complete and wrote every byte.
+    ///         unsafe { y.finish() };
+    ///         Ok(())
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`Error::Unsupported`] unless the backend overrides it, and the
+    /// backend's error if the copy fails.
+    fn download(&mut self, x: View<'_>, y: HostBytes<'_>) -> Result<(), Error> {
+        let _ = (x, y);
         Err(Error::Unsupported)
     }
 
@@ -632,13 +721,37 @@ impl Engine {
         };
         let size = dtype.size().ok_or(Error::Unsupported)?;
         let bytes = size.checked_mul(count).ok_or(Error::Unsupported)?;
-        let memory = self.device.get_mut().allocate(bytes)?;
+        let memory = self.on_device(|device| device.allocate(bytes))?;
         let block = DeviceBlock::new(memory, count, size).map_err(|(error, _)| error)?;
         block.check_usable(domain)?;
         let storage = Storage::Device(block);
         // K3b: an output is written, so it obeys the rule for destinations.
         storage.check_writable()?;
         Ok(storage)
+    }
+
+    /// Calls the backend outside a kernel. A panic breaks the engine, and so
+    /// does completion that the backend cannot prove (E5).
+    pub(crate) fn on_device<T>(
+        &mut self,
+        call: impl FnOnce(&mut dyn Device) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let device = self.device.get_mut();
+        match catch_unwind(AssertUnwindSafe(|| call(device))) {
+            Ok(Err(Error::EngineBroken(cause))) => Err(self.break_with(cause)),
+            Ok(result) => result,
+            Err(panic) => Err(self.break_with(panic_cause(&*panic))),
+        }
+    }
+
+    /// Host memory of this engine's pool for a transfer.
+    pub(crate) fn allocate_host(&mut self, dtype: DType, count: usize) -> Result<Storage, Error> {
+        let block = Native::uninit_mut(dtype, count, &mut self.pool)?;
+        Ok(Storage::Host(block))
+    }
+
+    pub(crate) fn count_packed(&mut self, elements: usize) {
+        self.usage.packed += elements as u64;
     }
 
     /// K4: the one combine kernel, for the op and for staged results.
@@ -652,11 +765,9 @@ impl Engine {
         if self.target.is_host() {
             return combine::host(x, conj, y, mode);
         }
-        if conj {
-            return Err(Error::Unsupported);
-        }
+        let conj = conj && matches!(x.dtype(), DType::C32 | DType::C64);
         let token = self.token(y)?;
-        self.device.get_mut().combine(x, y, mode, token)
+        self.on_device(|device| device.combine(x, conj, y, mode, token))
     }
 
     pub(crate) fn count_staged(&mut self, elements: usize) {
@@ -715,6 +826,85 @@ impl Execution<'_> {
     #[inline]
     pub fn device<D: Device>(&self) -> Option<&D> {
         self.0.device.downcast_ref()
+    }
+
+    /// The backend for exclusive use, if it is a `D`: the right to submit
+    /// belongs to the call that runs (E2).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::engine::{Device, Execution};
+    /// struct Gpu { launches: usize }
+    /// impl Device for Gpu {}
+    /// fn count_launch(e: &mut Execution<'_>) {
+    ///     if let Some(gpu) = e.device_mut::<Gpu>() {
+    ///         gpu.launches += 1;
+    ///     }
+    /// }
+    /// ```
+    #[inline]
+    pub fn device_mut<D: Device>(&mut self) -> Option<&mut D> {
+        self.0.device.downcast_mut()
+    }
+
+    /// The backend for exclusive use together with the plans of the engine, so
+    /// that a plan can be made on the device.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::{engine::{Device, Execution, Lease}, op::Error};
+    /// struct Gpu { plans: usize }
+    /// impl Device for Gpu {}
+    /// struct VendorPlan(usize);
+    /// fn plan(e: &mut Execution<'_>, n: usize) -> Result<Lease<VendorPlan>, Error> {
+    ///     let (gpu, mut plans) = e.device_and_plans::<Gpu>().ok_or(Error::Unsupported)?;
+    ///     plans.lease(n, || {
+    ///         gpu.plans += 1;
+    ///         Ok(VendorPlan(gpu.plans))
+    ///     })
+    /// }
+    /// ```
+    pub fn device_and_plans<D: Device>(&mut self) -> Option<(&mut D, PlanAccess<'_>)> {
+        let engine = &mut *self.0;
+        let plans = PlanAccess {
+            plans: &mut engine.plans,
+            leases: &mut engine.leases,
+        };
+        Some((engine.device.downcast_mut()?, plans))
+    }
+
+    /// Allocates uninitialised device memory for the kernel's own use, such as
+    /// a packed operand.
+    ///
+    /// The kernel may drop it as soon as the work that uses it is submitted:
+    /// the memory is released in the order of the stream (S3). It never becomes
+    /// a tensor.
+    ///
+    /// # Errors
+    /// Returns [`Error::Placement`] on a host engine, and the errors of
+    /// [`Device::allocate`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::{engine::{DeviceScratch, Execution}, op::Error};
+    /// fn packed(e: &mut Execution<'_>, elements: usize) -> Result<DeviceScratch, Error> {
+    ///     e.device_scratch(elements * size_of::<f64>())
+    /// }
+    /// ```
+    pub fn device_scratch(&mut self, bytes: usize) -> Result<DeviceScratch, Error> {
+        self.0.check_usable()?;
+        if self.0.target.is_host() {
+            return Err(Error::Placement);
+        }
+        // Whole elements of the largest alignment serve every element type.
+        let count = bytes.div_ceil(16);
+        let storage = self.0.allocate(DType::C64, count)?;
+        let usage = &mut self.0.usage;
+        usage.scratch_bytes = usage.scratch_bytes.max(bytes);
+        Ok(DeviceScratch { storage, bytes })
     }
 
     /// Runs another op through the public entry (K3a). Operands of the
@@ -918,6 +1108,126 @@ impl Execution<'_> {
 impl fmt::Debug for Execution<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("Execution").field(&self.0).finish()
+    }
+}
+
+/// The plans of an engine while its backend is borrowed; see
+/// [`Execution::device_and_plans`].
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_core::engine::PlanAccess;
+/// fn uses_plans(_: PlanAccess<'_>) {}
+/// ```
+pub struct PlanAccess<'a> {
+    plans: &'a mut Plans,
+    leases: &'a mut Leases,
+}
+
+impl PlanAccess<'_> {
+    /// As [`Execution::plan`].
+    ///
+    /// # Errors
+    /// Returns the error of `make`, such as [`Error::Unsupported`], when no plan
+    /// is cached.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use tenferro_core::{engine::PlanAccess, op::Error};
+    /// fn table(plans: &mut PlanAccess<'_>, n: usize) -> Result<Arc<Vec<usize>>, Error> {
+    ///     plans.plan(n, || Ok(Arc::new((0..n).collect())))
+    /// }
+    /// ```
+    pub fn plan<K: PlanKey, P: Any + Send + Sync>(
+        &mut self,
+        key: K,
+        make: impl FnOnce() -> Result<Arc<P>, Error>,
+    ) -> Result<Arc<P>, Error> {
+        self.plans.get(key, make)
+    }
+
+    /// As [`Execution::lease`].
+    ///
+    /// # Errors
+    /// Returns the error of `make`, such as [`Error::Unsupported`], when no idle
+    /// plan is cached.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::{engine::{Lease, PlanAccess}, op::Error};
+    /// fn work_area(plans: &mut PlanAccess<'_>) -> Result<Lease<Vec<u8>>, Error> {
+    ///     plans.lease(1024_usize, || Ok(vec![0; 1024]))
+    /// }
+    /// ```
+    pub fn lease<K: PlanKey, P: Send + 'static>(
+        &mut self,
+        key: K,
+        make: impl FnOnce() -> Result<P, Error>,
+    ) -> Result<Lease<P>, Error> {
+        self.leases.lease(key, make)
+    }
+}
+
+impl fmt::Debug for PlanAccess<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlanAccess")
+            .field("plans", &self.plans.cache)
+            .field("leases", &self.leases.stats())
+            .finish()
+    }
+}
+
+/// Uninitialised device memory of a kernel; see [`Execution::device_scratch`].
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_core::{engine::DeviceScratch, storage::DeviceMemory};
+/// fn memory<M: DeviceMemory>(scratch: &DeviceScratch) -> Option<&M> { scratch.device() }
+/// ```
+#[must_use = "dropping the scratch releases its memory"]
+pub struct DeviceScratch {
+    storage: Storage,
+    bytes: usize,
+}
+
+impl DeviceScratch {
+    /// The device memory, if it is a backend's `M`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::{engine::DeviceScratch, storage::DeviceMemory};
+    /// fn is_from<M: DeviceMemory>(scratch: &DeviceScratch) -> bool { scratch.device::<M>().is_some() }
+    /// ```
+    pub fn device<M: DeviceMemory>(&self) -> Option<&M> {
+        self.storage.device()
+    }
+
+    /// The requested size in bytes. The memory may be larger.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::engine::DeviceScratch;
+    /// fn holds(scratch: &DeviceScratch, elements: usize) -> bool {
+    ///     scratch.byte_len() >= elements * size_of::<f64>()
+    /// }
+    /// ```
+    pub fn byte_len(&self) -> usize {
+        self.bytes
+    }
+}
+
+impl fmt::Debug for DeviceScratch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeviceScratch")
+            .field("bytes", &self.bytes)
+            .finish_non_exhaustive()
     }
 }
 

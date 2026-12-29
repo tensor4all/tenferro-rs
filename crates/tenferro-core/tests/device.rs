@@ -1,232 +1,28 @@
 //! Device storage, domains, tokens, leases and recovery on a test device whose
 //! work stays queued until it is drained (S2–S5, K2, K3b, E1–E5a).
 
+mod queue_device;
+
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     rc::Rc,
     sync::{Arc, Mutex},
 };
 
+use num_complex::Complex64;
 use tenferro_core::{
-    engine::{Capability, Device, Engine, EngineTarget, Execution, Lease, Placement},
+    engine::{Device, Engine, EngineTarget, Execution, Lease, Placement},
     layout::Layout,
     op::{
-        apply, run_into, run_into_with_modes, Alias, AliasKind, Call, Error, Meta, Metas, Op,
-        Operand, Shapes, Support,
+        apply, run_into, run_into_with_modes, Alias, AliasKind, Call, Combine, Error, Input, Meta,
+        Metas, Op, Operand, Shapes, Support, NO_INPUTS,
     },
-    storage::{AllocationId, DeviceMemory, Domain},
+    storage::{AllocationId, Domain},
     target::{Coeff, SubmissionToken, Target, TargetMeta, TargetMode},
-    tensor::{DType, Tensor, TensorError, View},
+    tensor::{DType, Tensor, TensorError},
 };
 
-type Cells = Arc<Mutex<Vec<f64>>>;
-
-#[derive(Debug, Clone)]
-struct Memory {
-    domain: Domain,
-    allocation: AllocationId,
-    first: usize,
-    /// Cells from `first` on, or all that follow.
-    len: Option<usize>,
-    cells: Cells,
-    alignment: usize,
-    writable: bool,
-    lost: Arc<Mutex<Option<String>>>,
-}
-
-impl Memory {
-    fn new(domain: Domain, values: &[f64]) -> Self {
-        Self {
-            domain,
-            allocation: AllocationId::new(),
-            first: 0,
-            len: None,
-            cells: Arc::new(Mutex::new(values.to_vec())),
-            alignment: 16,
-            writable: true,
-            lost: Arc::default(),
-        }
-    }
-
-    fn tensor(&self, layout: Layout) -> Tensor {
-        // SAFETY: every cell holds an initialised `f64`.
-        unsafe { Tensor::from_device(layout, DType::F64, Box::new(self.clone())) }.unwrap()
-    }
-
-    /// Another descriptor of `len` cells of the same allocation.
-    fn part(&self, first: usize, len: usize) -> Self {
-        Self {
-            first,
-            len: Some(len),
-            ..self.clone()
-        }
-    }
-
-    fn values(&self) -> Vec<f64> {
-        self.cells.lock().unwrap().clone()
-    }
-}
-
-impl DeviceMemory for Memory {
-    fn domain(&self) -> Domain {
-        self.domain
-    }
-    fn allocation(&self) -> AllocationId {
-        self.allocation.clone()
-    }
-    fn byte_len(&self) -> usize {
-        let rest = self.cells.lock().unwrap().len() - self.first;
-        8 * self.len.unwrap_or(rest)
-    }
-    fn byte_offset(&self) -> usize {
-        8 * self.first
-    }
-    fn alignment(&self) -> usize {
-        self.alignment
-    }
-    fn is_writable(&self) -> bool {
-        self.writable
-    }
-    fn quarantine(&self) -> Option<String> {
-        self.lost.lock().unwrap().clone()
-    }
-}
-
-type Job = Box<dyn FnOnce()>;
-/// Changes what new device memory says about itself.
-type Defect = fn(&mut Memory);
-type DefectSlot = Rc<Cell<Option<Defect>>>;
-
-/// Work runs, in order, when the queue is drained.
-#[derive(Clone, Default)]
-struct Queue(Rc<RefCell<Vec<Job>>>);
-
-impl Queue {
-    fn push(&self, job: impl FnOnce() + 'static) {
-        self.0.borrow_mut().push(Box::new(job));
-    }
-
-    fn drain(&self) {
-        // The borrow ends before a job runs or anything it held is dropped.
-        let jobs = std::mem::take(&mut *self.0.borrow_mut());
-        jobs.into_iter().for_each(|job| job());
-    }
-}
-
-struct Gpu {
-    domain: Domain,
-    queue: Queue,
-    combines: bool,
-    recovery: Rc<RefCell<Result<(), String>>>,
-    /// Spoils new allocations.
-    defect: DefectSlot,
-}
-
-fn offsets(layout: &Layout) -> Vec<usize> {
-    let count: usize = layout.dims().iter().product();
-    let offset = |mut linear: usize| {
-        let axes = layout.dims().iter().zip(layout.strides());
-        axes.fold(layout.offset(), |offset, (&dim, &stride)| {
-            let index = linear % dim;
-            linear /= dim;
-            offset + index as isize * stride
-        }) as usize
-    };
-    (0..count).map(offset).collect()
-}
-
-/// Enqueues `y[i] = f(x[i], y[i])`.
-fn enqueue(
-    queue: &Queue,
-    x: (Memory, Vec<usize>),
-    y: &Target<'_>,
-    f: impl Fn(f64, f64) -> f64 + 'static,
-) {
-    let (out, places) = (y.device::<Memory>().unwrap().clone(), offsets(y.layout()));
-    queue.push(move || {
-        for (from, to) in x.1.into_iter().zip(places) {
-            let value = x.0.cells.lock().unwrap()[x.0.first + from];
-            let slot = &mut out.cells.lock().unwrap()[out.first + to];
-            *slot = f(value, *slot);
-        }
-    });
-}
-
-impl Device for Gpu {
-    fn target(&self) -> EngineTarget {
-        let target = EngineTarget::device(self.domain);
-        if self.combines {
-            target.with(Capability::COMBINE)
-        } else {
-            target
-        }
-    }
-
-    fn allocate(&mut self, bytes: usize) -> Result<Box<dyn DeviceMemory>, Error> {
-        let mut memory = Memory::new(self.domain, &vec![f64::NAN; bytes.div_ceil(8)]);
-        if let Some(spoil) = self.defect.get() {
-            spoil(&mut memory);
-        }
-        Ok(Box::new(memory))
-    }
-
-    fn combine(
-        &mut self,
-        x: View<'_>,
-        y: &mut Target<'_>,
-        mode: TargetMode,
-        token: SubmissionToken,
-    ) -> Result<(), Error> {
-        let (alpha, beta) = match mode {
-            TargetMode::Overwrite => (1.0, 0.0),
-            TargetMode::Combine { alpha, beta } => (alpha.re, beta.re),
-        };
-        let source = (x.device::<Memory>().unwrap().clone(), offsets(x.layout()));
-        enqueue(&self.queue, source, y, move |x, old| {
-            alpha * x + if beta == 0.0 { 0.0 } else { beta * old }
-        });
-        // SAFETY: the job writes every logical element.
-        unsafe { y.finish_enqueued(token) }
-    }
-
-    fn recover(&mut self) -> Result<(), String> {
-        self.queue.drain();
-        self.recovery.borrow().clone()
-    }
-}
-
-struct Fixture {
-    engine: Engine,
-    domain: Domain,
-    queue: Queue,
-    recovery: Rc<RefCell<Result<(), String>>>,
-    defect: DefectSlot,
-}
-
-fn gpu(combines: bool) -> Fixture {
-    gpu_in(Domain::new(), combines)
-}
-
-/// Another engine for the stream and the memory of `domain`.
-fn gpu_in(domain: Domain, combines: bool) -> Fixture {
-    let queue = Queue::default();
-    let recovery = Rc::new(RefCell::new(Ok(())));
-    let defect = Rc::default();
-    let device = Gpu {
-        domain,
-        queue: queue.clone(),
-        combines,
-        recovery: recovery.clone(),
-        defect: Rc::clone(&defect),
-    };
-    Fixture {
-        engine: Engine::new(device),
-        domain,
-        queue,
-        recovery,
-        defect,
-    }
-}
+use queue_device::*;
 
 struct Host;
 impl Device for Host {}
@@ -276,14 +72,6 @@ impl Op for Negate {
         // SAFETY: the job writes every logical element.
         unsafe { y[0].finish_enqueued(token) }
     }
-}
-
-fn compact(dims: &[usize]) -> Layout {
-    Layout::compact(dims).unwrap()
-}
-
-fn cells(tensor: &Tensor) -> Vec<f64> {
-    tensor.device::<Memory>().unwrap().values()
 }
 
 #[test]
@@ -882,4 +670,229 @@ fn leased_plans_are_exclusive_and_outlive_eviction_and_the_engine() {
             Event::Destroyed(24),
         ]
     );
+}
+
+/// `y = x` through a packed copy, with a plan that the device makes.
+#[derive(Debug)]
+struct Packed;
+
+impl Op for Packed {
+    fn infer(&self, _: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+        y.push(x[0].clone());
+        Ok(())
+    }
+
+    fn support(&self, _: &EngineTarget, _: &[Meta], _: &[TargetMeta<'_>]) -> Support {
+        Support::Native
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (mut e, x, y) = call.open(self)?;
+        let Operand::Read { view, .. } = x[0] else {
+            return Err(Error::Shape);
+        };
+        assert!(e.device_mut::<Host>().is_none());
+        assert!(e.device_and_plans::<Host>().is_none());
+        let places = offsets(view.layout());
+        let count = places.len();
+
+        // A plan is made with the device and found again without it.
+        let (gpu, mut plans) = e.device_and_plans::<Gpu>().ok_or(Error::Unsupported)?;
+        gpu.launches += 1;
+        let lease = plans.lease(count, || {
+            gpu.launches += 100;
+            Ok(vec![0.0; count])
+        })?;
+        let table = plans.plan(count, || Ok(Arc::new(count)))?;
+        assert_eq!((lease.len(), *table), (count, count));
+
+        let scratch = e.device_scratch(8 * count)?;
+        assert_eq!(scratch.byte_len(), 8 * count);
+        let packed = scratch.device::<Memory>().unwrap().clone();
+        assert!(packed
+            .cells
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|cell| cell.is_nan()));
+        let token = e.submission_token(&mut y[0])?;
+        let queue = e.device_mut::<Gpu>().unwrap().queue.clone();
+        let source = view.device::<Memory>().unwrap().clone();
+        let staged = packed.clone();
+        queue.push(move || {
+            let from = source.cells.lock().unwrap().clone();
+            let mut to = staged.cells.lock().unwrap();
+            for (index, place) in places.into_iter().enumerate() {
+                to[index] = from[source.first + place];
+            }
+        });
+        enqueue(&queue, (packed, (0..count).collect()), &y[0], |x, _| x);
+        // The scratch goes before the work runs; the stream keeps its memory.
+        drop(scratch);
+        // SAFETY: the last job writes every logical element.
+        unsafe { y[0].finish_enqueued(token) }
+    }
+}
+
+/// Reports how often [`Packed`] used the device.
+#[derive(Debug)]
+struct Launches(Mutex<usize>);
+
+impl Op for Launches {
+    fn infer(&self, _: &mut Shapes, _: &[Meta], _: &mut Metas) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn support(&self, _: &EngineTarget, _: &[Meta], _: &[TargetMeta<'_>]) -> Support {
+        Support::Native
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (e, ..) = call.open(self)?;
+        *self.0.lock().unwrap() = e.device::<Gpu>().unwrap().launches;
+        Ok(())
+    }
+}
+
+#[test]
+fn a_kernel_gets_the_device_its_plans_and_device_scratch() {
+    let mut gpu = gpu(true);
+    let memory = Memory::new(gpu.domain, &[1.0, 2.0, 3.0, 4.0]);
+    let x = memory.tensor(Layout::new(&[2], &[-2], 3).unwrap());
+    for _ in 0..2 {
+        let y = apply(&Packed, &mut gpu.engine, [&x]).unwrap();
+        gpu.queue.drain();
+        assert_eq!(cells(&y), [4.0, 2.0]);
+    }
+    let launches = Launches(Mutex::new(0));
+    tenferro_core::op::apply_outputs(&launches, &mut gpu.engine, [&x]).unwrap();
+    assert_eq!(*launches.0.lock().unwrap(), 102);
+    assert_eq!(gpu.engine.lease_stats().misses, 1);
+    assert_eq!(gpu.engine.usage().scratch_bytes, 16);
+}
+
+/// Asks for scratch and reports the answer.
+#[derive(Debug)]
+struct AskScratch;
+
+impl Op for AskScratch {
+    fn infer(&self, _: &mut Shapes, _: &[Meta], _: &mut Metas) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn support(&self, _: &EngineTarget, _: &[Meta], _: &[TargetMeta<'_>]) -> Support {
+        Support::Native
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (mut e, ..) = call.open(self)?;
+        e.device_scratch(8).map(drop)
+    }
+}
+
+#[test]
+fn device_scratch_obeys_the_rules_of_an_allocation() {
+    let ask =
+        |e: &mut Engine| tenferro_core::op::apply_outputs(&AskScratch, e, NO_INPUTS).map(|_| ());
+    assert!(matches!(ask(&mut Engine::new(Host)), Err(Error::Placement)));
+    let mut gpu = gpu(true);
+    gpu.defect.set(Some(|m| m.writable = false));
+    assert!(matches!(
+        ask(&mut gpu.engine),
+        Err(Error::Tensor(TensorError::ReadOnly))
+    ));
+    gpu.defect.set(None);
+    gpu.fault.set(Some(Fault::Refused));
+    assert!(matches!(ask(&mut gpu.engine), Err(Error::Device(_))));
+    ask(&mut gpu.engine).unwrap();
+}
+
+#[test]
+fn a_device_combines_a_conjugated_operand_and_complex_coefficients() {
+    let mut gpu = gpu(true);
+    let c = Complex64::new;
+    let x = Tensor::new(
+        [2, 2],
+        &[c(1.0, 2.0), c(3.0, 4.0), c(5.0, 6.0), c(7.0, 8.0)],
+    )
+    .unwrap();
+    let there = x.to_device(&mut gpu.engine).unwrap();
+    let y = apply(&Combine, &mut gpu.engine, [Input::from(&there.t()).conj()]).unwrap();
+    let y = y.to_host(&mut gpu.engine).unwrap();
+    let expected = [c(1.0, -2.0), c(5.0, -6.0), c(3.0, -4.0), c(7.0, -8.0)];
+    assert_eq!(y.map().unwrap().host::<Complex64>().unwrap().data(), expected);
+
+    // The host and the device agree, also when old values are NaN and beta = 0.
+    let (alpha, nan) = (Coeff::complex(0.5, -2.0), c(f64::NAN, 1.0));
+    for (beta, old) in [
+        (Coeff::complex(1.0, 3.0), c(2.0, -1.0)),
+        (Coeff::real(0.0), nan),
+    ] {
+        let mode = [TargetMode::Combine { alpha, beta }];
+        let old = Tensor::new([2, 2], &[old; 4]).unwrap().into_dyn();
+        let mut on_device = [old.to_device(&mut gpu.engine).unwrap()];
+        let mut on_host = [old];
+        let input = || [Input::from(&x).conj()];
+        run_into_with_modes(
+            &Combine,
+            &mut Engine::new(Host),
+            input(),
+            &mut on_host,
+            &mode,
+        )
+        .unwrap();
+        let input = [Input::from(&there).conj()];
+        run_into_with_modes(&Combine, &mut gpu.engine, input, &mut on_device, &mode).unwrap();
+        let on_device = on_device[0].to_host(&mut gpu.engine).unwrap();
+        assert_eq!(
+            on_device.map().unwrap().host::<Complex64>().unwrap().data(),
+            on_host[0]
+                .map()
+                .unwrap()
+                .host::<Complex64>()
+                .unwrap()
+                .data()
+        );
+    }
+
+    // The conjugate of a real operand is the operand; the device is not asked.
+    let real = Memory::new(gpu.domain, &[1.0, 2.0]).tensor(compact(&[2]));
+    let y = apply(&Combine, &mut gpu.engine, [Input::from(&real).conj()]).unwrap();
+    gpu.queue.drain();
+    assert_eq!(cells(&y), [1.0, 2.0]);
+}
+
+#[test]
+fn a_device_failure_outside_a_kernel_breaks_the_engine_only_if_work_may_be_left() {
+    // The hooks of a staged call: two allocations never fail alike, so the
+    // fault hits the first hook, and `Combine` has the combine as its first.
+    let staged = |gpu: &mut Fixture, fault| {
+        let x = Memory::new(gpu.domain, &[1.0]).tensor(compact(&[1]));
+        let mut y = [Memory::new(gpu.domain, &[5.0]).tensor(compact(&[1]))];
+        gpu.fault.set(fault);
+        run_into(&Combine, &mut gpu.engine, [&x], &mut y)
+    };
+    let allocated = |gpu: &mut Fixture, fault| {
+        let x = Memory::new(gpu.domain, &[1.0]).tensor(compact(&[1]));
+        gpu.fault.set(fault);
+        apply(&Negate, &mut gpu.engine, [&x]).map(drop)
+    };
+    type Run<'a> = &'a dyn Fn(&mut Fixture, Option<Fault>) -> Result<(), Error>;
+    for run in [&staged as Run<'_>, &allocated] {
+        let mut gpu = gpu(true);
+        let refused = run(&mut gpu, Some(Fault::Refused));
+        assert!(matches!(refused, Err(Error::Device(_))), "{refused:?}");
+        run(&mut gpu, None).unwrap();
+        for (fault, first) in [
+            (Fault::Unproven, "event is lost"),
+            (Fault::Panic, "bug in the device"),
+        ] {
+            let broken = run(&mut gpu, Some(fault));
+            assert!(matches!(broken, Err(Error::EngineBroken(c)) if c == first));
+            let later = run(&mut gpu, None);
+            assert!(matches!(later, Err(Error::EngineBroken(c)) if c == first));
+            gpu.engine.recover().unwrap();
+            run(&mut gpu, None).unwrap();
+        }
+    }
 }
