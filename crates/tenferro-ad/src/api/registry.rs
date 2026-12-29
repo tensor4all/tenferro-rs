@@ -406,7 +406,8 @@ api_ops! {
             scope: "differentiating the sub-programs of an extension operation inside its AD rule (`docs/design/subprograms.md`)";
             category: "extension AD | rule request accessor | transform";
             owner_module: "tenferro_ad::{semantic_extension, semantic_transform}";
-            reason: "#3345 (approved in #2691): the rule of an operation that carries a program needs that program and its derivatives under the active rule set and transform cache; these are program transforms, not tensor operations of the grammar";
+            distinct_from: "subprogram";
+            reason: "not `RecordedProgram::subprogram` (the program of one recording): `subprograms` lists the callees of the operation being differentiated and `subprogram_ad` is their AD access. #3345 (approved in #2691): the rule of an operation that carries a program needs that program and its derivatives under the active rule set and transform cache; these are program transforms, not tensor operations of the grammar";
             verification: "tenferro-ad `tests/integration/subprogram_ad.rs` (finite differences, adjoint identity and HVP for f64 and c64), `src/semantic_transform/tests.rs` and the doctests";
             exit_condition: "kept while extension operations carry sub-programs";
             status: retained;
