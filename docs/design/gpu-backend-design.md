@@ -81,7 +81,9 @@ Tenferro owns tensor semantics, placement and allocation-domain checks,
 conversion of tensor layouts to catalogue operands, argument marshalling,
 engine dispatch and vendor-library integration. `cuda/launch.rs` composes the
 catalogue's source modules, prepares NVRTC artifacts through the runtime,
-binds functions and launches them. `cuda/fusion.rs` integrates the catalogue's
+binds functions and launches them. The engine of `cuda/one_route` has a runtime
+of its own, so `cuda/one_route/combine.rs` prepares and binds the four strided
+entries it uses itself; it adds no kernel source. `cuda/fusion.rs` integrates the catalogue's
 fusion support. Do not restore a parallel CubeCL kernel path.
 
 An activation (`TensorAnalytic::activation_read`, one core semantic op per activation) is a `FusionPlan` over the

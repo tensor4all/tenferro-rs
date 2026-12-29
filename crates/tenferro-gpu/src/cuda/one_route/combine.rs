@@ -96,12 +96,12 @@ fn encode(dtype: DType, values: [Coeff; 2]) -> Result<Coefficients, Error> {
     };
     let mut bytes = [0; 32];
     if matches!(dtype, DType::F32 | DType::C32) {
-        for (slot, part) in bytes.chunks_exact_mut(4).zip(parts) {
-            slot.copy_from_slice(&(part as f32).to_ne_bytes());
+        for (slot, part) in bytes.as_chunks_mut().0.iter_mut().zip(parts) {
+            *slot = (part as f32).to_ne_bytes();
         }
     } else {
-        for (slot, part) in bytes.chunks_exact_mut(8).zip(parts) {
-            slot.copy_from_slice(&part.to_ne_bytes());
+        for (slot, part) in bytes.as_chunks_mut().0.iter_mut().zip(parts) {
+            *slot = part.to_ne_bytes();
         }
     }
     Ok(bytes)

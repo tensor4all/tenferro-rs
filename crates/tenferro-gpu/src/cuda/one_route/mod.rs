@@ -427,9 +427,8 @@ pub trait CudaExt {
     /// use tenferro_core::{target::{Coeff, TargetMode}, tensor::DType};
     /// use tenferro_gpu::cuda::one_route::{CudaExt, Memory};
     ///
-    /// /// Halves the elements of `y`, all of which are initialised.
-    /// fn halve(e: &mut Execution<'_>, y: &Memory, elements: usize) -> Result<(), Error> {
-    ///     let y = (y, &Layout::compact(&[elements])?);
+    /// /// Halves initialised elements.
+    /// fn halve(e: &mut Execution<'_>, y: (&Memory, &Layout)) -> Result<(), Error> {
     ///     let mode = TargetMode::Combine { alpha: Coeff::real(0.5), beta: Coeff::real(0.0) };
     ///     // SAFETY: this kernel may write `y`, and both operands are the same.
     ///     unsafe { e.update(DType::F64, y, false, y, mode) }

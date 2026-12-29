@@ -56,7 +56,7 @@ A hook that returns an ordinary error leaves the engine usable; `Error::Device` 
 
 ## The CUDA engine
 
-`one_route::open` makes an engine that owns one runtime of the pinned `t4a-cuda-runtime`, with a stream and memory of its own. It shares nothing with `CudaEngine` and takes no submission lock (E2). It has no combine kernel yet, so `to_host` refuses device elements with gaps.
+`one_route::open` makes an engine that owns one runtime of the pinned `t4a-cuda-runtime`, with a stream and memory of its own. It shares nothing with `CudaEngine` and takes no submission lock (E2).
 
 **Memory.** `Memory` owns one allocation. Dropping it on any thread enqueues the release on the stream, after all earlier work (S3). It may outlive the engine.
 
@@ -78,16 +78,32 @@ If the wait fails as well, completion is unproven and the engine is broken.
 
 **Transfers.** An upload is copied to pinned memory of the runtime first. A download goes through one pinned buffer in chunks of at most 8 MiB, and waits for each of them. The engine keeps that buffer for the next download.
 
+**Combine (K4).** An update of a target is one submission of launches from the kernel catalogue, and nothing waits for it. A kernel uses the same updates through `CudaExt::update`, to pack an operand or to scale its result.
+
+| Mode | Launches | Reads the old values |
+| --- | --- | --- |
+| `Overwrite` | A strided copy, or a strided conjugation | No |
+| `Combine` with `beta == 0` | A product with `alpha`, which is broadcast from device memory | No |
+| `Combine` otherwise | An axpby in place | Yes |
+
+- **Conjugates.** The catalogue does not scale a conjugate. `alpha * conj(x) + beta * y` is therefore computed as the conjugate of `conj(alpha) * x + conj(beta) * conj(y)`. This rounds in the same way, needs no temporary, and takes one or two launches more.
+- **Layouts.** Axes along which both operands continue are merged first. The catalogue then checks that every element is inside its memory. More than 25 axes that cannot be merged are `Unsupported`.
+- **Kept between calls.** The engine keeps the functions it has bound, at most four, and the device memory of the last pair of coefficients, 32 bytes. That memory is counted as one live allocation. The first use of a mode compiles its module, which blocks the call.
+
 **Vendor plans.** `Cuda::memory` allocates device memory that a kernel owns, `Cuda::context` lends the context to a destructor that may run after the engine is gone, and `CudaExt::wait` waits until the stream is idle. None of them needs a lock of the runtime at the time a plan is destroyed.
 
 ### The FFT on cuFFT
 
-`C2c` in `tenferro-one-route-fft` has a CUDA kernel behind the feature `cuda`. It loads cuFFT at run time; `TENFERRO_CUFFT_PATH` names libraries to try first. So far it serves **unscaled transforms of compact operands**. Scaling, conjugated operands and operands with gaps need the combine kernel and are `Unsupported`.
+`C2c` in `tenferro-one-route-fft` has a CUDA kernel behind the feature `cuda`. It loads cuFFT at run time; `TENFERRO_CUFFT_PATH` names libraries to try first. It supports what the host supports: a compact overwrite is written directly, and every other target gets a staged result, which the engine combines (O1, K4).
+
+- **Operands.** cuFFT reads a contiguous operand where it is. An operand with gaps, or a conjugate, is copied once into the target and transformed there, so packing needs no extra memory. A donated operand is transformed in place, after a conjugation in place if there is one. `Usage::packed` counts the elements with gaps, as on the host.
+- **Scaling.** One launch after the transform multiplies the real and imaginary parts by the factor of the normalisation.
+- **Without cuFFT.** An empty batch launches nothing. A line of one element is copied, without a plan and without a wait.
 
 - **Key.** Precision, direction, length, batch, stride, distance, in place or not, and the limit of the work area. The number of blocks is not in it: axis 1 of `[3,5,1]` and `[3,5,2]` use one plan, once and twice.
 - **Batches.** A cuFFT batch has one distance, but the lines of a middle axis need two. The larger of the extents before and after the axis becomes the batch, and the other one is the number of launches. A batch whose work area would exceed 256 MiB is split, and what is left over gets a plan of its own. If a single line of a batch needs more, the call fails before it launches anything.
-- **Ownership.** A plan owns its work area and its context, and cuFFT is never unloaded. The kernel leases the plans, launches, waits until the stream is idle, and only then drops the leases (E3). The leases of the core are unchanged. NVIDIA's documentation does not say whether a plan may be destroyed while its work is pending, so nothing here relies on that.
-- **Failure.** If a launch fails, the engine has waited and the plans are given back. If completion cannot be proven, the plans are never found or destroyed again, also after a recovery.
+- **Ownership.** A plan owns its work area and its context, and cuFFT is never unloaded. The kernel leases the plans, launches everything including the scaling, waits once until the stream is idle, and only then drops the leases (E3). The leases of the core are unchanged. NVIDIA's documentation does not say whether a plan may be destroyed while its work is pending, so nothing here relies on that.
+- **Failure.** If a launch or the scaling fails, the kernel still waits, and then the plans are given back. If completion cannot be proven, the plans are never found or destroyed again, also after a recovery.
 
 `cuda::plan_stats` counts the plans that the process created, destroyed and quarantined; `Engine::lease_stats` counts reuses. `Engine::with_lease_limit` sets how many plans an engine keeps. Whether the wait stays or plans retire without it is open (E3).
 
@@ -99,7 +115,7 @@ The owner chose the standard `Arc` over a count inside the payload allocation (t
 
 ## Clauses and tests
 
-"Host" means implemented and tested on the CPU. "Test device" means that the core's part is tested with the queue device of `tests/queue_device`, whose work runs only when it is drained; the real device part is open. "A100" means that the tests named after it passed on an A100 with both allocators at `4187b356` ([logs](https://github.com/tensor4all/tenferro-rs/pull/3468#issuecomment-8201263948)); those of the engine are in `crates/tenferro-gpu/tests/one_route_engine.rs`, and those of cuFFT plans (E3, E3a) in `fft/cuda_lifetime.rs`. `gpu/` is `crates/tenferro-gpu/src/cuda/one_route`. File names without a directory are in `crates/tenferro-core/tests`; `fft/` is `crates/tenferro-one-route-fft/tests`.
+"Host" means implemented and tested on the CPU. "Test device" means that the core's part is tested with the queue device of `tests/queue_device`, whose work runs only when it is drained; the real device part is open. "A100" means that the tests named after it passed on an A100 with both allocators at `4187b356` ([logs](https://github.com/tensor4all/tenferro-rs/pull/3468#issuecomment-8201263948)); those of the engine are in `crates/tenferro-gpu/tests/one_route_engine.rs`, and those of cuFFT plans (E3, E3a) in `fft/cuda_lifetime.rs`. "CUDA, not run yet" means that the test is written for that device and has not run at this state of the code. `gpu/` is `crates/tenferro-gpu/src/cuda/one_route`. File names without a directory are in `crates/tenferro-core/tests`; `fft/` is `crates/tenferro-one-route-fft/tests`.
 
 | Clause | State | Tests |
 | --- | --- | --- |
@@ -118,7 +134,7 @@ The owner chose the standard `Arc` over a count inside the payload allocation (t
 | K3 validation before writes | Host, test device | `k3_*`, `fft/host_spans.rs`, `a_destination_that_cannot_match_is_refused_before_the_kernel_runs`, `imports_are_checked_for_size_and_alignment_and_a_refusal_returns_the_memory` |
 | K3a the validated op and engine | Host | `call_open_rejects_another_type_or_instance_but_accepts_zero_sized_ops`, `configuration_changed_after_inference_cannot_change_validated_target`, `nested_calls_use_the_public_entry_and_a_nested_panic_fails_the_outer_call`, `compile_fail` of `Execution` |
 | K3b exclusive destinations | Host, test device | `k3_rejects_shared_read_only_and_non_injective_destinations_before_writing`, `a_live_descriptor_outside_the_call_prevents_writes_and_donation`, `an_engine_refuses_allocations_that_break_the_write_contract` |
-| K4 modes | Host, test device | `combine.rs`, `native_combine_*`, `overwrite_and_beta_zero_*`, `invalid_coefficient_*`, `padded_and_combined_device_destinations_are_staged_once`, `a_device_combines_a_conjugated_operand_and_complex_coefficients` |
+| K4 modes | Host, test device | `combine.rs`, `native_combine_*`, `overwrite_and_beta_zero_*`, `invalid_coefficient_*`, `padded_and_combined_device_destinations_are_staged_once`, `a_device_combines_a_conjugated_operand_and_complex_coefficients`; `gpu/combine/tests.rs` compares the planned launches with the host; CUDA, not run yet: `a_combine_agrees_with_the_host_for_every_dtype_layout_and_mode`, `a_combine_with_beta_zero_never_reads_and_an_empty_one_never_launches`, `a_thousand_delayed_combines_keep_their_dropped_operands`, `every_target_agrees_with_the_cpu_and_keeps_its_gaps`, `beta_zero_never_reads_the_old_values` |
 | K5 failures | Host | `error_halfway_*`, `two_output_failure_*` |
 | E1, E2 engine | Host, test device | `device.rs`, `engine.rs`, `cpu_resources_and_pool_accessors` in `tenferro-cpu` |
 | E3 plans and leases | Host, test device | `an_engine_reports_and_clears_all_its_caches`, `plans_are_shared_bounded_and_evicted_least_recently_used_first`, `a_removed_plan_is_not_found_again_even_by_an_engine_that_just_used_it`; A100: `a_plan_is_given_back_only_after_the_stream_is_idle`, `extents_that_differ_only_in_blocks_share_one_plan`, `a_chain_of_transforms_in_place_reuses_its_plans_and_allocates_nothing` |
@@ -126,11 +142,11 @@ The owner chose the standard `Arc` over a count inside the payload allocation (t
 | E4 lanes | Out of scope of stage 1 | |
 | E5, E5a broken engines | Host, test device | `panic_halfway_*`, `pool_worker_panic_*`, `unproven_completion_breaks_the_engine_until_the_device_recovers`, `a_device_failure_outside_a_kernel_breaks_the_engine_only_if_work_may_be_left`, `a_failed_transfer_leaves_the_engine_usable_unless_completion_is_unproven`, `recovery_discards_private_caches_and_keeps_a_shared_one` |
 | E6 raw vendor access | A100 | `work_before_inside_and_after_a_raw_scope_runs_in_order`, `a_panic_inside_a_raw_scope_breaks_the_engine_until_it_recovers_in_place`, `an_error_after_the_first_enqueue_waits_once_and_leaves_the_engine_usable`, `memory_of_another_engine_is_refused_inside_a_raw_scope` |
-| O1 op trait | Host | every test op uses public items only |
+| O1 op trait | Host | every test op uses public items only; `a_device_supports_what_the_host_supports` in `fft/cuda_fft_matrix.rs` |
 | O2 shapes | Host | `shapes.rs`, `o2_concrete_alloc.rs`, `symbolic_and_concrete_inference_agree` in `fft/cpu_fft.rs` |
 | O3 extents | Host | `outputs.rs`, with `guards_and_support_are_decided_for_the_actual_shapes_before_any_caller_write` and `an_exact_call_with_an_undecided_guard_is_refused_before_the_kernel_runs` |
 
-FFT correctness is in `fft/cpu_fft_matrix.rs`; that a strided input is gathered once and a donated one is transformed in place is in `fft/allocations.rs`. The arithmetic of batches and the making of plans are tested without a device in `crates/tenferro-one-route-fft/src/cuda`; the device is compared with the CPU in `fft/cuda_lifetime.rs`, which passed on the A100 too.
+FFT correctness is in `fft/cpu_fft_matrix.rs`; that a strided input is gathered once and a donated one is transformed in place is in `fft/allocations.rs`. The arithmetic of batches and the making of plans are tested without a device in `crates/tenferro-one-route-fft/src/cuda`; unscaled transforms on the device are compared with the CPU in `fft/cuda_lifetime.rs`, which passed on the A100 too. All normalisations, operands with gaps, conjugates and all targets are compared in `fft/cuda_fft_matrix.rs` (CUDA, not run yet).
 
 ## Why the unsafe code is sound
 
@@ -168,8 +184,8 @@ The limit is 60 ns above a bare `rustfft` call with its output allocation, at n 
 
 ## Open: CUDA
 
-- The combine kernel, the transfer between two engines, the import of foreign memory, and the exhaustive admission and failure cases.
-- The FFT parity matrix, lifetime and failure tests listed in #3454.
+- The transfer between two engines, the import of foreign memory, and the exhaustive admission and failure cases.
+- The run of the combine and FFT matrix tests, and the failure tests listed in #3454.
 - The measurement that decides between waiting and retiring for cuFFT (E3).
 
 These run on the project's A100 host.

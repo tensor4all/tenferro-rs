@@ -685,8 +685,10 @@ fn scaled(alpha: Coeff, beta: Coeff) -> TargetMode {
     TargetMode::Combine { alpha, beta }
 }
 
+type Part = fn(&Tensor) -> Result<Tensor, TensorError>;
+
 /// Parts of a `[5, 8]` tensor, all of them `[2, 3]`.
-const PARTS: [fn(&Tensor) -> Result<Tensor, TensorError>; 4] = [
+const PARTS: [Part; 4] = [
     |x| x.slice(0, 1..3, 1)?.slice(1, 2..5, 1),
     |x| x.slice(0, 0..3, 1)?.slice(1, 4..6, 1)?.permute(&[1, 0]),
     |x| x.slice(0, 0..5, -3)?.slice(1, 1..7, 2),

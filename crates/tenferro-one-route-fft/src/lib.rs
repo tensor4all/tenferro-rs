@@ -214,20 +214,15 @@ impl Op for C2c {
         }]
     }
 
-    /// The CUDA kernel does not scale yet, and a device without it refuses
+    /// The same on the host and on CUDA. A device of another backend refuses
     /// the call in `run`.
     fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
-        let direct = y.iter().all(TargetMeta::is_compact_overwrite);
-        if target.is_host() {
-            if direct {
-                Support::Native
-            } else {
-                Support::WithTemporary
-            }
-        } else if cfg!(feature = "cuda") && direct && self.scale(1).is_none() {
+        if !target.is_host() && !cfg!(feature = "cuda") {
+            Support::Unsupported
+        } else if y.iter().all(TargetMeta::is_compact_overwrite) {
             Support::Native
         } else {
-            Support::Unsupported
+            Support::WithTemporary
         }
     }
 
@@ -238,10 +233,13 @@ impl Op for C2c {
         };
         if e.cpu().is_none() {
             #[cfg(feature = "cuda")]
-            if self.scale(1).is_none() {
-                let axis = self.axis(y.layout().dims().len())?;
-                return cuda::transform(&mut e, axis, self.direction, *x, y);
+            {
+                let dims = y.layout().dims();
+                let axis = self.axis(dims.len())?;
+                let scale = self.scale(dims[axis]);
+                return cuda::transform(&mut e, axis, self.direction, scale, *x, y);
             }
+            #[cfg(not(feature = "cuda"))]
             return Err(Error::Unsupported);
         }
         match y.dtype() {
