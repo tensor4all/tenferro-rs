@@ -1982,6 +1982,56 @@ fn source_shape(
     Ok(DimExpr::input_shape(index, rank))
 }
 
+fn add_signed_dim(expr: DimExpr, amount: i64) -> Option<DimExpr> {
+    if amount >= 0 {
+        let offset = usize::try_from(amount).ok()?;
+        Some(DimExpr::add(expr, DimExpr::Const(offset)))
+    } else {
+        let crop = usize::try_from(amount.checked_neg()?).ok()?;
+        Some(DimExpr::sub(expr, DimExpr::Const(crop)))
+    }
+}
+
+fn infer_pad_fragment_shape(shape: &[DimExpr], config: &PadConfig) -> Option<Vec<DimExpr>> {
+    let rank = shape.len();
+    if config.edge_padding_low.len() != rank
+        || config.edge_padding_high.len() != rank
+        || config.interior_padding.len() != rank
+    {
+        return None;
+    }
+
+    let mut out = Vec::with_capacity(rank);
+    for (axis, dim) in shape.iter().enumerate() {
+        let interior = config.interior_padding[axis];
+        if interior < 0 {
+            return None;
+        }
+        let edge_sum = config.edge_padding_low[axis].checked_add(config.edge_padding_high[axis])?;
+        if let DimExpr::Const(extent) = dim {
+            let base = if *extent == 0 {
+                0
+            } else {
+                i64::try_from(*extent)
+                    .ok()?
+                    .checked_sub(1)?
+                    .checked_mul(interior.checked_add(1)?)?
+                    .checked_add(1)?
+            };
+            let padded = edge_sum.checked_add(base)?;
+            out.push(DimExpr::Const(usize::try_from(padded).ok()?));
+        } else if interior == 0 {
+            out.push(add_signed_dim(dim.clone(), edge_sum)?);
+        } else {
+            let stride = DimExpr::Const(usize::try_from(interior.checked_add(1)?).ok()?);
+            let gaps = DimExpr::sub(dim.clone(), DimExpr::Const(1));
+            let stretched = DimExpr::add(DimExpr::mul(gaps, stride), DimExpr::Const(1));
+            out.push(add_signed_dim(stretched, edge_sum)?);
+        }
+    }
+    Some(out)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn semantic_linear_fragment_operation_output_shape(
     fragment: &SemanticLinearFragmentBuilder,
@@ -2147,12 +2197,7 @@ fn semantic_linear_fragment_operation_output_shape(
                     *dim = DimExpr::Const(extent);
                 }
             }
-            Ok(tenferro_runtime::extension::infer_output_shapes(
-                &StdTensorOp::Pad(config.clone()),
-                &[&shape],
-            )
-            .ok()
-            .and_then(|mut shapes| shapes.pop()))
+            Ok(infer_pad_fragment_shape(&shape, config))
         }
         SemanticLinearFragmentOp::Core(CoreSemanticOp::Concatenate { axis, input_count }) => {
             if *input_count == 0 {
@@ -2623,6 +2668,39 @@ mod tests {
             input_count: 2,
         };
         assert_eq!(fragment_shape(concat, &[&[3, 5], &[2]]), None);
+    }
+
+    #[test]
+    fn fragment_pad_rejects_invalid_ranks_extents_and_overflow() {
+        for (edge_padding_low, edge_padding_high, interior_padding) in [
+            (vec![], vec![0], vec![0]),
+            (vec![0], vec![], vec![0]),
+            (vec![0], vec![0], vec![]),
+            (vec![0], vec![0], vec![-1]),
+            (vec![-4], vec![0], vec![0]),
+            (vec![i64::MAX], vec![1], vec![0]),
+            (vec![0], vec![0], vec![i64::MAX]),
+        ] {
+            let op = StdTensorOp::Pad(PadConfig {
+                edge_padding_low,
+                edge_padding_high,
+                interior_padding,
+            });
+            assert_eq!(fragment_shape(op, &[&[3]]), None);
+        }
+    }
+
+    #[test]
+    fn fragment_pad_applies_signed_edges_after_symbolic_stretching() {
+        let config = PadConfig {
+            edge_padding_low: vec![1, -2, -3],
+            edge_padding_high: vec![2, 1, 1],
+            interior_padding: vec![0, 0, 2],
+        };
+        let shape = infer_pad_fragment_shape(&DimExpr::input_shape(0, 3), &config)
+            .expect("valid symbolic padding must produce a fragment shape");
+        assert_eq!(DimExpr::eval_all(&shape, &[&[3, 5, 4]]), Ok(vec![6, 4, 8]));
+        assert_eq!(DimExpr::eval_all(&shape, &[&[0, 1, 2]]), Ok(vec![3, 0, 2]));
     }
 
     fn pad_transpose(input: &[usize], config: PadConfig, expected: &[usize]) -> FrozenProgram {
