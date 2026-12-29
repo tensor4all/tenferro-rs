@@ -448,7 +448,7 @@ fn value_shape(value: &SemanticValue) -> Option<&[usize]> {
 
 /// Why a fragment could not be derived.
 enum Derivation {
-    /// The rules need literal lengths and the key is shape-generic.
+    /// The variant is keyed by its shapes and the key is shape-generic.
     NeedsShapes,
     /// Any other failure.
     Failed,
@@ -459,7 +459,24 @@ fn derive_fragment(
     key: &VariantKey,
     saved_outputs: &[usize],
 ) -> std::result::Result<VariantFragment, Derivation> {
+    if key.shapes.is_none() && vjp_embeds_lengths(&key.op, key.active_inputs) {
+        return Err(Derivation::NeedsShapes);
+    }
     derive_fragment_inner(ctx, key, saved_outputs).map_err(|error| classify(key, &error))
+}
+
+/// Whether the VJP of `op` is derived with literal lengths.
+///
+/// Eager shapes are always known, and with them these rules emit one `Slice`,
+/// `Pad` or `DynamicSlice` for each input. Over symbolic lengths they would read
+/// the lengths at run time and gather instead (tenferro-rs#3464).
+fn vjp_embeds_lengths(op: &StdTensorOp, active_inputs: u64) -> bool {
+    match op {
+        StdTensorOp::Concatenate { .. } | StdTensorOp::Pad(_) | StdTensorOp::Slice(_) => true,
+        // Only the cotangent of the update has the lengths of an input.
+        StdTensorOp::DynamicUpdateSlice => active_inputs >> 1 & 1 == 1,
+        _ => false,
+    }
 }
 
 /// Whether a derivation failed because the rules need literal lengths.

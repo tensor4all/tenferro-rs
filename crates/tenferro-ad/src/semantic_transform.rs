@@ -2740,17 +2740,29 @@ fn normalize_ad_value<E: AdEmitter>(
     }
     value =
         truncate_value_to_dynamic_axes(builder, value, primal_input, &target_shape.dynamic_axes)?;
-    let value_dtype = builder.value_metadata(value)?.dtype();
-    if value_dtype != target_metadata.dtype() {
-        value = builder.add_op(
-            CoreSemanticOp::Convert {
-                from: value_dtype,
-                to: target_metadata.dtype(),
-            },
-            &[value],
-        )?[0];
+    Ok(AdValue::Value(convert_to_dtype_of(
+        builder,
+        value,
+        primal_input,
+    )?))
+}
+
+/// Finish a cotangent that already has the run-time shape of `primal_input`.
+///
+/// [`normalize_ad_value`] compares declared shapes, and a bounded length makes
+/// the declared shapes of equal run-time shapes differ. It would then reshape to
+/// the bound, which is not the length.
+fn convert_to_dtype_of<E: AdEmitter>(
+    builder: &mut E,
+    value: E::Value,
+    primal_input: E::Value,
+) -> Result<E::Value, ProgramBuildError> {
+    let from = builder.value_metadata(value)?.dtype();
+    let to = builder.value_metadata(primal_input)?.dtype();
+    if from == to {
+        return Ok(value);
     }
-    Ok(AdValue::Value(value))
+    Ok(builder.add_op(CoreSemanticOp::Convert { from, to }, &[value])?[0])
 }
 
 fn exact_shape(
@@ -2808,38 +2820,20 @@ fn shape_plan(
     })
 }
 
-/// Literal axis lengths of `value`, for the rules that must emit them.
+/// The axis lengths, when every one of them is exact and constant.
 ///
-/// Programs imported for the transform keep their symbolic extents, so a value
-/// that carries a binding reads its concrete shape from the binding instead of
-/// forcing the whole transformed program to become concrete.
-pub(super) fn bounded_usize_shape<E: AdEmitter>(
-    builder: &E,
-    value: E::Value,
-    field: &'static str,
-    accept_upper_bound: bool,
-) -> Result<Vec<usize>, SemanticAdTransformError> {
-    let extents = builder.resolved_extents(value)?;
-    let lengths = extents
+/// Pass [`AdEmitter::resolved_extents`]: programs imported for the transform keep
+/// their symbolic extents, so a value that carries a binding reads its concrete
+/// shape from the binding instead of forcing the whole transformed program to
+/// become concrete.
+pub(super) fn concrete_lengths(extents: &[ShapeExtent<DimExpr>]) -> Option<Vec<usize>> {
+    extents
         .iter()
         .map(|extent| match extent {
-            ShapeExtent::Exact(DimExpr::Const(value)) => Some(*value),
-            ShapeExtent::UpperBound(DimExpr::Const(value)) if accept_upper_bound => Some(*value),
+            ShapeExtent::Exact(DimExpr::Const(length)) => Some(*length),
             _ => None,
         })
-        .collect::<Option<Vec<_>>>();
-    if let Some(lengths) = lengths {
-        return Ok(lengths);
-    }
-    let expected = if accept_upper_bound {
-        "constant exact or upper-bound extents"
-    } else {
-        "concrete extents"
-    };
-    Err(SemanticAdTransformError::UnsupportedMetadata {
-        role: SemanticTransformRole::Vjp,
-        message: format!("{field} requires {expected}"),
-    })
+        .collect()
 }
 
 fn reshape_ad_value_to_shape<E: AdEmitter>(
