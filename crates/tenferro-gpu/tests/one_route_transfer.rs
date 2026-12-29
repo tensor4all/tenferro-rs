@@ -508,10 +508,11 @@ fn an_import_crosses_to_another_engine_and_may_outlive_its_own() {
         // SAFETY: the stream is alive and has all writes.
         let ready = unsafe { ReadyOn::from_raw_stream(producer.stream as u64) };
         let x = producer.lend(gpu, 0, LEN, ready);
-        let part = x.tensor.slice(0, 2..6, 1).unwrap();
+        let slice = x.tensor.slice(0, 2..6, 1).unwrap();
         let whole = x.tensor.to_engine(gpu, &mut two).unwrap();
-        let part = part.to_engine(gpu, &mut two).unwrap();
-        drop(x.tensor);
+        let part = slice.to_engine(gpu, &mut two).unwrap();
+        // Both own the import.
+        drop((x.tensor, slice));
         assert_eq!(x.released.load(Ordering::Relaxed), 0);
         gate.open();
         assert_eq!(values::<f64>(&whole, &mut two), Producer::numbers(0, LEN));

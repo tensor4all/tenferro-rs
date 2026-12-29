@@ -166,7 +166,7 @@ FFT correctness is in `fft/cpu_fft_matrix.rs`; that a strided input is gathered 
 **The failed test.** `an_import_crosses_to_another_engine_and_may_outlive_its_own` has not passed on the A100 yet. Two causes are known, and both allocators show the same.
 
 - **A cold call waits.** At `39d3b9d3` a call waited while the stream of the producer was held, until the test's gate gave up after ten seconds ([logs](https://github.com/tensor4all/tenferro-rs/pull/3468#issuecomment-8202382278)). `warm_calls_do_not_wait_for_a_stream_that_is_held` then timed the candidates at `9f55f45b` ([logs](https://github.com/tensor4all/tenferro-rs/pull/3468#issuecomment-8202802733)): the first update of an engine, which compiles and loads a module, waited until the gate gave up. Opening an engine, an import with a transfer, and the same update again each took less than a millisecond. The test still makes a first update behind its gate, so it is expected to fail until the contract says whether a cold call may wait (#3453).
-- **The test kept a slice.** At `9f55f45b` the cold steps came before the gate, and the test failed later because the import was not released. A slice of the import is still alive in the test itself, which shadows it with the transferred one. The fix is to drop the slice together with the import. It is not made yet: the test stays as it failed until the question about the contract is answered.
+- **The test kept a slice.** At `9f55f45b` the cold steps came before the gate, and the test failed later because the import was not released. A slice of the import was still alive in the test itself, which shadowed it with the transferred one. The slice is now dropped together with the import; this has not run on a device yet.
 
 ## Why the unsafe code is sound
 
