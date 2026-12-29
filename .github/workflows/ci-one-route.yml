@@ -43,3 +43,17 @@ jobs:
           components: miri, rust-src
       - run: rustc --version && cargo miri --version
       - run: cargo miri test --locked -p tenferro-core
+
+  # Type-checks the CUDA code and its tests. No GPU and no CUDA toolkit is
+  # involved, so success says nothing about behaviour on a device.
+  cuda-compile:
+    if: github.event.action != 'edited' || github.event.changes.base != null
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: rustc --version
+      - run: cargo check --locked -p tenferro-gpu -p tenferro-one-route-fft --features cuda --all-targets

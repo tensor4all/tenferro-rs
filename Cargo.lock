@@ -2157,6 +2157,7 @@ dependencies = [
  "rustfft",
  "tenferro-core",
  "tenferro-cpu",
+ "tenferro-gpu",
 ]
 
 [[package]]
