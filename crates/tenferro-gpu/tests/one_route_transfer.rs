@@ -21,6 +21,7 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     },
+    time::{Duration, Instant},
 };
 
 use num_complex::{Complex32, Complex64};
@@ -525,6 +526,57 @@ fn an_import_crosses_to_another_engine_and_may_outlive_its_own() {
         assert_eq!(y.released.load(Ordering::Relaxed), 0);
         drop(y.tensor);
         assert_eq!(y.released.load(Ordering::Relaxed), 1);
+    });
+}
+
+/// Runs `step` while `gate` holds the stream of a producer, and tells whether
+/// it lasted until the gate gave up.
+fn waited<R>(name: &str, gate: Closed, step: impl FnOnce() -> R) -> (R, bool) {
+    let start = Instant::now();
+    let result = step();
+    let time = start.elapsed();
+    drop(gate);
+    let waited = time > Duration::from_secs(5);
+    println!("{name}: {time:?}, waited for the held stream: {waited}");
+    (result, waited)
+}
+
+/// The driver may block in any call. This tells which calls wait for work that
+/// is queued on a stream of somebody else. Warm calls must not. What a cold
+/// call does is only reported.
+#[test]
+#[ignore = "requires CUDA"]
+fn warm_calls_do_not_wait_for_a_stream_that_is_held() {
+    on_device(|gpu| {
+        let held = Producer::new(gpu);
+        let x = send(&numbers(LEN), gpu);
+        let part = x.slice(0, 2..6, 1).unwrap();
+
+        let (mut two, _) = waited("open an engine", held.write(), open);
+        // The only step that depends on the held stream.
+        let producer = Producer::new(gpu);
+        let (there, import) = waited("import and transfer", producer.write(), || {
+            // SAFETY: the stream is alive and has all writes.
+            let ready = unsafe { ReadyOn::from_raw_stream(producer.stream as u64) };
+            let lent = producer.lend(gpu, 0, LEN, ready);
+            lent.tensor.to_engine(gpu, &mut two).unwrap()
+        });
+        // The first update of an engine compiles and loads a module.
+        let mut pack = |name| {
+            let step = || part.to_engine(gpu, &mut two).unwrap();
+            waited(name, held.write(), step)
+        };
+        let (first, _) = pack("first update");
+        let (again, update) = pack("the same update again");
+
+        assert_eq!(values::<f64>(&there, &mut two), Producer::numbers(0, LEN));
+        for y in [first, again] {
+            assert_eq!(values::<f64>(&y, &mut two), numbers(LEN)[2..6]);
+        }
+        // Ends the import before its producer goes.
+        inspect(gpu, |e| e.wait().unwrap());
+        assert!(!import, "an import or a transfer waited");
+        assert!(!update, "a warm update waited");
     });
 }
 
