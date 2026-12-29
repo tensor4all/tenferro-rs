@@ -1,7 +1,10 @@
 //! Where bytes live and who owns them (S1–S6).
 
+mod allocation;
 mod counted;
 mod native;
+pub use allocation::AllocationId;
+use allocation::Extent;
 use counted::Counted;
 pub(crate) use native::Native;
 pub use native::{HostPool, PoolStats};
@@ -48,7 +51,7 @@ impl Storage {
     pub(crate) fn check_writable(&self) -> Result<(), Error> {
         let (writable, exclusive) = match self {
             Self::Host(block) => return Ok(block.check_writable()?),
-            Self::Device(block) => (block.0.writable, block.0.appears_exclusive()),
+            Self::Device(block) => (block.0.writable, block.is_exclusive()),
             Self::External(_) | Self::Vacant => (false, false),
         };
         match (writable, exclusive) {
@@ -76,7 +79,7 @@ impl Storage {
             Self::Host(block) => end <= block.len,
             Self::Device(block) => end
                 .checked_mul(size)
-                .is_some_and(|bytes| bytes <= block.0.bytes),
+                .is_some_and(|bytes| bytes <= block.0.extent.len()),
             Self::External(_) => true,
             Self::Vacant => false,
         }
@@ -87,7 +90,7 @@ impl Storage {
     pub(crate) fn reach(&self, span: Range<usize>, size: usize) -> Result<Reach, Error> {
         let (space, base) = match self {
             Self::Host(block) => (0, block.base.as_ptr().addr()),
-            Self::Device(block) => (block.0.allocation.get(), block.0.offset),
+            Self::Device(block) => (block.0.extent.space(), block.0.extent.start()),
             // Opaque payloads and missing storage expose no bytes.
             Self::External(_) | Self::Vacant => return Ok(Reach::NONE),
         };
@@ -158,35 +161,6 @@ fn next_id() -> NonZeroU64 {
     NonZeroU64::new(id).unwrap_or(NonZeroU64::MIN)
 }
 
-/// Identity of one device allocation, shared by overlapping imports of it.
-///
-/// # Examples
-///
-/// ```
-/// use tenferro_core::storage::AllocationId;
-/// assert_ne!(AllocationId::new(), AllocationId::new());
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct AllocationId(NonZeroU64);
-
-impl AllocationId {
-    /// Creates a new identity. A reused address starts with a new one.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// let _ = tenferro_core::storage::AllocationId::new();
-    /// ```
-    #[allow(clippy::new_without_default)] // Each call gives another identity.
-    pub fn new() -> Self {
-        Self(next_id())
-    }
-
-    fn get(self) -> u64 {
-        self.0.get()
-    }
-}
-
 /// Device memory of one tensor allocation, implemented by a backend (S3).
 ///
 /// Dropping the box is the release: on any thread, the implementation hands
@@ -204,7 +178,7 @@ impl AllocationId {
 /// struct Fake(Domain, AllocationId);
 /// impl DeviceMemory for Fake {
 ///     fn domain(&self) -> Domain { self.0 }
-///     fn allocation(&self) -> AllocationId { self.1 }
+///     fn allocation(&self) -> AllocationId { self.1.clone() }
 ///     fn byte_len(&self) -> usize { 64 }
 ///     fn alignment(&self) -> usize { 16 }
 ///     fn is_writable(&self) -> bool { true }
@@ -223,7 +197,9 @@ pub trait DeviceMemory: Any + fmt::Debug + Send + Sync {
     /// ```
     fn domain(&self) -> Domain;
 
-    /// The allocation that these bytes are part of.
+    /// The allocation that these bytes are part of: a clone of the one identity
+    /// that all descriptors of the allocation share. Bytes that another live
+    /// descriptor reaches are neither written nor donated.
     ///
     /// # Examples
     ///
@@ -302,11 +278,11 @@ pub(crate) struct DeviceBlock(Counted<DeviceSpan>);
 /// Device memory with what it said when it was accepted. Later checks use
 /// these facts, so an answer cannot change between a check and its use.
 struct DeviceSpan {
+    /// Dropped before `memory`: no tensor uses the bytes any more, and the
+    /// release may run code of the backend.
+    extent: Extent,
     memory: Box<dyn DeviceMemory>,
     domain: Domain,
-    allocation: AllocationId,
-    offset: usize,
-    bytes: usize,
     writable: bool,
 }
 
@@ -320,19 +296,17 @@ impl DeviceBlock {
     ) -> Result<Self, (TensorError, Box<dyn DeviceMemory>)> {
         let (offset, bytes) = (memory.byte_offset(), memory.byte_len());
         let fits = end.checked_mul(size).is_some_and(|needed| needed <= bytes);
-        if !fits || offset.checked_add(bytes).is_none() {
+        let Some(last) = offset.checked_add(bytes).filter(|_| fits) else {
             return Err((TensorError::Length, memory));
-        }
+        };
         let alignment = memory.alignment();
         // Without elements no address is ever used.
         if end > 0 && !(alignment.is_power_of_two() && alignment >= size) {
             return Err((TensorError::Alignment, memory));
         }
         Ok(Self(Counted::new(DeviceSpan {
+            extent: Extent::new(memory.allocation(), offset..last),
             domain: memory.domain(),
-            allocation: memory.allocation(),
-            offset,
-            bytes,
             writable: memory.is_writable(),
             memory,
         })))
@@ -345,6 +319,17 @@ impl DeviceBlock {
     #[inline]
     pub(crate) fn domain(&self) -> Domain {
         self.0.domain
+    }
+
+    /// S2, K3b: whether these bytes are reached through this handle alone. The
+    /// count of the handle covers its clones, the extent every other descriptor
+    /// that was accepted for the allocation.
+    ///
+    /// A descriptor that is accepted after this check does no harm to the call:
+    /// it is used only by work of the same domain, whose stream orders that
+    /// after the work of the call (S3).
+    fn is_exclusive(&self) -> bool {
+        self.0.appears_exclusive() && self.0.extent.is_exclusive()
     }
 
     /// S3, S5: memory that an engine of `domain` may use now.

@@ -26,6 +26,8 @@ struct Memory {
     domain: Domain,
     allocation: AllocationId,
     first: usize,
+    /// Cells from `first` on, or all that follow.
+    len: Option<usize>,
     cells: Cells,
     alignment: usize,
     writable: bool,
@@ -38,6 +40,7 @@ impl Memory {
             domain,
             allocation: AllocationId::new(),
             first: 0,
+            len: None,
             cells: Arc::new(Mutex::new(values.to_vec())),
             alignment: 16,
             writable: true,
@@ -50,6 +53,15 @@ impl Memory {
         unsafe { Tensor::from_device(layout, DType::F64, Box::new(self.clone())) }.unwrap()
     }
 
+    /// Another descriptor of `len` cells of the same allocation.
+    fn part(&self, first: usize, len: usize) -> Self {
+        Self {
+            first,
+            len: Some(len),
+            ..self.clone()
+        }
+    }
+
     fn values(&self) -> Vec<f64> {
         self.cells.lock().unwrap().clone()
     }
@@ -60,10 +72,11 @@ impl DeviceMemory for Memory {
         self.domain
     }
     fn allocation(&self) -> AllocationId {
-        self.allocation
+        self.allocation.clone()
     }
     fn byte_len(&self) -> usize {
-        8 * (self.cells.lock().unwrap().len() - self.first)
+        let rest = self.cells.lock().unwrap().len() - self.first;
+        8 * self.len.unwrap_or(rest)
     }
     fn byte_offset(&self) -> usize {
         8 * self.first
@@ -279,7 +292,7 @@ fn a_device_op_runs_after_submission_and_reuses_a_consumed_operand() {
     assert_eq!(cells(&y), [-1.0, -2.0]);
     assert!(matches!(y.map(), Err(TensorError::NotHost)));
 
-    let allocation = y.device::<Memory>().unwrap().allocation;
+    let allocation = y.device::<Memory>().unwrap().allocation.clone();
     let z = apply(&Negate, &mut gpu.engine, [y]).unwrap();
     gpu.queue.drain();
     assert_eq!(z.device::<Memory>().unwrap().allocation, allocation);
@@ -377,15 +390,16 @@ fn device_destinations_must_be_exclusive_writable_disjoint_and_not_quarantined()
 
     // Two descriptors of one allocation: overlapping, then disjoint.
     let whole = Memory::new(domain, &[5.0, 6.0, 7.0]);
-    let mut tail = whole.clone();
-    tail.first = 1;
     assert!(matches!(
-        refused(&whole.tensor(compact(&[2])), tail.tensor(compact(&[2]))),
-        Error::Overlap
+        refused(
+            &whole.part(0, 2).tensor(compact(&[2])),
+            whole.part(1, 2).tensor(compact(&[2]))
+        ),
+        Error::Tensor(TensorError::SharedStorage)
     ));
-    let mut y = [tail.tensor(compact(&[1]))];
-    let whole_first = whole.tensor(compact(&[1]));
-    run_into(&Negate, &mut gpu.engine, [&whole_first], &mut y).unwrap();
+    let mut y = [whole.part(1, 1).tensor(compact(&[1]))];
+    let first = whole.part(0, 1).tensor(compact(&[1]));
+    run_into(&Negate, &mut gpu.engine, [&first], &mut y).unwrap();
     gpu.queue.drain();
     assert_eq!(whole.values(), [5.0, -5.0, 7.0]);
 
@@ -404,12 +418,65 @@ fn device_destinations_must_be_exclusive_writable_disjoint_and_not_quarantined()
 }
 
 #[test]
+fn a_live_descriptor_outside_the_call_prevents_writes_and_donation() {
+    let mut gpu = gpu(true);
+    let x = Memory::new(gpu.domain, &[1.0, 2.0]).tensor(compact(&[2]));
+    let memory = Memory::new(gpu.domain, &[5.0, 6.0, 7.0]);
+    let mut y = [memory.part(0, 2).tensor(compact(&[2]))];
+
+    // Each has a handle count of one. A read-only alias counts as well, and
+    // so does one whose layout reaches less than its memory.
+    let mut read_only = memory.part(1, 2);
+    read_only.writable = false;
+    for alias in [
+        memory.part(1, 2).tensor(compact(&[2])),
+        read_only.tensor(compact(&[2])),
+        memory.tensor(compact(&[0])),
+    ] {
+        let error = run_into(&Negate, &mut gpu.engine, [&x], &mut y).unwrap_err();
+        assert!(matches!(error, Error::Tensor(TensorError::SharedStorage)));
+        assert!(gpu.queue.0.borrow().is_empty());
+
+        // A consumed operand is read, and the result gets storage of its own.
+        let consumed = memory.part(0, 2).tensor(compact(&[2]));
+        let result = apply(&Negate, &mut gpu.engine, [consumed]).unwrap();
+        gpu.queue.drain();
+        assert_eq!(cells(&result), [-5.0, -6.0]);
+        assert_eq!(memory.values(), [5.0, 6.0, 7.0]);
+        drop(alias);
+    }
+
+    // Descriptors of other bytes, of no bytes, and refused ones do not count.
+    let _apart = memory.part(2, 1).tensor(compact(&[1]));
+    let _empty = memory.part(1, 0).tensor(compact(&[0]));
+    // SAFETY: the import is refused.
+    let refused = unsafe {
+        let layout = compact(&[4]);
+        Tensor::from_device(layout, DType::F64, Box::new(memory.clone()))
+    };
+    assert!(matches!(refused, Err((TensorError::Length, _))));
+    run_into(&Negate, &mut gpu.engine, [&x], &mut y).unwrap();
+    gpu.queue.drain();
+    assert_eq!(memory.values(), [-1.0, -2.0, 7.0]);
+
+    // Without another descriptor the consumed operand gives its storage.
+    let [y] = y;
+    let result = apply(&Negate, &mut gpu.engine, [y]).unwrap();
+    gpu.queue.drain();
+    assert_eq!(
+        result.device::<Memory>().unwrap().allocation,
+        memory.allocation
+    );
+    assert_eq!(memory.values(), [1.0, 2.0, 7.0]);
+}
+
+#[test]
 fn imports_are_checked_for_size_and_alignment_and_a_refusal_returns_the_memory() {
     let domain = Domain::new();
     let import = |alignment, first, dtype, layout| {
         let mut memory = Memory::new(domain, &[1.0, 2.0, 3.0, 4.0]);
         (memory.alignment, memory.first) = (alignment, first);
-        let allocation = memory.allocation;
+        let allocation = memory.allocation.clone();
         // SAFETY: every bit pattern of the cells is a valid `f64` or `C64`.
         match unsafe { Tensor::from_device(layout, dtype, Box::new(memory)) } {
             Ok(_) => None,
@@ -438,9 +505,18 @@ fn imports_are_checked_for_size_and_alignment_and_a_refusal_returns_the_memory()
 
 #[test]
 fn an_engine_refuses_allocations_that_break_the_write_contract() {
+    thread_local!(static IN_USE: AllocationId = AllocationId::new());
     let mut gpu = gpu(true);
+    let mut used = Memory::new(gpu.domain, &[0.0, 0.0]);
+    used.allocation = IN_USE.with(AllocationId::clone);
+    let _used = used.tensor(compact(&[2]));
     let x = Memory::new(gpu.domain, &[1.0, 2.0]).tensor(compact(&[2]));
-    let defects: [(Defect, &str); 5] = [
+    let defects: [(Defect, &str); 6] = [
+        (
+            // Memory of an allocation that a tensor still uses.
+            |m| m.allocation = IN_USE.with(AllocationId::clone),
+            "destination storage is shared",
+        ),
         (
             |m| m.alignment = 4,
             "device memory is not aligned for the dtype",

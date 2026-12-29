@@ -575,9 +575,10 @@ impl Tensor {
     /// # Safety
     /// Every element that the layout's enclosing span covers is initialised
     /// with a valid value of `dtype`, or will be by work that the memory's
-    /// domain orders before any later use. The answers of `memory` are true,
-    /// in particular [`DeviceMemory::is_writable`], which promises that no
-    /// one else reads or writes the bytes behind the core's back.
+    /// domain orders before any later use. The answers of `memory` are true, in
+    /// particular [`DeviceMemory::allocation`], by which the core finds other
+    /// tensors of the same bytes, and [`DeviceMemory::is_writable`], which
+    /// promises that no one else reads or writes them behind the core's back.
     ///
     /// # Examples
     ///

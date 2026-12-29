@@ -22,6 +22,7 @@ The contract is [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453). 
 - **A cold block keeps two allocations**, because the `Arc` variant meets the 5 ns condition of #3453 on the development host. evo2 has to confirm it.
 - **Actual shapes are decided on like exact ones.** Guards and support are asked again after a kernel that chose extents, before the first caller write.
 - **Device memory is checked at the import**, once, instead of trusting the backend: `DeviceMemory` must now state its alignment and whether it may be written.
+- **Exclusive device storage is decided per allocation.** The descriptors of one allocation share the list of live byte ranges in its `AllocationId`, which is therefore no longer `Copy`. A process-wide registry was the alternative. Refusing overlapping imports was rejected, because a tensor that is exported and imported again would be refused while the original lives.
 - **Retirement is tested on the core's own leases**, with a device whose work runs when it is drained. The earlier fixture tested only its own mock.
 
 ## Verification conclusions and constraints
