@@ -195,7 +195,8 @@ pub trait Device: Any {
     /// called only with [`Capability::COMBINE`].
     ///
     /// # Errors
-    /// Returns the backend's error if the update cannot be enqueued.
+    /// Returns [`Error::Unsupported`] unless the backend overrides it, and the
+    /// backend's error if the update cannot be enqueued.
     fn combine(
         &mut self,
         x: View<'_>,
@@ -211,8 +212,9 @@ pub trait Device: Any {
     /// releases it, without replacing domain, stream or context (E5a).
     ///
     /// # Errors
-    /// Returns the reason if completion cannot be proven or the backend no
-    /// longer accepts submissions.
+    /// Returns the reason when completion cannot be proven or the backend no
+    /// longer accepts submissions; it becomes part of
+    /// [`Error::RecoveryFailed`].
     fn recover(&mut self) -> Result<(), String> {
         Ok(())
     }
@@ -566,8 +568,8 @@ impl Execution<'_> {
     /// current call are passed by their [`View`]s.
     ///
     /// # Errors
-    /// As for [`op::apply`]. If the nested op breaks the engine, the current
-    /// call fails as well.
+    /// Returns [`Error::EngineBroken`] if the nested kernel panics; the current
+    /// call then fails with it as well. Otherwise as for [`op::apply`].
     ///
     /// ```
     /// use tenferro_core::{engine::Execution, op::{Error, Op}, tensor::{Tensor, View}};
@@ -635,7 +637,8 @@ impl Execution<'_> {
     /// locked while `make` or the kernel runs.
     ///
     /// # Errors
-    /// Returns the error of `make`.
+    /// Returns the error of `make`, such as [`Error::Unsupported`], when no plan
+    /// is cached.
     ///
     /// ```
     /// use std::sync::Arc;
@@ -657,7 +660,8 @@ impl Execution<'_> {
     /// all with this key are in use (E3).
     ///
     /// # Errors
-    /// Returns the error of `make`.
+    /// Returns the error of `make`, such as [`Error::Unsupported`], when no idle
+    /// plan is cached.
     ///
     /// ```
     /// use tenferro_core::{engine::{Execution, Lease}, op::Error};

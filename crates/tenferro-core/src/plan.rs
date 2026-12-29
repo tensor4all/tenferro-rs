@@ -324,6 +324,10 @@ impl Plans {
 
     /// Finds or makes a plan. `make` runs without the lock, and so do the
     /// destructors of evicted plans.
+    ///
+    /// # Errors
+    /// Returns the error of `make`, such as [`Error::Unsupported`](crate::op::Error::Unsupported),
+    /// when the plan is not cached.
     #[inline]
     pub(crate) fn get<K: PlanKey, P: Any + Send + Sync, E>(
         &mut self,
@@ -342,6 +346,11 @@ impl Plans {
         self.look_up(key, make)
     }
 
+    /// The locked part of [`Self::get`].
+    ///
+    /// # Errors
+    /// Returns the error of `make`, such as [`Error::Unsupported`](crate::op::Error::Unsupported),
+    /// when the plan is not cached.
     fn look_up<K: PlanKey, P: Any + Send + Sync, E>(
         &mut self,
         key: K,

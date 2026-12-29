@@ -1834,3 +1834,10 @@ kind = "dead"
 left = "crates/tenferro-runtime/src/api/concrete.rs::take_along_axis_into"
 issue = "#3361"
 reason = "Called by the `CoreOps::take_along_axis_into` generated implementation from `api_ops!`; the proc-macro expansion is not a source-level reference."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-runtime/src/runtime/machinery/subprogram_run.rs::run_into"
+right = "crates/tenferro-internal-cpu-kernels/src/elementwise.rs::run_into"
+issue = "#3454"
+reason = "Three functions share a name, not an implementation: a subprogram runner, a private elementwise helper, and the public destination entry of `tenferro-core` (K1), whose production callers arrive with the stages of #3453 after stage 1."

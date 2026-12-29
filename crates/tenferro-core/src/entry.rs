@@ -36,7 +36,8 @@ pub struct Input<'a> {
     taken_by: Option<usize>,
 }
 
-// The owned tensor stays on the stack: a box would allocate in every call.
+// INVARIANT: the owned tensor stays on the stack, because a box would allocate
+// in every call; `Input` lives only as long as the call.
 #[allow(clippy::large_enum_variant)]
 enum Source<'a> {
     Read(View<'a>),
@@ -139,7 +140,7 @@ impl fmt::Debug for Input<'_> {
 ///
 /// # Errors
 /// Returns [`Error::Shape`] if the op does not have exactly one output, and
-/// validation and kernel errors.
+/// otherwise the errors of [`apply_outputs`].
 ///
 /// ```
 /// use tenferro_core::{engine::Engine, op::{apply, Error, Op}, tensor::Tensor};
@@ -162,7 +163,12 @@ where
 /// Runs an op and returns all outputs.
 ///
 /// # Errors
-/// Returns validation and kernel errors.
+/// Returns [`Error::Shape`] or [`Error::Unsupported`] if the op refuses the
+/// operands, [`Error::Placement`], [`Error::Domain`] or
+/// [`Error::Quarantined`] for an operand that the engine cannot use,
+/// [`Error::Unwritten`] if the kernel leaves an output incomplete, and errors
+/// of the kernel. A panic in the kernel is [`Error::EngineBroken`], and so is
+/// every call until [`Engine::recover`].
 ///
 /// ```
 /// use tenferro_core::{engine::Engine, op::{apply_outputs, Error, Op}, tensor::Tensor};
@@ -194,7 +200,9 @@ where
 /// error the destinations are initialised but unspecified (K5).
 ///
 /// # Errors
-/// Returns validation and kernel errors.
+/// As for [`apply_outputs`]. In addition [`Error::Shape`],
+/// [`Error::Layout`], [`Error::Overlap`] or a [`TensorError`] (dtype, shared
+/// or read-only storage) if a destination cannot take its output.
 ///
 /// ```
 /// use tenferro_core::{engine::Engine, op::{run_into, Error, Op}, tensor::Tensor};

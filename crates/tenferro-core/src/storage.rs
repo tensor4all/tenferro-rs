@@ -246,7 +246,8 @@ pub(crate) struct HostBlock {
 
 /// Keeps the allocation alive and decides whether it may be written.
 #[derive(Clone)]
-#[allow(dead_code)] // The read-only owner is held for its release handle.
+// INVARIANT: the read-only owner is never read; it is held for its release.
+#[allow(dead_code)]
 enum Owner {
     Native(Native),
     Adopted(Arc<dyn Any + Send + Sync>),

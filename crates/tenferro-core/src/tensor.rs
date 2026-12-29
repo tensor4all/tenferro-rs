@@ -346,7 +346,8 @@ impl<'a> View<'a> {
     /// Borrows host memory; see [`Tensor::map`].
     ///
     /// # Errors
-    /// As for [`Tensor::map`].
+    /// Returns [`TensorError::NotHost`] or [`TensorError::Uninitialised`], as
+    /// [`Tensor::map`] does.
     ///
     /// ```
     /// use tenferro_core::tensor::Tensor;
@@ -586,7 +587,9 @@ impl<T: Element, const N: usize> Tensor<T, Rank<N>> {
     /// Copies values into native host storage using a caller-owned cache.
     ///
     /// # Errors
-    /// Rejects invalid geometry, a mismatched value count or failed allocation.
+    /// Returns [`TensorError::Layout`] on index overflow,
+    /// [`TensorError::Length`] when the value count does not match the shape,
+    /// and [`TensorError::HostAllocation`] when memory is exhausted.
     ///
     /// # Examples
     /// ```
