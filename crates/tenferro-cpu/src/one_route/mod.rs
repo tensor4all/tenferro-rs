@@ -43,6 +43,7 @@ pub trait CpuExt {
 }
 
 impl CpuExt for Execution<'_> {
+    #[inline]
     fn cpu(&self) -> Option<&Cpu> {
         self.device()
     }

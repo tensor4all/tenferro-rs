@@ -102,12 +102,12 @@ impl fmt::Debug for Dim {
 /// assert_eq!(*Dims::new(&[2, 3]), [Dim::new(2), Dim::new(3)]);
 /// ```
 #[derive(Clone)]
-pub struct Dims(Repr);
-
-#[derive(Clone)]
-enum Repr {
-    Inline { rank: u8, dims: [Dim; 8] },
-    Spilled(Arc<[Dim]>),
+pub struct Dims {
+    rank: usize,
+    /// Up to 8 extents; unused entries are zero.
+    inline: [Dim; 8],
+    /// All extents beyond 8 axes.
+    spill: Option<Arc<[Dim]>>,
 }
 
 impl Dims {
@@ -126,16 +126,21 @@ impl Dims {
     #[inline]
     fn build<T>(values: &[T], dim: impl Fn(&T) -> Dim) -> Self {
         if values.len() > 8 {
-            return Self(Repr::Spilled(values.iter().map(dim).collect()));
+            return Self {
+                rank: values.len(),
+                inline: [Dim(0); 8],
+                spill: Some(values.iter().map(dim).collect()),
+            };
         }
-        let mut dims = [Dim(0); 8];
-        for (slot, value) in dims.iter_mut().zip(values) {
+        let mut inline = [Dim(0); 8];
+        for (slot, value) in inline.iter_mut().zip(values) {
             *slot = dim(value);
         }
-        Self(Repr::Inline {
-            rank: values.len() as u8,
-            dims,
-        })
+        Self {
+            rank: values.len(),
+            inline,
+            spill: None,
+        }
     }
 
     /// The dimensions of a layout.
@@ -144,10 +149,11 @@ impl Dims {
         match layout.inline_dims() {
             // Whole words are copied: extents of a layout fit in `isize`, so
             // each one is its own concrete `Dim`.
-            Some((rank, dims)) => Self(Repr::Inline {
-                rank,
-                dims: dims.map(|extent| Dim(extent as u64)),
-            }),
+            Some(dims) => Self {
+                rank: layout.dims().len(),
+                inline: dims.map(|extent| Dim(extent as u64)),
+                spill: None,
+            },
             None => Self::new(layout.dims()),
         }
     }
@@ -181,18 +187,18 @@ impl Deref for Dims {
 
     #[inline]
     fn deref(&self) -> &[Dim] {
-        match &self.0 {
-            Repr::Inline { rank, dims } => &dims[..usize::from(*rank).min(8)],
-            Repr::Spilled(dims) => dims,
+        match &self.spill {
+            None => &self.inline[..self.rank.min(8)],
+            Some(dims) => dims,
         }
     }
 }
 
 impl DerefMut for Dims {
     fn deref_mut(&mut self) -> &mut [Dim] {
-        match &mut self.0 {
-            Repr::Inline { rank, dims } => &mut dims[..usize::from(*rank).min(8)],
-            Repr::Spilled(dims) => Arc::make_mut(dims),
+        match &mut self.spill {
+            None => &mut self.inline[..self.rank.min(8)],
+            Some(dims) => Arc::make_mut(dims),
         }
     }
 }
@@ -318,6 +324,25 @@ impl Metas {
     #[inline]
     pub fn push(&mut self, meta: Meta) {
         self.0.push(meta);
+    }
+
+    /// Appends an exact output with the dtype and the extents of an operand,
+    /// for ops that keep the shape. It is `push(like.clone())` without the
+    /// intermediate copy.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::{op::{Dims, Meta, Metas}, tensor::DType};
+    /// let x = Meta::new(DType::F64, Dims::new(&[2, 3]));
+    /// let mut y = Metas::new();
+    /// y.push_like(&x);
+    /// assert_eq!(y[0], x);
+    /// ```
+    #[inline]
+    pub fn push_like(&mut self, like: &Meta) {
+        self.0
+            .push_with(|| Meta::new(like.dtype, like.dims.clone()));
     }
 }
 

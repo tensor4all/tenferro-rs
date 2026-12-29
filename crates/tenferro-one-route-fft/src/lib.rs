@@ -190,7 +190,7 @@ impl Op for C2c {
             return Err(Error::Unsupported);
         }
         cx.at_least(x.dims[self.axis(x.dims.len())?], Dim::new(1))?;
-        y.push(x.clone());
+        y.push_like(x);
         Ok(())
     }
 

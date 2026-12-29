@@ -36,29 +36,49 @@ impl<T, const N: usize> Slots<T, N> {
 
     /// Appends `value` and returns its place, so that a large value can be
     /// completed there instead of being moved.
-    #[inline]
+    ///
+    /// `value` is given to no other function, so the compiler writes its parts
+    /// directly to their place. A record that is first completed elsewhere and
+    /// then copied costs more than all checks of the entry together.
+    #[inline(always)]
     pub(crate) fn push(&mut self, value: T) -> &mut T {
-        if self.spill.is_none() && self.len < N {
-            self.len += 1;
-            return self.inline[self.len - 1].write(value);
-        }
-        self.push_spilled(value)
+        self.push_with(|| value)
     }
 
+    /// [`push`](Self::push) of a value that is made where it stays.
+    #[inline(always)]
+    pub(crate) fn push_with(&mut self, make: impl FnOnce() -> T) -> &mut T {
+        if self.len == N && self.spill.is_none() {
+            self.move_to_heap();
+        }
+        // The element counts only once it exists: `make` may panic.
+        let index = self.len;
+        match &mut self.spill {
+            None => {
+                let place = self.inline[index].write(make());
+                self.len += 1;
+                place
+            }
+            Some(spill) => {
+                spill.push(make());
+                self.len += 1;
+                &mut spill[index]
+            }
+        }
+    }
+
+    /// Moves `N` inline elements to the heap.
     #[cold]
-    fn push_spilled(&mut self, value: T) -> &mut T {
-        let inline = &self.inline;
-        let spill = self.spill.get_or_insert_with(|| {
-            let mut spill = Vec::with_capacity(2 * N + 1);
-            // SAFETY: all `N` slots were initialised, and they are not used
-            // any more once `spill` is set, so each value is moved out once.
-            spill.extend(inline.iter().map(|slot| unsafe { slot.assume_init_read() }));
-            spill
-        });
-        spill.push(value);
-        self.len = spill.len();
-        let last = self.len - 1;
-        &mut spill[last]
+    fn move_to_heap(&mut self) {
+        let mut spill = Vec::with_capacity(2 * N + 1);
+        // SAFETY: all `N` slots were initialised, and they are not used any
+        // more once `spill` is set, so each value is moved out once.
+        spill.extend(
+            self.inline
+                .iter()
+                .map(|slot| unsafe { slot.assume_init_read() }),
+        );
+        self.spill = Some(spill);
     }
 
     #[inline]

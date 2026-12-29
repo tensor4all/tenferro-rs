@@ -163,9 +163,15 @@ pub fn apply<'x, I>(op: &impl Op, engine: &mut Engine, inputs: I) -> Result<Tens
 where
     I: IntoIterator<Item: Into<Input<'x>>>,
 {
-    let mut outputs = Outputs::new();
-    invoke(op, engine, &mut collect(inputs), Request::One, &mut outputs)?;
-    outputs.pop().ok_or(Error::Shape)
+    // The output is built in the place of the result.
+    let mut result = Ok(Tensor::vacant(DType::F64));
+    if let Ok(place) = &mut result {
+        let mut inputs = collect(inputs);
+        if let Err(error) = invoke(op, engine, &mut inputs, Request::One, &mut One(place)) {
+            result = Err(error);
+        }
+    }
+    result
 }
 
 /// Runs an op and returns all outputs.
@@ -286,6 +292,43 @@ where
 type Inputs<'a> = InlineVec<Input<'a>, 4>;
 type Outputs = InlineVec<Tensor, 4>;
 
+/// Where the entry builds the outputs that it allocates. They are large, so
+/// each one is completed where it stays.
+trait Places {
+    /// Adds an output without extents and storage.
+    fn add(&mut self, dtype: DType) -> &mut Tensor;
+    /// All outputs that were added.
+    fn all(&mut self) -> &mut [Tensor];
+}
+
+impl Places for Outputs {
+    #[inline]
+    fn add(&mut self, dtype: DType) -> &mut Tensor {
+        self.push_with(|| Tensor::vacant(dtype))
+    }
+
+    #[inline]
+    fn all(&mut self) -> &mut [Tensor] {
+        self
+    }
+}
+
+/// The vacant place of a single result, for [`Request::One`].
+struct One<'a>(&'a mut Tensor);
+
+impl Places for One<'_> {
+    #[inline]
+    fn add(&mut self, dtype: DType) -> &mut Tensor {
+        self.0.set_vacant_dtype(dtype);
+        self.0
+    }
+
+    #[inline]
+    fn all(&mut self) -> &mut [Tensor] {
+        std::slice::from_mut(self.0)
+    }
+}
+
 #[inline]
 fn collect<'x>(inputs: impl IntoIterator<Item: Into<Input<'x>>>) -> Inputs<'x> {
     let mut collected = Inputs::new();
@@ -316,7 +359,7 @@ fn mode_of(modes: Option<&[TargetMode]>, index: usize) -> TargetMode {
 
 /// K1: validates, chooses storage, runs the kernel once and publishes.
 ///
-/// `fresh` receives the outputs that the entry allocates. They are built in
+/// `places` receives the outputs that the entry allocates. They are built in
 /// place there: first the layout, then the storage, then the elements.
 #[inline]
 fn invoke<O: Op>(
@@ -324,13 +367,13 @@ fn invoke<O: Op>(
     engine: &mut Engine,
     inputs: &mut [Input<'_>],
     mut request: Request<'_>,
-    fresh: &mut Outputs,
+    places: &mut impl Places,
 ) -> Result<(), Error> {
     engine.check_usable()?;
     let mut x = InlineVec::<Meta, 4>::new();
     for input in &*inputs {
         engine.check_access(input.tensor())?;
-        x.push(input.tensor().meta());
+        x.push_with(|| input.tensor().meta());
     }
     let mut y = Metas::new();
     let mut shapes = Shapes::new();
@@ -345,12 +388,12 @@ fn invoke<O: Op>(
         Request::One if y.len() != 1 => return Err(Error::Shape),
         Request::One | Request::All => {
             for meta in y.iter() {
-                vacant(fresh, meta)?;
+                vacant(places, meta)?;
             }
-            let layouts = fresh
-                .iter()
-                .zip(y.iter())
-                .map(|(output, meta)| (meta.extent != Extent::Deferred).then_some(output.layout()));
+            let layouts =
+                places.all().iter().zip(y.iter()).map(|(output, meta)| {
+                    (meta.extent != Extent::Deferred).then_some(output.layout())
+                });
             support_of(op, engine, &x, &y, layouts, None)?
         }
     };
@@ -378,9 +421,10 @@ fn invoke<O: Op>(
                     return Err(Error::Unsupported);
                 }
                 for meta in y.iter() {
-                    vacant(fresh, meta)?;
+                    vacant(places, meta)?;
                 }
             }
+            let fresh = places.all();
             for meta in y.iter() {
                 let mode = TargetMode::Overwrite;
                 states.push(TargetState::new(Origin::Fresh, mode, meta.extent));
@@ -404,15 +448,26 @@ fn invoke<O: Op>(
     for input in &*inputs {
         operands.push(input.operand());
     }
-    let call = Call::new(op, engine, &operands, &mut targets);
-    let outcome = catch_unwind(AssertUnwindSafe(|| op.run(call)));
-    let result = outcome.unwrap_or_else(|panic| Err(engine.break_with(panic_cause(&*panic))));
+    let mut result = Ok(());
+    // The closure captures references only and returns nothing, so no record
+    // is copied on the way in or out.
+    let (out, lent) = (&mut result, &mut *engine);
+    let (operands, targets) = (&*operands, &mut *targets);
+    let unwound = catch_unwind(AssertUnwindSafe(move || {
+        // Moved, not reborrowed: the call lives as long as its parts.
+        let (lent, targets) = (lent, targets);
+        *out = op.run(Call::new(op, lent, operands, targets));
+    }));
+    if let Err(panic) = unwound {
+        return Err(engine.break_with(panic_cause(&*panic)));
+    }
     // A nested call may have broken the engine although this op went on.
     engine.check_usable()?;
     result?;
     if !states.iter().all(|state| state.written) {
         return Err(Error::Unwritten);
     }
+    let fresh = places.all();
     for output in fresh.iter_mut() {
         // SAFETY (K2, S6): the kernel declared every logical element written,
         // and a fresh output is compact, so its span has no other elements.
@@ -474,15 +529,15 @@ fn accept_actual(
 /// Adds an output with its layout but without storage. A deferred output has
 /// zero extents until the kernel allocates it.
 #[inline]
-fn vacant(fresh: &mut Outputs, meta: &Meta) -> Result<(), Error> {
+fn vacant(places: &mut impl Places, meta: &Meta) -> Result<(), Error> {
     let dims = &*meta.dims;
     let known = meta.extent != Extent::Deferred;
     if known && dims.iter().any(|dim| dim.concrete().is_none()) {
         return Err(Error::Shape);
     }
     let extent = |axis: usize| dims[axis].concrete().filter(|_| known).unwrap_or(0);
-    fresh
-        .push(Tensor::vacant(meta.dtype))
+    places
+        .add(meta.dtype)
         .layout_mut()
         .set_compact(dims.len(), extent)
         .map_err(TensorError::from)?;

@@ -480,6 +480,13 @@ impl Tensor {
         }
     }
 
+    /// Names the dtype of a tensor that has no storage yet.
+    #[inline]
+    pub(crate) fn set_vacant_dtype(&mut self, dtype: DType) {
+        debug_assert!(self.storage.is_vacant());
+        self.dtype = dtype;
+    }
+
     pub(crate) fn storage(&self) -> &Storage {
         &self.storage
     }

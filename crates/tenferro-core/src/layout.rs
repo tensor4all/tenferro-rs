@@ -55,71 +55,69 @@ pub struct Layout {
     count: usize,
     /// See [`Layout::is_contiguous`].
     contiguous: bool,
-    repr: Repr,
+    axes: Axes,
 }
 
+/// Extents and strides. A plain struct and not an enum, so that the compiler
+/// copies and builds it field by field in its final place.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Repr {
-    Inline {
-        rank: u8,
-        dims: [usize; 8],
-        strides: [isize; 8],
-    },
-    /// One shared allocation: dims followed by bit-preserving stride words.
-    Spilled { rank: usize, data: Arc<[usize]> },
+struct Axes {
+    rank: usize,
+    /// Extents and strides of up to 8 axes; unused entries are zero.
+    dims: [usize; 8],
+    strides: [isize; 8],
+    /// Beyond 8 axes one shared allocation: all extents, then the
+    /// bit-preserved strides.
+    spill: Option<Arc<[usize]>>,
 }
 
-impl Repr {
+impl Axes {
+    const NONE: Self = Self {
+        rank: 0,
+        dims: [0; 8],
+        strides: [0; 8],
+        spill: None,
+    };
+
     fn from_slices(dims: &[usize], strides: &[isize]) -> Self {
         let rank = dims.len();
-        if rank <= 8 {
-            let mut inline_dims = [0_usize; 8];
-            let mut inline_strides = [0_isize; 8];
-            inline_dims[..rank].copy_from_slice(dims);
-            inline_strides[..rank].copy_from_slice(strides);
-            return Self::Inline {
-                rank: rank as u8,
-                dims: inline_dims,
-                strides: inline_strides,
-            };
+        if rank > 8 {
+            let axes: Vec<_> = dims.iter().copied().zip(strides.iter().copied()).collect();
+            return Self::spilled(&axes);
         }
-        let axes: Vec<_> = dims.iter().copied().zip(strides.iter().copied()).collect();
-        Self::spilled(&axes)
+        let mut axes = Self { rank, ..Self::NONE };
+        axes.dims[..rank].copy_from_slice(dims);
+        axes.strides[..rank].copy_from_slice(strides);
+        axes
     }
 
     fn spilled(axes: &[(usize, isize)]) -> Self {
         let dims = axes.iter().map(|&(dim, _)| dim);
         let strides = axes.iter().map(|&(_, stride)| stride.cast_unsigned());
-        Self::Spilled {
+        Self {
             rank: axes.len(),
-            data: dims.chain(strides).collect(),
-        }
-    }
-
-    #[inline]
-    fn rank(&self) -> usize {
-        match self {
-            Repr::Inline { rank, .. } => *rank as usize,
-            Repr::Spilled { rank, .. } => *rank,
+            spill: Some(dims.chain(strides).collect()),
+            ..Self::NONE
         }
     }
 
     #[inline]
     fn dims(&self) -> &[usize] {
-        match self {
-            Repr::Inline { rank, dims, .. } => &dims[..*rank as usize],
-            Repr::Spilled { rank, data } => &data[..*rank],
+        match &self.spill {
+            None => &self.dims[..self.rank],
+            Some(data) => &data[..self.rank],
         }
     }
 
     #[inline]
     fn strides(&self) -> &[isize] {
-        match self {
-            Repr::Inline { rank, strides, .. } => &strides[..*rank as usize],
-            Repr::Spilled { rank, data } => {
+        match &self.spill {
+            None => &self.strides[..self.rank],
+            Some(data) => {
+                let words = &data[self.rank..];
                 // SAFETY (T6): the second half was filled from isize bit
                 // patterns; usize and isize have identical size and alignment.
-                unsafe { std::slice::from_raw_parts(data[*rank..].as_ptr().cast::<isize>(), *rank) }
+                unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<isize>(), words.len()) }
             }
         }
     }
@@ -152,7 +150,7 @@ impl Layout {
             end: span.end,
             count: count.ok_or(LayoutError::IndexRange)?,
             contiguous: is_contiguous(dims, strides),
-            repr: Repr::from_slices(dims, strides),
+            axes: Axes::from_slices(dims, strides),
         })
     }
 
@@ -187,11 +185,7 @@ impl Layout {
             end: 1,
             count: 1,
             contiguous: true,
-            repr: Repr::Inline {
-                rank: 0,
-                dims: [0; 8],
-                strides: [0; 8],
-            },
+            axes: Axes::NONE,
         }
     }
 
@@ -213,22 +207,15 @@ impl Layout {
             step = step.checked_mul(signed).ok_or(LayoutError::IndexRange)?;
             Ok((dim, stride))
         };
-        if let (
-            Repr::Inline {
-                rank: r,
-                dims,
-                strides,
-            },
-            true,
-        ) = (&mut self.repr, rank <= 8)
-        {
+        if rank <= 8 {
+            let Axes { dims, strides, .. } = &mut self.axes;
             for (axis, (dim, stride)) in dims.iter_mut().zip(strides).take(rank).enumerate() {
                 (*dim, *stride) = next(axis)?;
             }
-            *r = rank as u8;
+            self.axes.rank = rank;
         } else {
             let axes = (0..rank).map(next).collect::<Result<Vec<_>, _>>()?;
-            self.repr = Repr::spilled(&axes);
+            self.axes = Axes::spilled(&axes);
         }
         self.count = step.unsigned_abs();
         self.end = self.count;
@@ -273,16 +260,13 @@ impl Layout {
     /// assert_eq!(Layout::compact(&[3]).unwrap().dims(), &[3]);
     /// ```
     pub fn dims(&self) -> &[usize] {
-        self.repr.dims()
+        self.axes.dims()
     }
 
     /// Rank and extents if they are stored inline; unused extents are zero.
     #[inline]
-    pub(crate) fn inline_dims(&self) -> Option<(u8, &[usize; 8])> {
-        match &self.repr {
-            Repr::Inline { rank, dims, .. } => Some((*rank, dims)),
-            Repr::Spilled { .. } => None,
-        }
+    pub(crate) fn inline_dims(&self) -> Option<&[usize; 8]> {
+        self.axes.spill.is_none().then_some(&self.axes.dims)
     }
 
     /// Returns signed strides in elements.
@@ -294,7 +278,7 @@ impl Layout {
     /// assert_eq!(Layout::new(&[2], &[0], 0).unwrap().strides(), &[0]);
     /// ```
     pub fn strides(&self) -> &[isize] {
-        self.repr.strides()
+        self.axes.strides()
     }
 
     /// Returns the backing index of the logical origin.
@@ -325,7 +309,7 @@ impl Layout {
     /// assert_eq!(transposed.strides(), &[2, 1]);
     /// ```
     pub fn transpose(&self, perm: &[usize]) -> Result<Self, LayoutError> {
-        let rank = self.repr.rank();
+        let rank = self.axes.rank;
         let mut seen = vec![false; rank];
         if perm.len() != rank
             || perm
@@ -363,7 +347,7 @@ impl Layout {
         let (dims, strides): (Vec<_>, Vec<_>) = axes.unzip();
         Self {
             contiguous: is_contiguous(&dims, &strides),
-            repr: Repr::from_slices(&dims, &strides),
+            axes: Axes::from_slices(&dims, &strides),
             ..*self
         }
     }
