@@ -35,7 +35,18 @@ A kernel gets its plan and its scratch together from `Execution::plan_with_works
 
 ## Storage of a host block
 
-A host block is an `Arc` of a record that points to the payload. A cold block therefore takes **two allocations**: the payload, aligned to 64 bytes, and the `Arc` with count and record. This is accepted. It follows from the decision that the pool keeps the whole `Arc`: a warm block reuses both, and a warm call allocates neither. A count inside the payload allocation would save the second one only for cold blocks, and would need its own reference counting.
+A host block is a counted record that points to the payload. A cold block therefore takes **two allocations**: the payload, aligned to 64 bytes, and the record with its count (`Counted`, an `Arc`). S1 of the contract asks for one. The pool keeps record and payload together, so a warm block reuses both and a warm call allocates neither.
+
+This is accepted under a **condition** that the maintainer set on [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453): the variant on the standard `Arc` replaces a count inside the payload allocation (the intrusive variant) if it is at most 5 ns slower at n = 4 of the overhead gate. Then S1 changes in "one allocation" only. Otherwise the intrusive count stays, with its single allocation.
+
+**Evidence so far**, all from the development host (Ryzen AI 9 HX 470), three runs on each kind of core, every A/A control valid:
+
+| `Arc` variant minus intrusive variant, n = 4 | fast core | small core, 3.3 GHz |
+| --- | ---: | ---: |
+| This code, against the same code with an intrusive count | -0.6 to -0.1 ns | -2.7 to +0.8 ns |
+| The first two variants, one process (`7c35f7060`) | -5.8 to +2.8 ns | -8.9 to -4.7 ns |
+
+The condition holds on this host. **It is to be decided on evo2, and no evo2 result of this comparison is recorded.** If evo2 shows more than 5 ns, the intrusive count has to come back. The samples and the intrusive variant are in the [raw data](../worklogs/2026-12-29-one-route-block-count-raw.txt).
 
 ## Clauses and tests
 
@@ -75,10 +86,10 @@ FFT correctness is in `fft/cpu_fft_matrix.rs`; that a strided input is gathered 
 ## Why the unsafe code is sound
 
 - **One base pointer.** A host block takes its pointer once, before it is shared. Every slice is derived from it and covers only the span of the layout, so two descriptors of one foreign allocation never form references to each other's elements.
-- **Uniqueness.** A write needs `Arc::strong_count == 1` and an acquire fence. No `Weak` to these owners is ever made, and a new handle can only be cloned from an existing one, so the holder of `&mut` to the only handle stays alone.
-- **Why not `Arc::get_mut`.** It is the same test, but it also locks the weak count, which is an atomic exchange, to exclude a `Weak` that never exists here. Each host call asks twice on its warm path, when the kernel writes the output and when the last handle returns the block; there `get_mut` costs about 27 cycles per call. The remaining places decide through a shared reference (destination checks, donation), where it cannot be used. One function, `storage::is_unique`, therefore serves all of them.
+- **Uniqueness.** All storage that may be written is held through `storage::Counted`, an `Arc` that cannot have a `Weak`: the field is private, and the type offers neither a downgrade nor the `Arc` itself. A handle that reads a count of one while it is borrowed exclusively is the only one and stays it. An acquire fence after that read pairs with the release decrement of every dropped handle, so their uses happen before the write. The full argument is in the documentation of the type. A write to host memory, the return of a block to its pool and the pool's path without a lock all ask with `&mut`. The check through a shared borrow only admits a call; its callers, the entry and the engine, own the tensor or borrow it exclusively.
+- **Why not `Arc::get_mut`.** S2 names it, and it decides the same. But it also locks the weak count, an atomic exchange in each of the three checks of a warm call, to exclude a `Weak` that the type already rules out. With it a call takes 7 to 9 ns longer on the fast core of the development host and 13 to 14 ns longer on the small one, where the gate then fails with 63 ns. `Counted` relies on the release decrement of the standard `Arc`, as `get_mut` does, but that is not a documented promise. Tests that race a drop against the check therefore run under Miri; they report a data race if the fence is removed.
 - **Initialisation.** A fresh target is exposed as `MaybeUninit`; its tensor becomes readable only after the kernel declared every element written. A fresh output is compact, so its span has no holes. A donated target is exposed as initialised elements and never as `MaybeUninit`.
-- **Pool slot.** The lock-free slot of `HostPool` holds one `Arc` as a raw pointer. An atomic exchange takes it out, so its count is adopted once. An engine with the only `HostPool` handle uses a load and a store instead: it borrows that handle exclusively, blocks are taken out only through a handle, and a returning thread only replaces null, so nothing changes the slot between the two. After a block is stored, nothing reached through it is touched, because another thread may free it. Closing the pool leaves a marker in the slot, which refuses later blocks.
+- **Pool slot.** The slot of `HostPool` holds one counted block as a raw pointer. A block is returned to it without a lock, but taken out or looked at only under the lock of the pool, or by an engine that borrows the only `HostPool` handle exclusively. So there is one taker at a time, and a returning thread only replaces null: a load and a store take the block out and adopt its count once, and `stats` can read the size of a block that stays where it is. After a block is stored, nothing reached through it is touched, because another thread may free it. Closing the pool leaves a marker in the slot, which refuses later blocks.
 - **Erased values.** The engine keeps its backend, plans, plan keys and scratch buffers behind `dyn` pointers together with their `TypeId`. One private module, `erased`, sets both from the typed value and never replaces them, and casts only after comparing the type.
 - **Leases.** A plan is reached only through the one lease that holds its busy flag, set with acquire and cleared with release.
 

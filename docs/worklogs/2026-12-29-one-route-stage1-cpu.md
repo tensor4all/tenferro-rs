@@ -11,14 +11,15 @@ The contract is [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453). 
 - **Results that may still be refused are staged.** This covers every output whose extents are only known after the run, and all destinations of a call without native support. All shapes are compared before the first destination is written.
 - **Conjugation belongs to the operand.** The FFT applies it while it gathers the input, so it costs no extra pass.
 - **Rank has no upper limit** in the FFT. An earlier draft refused rank 9.
-- **Pool slot without a lock.** One small block per pool is exchanged atomically, larger or further blocks use a list behind a lock. The slot exists only if the pool may keep at least 128 KiB.
+- **Pool slot.** One small block per pool is returned without a lock, larger or further blocks use a list behind a lock. The slot exists only if the pool may keep at least 128 KiB.
 - **The last plan stays with its engine** after two equal lookups. A generation counter ends that when any plan is removed from the cache.
 - **Records are built in place and read as they were written.** A record that is completed elsewhere and then moved, or written word by word and then read as a block, waits for the store buffer. These waits, and not the checks, were most of the overhead.
 - **A plan is lent, not counted.** `plan_with_workspace` borrows plan and scratch from different parts of the engine, so the plan stays in the engine during the call.
 - **The entry containers decide by their length alone** whether the elements are inline. The compiler then removes the heap case for the usual counts.
-- **The engine takes a pool block without an exchange while it holds the only pool handle.** A shared pool keeps the exchange, so `clear` and `stats` of another handle work as before.
+- **The engine takes a pool block without the lock while it holds the only pool handle.** A shared pool takes blocks under its lock, so `stats` can count the block in the slot without removing it. Returning a block stays lock-free.
 - **Cached values carry their type.** The backend, plans, plan keys and scratch buffers are tested by comparing a stored `TypeId`. `dyn Any` makes a call through the vtable for each test, four per warm call.
-- **`Arc::get_mut` is not used for the uniqueness test**: it costs about 27 cycles per call. The reasons are in the design document.
+- **`Arc::get_mut` is not used for the uniqueness test.** The type `Counted` rules out a `Weak` instead. The reasons are in the design document, the cost is measured below.
+- **A cold block keeps two allocations**, because the `Arc` variant meets the 5 ns condition of #3453 on the development host. evo2 has to confirm it.
 - **Actual shapes are decided on like exact ones.** Guards and support are asked again after a kernel that chose extents, before the first caller write.
 - **Device memory is checked at the import**, once, instead of trusting the backend: `DeviceMemory` must now state its alignment and whether it may be written.
 - **Retirement is tested on the core's own leases**, with a device whose work runs when it is drained. The earlier fixture tested only its own mock.
@@ -70,5 +71,15 @@ Cycles per call at n = 4, sampled on the fast core. The two columns come from di
 | drop the entry's containers | 17 | 12 |
 | other checks | 21 | 26 |
 | **total** | **417** | **241** |
+
+Three ways to count the handles of a block, development host, n = 4, paired difference to bare `rustfft` in three runs:
+
+| variant | fast core, ns | small core, ns |
+| --- | ---: | ---: |
+| `Counted` (this code) | 30.5 / 31.2 / 31.6 | 48.7 / 49.2 / 50.0 |
+| intrusive count, one allocation | 31.1 / 31.4 / 31.7 | 51.4 / 48.4 / 49.5 |
+| `Arc::get_mut` in the three checks | 39.2 / 39.6 / 38.9 | 62.8 / 63.0 / 63.0 |
+
+All arms ran interleaved with valid A/A controls. The code is `f52021ed0`; the intrusive variant changes only its block type, and the `get_mut` variant only the three checks of `a07c8cd9f`. The [raw data](2026-12-29-one-route-block-count-raw.txt) also has the first comparison of #3453 (`7c35f7060`), which includes a pool behind a mutex.
 
 Raw samples of the development host: [fast core](2026-12-29-one-route-cpu-fft-gate-raw-f3c60774a-fast-core.txt), [small core](2026-12-29-one-route-cpu-fft-gate-raw-f3c60774a-small-core.txt). An [earlier state](2026-12-29-one-route-cpu-fft-gate-raw-in-place.txt) on the same host gave 66 ns. Samples of two earlier states come from another host (i9-13900HX) and cannot be compared with it: [after the first refactor](2026-12-29-one-route-cpu-fft-gate-raw-after-entry-refactor.txt), [first draft](2026-12-29-one-route-cpu-fft-gate-raw.txt).

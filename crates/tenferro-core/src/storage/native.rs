@@ -325,8 +325,9 @@ impl fmt::Debug for HostPool {
     }
 }
 
-/// One aligned payload allocation. The `Arc` around this record is a second
-/// one, so a cold block takes two (S1). The pool retains the whole
+/// One aligned payload allocation. The record itself, with its count, is a
+/// second one, so a cold block takes two; `docs/design/one-route.md` states the
+/// condition under which S1 accepts that. The pool retains the whole
 /// `Counted<Block>`, and a warm call allocates neither.
 struct Block {
     base: NonNull<u8>,

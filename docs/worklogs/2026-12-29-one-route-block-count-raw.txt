@@ -1,0 +1,428 @@
+Comparison of the counts of a host block, C64 FFT, examples/cpu_overhead_gate.rs.
+Host evo, Ryzen AI 9 HX 470, 2026-12-29. CPU 2 is a fast core, CPU 6 a small one
+(3.3 GHz). rustc 1.99.0, release, baseline target features, boost on, other light
+load on the host. Pinned with taskset, arms interleaved. Not an evo2 result.
+
+counted    f52021ed0
+intrusive  f52021ed0 with the patch at the end
+get_mut    a07c8cd9f with Arc::get_mut in HostBlock::span_mut, in Drop for Native
+           and in HostPool::take_mut
+
+== run 1 cpu 2 counted
+SUMMARY length=4 reps=2000 blocks=30 ours_median_ns=42.53 bare_median_ns=12.02 diff_median_ns=30.51 constant_median_ns=11.32 constant_diff_median_ns=31.22 aa_median_abs_ns=0.01 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=PASS
+SUMMARY length=64 reps=300 blocks=30 ours_median_ns=79.45 bare_median_ns=54.83 diff_median_ns=24.78 constant_median_ns=54.30 constant_diff_median_ns=25.22 aa_median_abs_ns=0.30 aa_limit_ns=5.48 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 reps=20 blocks=30 ours_median_ns=1134.10 bare_median_ns=1151.65 diff_median_ns=-17.55 constant_median_ns=1110.55 constant_diff_median_ns=23.10 aa_median_abs_ns=1.50 aa_limit_ns=115.17 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+== run 1 cpu 2 intrusive
+SUMMARY length=4 reps=2000 blocks=30 ours_median_ns=43.36 bare_median_ns=12.22 diff_median_ns=31.13 constant_median_ns=11.18 constant_diff_median_ns=32.15 aa_median_abs_ns=0.19 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=PASS
+SUMMARY length=64 reps=300 blocks=30 ours_median_ns=80.99 bare_median_ns=56.04 diff_median_ns=24.98 constant_median_ns=55.44 constant_diff_median_ns=25.65 aa_median_abs_ns=0.07 aa_limit_ns=5.60 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 reps=20 blocks=30 ours_median_ns=1169.65 bare_median_ns=1166.15 diff_median_ns=3.45 constant_median_ns=1122.10 constant_diff_median_ns=47.05 aa_median_abs_ns=1.05 aa_limit_ns=116.62 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+== run 1 cpu 2 get_mut
+SUMMARY length=4 reps=2000 blocks=30 ours_median_ns=51.48 bare_median_ns=12.30 diff_median_ns=39.22 constant_median_ns=10.82 constant_diff_median_ns=40.66 aa_median_abs_ns=0.20 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=PASS
+SUMMARY length=64 reps=300 blocks=30 ours_median_ns=88.77 bare_median_ns=56.40 diff_median_ns=32.59 constant_median_ns=56.20 constant_diff_median_ns=32.56 aa_median_abs_ns=0.20 aa_limit_ns=5.64 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 reps=20 blocks=30 ours_median_ns=1167.20 bare_median_ns=1193.70 diff_median_ns=-25.60 constant_median_ns=1130.10 constant_diff_median_ns=36.55 aa_median_abs_ns=9.55 aa_limit_ns=119.37 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+== run 1 cpu 6 counted
+SUMMARY length=4 reps=2000 blocks=30 ours_median_ns=67.80 bare_median_ns=19.09 diff_median_ns=48.70 constant_median_ns=17.74 constant_diff_median_ns=49.98 aa_median_abs_ns=0.00 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=PASS
+SUMMARY length=64 reps=300 blocks=30 ours_median_ns=126.00 bare_median_ns=86.73 diff_median_ns=39.78 constant_median_ns=85.69 constant_diff_median_ns=40.34 aa_median_abs_ns=0.37 aa_limit_ns=8.67 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 reps=20 blocks=30 ours_median_ns=1795.35 bare_median_ns=1831.90 diff_median_ns=-37.10 constant_median_ns=1760.30 constant_diff_median_ns=36.10 aa_median_abs_ns=7.55 aa_limit_ns=183.19 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+== run 1 cpu 6 intrusive
+SUMMARY length=4 reps=2000 blocks=30 ours_median_ns=70.74 bare_median_ns=19.39 diff_median_ns=51.36 constant_median_ns=16.97 constant_diff_median_ns=53.77 aa_median_abs_ns=0.31 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=PASS
+SUMMARY length=64 reps=300 blocks=30 ours_median_ns=126.74 bare_median_ns=87.36 diff_median_ns=39.68 constant_median_ns=87.06 constant_diff_median_ns=39.67 aa_median_abs_ns=0.16 aa_limit_ns=8.74 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 reps=20 blocks=30 ours_median_ns=1825.45 bare_median_ns=1837.95 diff_median_ns=-11.05 constant_median_ns=1758.80 constant_diff_median_ns=65.60 aa_median_abs_ns=2.50 aa_limit_ns=183.80 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+== run 1 cpu 6 get_mut
+SUMMARY length=4 reps=2000 blocks=30 ours_median_ns=82.16 bare_median_ns=19.39 diff_median_ns=62.78 constant_median_ns=17.04 constant_diff_median_ns=65.14 aa_median_abs_ns=0.40 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=FAIL
+SUMMARY length=64 reps=300 blocks=30 ours_median_ns=139.29 bare_median_ns=86.19 diff_median_ns=52.93 constant_median_ns=86.76 constant_diff_median_ns=52.80 aa_median_abs_ns=0.27 aa_limit_ns=8.62 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 reps=20 blocks=30 ours_median_ns=1876.50 bare_median_ns=1866.00 diff_median_ns=9.00 constant_median_ns=1770.80 constant_diff_median_ns=106.70 aa_median_abs_ns=6.95 aa_limit_ns=186.60 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+== run 2 cpu 2 counted
+SUMMARY length=4 reps=2000 blocks=30 ours_median_ns=43.26 bare_median_ns=12.02 diff_median_ns=31.24 constant_median_ns=11.32 constant_diff_median_ns=31.91 aa_median_abs_ns=0.01 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=PASS
+SUMMARY length=64 reps=300 blocks=30 ours_median_ns=81.45 bare_median_ns=54.83 diff_median_ns=26.95 constant_median_ns=53.90 constant_diff_median_ns=27.49 aa_median_abs_ns=0.13 aa_limit_ns=5.48 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 reps=20 blocks=30 ours_median_ns=1138.60 bare_median_ns=1155.65 diff_median_ns=-16.55 constant_median_ns=1106.05 constant_diff_median_ns=32.05 aa_median_abs_ns=1.50 aa_limit_ns=115.57 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+== run 2 cpu 2 intrusive
+SUMMARY length=4 reps=2000 blocks=30 ours_median_ns=43.64 bare_median_ns=12.22 diff_median_ns=31.39 constant_median_ns=11.20 constant_diff_median_ns=32.50 aa_median_abs_ns=0.19 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=PASS
+SUMMARY length=64 reps=300 blocks=30 ours_median_ns=81.99 bare_median_ns=56.11 diff_median_ns=26.32 constant_median_ns=56.14 constant_diff_median_ns=25.85 aa_median_abs_ns=0.10 aa_limit_ns=5.61 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 reps=20 blocks=30 ours_median_ns=1256.85 bare_median_ns=1180.20 diff_median_ns=76.15 constant_median_ns=1129.65 constant_diff_median_ns=127.25 aa_median_abs_ns=2.55 aa_limit_ns=118.02 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+== run 2 cpu 2 get_mut
+SUMMARY length=4 reps=2000 blocks=30 ours_median_ns=51.86 bare_median_ns=12.30 diff_median_ns=39.56 constant_median_ns=10.79 constant_diff_median_ns=41.00 aa_median_abs_ns=0.20 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=PASS
+SUMMARY length=64 reps=300 blocks=30 ours_median_ns=90.90 bare_median_ns=56.37 diff_median_ns=34.50 constant_median_ns=55.84 constant_diff_median_ns=35.00 aa_median_abs_ns=0.16 aa_limit_ns=5.64 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 reps=20 blocks=30 ours_median_ns=1169.20 bare_median_ns=1194.25 diff_median_ns=-23.60 constant_median_ns=1134.10 constant_diff_median_ns=34.60 aa_median_abs_ns=3.55 aa_limit_ns=119.43 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+== run 2 cpu 6 counted
+SUMMARY length=4 reps=2000 blocks=30 ours_median_ns=68.30 bare_median_ns=19.09 diff_median_ns=49.18 constant_median_ns=18.17 constant_diff_median_ns=50.23 aa_median_abs_ns=0.01 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=PASS
+SUMMARY length=64 reps=300 blocks=30 ours_median_ns=126.54 bare_median_ns=86.26 diff_median_ns=40.44 constant_median_ns=86.03 constant_diff_median_ns=40.51 aa_median_abs_ns=0.40 aa_limit_ns=8.63 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 reps=20 blocks=30 ours_median_ns=1794.85 bare_median_ns=1827.90 diff_median_ns=-32.55 constant_median_ns=1756.80 constant_diff_median_ns=40.05 aa_median_abs_ns=9.95 aa_limit_ns=182.79 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+== run 2 cpu 6 intrusive
+SUMMARY length=4 reps=2000 blocks=30 ours_median_ns=67.76 bare_median_ns=19.40 diff_median_ns=48.36 constant_median_ns=17.66 constant_diff_median_ns=50.11 aa_median_abs_ns=0.30 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=PASS
+SUMMARY length=64 reps=300 blocks=30 ours_median_ns=125.33 bare_median_ns=86.96 diff_median_ns=39.27 constant_median_ns=86.76 constant_diff_median_ns=38.84 aa_median_abs_ns=0.33 aa_limit_ns=8.70 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 reps=20 blocks=30 ours_median_ns=1828.40 bare_median_ns=1838.45 diff_median_ns=-11.05 constant_median_ns=1770.80 constant_diff_median_ns=58.60 aa_median_abs_ns=2.05 aa_limit_ns=183.85 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+== run 2 cpu 6 get_mut
+SUMMARY length=4 reps=2000 blocks=30 ours_median_ns=82.40 bare_median_ns=19.40 diff_median_ns=63.00 constant_median_ns=17.02 constant_diff_median_ns=65.34 aa_median_abs_ns=0.34 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=FAIL
+SUMMARY length=64 reps=300 blocks=30 ours_median_ns=144.44 bare_median_ns=86.13 diff_median_ns=57.67 constant_median_ns=87.00 constant_diff_median_ns=57.57 aa_median_abs_ns=0.40 aa_limit_ns=8.61 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 reps=20 blocks=30 ours_median_ns=1831.40 bare_median_ns=1843.40 diff_median_ns=-7.55 constant_median_ns=1762.80 constant_diff_median_ns=66.60 aa_median_abs_ns=7.55 aa_limit_ns=184.34 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+== run 3 cpu 2 counted
+SUMMARY length=4 reps=2000 blocks=30 ours_median_ns=43.62 bare_median_ns=12.02 diff_median_ns=31.58 constant_median_ns=11.14 constant_diff_median_ns=32.48 aa_median_abs_ns=0.01 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=PASS
+SUMMARY length=64 reps=300 blocks=30 ours_median_ns=80.45 bare_median_ns=54.70 diff_median_ns=26.02 constant_median_ns=54.40 constant_diff_median_ns=26.08 aa_median_abs_ns=0.37 aa_limit_ns=5.47 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 reps=20 blocks=30 ours_median_ns=1133.65 bare_median_ns=1151.15 diff_median_ns=-17.05 constant_median_ns=1112.60 constant_diff_median_ns=23.50 aa_median_abs_ns=1.50 aa_limit_ns=115.12 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+== run 3 cpu 2 intrusive
+SUMMARY length=4 reps=2000 blocks=30 ours_median_ns=43.91 bare_median_ns=12.22 diff_median_ns=31.70 constant_median_ns=10.70 constant_diff_median_ns=33.23 aa_median_abs_ns=0.19 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=PASS
+SUMMARY length=64 reps=300 blocks=30 ours_median_ns=81.69 bare_median_ns=56.27 diff_median_ns=25.78 constant_median_ns=55.97 constant_diff_median_ns=25.85 aa_median_abs_ns=0.20 aa_limit_ns=5.63 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 reps=20 blocks=30 ours_median_ns=1173.15 bare_median_ns=1175.20 diff_median_ns=-2.50 constant_median_ns=1128.10 constant_diff_median_ns=46.10 aa_median_abs_ns=5.00 aa_limit_ns=117.52 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+== run 3 cpu 2 get_mut
+SUMMARY length=4 reps=2000 blocks=30 ours_median_ns=51.18 bare_median_ns=12.31 diff_median_ns=38.93 constant_median_ns=10.81 constant_diff_median_ns=40.41 aa_median_abs_ns=0.20 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=PASS
+SUMMARY length=64 reps=300 blocks=30 ours_median_ns=90.13 bare_median_ns=56.47 diff_median_ns=33.63 constant_median_ns=56.10 constant_diff_median_ns=33.96 aa_median_abs_ns=0.17 aa_limit_ns=5.65 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 reps=20 blocks=30 ours_median_ns=1166.70 bare_median_ns=1177.70 diff_median_ns=-11.55 constant_median_ns=1133.10 constant_diff_median_ns=33.05 aa_median_abs_ns=5.00 aa_limit_ns=117.77 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+== run 3 cpu 6 counted
+SUMMARY length=4 reps=2000 blocks=30 ours_median_ns=69.29 bare_median_ns=19.39 diff_median_ns=50.00 constant_median_ns=17.99 constant_diff_median_ns=51.39 aa_median_abs_ns=0.26 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=PASS
+SUMMARY length=64 reps=300 blocks=30 ours_median_ns=127.97 bare_median_ns=88.10 diff_median_ns=40.04 constant_median_ns=87.93 constant_diff_median_ns=40.77 aa_median_abs_ns=0.57 aa_limit_ns=8.81 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 reps=20 blocks=30 ours_median_ns=1799.35 bare_median_ns=1829.40 diff_median_ns=-30.05 constant_median_ns=1756.80 constant_diff_median_ns=41.60 aa_median_abs_ns=2.50 aa_limit_ns=182.94 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+== run 3 cpu 6 intrusive
+SUMMARY length=4 reps=2000 blocks=30 ours_median_ns=68.86 bare_median_ns=19.39 diff_median_ns=49.45 constant_median_ns=17.75 constant_diff_median_ns=51.15 aa_median_abs_ns=0.31 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=PASS
+SUMMARY length=64 reps=300 blocks=30 ours_median_ns=130.31 bare_median_ns=87.16 diff_median_ns=43.05 constant_median_ns=86.83 constant_diff_median_ns=43.85 aa_median_abs_ns=0.20 aa_limit_ns=8.72 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 reps=20 blocks=30 ours_median_ns=1831.90 bare_median_ns=1840.90 diff_median_ns=-11.05 constant_median_ns=1762.30 constant_diff_median_ns=69.60 aa_median_abs_ns=3.00 aa_limit_ns=184.09 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+== run 3 cpu 6 get_mut
+SUMMARY length=4 reps=2000 blocks=30 ours_median_ns=82.41 bare_median_ns=19.40 diff_median_ns=62.99 constant_median_ns=17.03 constant_diff_median_ns=65.38 aa_median_abs_ns=0.32 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=FAIL
+SUMMARY length=64 reps=300 blocks=30 ours_median_ns=135.15 bare_median_ns=85.99 diff_median_ns=49.23 constant_median_ns=87.09 constant_diff_median_ns=48.22 aa_median_abs_ns=0.33 aa_limit_ns=8.60 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 reps=20 blocks=30 ours_median_ns=1807.90 bare_median_ns=1834.40 diff_median_ns=-30.05 constant_median_ns=1761.75 constant_diff_median_ns=46.60 aa_median_abs_ns=8.05 aa_limit_ns=183.44 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+
+First comparison, both variants in one process: branch one-route/arc-block-pool, 7c35f7060.
+Its Arc variant uses Arc::get_mut when a block is written and returned.
+
+== run 1 cpu 2
+SUMMARY length=4 variant=intrusive reps=2000 blocks=30 ours_median_ns=270.92 bare_median_ns=10.88 diff_median_ns=259.87 constant_median_ns=11.10 constant_diff_median_ns=259.75 aa_median_abs_ns=0.01 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=FAIL
+SUMMARY length=4 variant=arc reps=2000 blocks=30 ours_median_ns=264.57 bare_median_ns=10.88 diff_median_ns=253.62 constant_median_ns=11.10 constant_diff_median_ns=253.50 aa_median_abs_ns=0.01 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=FAIL
+VARIANT length=4 intrusive_median_ns=270.92 arc_median_ns=264.57 arc_minus_intrusive_diff_median_ns=-5.79 arc_minus_intrusive_median_delta_ns=-6.35 limit_ns=5.00 decision=ARC
+SUMMARY length=64 variant=intrusive reps=300 blocks=30 ours_median_ns=316.96 bare_median_ns=54.37 diff_median_ns=262.69 constant_median_ns=55.10 constant_diff_median_ns=262.16 aa_median_abs_ns=0.64 aa_limit_ns=5.44 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=64 variant=arc reps=300 blocks=30 ours_median_ns=306.07 bare_median_ns=54.37 diff_median_ns=251.24 constant_median_ns=55.10 constant_diff_median_ns=250.97 aa_median_abs_ns=0.64 aa_limit_ns=5.44 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+VARIANT length=64 intrusive_median_ns=316.96 arc_median_ns=306.07 arc_minus_intrusive_diff_median_ns=-11.39 arc_minus_intrusive_median_delta_ns=-10.89 limit_ns=0.00 decision=REPORT
+SUMMARY length=1024 variant=intrusive reps=20 blocks=30 ours_median_ns=1467.75 bare_median_ns=1216.30 diff_median_ns=253.00 constant_median_ns=1157.65 constant_diff_median_ns=310.60 aa_median_abs_ns=4.55 aa_limit_ns=121.63 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 variant=arc reps=20 blocks=30 ours_median_ns=1434.15 bare_median_ns=1216.30 diff_median_ns=217.45 constant_median_ns=1157.65 constant_diff_median_ns=277.05 aa_median_abs_ns=4.55 aa_limit_ns=121.63 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+VARIANT length=1024 intrusive_median_ns=1467.75 arc_median_ns=1434.15 arc_minus_intrusive_diff_median_ns=-34.05 arc_minus_intrusive_median_delta_ns=-33.60 limit_ns=0.00 decision=REPORT
+== run 1 cpu 6
+SUMMARY length=4 variant=intrusive reps=2000 blocks=30 ours_median_ns=422.25 bare_median_ns=17.32 diff_median_ns=405.02 constant_median_ns=16.78 constant_diff_median_ns=405.49 aa_median_abs_ns=0.06 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=FAIL
+SUMMARY length=4 variant=arc reps=2000 blocks=30 ours_median_ns=413.02 bare_median_ns=17.32 diff_median_ns=395.56 constant_median_ns=16.78 constant_diff_median_ns=396.24 aa_median_abs_ns=0.06 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=FAIL
+VARIANT length=4 intrusive_median_ns=422.25 arc_median_ns=413.02 arc_minus_intrusive_diff_median_ns=-8.91 arc_minus_intrusive_median_delta_ns=-9.22 limit_ns=5.00 decision=ARC
+SUMMARY length=64 variant=intrusive reps=300 blocks=30 ours_median_ns=490.05 bare_median_ns=85.96 diff_median_ns=404.79 constant_median_ns=86.06 constant_diff_median_ns=404.35 aa_median_abs_ns=1.30 aa_limit_ns=8.60 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=64 variant=arc reps=300 blocks=30 ours_median_ns=475.62 bare_median_ns=85.96 diff_median_ns=390.16 constant_median_ns=86.06 constant_diff_median_ns=389.66 aa_median_abs_ns=1.30 aa_limit_ns=8.60 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+VARIANT length=64 intrusive_median_ns=490.05 arc_median_ns=475.62 arc_minus_intrusive_diff_median_ns=-14.39 arc_minus_intrusive_median_delta_ns=-14.42 limit_ns=0.00 decision=REPORT
+SUMMARY length=1024 variant=intrusive reps=20 blocks=30 ours_median_ns=2316.30 bare_median_ns=1885.50 diff_median_ns=430.80 constant_median_ns=1816.40 constant_diff_median_ns=500.40 aa_median_abs_ns=4.00 aa_limit_ns=188.55 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 variant=arc reps=20 blocks=30 ours_median_ns=2259.70 bare_median_ns=1885.50 diff_median_ns=373.65 constant_median_ns=1816.40 constant_diff_median_ns=442.30 aa_median_abs_ns=4.00 aa_limit_ns=188.55 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+VARIANT length=1024 intrusive_median_ns=2316.30 arc_median_ns=2259.70 arc_minus_intrusive_diff_median_ns=-59.65 arc_minus_intrusive_median_delta_ns=-56.60 limit_ns=0.00 decision=REPORT
+== run 2 cpu 2
+SUMMARY length=4 variant=intrusive reps=2000 blocks=30 ours_median_ns=269.90 bare_median_ns=10.88 diff_median_ns=258.95 constant_median_ns=11.12 constant_diff_median_ns=258.52 aa_median_abs_ns=0.01 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=FAIL
+SUMMARY length=4 variant=arc reps=2000 blocks=30 ours_median_ns=272.61 bare_median_ns=10.88 diff_median_ns=261.60 constant_median_ns=11.12 constant_diff_median_ns=261.51 aa_median_abs_ns=0.01 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=FAIL
+VARIANT length=4 intrusive_median_ns=269.90 arc_median_ns=272.61 arc_minus_intrusive_diff_median_ns=2.75 arc_minus_intrusive_median_delta_ns=2.71 limit_ns=5.00 decision=ARC
+SUMMARY length=64 variant=intrusive reps=300 blocks=30 ours_median_ns=318.49 bare_median_ns=54.34 diff_median_ns=263.99 constant_median_ns=54.74 constant_diff_median_ns=263.79 aa_median_abs_ns=0.70 aa_limit_ns=5.43 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=64 variant=arc reps=300 blocks=30 ours_median_ns=315.36 bare_median_ns=54.34 diff_median_ns=261.49 constant_median_ns=54.74 constant_diff_median_ns=260.85 aa_median_abs_ns=0.70 aa_limit_ns=5.43 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+VARIANT length=64 intrusive_median_ns=318.49 arc_median_ns=315.36 arc_minus_intrusive_diff_median_ns=-2.40 arc_minus_intrusive_median_delta_ns=-3.14 limit_ns=0.00 decision=REPORT
+SUMMARY length=1024 variant=intrusive reps=20 blocks=30 ours_median_ns=1473.25 bare_median_ns=1205.25 diff_median_ns=268.00 constant_median_ns=1159.15 constant_diff_median_ns=313.10 aa_median_abs_ns=2.00 aa_limit_ns=120.53 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 variant=arc reps=20 blocks=30 ours_median_ns=1443.15 bare_median_ns=1205.25 diff_median_ns=237.90 constant_median_ns=1159.15 constant_diff_median_ns=283.05 aa_median_abs_ns=2.00 aa_limit_ns=120.53 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+VARIANT length=1024 intrusive_median_ns=1473.25 arc_median_ns=1443.15 arc_minus_intrusive_diff_median_ns=-29.05 arc_minus_intrusive_median_delta_ns=-30.10 limit_ns=0.00 decision=REPORT
+== run 2 cpu 6
+SUMMARY length=4 variant=intrusive reps=2000 blocks=30 ours_median_ns=425.64 bare_median_ns=17.29 diff_median_ns=408.37 constant_median_ns=17.55 constant_diff_median_ns=408.13 aa_median_abs_ns=0.02 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=FAIL
+SUMMARY length=4 variant=arc reps=2000 blocks=30 ours_median_ns=420.62 bare_median_ns=17.29 diff_median_ns=403.32 constant_median_ns=17.55 constant_diff_median_ns=403.13 aa_median_abs_ns=0.02 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=FAIL
+VARIANT length=4 intrusive_median_ns=425.64 arc_median_ns=420.62 arc_minus_intrusive_diff_median_ns=-4.70 arc_minus_intrusive_median_delta_ns=-5.02 limit_ns=5.00 decision=ARC
+SUMMARY length=64 variant=intrusive reps=300 blocks=30 ours_median_ns=493.96 bare_median_ns=85.19 diff_median_ns=408.83 constant_median_ns=85.36 constant_diff_median_ns=408.50 aa_median_abs_ns=1.27 aa_limit_ns=8.52 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=64 variant=arc reps=300 blocks=30 ours_median_ns=480.19 bare_median_ns=85.19 diff_median_ns=394.80 constant_median_ns=85.36 constant_diff_median_ns=394.97 aa_median_abs_ns=1.27 aa_limit_ns=8.52 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+VARIANT length=64 intrusive_median_ns=493.96 arc_median_ns=480.19 arc_minus_intrusive_diff_median_ns=-13.09 arc_minus_intrusive_median_delta_ns=-13.76 limit_ns=0.00 decision=REPORT
+SUMMARY length=1024 variant=intrusive reps=20 blocks=30 ours_median_ns=2287.80 bare_median_ns=1892.55 diff_median_ns=396.70 constant_median_ns=1819.90 constant_diff_median_ns=468.35 aa_median_abs_ns=4.05 aa_limit_ns=189.25 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 variant=arc reps=20 blocks=30 ours_median_ns=2240.15 bare_median_ns=1892.55 diff_median_ns=345.65 constant_median_ns=1819.90 constant_diff_median_ns=421.25 aa_median_abs_ns=4.05 aa_limit_ns=189.25 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+VARIANT length=1024 intrusive_median_ns=2287.80 arc_median_ns=2240.15 arc_minus_intrusive_diff_median_ns=-48.05 arc_minus_intrusive_median_delta_ns=-47.65 limit_ns=0.00 decision=REPORT
+== run 3 cpu 2
+SUMMARY length=4 variant=intrusive reps=2000 blocks=30 ours_median_ns=263.32 bare_median_ns=11.74 diff_median_ns=251.43 constant_median_ns=11.72 constant_diff_median_ns=251.64 aa_median_abs_ns=0.14 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=FAIL
+SUMMARY length=4 variant=arc reps=2000 blocks=30 ours_median_ns=260.27 bare_median_ns=11.74 diff_median_ns=248.46 constant_median_ns=11.72 constant_diff_median_ns=248.58 aa_median_abs_ns=0.14 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=FAIL
+VARIANT length=4 intrusive_median_ns=263.32 arc_median_ns=260.27 arc_minus_intrusive_diff_median_ns=-3.36 arc_minus_intrusive_median_delta_ns=-3.05 limit_ns=5.00 decision=ARC
+SUMMARY length=64 variant=intrusive reps=300 blocks=30 ours_median_ns=310.24 bare_median_ns=54.57 diff_median_ns=255.84 constant_median_ns=54.93 constant_diff_median_ns=255.54 aa_median_abs_ns=1.00 aa_limit_ns=5.46 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=64 variant=arc reps=300 blocks=30 ours_median_ns=314.25 bare_median_ns=54.57 diff_median_ns=260.09 constant_median_ns=54.93 constant_diff_median_ns=259.15 aa_median_abs_ns=1.00 aa_limit_ns=5.46 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+VARIANT length=64 intrusive_median_ns=310.24 arc_median_ns=314.25 arc_minus_intrusive_diff_median_ns=3.64 arc_minus_intrusive_median_delta_ns=4.01 limit_ns=0.00 decision=REPORT
+SUMMARY length=1024 variant=intrusive reps=20 blocks=30 ours_median_ns=1469.75 bare_median_ns=1205.75 diff_median_ns=264.45 constant_median_ns=1159.20 constant_diff_median_ns=311.10 aa_median_abs_ns=2.00 aa_limit_ns=120.58 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 variant=arc reps=20 blocks=30 ours_median_ns=1444.70 bare_median_ns=1205.75 diff_median_ns=236.95 constant_median_ns=1159.20 constant_diff_median_ns=284.50 aa_median_abs_ns=2.00 aa_limit_ns=120.58 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+VARIANT length=1024 intrusive_median_ns=1469.75 arc_median_ns=1444.70 arc_minus_intrusive_diff_median_ns=-25.55 arc_minus_intrusive_median_delta_ns=-25.05 limit_ns=0.00 decision=REPORT
+== run 3 cpu 6
+SUMMARY length=4 variant=intrusive reps=2000 blocks=30 ours_median_ns=442.41 bare_median_ns=17.29 diff_median_ns=425.11 constant_median_ns=17.57 constant_diff_median_ns=424.82 aa_median_abs_ns=0.01 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=FAIL
+SUMMARY length=4 variant=arc reps=2000 blocks=30 ours_median_ns=434.04 bare_median_ns=17.29 diff_median_ns=416.74 constant_median_ns=17.57 constant_diff_median_ns=416.47 aa_median_abs_ns=0.01 aa_limit_ns=5.00 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=FAIL
+VARIANT length=4 intrusive_median_ns=442.41 arc_median_ns=434.04 arc_minus_intrusive_diff_median_ns=-8.76 arc_minus_intrusive_median_delta_ns=-8.37 limit_ns=5.00 decision=ARC
+SUMMARY length=64 variant=intrusive reps=300 blocks=30 ours_median_ns=509.62 bare_median_ns=85.26 diff_median_ns=425.13 constant_median_ns=85.66 constant_diff_median_ns=424.39 aa_median_abs_ns=0.97 aa_limit_ns=8.53 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=64 variant=arc reps=300 blocks=30 ours_median_ns=497.79 bare_median_ns=85.26 diff_median_ns=412.70 constant_median_ns=85.66 constant_diff_median_ns=412.27 aa_median_abs_ns=0.97 aa_limit_ns=8.53 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+VARIANT length=64 intrusive_median_ns=509.62 arc_median_ns=497.79 arc_minus_intrusive_diff_median_ns=-12.32 arc_minus_intrusive_median_delta_ns=-11.82 limit_ns=0.00 decision=REPORT
+SUMMARY length=1024 variant=intrusive reps=20 blocks=30 ours_median_ns=2316.85 bare_median_ns=1912.05 diff_median_ns=407.75 constant_median_ns=1839.45 constant_diff_median_ns=479.45 aa_median_abs_ns=4.55 aa_limit_ns=191.21 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+SUMMARY length=1024 variant=arc reps=20 blocks=30 ours_median_ns=2276.75 bare_median_ns=1912.05 diff_median_ns=366.70 constant_median_ns=1839.45 constant_diff_median_ns=439.80 aa_median_abs_ns=4.55 aa_limit_ns=191.21 valid=true ours_alloc_per_call=0.00 bare_alloc_per_call=1.00 constant_alloc_per_call=1.00 gate=REPORT
+VARIANT length=1024 intrusive_median_ns=2316.85 arc_median_ns=2276.75 arc_minus_intrusive_diff_median_ns=-42.60 arc_minus_intrusive_median_delta_ns=-40.10 limit_ns=0.00 decision=REPORT
+
+Patch of the intrusive variant, for measurement only:
+
+diff --git a/crates/tenferro-core/src/storage/native.rs b/crates/tenferro-core/src/storage/native.rs
+index eea5cb17d..d16d4c5d0 100644
+--- a/crates/tenferro-core/src/storage/native.rs
++++ b/crates/tenferro-core/src/storage/native.rs
+@@ -4,7 +4,7 @@ use std::{
+     mem::ManuallyDrop,
+     ptr::{self, NonNull},
+     sync::{
+-        atomic::{AtomicPtr, Ordering},
++        atomic::{fence, AtomicPtr, AtomicUsize, Ordering},
+         Arc, Mutex, MutexGuard,
+     },
+ };
+@@ -55,7 +55,7 @@ struct Shared {
+ struct Idle {
+     /// Oldest first. Every block in it holds a strong `Shared`; `close`
+     /// breaks that cycle.
+-    blocks: Vec<Counted<Block>>,
++    blocks: Vec<Intr>,
+     bytes: usize,
+     allocations: u64,
+     closed: bool,
+@@ -145,7 +145,7 @@ impl HostPool {
+     }
+
+     #[inline]
+-    fn take(&self, bytes: usize) -> Option<Counted<Block>> {
++    fn take(&self, bytes: usize) -> Option<Intr> {
+         let shared = self.shared();
+         let block = {
+             let _idle = shared.lock();
+@@ -159,7 +159,7 @@ impl HostPool {
+     /// As [`take`](Self::take), without the lock if this is the only handle of
+     /// the pool.
+     #[inline]
+-    fn take_mut(&mut self, bytes: usize) -> Option<Counted<Block>> {
++    fn take_mut(&mut self, bytes: usize) -> Option<Intr> {
+         if !self.0.is_exclusive() {
+             return self.take(bytes);
+         }
+@@ -193,7 +193,7 @@ impl Shared {
+     /// `HostPool` exclusively. Other threads may still return blocks: that only
+     /// replaces a null, so between the two accesses a block stays where it is.
+     #[inline]
+-    unsafe fn take_slot(&self) -> Option<Counted<Block>> {
++    unsafe fn take_slot(&self) -> Option<Intr> {
+         // Acquire pairs with the release in `give`: all uses of the block
+         // happen before its next use.
+         let block = self.slot.load(Ordering::Acquire);
+@@ -203,7 +203,7 @@ impl Shared {
+         self.slot.store(ptr::null_mut(), Ordering::Relaxed);
+         // SAFETY: a non-null pointer came from `Counted::into_raw` in `give`. The
+         // caller excludes a second taker, so its count is adopted exactly once.
+-        Some(unsafe { Counted::from_raw(block) })
++        Some(unsafe { Intr::from_raw(block) })
+     }
+
+     /// Payload bytes of the block in the slot, which stays there.
+@@ -221,7 +221,7 @@ impl Shared {
+
+     /// Serves a request from the block of the slot or else from the list.
+     #[inline]
+-    fn serve(&self, bytes: usize, block: Option<Counted<Block>>) -> Option<Counted<Block>> {
++    fn serve(&self, bytes: usize, block: Option<Intr>) -> Option<Intr> {
+         match block {
+             Some(block) if block.serves(bytes) => Some(block),
+             other => self.take_idle(bytes, other),
+@@ -229,7 +229,7 @@ impl Shared {
+     }
+
+     #[cold]
+-    fn take_idle(&self, bytes: usize, unfit: Option<Counted<Block>>) -> Option<Counted<Block>> {
++    fn take_idle(&self, bytes: usize, unfit: Option<Intr>) -> Option<Intr> {
+         if let Some(block) = unfit {
+             Self::store(block);
+         }
+@@ -245,7 +245,7 @@ impl Shared {
+
+     /// Returns a block that no tensor uses any more to its pool.
+     #[inline]
+-    fn give(block: Counted<Block>) {
++    fn give(block: Intr) {
+         let Some(shared) = &block.pool else { return };
+         // A small pool gives its whole limit to the list.
+         if block.layout.size() > SLOT_BYTES || shared.max_bytes < 2 * SLOT_BYTES {
+@@ -254,7 +254,7 @@ impl Shared {
+         // The block keeps `shared` alive up to the exchange. After it succeeds
+         // another thread may free both, so nothing is touched any more.
+         let slot = ptr::from_ref(&shared.slot);
+-        let block = Counted::into_raw(block).cast_mut();
++        let block = Intr::into_raw(block).cast_mut();
+         // SAFETY: `block` still owns a strong reference to `shared`.
+         let stored = unsafe { &*slot }.compare_exchange(
+             ptr::null_mut(),
+@@ -264,13 +264,13 @@ impl Shared {
+         );
+         if stored.is_err() {
+             // SAFETY: the exchange failed, so this is still the only owner.
+-            Self::store(unsafe { Counted::from_raw(block) });
++            Self::store(unsafe { Intr::from_raw(block) });
+         }
+     }
+
+     /// Puts a block into the list, or frees it if the pool is closed.
+     #[cold]
+-    fn store(block: Counted<Block>) {
++    fn store(block: Intr) {
+         let Some(shared) = block.pool.clone() else {
+             return;
+         };
+@@ -310,7 +310,7 @@ impl Shared {
+         };
+         // SAFETY: as in `take_slot`. A `HostPool` is borrowed or its last
+         // handle is dropped, so the slot was not closed before.
+-        let slot = (!slot.is_null()).then(|| unsafe { Counted::from_raw(slot) });
++        let slot = (!slot.is_null()).then(|| unsafe { Intr::from_raw(slot) });
+         // Freed without the lock.
+         drop((slot, blocks));
+     }
+@@ -327,7 +327,7 @@ impl fmt::Debug for HostPool {
+
+ /// One aligned payload allocation. The `Arc` around this record is a second
+ /// one, so a cold block takes two (S1). The pool retains the whole
+-/// `Counted<Block>`, and a warm call allocates neither.
++/// `Intr`, and a warm call allocates neither.
+ struct Block {
+     base: NonNull<u8>,
+     layout: Layout,
+@@ -349,14 +349,6 @@ unsafe impl Send for Block {}
+ // SAFETY: as above.
+ unsafe impl Sync for Block {}
+
+-impl Drop for Block {
+-    fn drop(&mut self) {
+-        // SAFETY: the allocation was made with this exact layout and is no
+-        // longer reachable through any Native handle.
+-        unsafe { alloc::dealloc(self.base.as_ptr(), self.layout) };
+-    }
+-}
+-
+ /// Owned handle to a pooled native block.
+ ///
+ /// The count of [`Counted`] is the reference count of S2, and its type explains
+@@ -365,7 +357,7 @@ impl Drop for Block {
+ /// If two last handles drop at the same time, neither may see itself alone;
+ /// both then release their count and the block is freed instead of reused.
+ pub(crate) struct Native {
+-    block: ManuallyDrop<Counted<Block>>,
++    block: ManuallyDrop<Intr>,
+ }
+
+ impl Native {
+@@ -423,23 +415,29 @@ impl Native {
+     }
+
+     #[inline]
+-    fn own(block: Counted<Block>, len: usize) -> HostBlock {
++    fn own(block: Intr, len: usize) -> HostBlock {
+         let block = ManuallyDrop::new(block);
+         HostBlock::native(Self { block }, len)
+     }
+
+     #[cold]
+-    fn allocate(bytes: usize, pool: Option<&HostPool>) -> Result<Counted<Block>, TensorError> {
++    fn allocate(bytes: usize, pool: Option<&HostPool>) -> Result<Intr, TensorError> {
+         let layout =
+             Layout::from_size_align(bytes, ALIGN).map_err(|_| TensorError::HostAllocation)?;
+-        // SAFETY: the layout has non-zero size.
+-        let base =
+-            NonNull::new(unsafe { alloc::alloc(layout) }).ok_or(TensorError::HostAllocation)?;
+-        Ok(Counted::new(Block {
+-            base,
+-            layout,
+-            pool: pool.map(|pool| pool.shared().clone()),
+-        }))
++        let whole = Intr::whole(layout).ok_or(TensorError::HostAllocation)?;
++        let raw = NonNull::new(unsafe { alloc::alloc(whole) }).ok_or(TensorError::HostAllocation)?;
++        let head = raw.cast::<Head>();
++        unsafe {
++            head.as_ptr().write(Head {
++                block: Block {
++                    base: raw.add(size_of::<Head>()),
++                    layout,
++                    pool: pool.map(|pool| pool.shared().clone()),
++                },
++                refs: AtomicUsize::new(1),
++            })
++        };
++        Ok(Intr(head))
+     }
+
+     #[inline]
+@@ -460,7 +458,7 @@ impl Native {
+ impl Clone for Native {
+     fn clone(&self) -> Self {
+         Self {
+-            block: ManuallyDrop::new(Counted::clone(&self.block)),
++            block: ManuallyDrop::new(Intr::clone(&self.block)),
+         }
+     }
+ }
+@@ -476,3 +474,77 @@ impl Drop for Native {
+         }
+     }
+ }
++
++#[repr(C, align(64))]
++struct Head {
++    block: Block,
++    refs: AtomicUsize,
++}
++
++struct Intr(NonNull<Head>);
++unsafe impl Send for Intr {}
++unsafe impl Sync for Intr {}
++
++impl Intr {
++    fn whole(payload: Layout) -> Option<Layout> {
++        let size = payload.size().checked_add(size_of::<Head>())?;
++        Layout::from_size_align(size, ALIGN).ok()
++    }
++    #[inline]
++    fn head(&self) -> &Head {
++        unsafe { self.0.as_ref() }
++    }
++    #[inline]
++    fn into_raw(this: Self) -> *const Block {
++        ManuallyDrop::new(this).0.as_ptr().cast()
++    }
++    #[inline]
++    unsafe fn from_raw(raw: *const Block) -> Self {
++        Self(unsafe { NonNull::new_unchecked(raw.cast_mut().cast()) })
++    }
++    #[inline]
++    fn is_exclusive(&mut self) -> bool {
++        self.appears_exclusive()
++    }
++    #[inline]
++    fn appears_exclusive(&self) -> bool {
++        self.head().refs.load(Ordering::Acquire) == 1
++    }
++}
++
++impl Clone for Intr {
++    #[inline]
++    fn clone(&self) -> Self {
++        if self.head().refs.fetch_add(1, Ordering::Relaxed) > isize::MAX as usize {
++            std::process::abort();
++        }
++        Self(self.0)
++    }
++}
++
++impl std::ops::Deref for Intr {
++    type Target = Block;
++    #[inline]
++    fn deref(&self) -> &Block {
++        &self.head().block
++    }
++}
++
++impl Drop for Intr {
++    #[inline]
++    fn drop(&mut self) {
++        if self.head().refs.fetch_sub(1, Ordering::Release) == 1 {
++            fence(Ordering::Acquire);
++            unsafe { free(self.0) }
++        }
++    }
++}
++
++#[cold]
++unsafe fn free(head: NonNull<Head>) {
++    unsafe {
++        let block = head.cast::<Block>().as_ptr().read();
++        alloc::dealloc(head.as_ptr().cast(), Intr::whole(block.layout).unwrap());
++        drop(block);
++    }
++}
