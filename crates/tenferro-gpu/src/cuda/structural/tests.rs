@@ -2405,8 +2405,9 @@ fn a_wide_cyclic_rotation_stays_on_the_tiled_transpose() {
 /// The leak this pins is invisible without the counters: a build that creates descriptors, an
 /// operation and a preference and then fails leaves the driver holding handles nobody can see.
 /// Every stage is injected, so the cleanup is exercised with one, two, three, four and five
-/// handles already created. The counters are process-wide, so the delta — not a total — is what
-/// this asserts, and the device tests run one at a time.
+/// handles already created. Both the failure hook and the handle counters are thread-local, so
+/// concurrent tests in a parallel `cargo test -- --ignored` process do not pollute the delta
+/// (#3457).
 #[test]
 #[ignore = "requires CUDA"]
 fn a_refused_vendor_plan_leaks_no_native_handle() {
@@ -2418,7 +2419,8 @@ fn a_refused_vendor_plan_leaks_no_native_handle() {
     let (created_before, retired_before) = super::super::cutensor::plan_handles();
     let cached_before = engine.cutensor().expect("cuTENSOR").cached_plans();
 
-    for stage in 1..=4 {
+    for stage in 1..=5 {
+        let (stage_created_before, stage_retired_before) = super::super::cutensor::plan_handles();
         super::super::cutensor::arm_plan_build_failure(stage);
         let vendor_before = engine.vendor_permutations();
         let fallbacks_before = engine.vendor_permutation_fallbacks();
@@ -2445,12 +2447,24 @@ fn a_refused_vendor_plan_leaks_no_native_handle() {
             cached_before,
             "a refused plan never enters the cache (stage {stage})"
         );
+        let (stage_created, stage_retired) = super::super::cutensor::plan_handles();
+        assert_eq!(
+            stage_created - stage_created_before,
+            stage,
+            "stage {stage} created exactly {stage} native handles"
+        );
+        assert_eq!(
+            stage_retired - stage_retired_before,
+            stage,
+            "every handle created before refusal at stage {stage} was destroyed"
+        );
     }
 
     let (created, retired) = super::super::cutensor::plan_handles();
-    assert!(
-        created > created_before,
-        "the injected builds did create handles"
+    assert_eq!(
+        created - created_before,
+        15,
+        "stages 1..=5 created 1 + 2 + 3 + 4 + 5 = 15 native handles"
     );
     assert_eq!(
         created - created_before,
@@ -2495,6 +2509,11 @@ fn a_refused_vendor_plan_keeps_the_reused_destination_copy() {
     );
 
     let (created, retired) = super::super::cutensor::plan_handles();
+    assert_eq!(
+        created - created_before,
+        3,
+        "stage 3 created two descriptors and one operation before refusal"
+    );
     assert_eq!(
         created - created_before,
         retired - retired_before,

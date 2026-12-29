@@ -72,6 +72,290 @@ fn buffer_free_contraction_descriptor_validates_and_hashes_without_output_buffer
     assert!(validate_contraction_operands(&bad).is_err());
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DestroyedHandle {
+    Plan(usize),
+    Preference(usize),
+    Operation(usize),
+    Descriptor(usize),
+}
+
+fn fake_descriptor(id: usize) -> cudarc::cutensor::sys::cutensorTensorDescriptor_t {
+    std::ptr::without_provenance_mut(id)
+}
+
+fn fake_operation(id: usize) -> cudarc::cutensor::sys::cutensorOperationDescriptor_t {
+    std::ptr::without_provenance_mut(id)
+}
+
+fn fake_preference(id: usize) -> cudarc::cutensor::sys::cutensorPlanPreference_t {
+    std::ptr::without_provenance_mut(id)
+}
+
+fn fake_plan(id: usize) -> cudarc::cutensor::sys::cutensorPlan_t {
+    std::ptr::without_provenance_mut(id)
+}
+
+fn record_destroy(handles: &mut super::PlanHandles, log: &mut Vec<DestroyedHandle>) {
+    handles.destroy_with(|handle| match handle {
+        super::NativeHandle::Plan(plan) => log.push(DestroyedHandle::Plan(plan as usize)),
+        super::NativeHandle::Preference(pref) => {
+            log.push(DestroyedHandle::Preference(pref as usize));
+        }
+        super::NativeHandle::Operation(op) => log.push(DestroyedHandle::Operation(op as usize)),
+        super::NativeHandle::Descriptor(desc) => {
+            log.push(DestroyedHandle::Descriptor(desc as usize));
+        }
+    });
+}
+
+#[test]
+fn a_refused_plan_build_destroys_every_acquired_handle_in_reverse_order() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    // Refusal before any native handle is acquired destroys nothing and touches no counter.
+    let (created_before, retired_before) = super::plan_handles();
+    let destroyed = Rc::new(RefCell::new(Vec::new()));
+    {
+        let log = Rc::clone(&destroyed);
+        let build = super::PlanBuild::with_teardown(move |handles| {
+            record_destroy(handles, &mut log.borrow_mut());
+        });
+        drop(build);
+    }
+    assert!(destroyed.borrow().is_empty());
+    assert_eq!(super::plan_handles(), (created_before, retired_before));
+
+    // Permutation build refusal at every stage 1..=5: 1, 2, 3, 4 and 5 handles created before
+    // `plan_build_failure` triggers; every acquired handle is destroyed in reverse dependency
+    // order (`plan`, `preference`, `operation`, `descriptors`).
+    let expected_by_stage: [&[DestroyedHandle]; 5] = [
+        &[DestroyedHandle::Descriptor(11)],
+        &[
+            DestroyedHandle::Descriptor(11),
+            DestroyedHandle::Descriptor(12),
+        ],
+        &[
+            DestroyedHandle::Operation(21),
+            DestroyedHandle::Descriptor(11),
+            DestroyedHandle::Descriptor(12),
+        ],
+        &[
+            DestroyedHandle::Preference(31),
+            DestroyedHandle::Operation(21),
+            DestroyedHandle::Descriptor(11),
+            DestroyedHandle::Descriptor(12),
+        ],
+        &[
+            DestroyedHandle::Plan(41),
+            DestroyedHandle::Preference(31),
+            DestroyedHandle::Operation(21),
+            DestroyedHandle::Descriptor(11),
+            DestroyedHandle::Descriptor(12),
+        ],
+    ];
+    for (stage_index, expected) in expected_by_stage.iter().enumerate() {
+        let stage = (stage_index + 1) as u64;
+        let (created_before, retired_before) = super::plan_handles();
+        let destroyed = Rc::new(RefCell::new(Vec::new()));
+        super::arm_plan_build_failure(stage);
+        let result: Result<super::CachedPlan, crate::gpu::GpuError> = (|| {
+            let log = Rc::clone(&destroyed);
+            let mut build = super::PlanBuild::with_teardown(move |handles| {
+                record_destroy(handles, &mut log.borrow_mut());
+            });
+            for (index, id) in [11usize, 12].into_iter().enumerate() {
+                build.set_descriptor(index, fake_descriptor(id));
+                super::plan_build_failure("permute", 1)?;
+            }
+            super::plan_build_failure("permute", 2)?;
+            build.set_operation(fake_operation(21));
+            super::plan_build_failure("permute", 3)?;
+            build.set_preference(fake_preference(31));
+            super::plan_build_failure("permute", 4)?;
+            build.set_plan(fake_plan(41));
+            super::plan_build_failure("permute", 5)?;
+            Ok(build.into_cached(0))
+        })();
+        assert!(
+            result.is_err(),
+            "injected refusal at permutation stage {stage} must fail"
+        );
+        assert_eq!(
+            destroyed.borrow().as_slice(),
+            *expected,
+            "stage {stage} must destroy every acquired handle in reverse dependency order"
+        );
+        let (created, retired) = super::plan_handles();
+        assert_eq!(created - created_before, stage, "stage {stage} created");
+        assert_eq!(retired - retired_before, stage, "stage {stage} retired");
+    }
+
+    // Sparse contraction build (`c: None` leaves `descriptors[2]` null while `descriptors[3]` is
+    // live) must destroy every non-null slot without stopping at the null gap.
+    let (created_before, retired_before) = super::plan_handles();
+    let destroyed = Rc::new(RefCell::new(Vec::new()));
+    {
+        let log = Rc::clone(&destroyed);
+        let mut build = super::PlanBuild::with_teardown(move |handles| {
+            record_destroy(handles, &mut log.borrow_mut());
+        });
+        build.set_descriptor(0, fake_descriptor(101));
+        build.set_descriptor(1, fake_descriptor(102));
+        build.set_descriptor(3, fake_descriptor(104));
+        build.set_operation(fake_operation(201));
+        build.set_preference(fake_preference(301));
+        drop(build);
+    }
+    assert_eq!(
+        destroyed.borrow().as_slice(),
+        &[
+            DestroyedHandle::Preference(301),
+            DestroyedHandle::Operation(201),
+            DestroyedHandle::Descriptor(101),
+            DestroyedHandle::Descriptor(102),
+            DestroyedHandle::Descriptor(104),
+        ]
+    );
+    let (created, retired) = super::plan_handles();
+    assert_eq!(created - created_before, 5);
+    assert_eq!(retired - retired_before, 5);
+}
+
+#[test]
+fn a_committed_plan_retires_its_handles_when_destroyed_and_not_when_guard_drops() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let (created_before, retired_before) = super::plan_handles();
+    let guard_destroyed = Rc::new(RefCell::new(Vec::new()));
+    let mut cached = {
+        let log = Rc::clone(&guard_destroyed);
+        let mut build = super::PlanBuild::with_teardown(move |handles| {
+            record_destroy(handles, &mut log.borrow_mut());
+        });
+        build.set_descriptor(0, fake_descriptor(1));
+        build.set_descriptor(1, fake_descriptor(2));
+        build.set_operation(fake_operation(3));
+        build.set_preference(fake_preference(4));
+        build.set_plan(fake_plan(5));
+        build.into_cached(4096)
+    };
+    assert!(
+        guard_destroyed.borrow().is_empty(),
+        "committing into CachedPlan must disarm PlanBuild's drop teardown"
+    );
+    assert_eq!(cached.workspace_bytes, 4096);
+    let (created_mid, retired_mid) = super::plan_handles();
+    assert_eq!(created_mid - created_before, 5);
+    assert_eq!(retired_mid - retired_before, 0);
+
+    // Destroying the cached plan (eviction, refused cache insert, or handle drop) destroys every
+    // handle once and retires all of them; a second call is a no-op.
+    let mut cache_destroyed = Vec::new();
+    record_destroy(&mut cached.handles, &mut cache_destroyed);
+    assert_eq!(
+        cache_destroyed,
+        vec![
+            DestroyedHandle::Plan(5),
+            DestroyedHandle::Preference(4),
+            DestroyedHandle::Operation(3),
+            DestroyedHandle::Descriptor(1),
+            DestroyedHandle::Descriptor(2),
+        ]
+    );
+    let (created_end, retired_end) = super::plan_handles();
+    assert_eq!(created_end - created_before, 5);
+    assert_eq!(retired_end - retired_before, 5);
+
+    cache_destroyed.clear();
+    record_destroy(&mut cached.handles, &mut cache_destroyed);
+    assert!(cache_destroyed.is_empty());
+    assert_eq!(super::plan_handles(), (created_end, retired_end));
+}
+
+#[test]
+fn plan_handle_counters_and_failure_hooks_are_isolated_per_thread() {
+    use std::sync::{Arc, Barrier};
+
+    let entered = Arc::new(Barrier::new(2));
+    let finished = Arc::new(Barrier::new(2));
+    let worker_entered = Arc::clone(&entered);
+    let worker_finished = Arc::clone(&finished);
+
+    // Model a parallel `cargo test` sibling building many cached plans and arming its own hooks
+    // while this thread runs a refused plan build and checks its handle counters (#3457).
+    let worker = std::thread::spawn(move || {
+        let (created_before, retired_before) = super::plan_handles();
+        super::arm_plan_build_failure(1);
+        super::arm_no_recommendation();
+        worker_entered.wait();
+        let mut kept = Vec::new();
+        for i in 0..64usize {
+            let mut build = super::PlanBuild::with_teardown(|handles| {
+                let mut sink = Vec::new();
+                record_destroy(handles, &mut sink);
+            });
+            build.set_descriptor(0, fake_descriptor(1000 + i));
+            build.set_descriptor(1, fake_descriptor(2000 + i));
+            build.set_descriptor(3, fake_descriptor(3000 + i));
+            build.set_operation(fake_operation(4000 + i));
+            build.set_preference(fake_preference(5000 + i));
+            build.set_plan(fake_plan(6000 + i));
+            kept.push(build.into_cached(0));
+        }
+        assert!(super::plan_build_failure("permute", 1).is_err());
+        assert!(super::take_no_recommendation());
+        worker_finished.wait();
+        let (created_mid, retired_mid) = super::plan_handles();
+        assert_eq!(created_mid - created_before, 64 * 6);
+        assert_eq!(retired_mid - retired_before, 0);
+        for mut cached in kept {
+            let mut sink = Vec::new();
+            record_destroy(&mut cached.handles, &mut sink);
+        }
+        let (created_end, retired_end) = super::plan_handles();
+        assert_eq!(created_end - created_before, 64 * 6);
+        assert_eq!(retired_end - retired_before, 64 * 6);
+    });
+
+    let (created_before, retired_before) = super::plan_handles();
+    super::arm_plan_build_failure(3);
+    super::arm_no_recommendation();
+    entered.wait();
+    let refused: Result<super::CachedPlan, crate::gpu::GpuError> = (|| {
+        let mut build = super::PlanBuild::with_teardown(|handles| {
+            let mut sink = Vec::new();
+            record_destroy(handles, &mut sink);
+        });
+        build.set_descriptor(0, fake_descriptor(1));
+        super::plan_build_failure("permute", 1)?;
+        build.set_descriptor(1, fake_descriptor(2));
+        super::plan_build_failure("permute", 2)?;
+        build.set_operation(fake_operation(3));
+        super::plan_build_failure("permute", 3)?;
+        Ok(build.into_cached(0))
+    })();
+    finished.wait();
+    assert!(
+        refused.is_err(),
+        "sibling thread must not consume this thread's armed stage-3 failure"
+    );
+    assert!(
+        super::take_no_recommendation(),
+        "sibling thread must not consume this thread's armed no-recommendation hook"
+    );
+    let (created, retired) = super::plan_handles();
+    assert_eq!(
+        created - created_before,
+        3,
+        "sibling thread's 384 handles must not pollute this thread's counter"
+    );
+    assert_eq!(retired - retired_before, 3);
+    worker.join().expect("sibling worker thread completed");
+}
+
 /// The handle takes the bound of the device it was opened on (#2777).
 #[test]
 #[ignore = "requires CUDA"]
