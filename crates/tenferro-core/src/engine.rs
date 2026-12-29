@@ -16,7 +16,7 @@ use crate::{
     tensor::{DType, Tensor, TensorError, View},
 };
 
-pub use crate::plan::{CacheStats, Lease, PlanCache, PlanKey};
+pub use crate::plan::{CacheStats, Lease, PlanCache, PlanKey, PlanRef};
 
 /// Idle host memory an engine keeps unless the caller supplies a pool.
 const DEFAULT_POOL_BYTES: usize = 64 << 20;
@@ -363,6 +363,7 @@ pub struct Engine {
 }
 
 /// One scratch buffer, a `Vec` of the element type `ty`.
+#[derive(Debug)]
 struct Scratch {
     ty: TypeId,
     bytes: usize,
@@ -823,6 +824,42 @@ impl Execution<'_> {
         self.0.plans.get(key, make)
     }
 
+    /// Finds or makes a plan as [`plan`](Self::plan) does, and lends it
+    /// together with the scratch of the engine.
+    ///
+    /// A plan that the engine used last is not even counted, so this is the
+    /// cheaper call for a kernel that needs the plan only while it runs.
+    ///
+    /// # Errors
+    /// As for [`plan`](Self::plan).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use tenferro_core::{engine::Execution, op::Error};
+    /// fn kernel(e: &mut Execution<'_>, n: usize) -> Result<(), Error> {
+    ///     let make = || Ok(Arc::new(vec![0.5; n]));
+    ///     let (window, mut work) = e.plan_with_workspace(("window", n), make)?;
+    ///     work.scratch(n, 0.0)?.copy_from_slice(&window);
+    ///     Ok(())
+    /// }
+    /// ```
+    #[inline]
+    pub fn plan_with_workspace<K: PlanKey, P: Any + Send + Sync>(
+        &mut self,
+        key: K,
+        make: impl FnOnce() -> Result<Arc<P>, Error>,
+    ) -> Result<(PlanRef<'_, P>, Workspace<'_>), Error> {
+        let engine = &mut *self.0;
+        let plan = engine.plans.lend(key, make)?;
+        let workspace = Workspace {
+            scratch: &mut engine.scratch,
+            usage: &mut engine.usage,
+        };
+        Ok((plan, workspace))
+    }
+
     /// Takes exclusive use of a mutable vendor plan, or makes another one if
     /// all with this key are in use (E3).
     ///
@@ -878,40 +915,99 @@ impl Execution<'_> {
     #[inline]
     pub fn scratch<T: Copy + 'static>(&mut self, len: usize, value: T) -> Result<&mut [T], Error> {
         let engine = &mut *self.0;
-        let key = TypeId::of::<T>();
-        let index = match engine.scratch.iter().position(|scratch| scratch.ty == key) {
-            Some(index) => index,
-            None => {
-                engine.scratch.push(Scratch {
-                    ty: key,
-                    bytes: 0,
-                    buffer: Box::new(Vec::<T>::new()),
-                });
-                engine.scratch.len() - 1
-            }
-        };
-        let scratch = &mut engine.scratch[index];
-        match scratch.buffer.downcast_mut::<Vec<T>>() {
-            Some(buffer) => {
-                if buffer.len() < len {
-                    buffer
-                        .try_reserve_exact(len - buffer.len())
-                        .map_err(|_| TensorError::HostAllocation)?;
-                    buffer.resize(len, value);
-                    scratch.bytes = len * size_of::<T>();
-                }
-                let scratch = &mut buffer[..len];
-                let used = &mut engine.usage.scratch_bytes;
-                *used = size_of_val(scratch).max(*used);
-                Ok(scratch)
-            }
-            None => unreachable!("scratch is stored under its own type"),
-        }
+        scratch(&mut engine.scratch, &mut engine.usage, len, value)
     }
 }
 
 impl fmt::Debug for Execution<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("Execution").field(&self.0).finish()
+    }
+}
+
+/// The scratch of an engine while one of its plans is lent; see
+/// [`Execution::plan_with_workspace`].
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_core::{engine::Workspace, op::Error};
+/// fn zeros<'w>(work: &'w mut Workspace<'_>) -> Result<&'w mut [f64], Error> {
+///     work.scratch(8, 0.0)
+/// }
+/// ```
+#[derive(Debug)]
+pub struct Workspace<'a> {
+    scratch: &'a mut Vec<Scratch>,
+    usage: &'a mut Usage,
+}
+
+impl Workspace<'_> {
+    /// As [`Execution::scratch`].
+    ///
+    /// # Errors
+    /// Returns [`TensorError::HostAllocation`] if the request cannot be
+    /// served.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::{engine::Workspace, op::Error};
+    /// fn length(work: &mut Workspace<'_>) -> Result<usize, Error> {
+    ///     Ok(work.scratch(2, 0_u32)?.len())
+    /// }
+    /// ```
+    #[inline]
+    pub fn scratch<T: Copy + 'static>(&mut self, len: usize, value: T) -> Result<&mut [T], Error> {
+        scratch(self.scratch, self.usage, len, value)
+    }
+
+    /// As [`Execution::count_packed`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// fn note(work: &mut tenferro_core::engine::Workspace<'_>) { work.count_packed(16); }
+    /// ```
+    #[inline]
+    pub fn count_packed(&mut self, elements: usize) {
+        self.usage.packed += elements as u64;
+    }
+}
+
+#[inline]
+fn scratch<'a, T: Copy + 'static>(
+    buffers: &'a mut Vec<Scratch>,
+    usage: &mut Usage,
+    len: usize,
+    value: T,
+) -> Result<&'a mut [T], Error> {
+    let key = TypeId::of::<T>();
+    let index = match buffers.iter().position(|scratch| scratch.ty == key) {
+        Some(index) => index,
+        None => {
+            buffers.push(Scratch {
+                ty: key,
+                bytes: 0,
+                buffer: Box::new(Vec::<T>::new()),
+            });
+            buffers.len() - 1
+        }
+    };
+    let scratch = &mut buffers[index];
+    match scratch.buffer.downcast_mut::<Vec<T>>() {
+        Some(buffer) => {
+            if buffer.len() < len {
+                buffer
+                    .try_reserve_exact(len - buffer.len())
+                    .map_err(|_| TensorError::HostAllocation)?;
+                buffer.resize(len, value);
+                scratch.bytes = len * size_of::<T>();
+            }
+            let scratch = &mut buffer[..len];
+            usage.scratch_bytes = size_of_val(scratch).max(usage.scratch_bytes);
+            Ok(scratch)
+        }
+        None => unreachable!("scratch is stored under its own type"),
     }
 }

@@ -355,16 +355,41 @@ impl Plans {
         key: K,
         make: impl FnOnce() -> Result<Arc<P>, E>,
     ) -> Result<Arc<P>, E> {
-        if let Some(recent) = &self.recent {
-            if recent.key.downcast_ref::<K>() == Some(&key)
-                && recent.generation == self.cache.0.generation.load(Ordering::Acquire)
-            {
-                if let Ok(plan) = recent.plan.clone().downcast::<P>() {
-                    return Ok(plan);
-                }
+        if self.holds::<K, P>(&key) {
+            let plan = self.recent.as_ref().map(|recent| recent.plan.clone());
+            if let Some(Ok(plan)) = plan.map(Arc::downcast) {
+                return Ok(plan);
             }
         }
         self.look_up(key, make)
+    }
+
+    /// As [`get`](Self::get), but a plan at hand is lent and not counted: it
+    /// stays in `recent` while `self` is borrowed.
+    #[inline]
+    pub(crate) fn lend<K: PlanKey, P: Any + Send + Sync, E>(
+        &mut self,
+        key: K,
+        make: impl FnOnce() -> Result<Arc<P>, E>,
+    ) -> Result<PlanRef<'_, P>, E> {
+        if !self.holds::<K, P>(&key) {
+            return self.look_up(key, make).map(|plan| PlanRef(Held::Own(plan)));
+        }
+        let recent = self.recent.as_ref();
+        match recent.and_then(|recent| recent.plan.downcast_ref()) {
+            Some(plan) => Ok(PlanRef(Held::Lent(plan))),
+            None => unreachable!("`holds` found this plan"),
+        }
+    }
+
+    /// Whether the plan at hand is the one for `key` and still cached.
+    #[inline]
+    fn holds<K: PlanKey, P: Any>(&self, key: &K) -> bool {
+        self.recent.as_ref().is_some_and(|recent| {
+            recent.key.downcast_ref::<K>() == Some(key)
+                && recent.generation == self.cache.0.generation.load(Ordering::Acquire)
+                && recent.plan.is::<P>()
+        })
     }
 
     /// The locked part of [`Self::get`].
@@ -407,6 +432,41 @@ impl Plans {
             self.cache.removed();
         }
         Ok(plan)
+    }
+}
+
+/// An immutable plan that a kernel uses during its call; see
+/// [`Execution::plan_with_workspace`](crate::engine::Execution::plan_with_workspace).
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_core::engine::PlanRef;
+/// fn length(plan: &PlanRef<'_, Vec<f64>>) -> usize { plan.len() }
+/// ```
+pub struct PlanRef<'a, P>(Held<'a, P>);
+
+enum Held<'a, P> {
+    /// The engine keeps the plan alive.
+    Lent(&'a P),
+    Own(Arc<P>),
+}
+
+impl<P> Deref for PlanRef<'_, P> {
+    type Target = P;
+
+    #[inline]
+    fn deref(&self) -> &P {
+        match &self.0 {
+            Held::Lent(plan) => plan,
+            Held::Own(plan) => plan,
+        }
+    }
+}
+
+impl<P: fmt::Debug> fmt::Debug for PlanRef<'_, P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("PlanRef").field(&**self).finish()
     }
 }
 

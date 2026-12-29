@@ -456,7 +456,10 @@ fn invoke<O: Op>(
     let unwound = catch_unwind(AssertUnwindSafe(move || {
         // Moved, not reborrowed: the call lives as long as its parts.
         let (lent, targets) = (lent, targets);
-        *out = op.run(Call::new(op, lent, operands, targets));
+        // Only an error is stored; an `Ok` would copy the whole `Result`.
+        if let Err(error) = op.run(Call::new(op, lent, operands, targets)) {
+            *out = Err(error);
+        }
     }));
     if let Err(panic) = unwound {
         return Err(engine.break_with(panic_cause(&*panic)));

@@ -131,7 +131,7 @@ impl C2c {
         let axis = self.axis(dims.len())?;
         let n = dims[axis];
         let inner: usize = dims[..axis].iter().product();
-        let plan = e.plan((n, self.direction), || {
+        let (plan, mut work) = e.plan_with_workspace((n, self.direction), || {
             let direction = match self.direction {
                 Direction::Forward => FftDirection::Forward,
                 Direction::Inverse => FftDirection::Inverse,
@@ -146,7 +146,7 @@ impl C2c {
         };
         if let Operand::Read { view, .. } = x {
             if !view.layout().is_contiguous() {
-                e.count_packed(y.layout().dims().iter().product());
+                work.count_packed(y.layout().dims().iter().product());
             }
         }
         y.load(x, |values: &mut [Complex<T>]| {
@@ -155,7 +155,7 @@ impl C2c {
             }
             let lane_len = if inner == 1 { 0 } else { n };
             let zero = Complex::new(T::zero(), T::zero());
-            let (lane, scratch) = e
+            let (lane, scratch) = work
                 .scratch(lane_len + plan.0.get_inplace_scratch_len(), zero)?
                 .split_at_mut(lane_len);
             if inner == 1 {
