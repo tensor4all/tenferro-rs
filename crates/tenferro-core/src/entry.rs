@@ -1,0 +1,606 @@
+//! The one validated invocation (K1) and the public calls that build it.
+
+use std::{
+    any::Any,
+    fmt, mem,
+    panic::{catch_unwind, AssertUnwindSafe},
+};
+
+use crate::{
+    engine::Engine,
+    error::Error,
+    inline::InlineVec,
+    layout::Layout,
+    op::{Call, Extent, Meta, Metas, Op, Operand, Shapes, Support, Targets},
+    storage::{Reach, Storage},
+    target::{Origin, Target, TargetMeta, TargetMode, TargetState},
+    tensor::{DType, Rk, Tensor, TensorError, Ty, View},
+};
+
+/// An operand of a call: a borrowed tensor or view, or an owned tensor.
+///
+/// An owned tensor is consumed. An output that the op declares as an alias
+/// takes over its storage if nobody else holds it (S2).
+///
+/// ```
+/// use tenferro_core::{op::Input, tensor::Tensor};
+/// let x = Tensor::new([1], &[1.0])?;
+/// let _borrowed = Input::from(&x).conj();
+/// let _consumed = Input::from(x);
+/// # Ok::<(), tenferro_core::tensor::TensorError>(())
+/// ```
+pub struct Input<'a> {
+    source: Source<'a>,
+    conj: bool,
+    /// The output that took the storage of an owned tensor.
+    taken_by: Option<usize>,
+}
+
+enum Source<'a> {
+    Read(View<'a>),
+    Owned(Tensor),
+}
+
+/// The operands of an op that has none.
+///
+/// ```
+/// use tenferro_core::{engine::Engine, op::{apply, Error, Op, NO_INPUTS}, tensor::Tensor};
+/// fn run(op: &impl Op, e: &mut Engine) -> Result<Tensor, Error> { apply(op, e, NO_INPUTS) }
+/// ```
+pub const NO_INPUTS: [Input<'static>; 0] = [];
+
+impl Input<'_> {
+    /// The operand's complex conjugate. Nothing is computed here: the kernel
+    /// receives the flag.
+    ///
+    /// ```
+    /// use tenferro_core::{engine::Engine, op::{apply, Error, Input, Op}, tensor::Tensor};
+    /// fn run(op: &impl Op, e: &mut Engine, x: &Tensor) -> Result<Tensor, Error> {
+    ///     apply(op, e, [Input::from(x).conj()])
+    /// }
+    /// ```
+    #[must_use = "use the returned operand: `let x = x.conj();`"]
+    #[inline]
+    pub fn conj(mut self) -> Self {
+        self.conj = !self.conj;
+        self
+    }
+
+    #[inline]
+    fn tensor(&self) -> &Tensor {
+        match &self.source {
+            Source::Read(view) => view.tensor(),
+            Source::Owned(tensor) => tensor,
+        }
+    }
+
+    #[inline]
+    fn operand(&self) -> Operand<'_> {
+        let view = self.tensor().view();
+        // Conjugating anything else changes nothing.
+        let conj =
+            self.conj && matches!(view.dtype(), DType::C32 | DType::C64 | DType::External(_));
+        match self.taken_by {
+            Some(output) => Operand::InTarget { output, conj },
+            None => Operand::Read { view, conj },
+        }
+    }
+}
+
+impl<'a> From<View<'a>> for Input<'a> {
+    #[inline]
+    fn from(view: View<'a>) -> Self {
+        Self {
+            source: Source::Read(view),
+            conj: false,
+            taken_by: None,
+        }
+    }
+}
+
+impl<'a, D: Ty, R: Rk> From<&'a Tensor<D, R>> for Input<'a> {
+    #[inline]
+    fn from(tensor: &'a Tensor<D, R>) -> Self {
+        tensor.view().into()
+    }
+}
+
+impl<'a, D: Ty, R: Rk> From<&&'a Tensor<D, R>> for Input<'a> {
+    #[inline]
+    fn from(tensor: &&'a Tensor<D, R>) -> Self {
+        tensor.view().into()
+    }
+}
+
+impl<D: Ty, R: Rk> From<Tensor<D, R>> for Input<'_> {
+    #[inline]
+    fn from(tensor: Tensor<D, R>) -> Self {
+        Self {
+            source: Source::Owned(tensor.into_dyn()),
+            conj: false,
+            taken_by: None,
+        }
+    }
+}
+
+impl fmt::Debug for Input<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Input")
+            .field("tensor", self.tensor())
+            .field("owned", &matches!(self.source, Source::Owned(_)))
+            .field("conj", &self.conj)
+            .finish()
+    }
+}
+
+/// Runs an op with one output and returns the output.
+///
+/// # Errors
+/// Returns [`Error::Shape`] if the op does not have exactly one output, and
+/// validation and kernel errors.
+///
+/// ```
+/// use tenferro_core::{engine::Engine, op::{apply, Error, Op}, tensor::Tensor};
+/// fn run(op: &impl Op, e: &mut Engine, x: Tensor) -> Result<Tensor, Error> {
+///     let y = apply(op, e, [&x])?;
+///     drop(y);
+///     apply(op, e, [x]) // consumes `x` and may reuse its storage
+/// }
+/// ```
+#[inline]
+pub fn apply<'x, I>(op: &impl Op, engine: &mut Engine, inputs: I) -> Result<Tensor, Error>
+where
+    I: IntoIterator<Item: Into<Input<'x>>>,
+{
+    let mut outputs = Outputs::new();
+    invoke(op, engine, &mut collect(inputs), Request::One, &mut outputs)?;
+    outputs.pop().ok_or(Error::Shape)
+}
+
+/// Runs an op and returns all outputs.
+///
+/// # Errors
+/// Returns validation and kernel errors.
+///
+/// ```
+/// use tenferro_core::{engine::Engine, op::{apply_outputs, Error, Op}, tensor::Tensor};
+/// fn run(op: &impl Op, e: &mut Engine, x: &Tensor) -> Result<Vec<Tensor>, Error> {
+///     apply_outputs(op, e, [x])
+/// }
+/// ```
+pub fn apply_outputs<'x, I>(
+    op: &impl Op,
+    engine: &mut Engine,
+    inputs: I,
+) -> Result<Vec<Tensor>, Error>
+where
+    I: IntoIterator<Item: Into<Input<'x>>>,
+{
+    let mut outputs = Outputs::new();
+    invoke(op, engine, &mut collect(inputs), Request::All, &mut outputs)?;
+    let mut result = Vec::with_capacity(outputs.len());
+    while let Some(output) = outputs.pop() {
+        result.push(output);
+    }
+    result.reverse();
+    Ok(result)
+}
+
+/// Runs an op into the caller's tensors, which it overwrites.
+///
+/// A rejected invocation leaves every destination unchanged. After a kernel
+/// error the destinations are initialised but unspecified (K5).
+///
+/// # Errors
+/// Returns validation and kernel errors.
+///
+/// ```
+/// use tenferro_core::{engine::Engine, op::{run_into, Error, Op}, tensor::Tensor};
+/// fn run(op: &impl Op, e: &mut Engine, x: &Tensor, y: &mut Tensor) -> Result<(), Error> {
+///     run_into(op, e, [x], std::slice::from_mut(y))
+/// }
+/// ```
+pub fn run_into<'x, I>(
+    op: &impl Op,
+    engine: &mut Engine,
+    inputs: I,
+    outputs: &mut [Tensor],
+) -> Result<(), Error>
+where
+    I: IntoIterator<Item: Into<Input<'x>>>,
+{
+    let request = Request::Into {
+        outputs,
+        modes: None,
+    };
+    invoke(
+        op,
+        engine,
+        &mut collect(inputs),
+        request,
+        &mut Outputs::new(),
+    )
+}
+
+/// Runs an op into the caller's tensors with one update mode per output (K4).
+///
+/// # Errors
+/// As for [`run_into`], and [`Error::Coefficient`] for a coefficient that the
+/// output dtype cannot represent.
+///
+/// ```
+/// use tenferro_core::{engine::Engine, op::{run_into_with_modes, Error, Op}};
+/// use tenferro_core::{target::{Coeff, TargetMode}, tensor::Tensor};
+/// fn add(op: &impl Op, e: &mut Engine, x: &Tensor, y: &mut Tensor) -> Result<(), Error> {
+///     let mode = TargetMode::Combine { alpha: Coeff::real(1.0), beta: Coeff::real(1.0) };
+///     run_into_with_modes(op, e, [x], std::slice::from_mut(y), &[mode])
+/// }
+/// ```
+pub fn run_into_with_modes<'x, I>(
+    op: &impl Op,
+    engine: &mut Engine,
+    inputs: I,
+    outputs: &mut [Tensor],
+    modes: &[TargetMode],
+) -> Result<(), Error>
+where
+    I: IntoIterator<Item: Into<Input<'x>>>,
+{
+    let request = Request::Into {
+        outputs,
+        modes: Some(modes),
+    };
+    invoke(
+        op,
+        engine,
+        &mut collect(inputs),
+        request,
+        &mut Outputs::new(),
+    )
+}
+
+type Inputs<'a> = InlineVec<Input<'a>, 4>;
+type Outputs = InlineVec<Tensor, 4>;
+
+#[inline]
+fn collect<'x>(inputs: impl IntoIterator<Item: Into<Input<'x>>>) -> Inputs<'x> {
+    let mut collected = Inputs::new();
+    for input in inputs {
+        collected.push(input.into());
+    }
+    collected
+}
+
+/// Where the results go.
+enum Request<'a> {
+    /// One fresh output.
+    One,
+    /// All outputs, fresh.
+    All,
+    /// The caller's tensors; `None` overwrites all of them.
+    Into {
+        outputs: &'a mut [Tensor],
+        modes: Option<&'a [TargetMode]>,
+    },
+}
+
+/// Mode of output `index` once the number of modes has been checked.
+#[inline]
+fn mode_of(modes: Option<&[TargetMode]>, index: usize) -> TargetMode {
+    modes.map_or(TargetMode::Overwrite, |modes| modes[index])
+}
+
+/// K1: validates, chooses storage, runs the kernel once and publishes.
+///
+/// `fresh` receives the outputs that the entry allocates. They are built in
+/// place there: first the layout, then the storage, then the elements.
+#[inline]
+fn invoke<O: Op>(
+    op: &O,
+    engine: &mut Engine,
+    inputs: &mut [Input<'_>],
+    mut request: Request<'_>,
+    fresh: &mut Outputs,
+) -> Result<(), Error> {
+    engine.check_usable()?;
+    let mut x = InlineVec::<Meta, 4>::new();
+    for input in &*inputs {
+        engine.check_access(input.tensor())?;
+        x.push(input.tensor().meta());
+    }
+    let mut y = Metas::new();
+    op.infer(&mut Shapes::new(), &x, &mut y)?;
+
+    let support = match &request {
+        Request::Into { outputs, modes } => {
+            validate_destinations(engine, inputs, &y, outputs, *modes)?;
+            let layouts = outputs.iter().map(|output| Some(output.layout()));
+            support_of(op, engine, &x, &y, layouts, *modes)?
+        }
+        Request::One if y.len() != 1 => return Err(Error::Shape),
+        Request::One | Request::All => {
+            for meta in y.iter() {
+                fresh.push(vacant(meta)?);
+            }
+            let layouts = fresh
+                .iter()
+                .zip(y.iter())
+                .map(|(output, meta)| (meta.extent != Extent::Deferred).then_some(output.layout()));
+            support_of(op, engine, &x, &y, layouts, None)?
+        }
+    };
+
+    let mut states = InlineVec::<TargetState, 4>::new();
+    let mut targets = InlineVec::new();
+    // O3: while an actual shape can still be refused, no destination of the
+    // call may change, so all of them are staged.
+    let direct = support == Support::Native && y.iter().all(|y| y.extent == Extent::Exact);
+    let staged = !direct && matches!(request, Request::Into { .. });
+    match &mut request {
+        Request::Into { outputs, modes } if !staged => {
+            for (index, meta) in y.iter().enumerate() {
+                let mode = mode_of(*modes, index);
+                states.push(TargetState::new(Origin::Caller, mode, meta.extent));
+            }
+            for ((output, state), meta) in outputs.iter_mut().zip(&mut *states).zip(y.iter()) {
+                targets.push(Target::new(output, state, meta));
+            }
+        }
+        _ => {
+            if staged {
+                if !engine.target().can_combine() {
+                    return Err(Error::Unsupported);
+                }
+                for meta in y.iter() {
+                    fresh.push(vacant(meta)?);
+                }
+            }
+            for meta in y.iter() {
+                let mode = TargetMode::Overwrite;
+                states.push(TargetState::new(Origin::Fresh, mode, meta.extent));
+            }
+            if !staged {
+                donate(op, inputs, &y, fresh, &mut states)?;
+            }
+            for ((output, state), meta) in fresh.iter_mut().zip(&mut *states).zip(y.iter()) {
+                let deferred = meta.extent == Extent::Deferred;
+                let external = matches!(meta.dtype, DType::External(_));
+                if output.storage().is_vacant() && !deferred && !external {
+                    let count = output.layout().element_count().map_err(TensorError::from)?;
+                    *output.storage_mut() = engine.allocate(meta.dtype, count)?;
+                }
+                targets.push(Target::new(output, state, meta));
+            }
+        }
+    }
+
+    let mut operands = InlineVec::<Operand<'_>, 4>::new();
+    for input in &*inputs {
+        operands.push(input.operand());
+    }
+    let call = Call::new(op, engine, &operands, Targets(targets));
+    let outcome = catch_unwind(AssertUnwindSafe(|| op.run(call)));
+    let result = outcome.unwrap_or_else(|panic| Err(engine.break_with(panic_cause(&*panic))));
+    // A nested call may have broken the engine although this op went on.
+    engine.check_usable()?;
+    result?;
+    if !states.iter().all(|state| state.written) {
+        return Err(Error::Unwritten);
+    }
+    for output in fresh.iter_mut() {
+        // SAFETY (K2, S6): the kernel declared every logical element written,
+        // and a fresh output is compact, so its span has no other elements.
+        unsafe { output.set_readable() };
+    }
+    match request {
+        Request::Into { outputs, modes } if staged => {
+            commit_staged(engine, &y, fresh, outputs, modes)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// An output with its layout but without storage. A deferred output has zero
+/// extents until the kernel allocates it.
+#[inline]
+fn vacant(meta: &Meta) -> Result<Tensor, Error> {
+    let rank = meta.dims.len();
+    let layout = if meta.extent == Extent::Deferred {
+        Layout::compact_with(rank, |_| 0)
+    } else if meta.dims.iter().all(|dim| dim.concrete().is_some()) {
+        Layout::compact_with(rank, |axis| meta.dims[axis].concrete().unwrap_or(0))
+    } else {
+        return Err(Error::Shape);
+    };
+    Ok(Tensor::vacant(
+        meta.dtype,
+        layout.map_err(TensorError::from)?,
+    ))
+}
+
+#[inline]
+fn support_of<'a>(
+    op: &impl Op,
+    engine: &Engine,
+    x: &[Meta],
+    y: &'a [Meta],
+    layouts: impl Iterator<Item = Option<&'a Layout>>,
+    modes: Option<&[TargetMode]>,
+) -> Result<Support, Error> {
+    let mut request = InlineVec::<TargetMeta<'_>, 4>::new();
+    for (index, (meta, layout)) in y.iter().zip(layouts).enumerate() {
+        request.push(TargetMeta {
+            meta,
+            layout,
+            mode: mode_of(modes, index),
+            placement: engine.target().placement(),
+        });
+    }
+    match op.support(engine.target(), x, &request) {
+        Support::Unsupported => Err(Error::Unsupported),
+        support => Ok(support),
+    }
+}
+
+/// Whether a destination of extents `dims` can still receive the output.
+fn may_have_extents(meta: &Meta, dims: &[usize]) -> bool {
+    match meta.extent {
+        Extent::Exact => meta.dims.is(dims),
+        Extent::Bounded => {
+            let fits = |(cap, &dim): (&crate::op::Dim, _)| cap.concrete().is_some_and(|c| dim <= c);
+            meta.dims.len() == dims.len() && meta.dims.iter().zip(dims).all(fits)
+        }
+        Extent::Deferred => {
+            let agrees = |(known, &dim): (&crate::op::Dim, _)| {
+                known.concrete().is_none_or(|known| dim == known)
+            };
+            meta.dims.len() == dims.len() && meta.dims.iter().zip(dims).all(agrees)
+        }
+    }
+}
+
+/// K3, K3b: everything that can refuse a caller destination, before any byte
+/// of any of them changes.
+fn validate_destinations(
+    engine: &Engine,
+    inputs: &[Input<'_>],
+    y: &[Meta],
+    outputs: &[Tensor],
+    modes: Option<&[TargetMode]>,
+) -> Result<(), Error> {
+    if outputs.len() != y.len() || modes.is_some_and(|modes| modes.len() != y.len()) {
+        return Err(Error::Shape);
+    }
+    let mut written = InlineVec::<Reach, 4>::new();
+    for (index, (output, meta)) in outputs.iter().zip(y).enumerate() {
+        engine.check_access(output)?;
+        let (dtype, layout) = (output.dtype(), output.layout());
+        if dtype != meta.dtype {
+            return Err(TensorError::DType.into());
+        }
+        if !may_have_extents(meta, layout.dims()) {
+            return Err(Error::Shape);
+        }
+        // An external payload is opaque and never written in place.
+        let size = dtype.size().ok_or(Error::Unsupported)?;
+        let span = layout.span().map_err(TensorError::from)?;
+        if !layout.is_injective() || !output.storage().holds(span.end, size) {
+            return Err(Error::Layout);
+        }
+        if let TargetMode::Combine { alpha, beta } = mode_of(modes, index) {
+            alpha.validate(dtype)?;
+            beta.validate(dtype)?;
+        }
+        output.storage().check_writable()?;
+        let reach = output.storage().reach(span, size)?;
+        if written.iter().any(|&other| reach.overlaps(other)) {
+            return Err(Error::Overlap);
+        }
+        written.push(reach);
+    }
+    for input in inputs {
+        let reach = reach_of(input.tensor())?;
+        if written.iter().any(|&output| reach.overlaps(output)) {
+            return Err(Error::Overlap);
+        }
+    }
+    Ok(())
+}
+
+/// The bytes that a guard of `tensor` borrows: the enclosing span of its
+/// layout, not the whole allocation.
+fn reach_of(tensor: &Tensor) -> Result<Reach, Error> {
+    let span = tensor.layout().span().map_err(TensorError::from)?;
+    tensor
+        .storage()
+        .reach(span, tensor.dtype().size().unwrap_or(0))
+}
+
+/// S2: moves the storage of consumed operands into the outputs that the op
+/// declared as aliases, where every condition holds.
+#[inline]
+fn donate(
+    op: &impl Op,
+    inputs: &mut [Input<'_>],
+    y: &[Meta],
+    fresh: &mut [Tensor],
+    states: &mut [TargetState],
+) -> Result<(), Error> {
+    for alias in op.aliases() {
+        let (Some(output), Some(meta), Some(input)) = (
+            fresh.get_mut(alias.output),
+            y.get(alias.output),
+            inputs.get(alias.input),
+        ) else {
+            continue;
+        };
+        let Source::Owned(tensor) = &input.source else {
+            continue;
+        };
+        if meta.extent != Extent::Exact
+            || !output.storage().is_vacant()
+            || tensor.dtype() != meta.dtype
+            || !alias.kind.admits(tensor.layout(), output.layout())
+            || !tensor.storage().is_donatable()
+        {
+            continue;
+        }
+        // An exclusive handle has no other reader among tensors, but a
+        // foreign descriptor may still describe the same bytes.
+        let reach = reach_of(tensor)?;
+        let mut others = inputs
+            .iter()
+            .enumerate()
+            .filter(|&(index, _)| index != alias.input);
+        if others.try_fold(false, |any, (_, other)| {
+            Ok::<_, Error>(any || reach_of(other.tensor())?.overlaps(reach))
+        })? {
+            continue;
+        }
+        let input = &mut inputs[alias.input];
+        if let Source::Owned(tensor) = &mut input.source {
+            *output.storage_mut() = mem::replace(tensor.storage_mut(), Storage::Vacant);
+            // SAFETY (S6): `check_access` found the operand readable, and the
+            // output's compact span holds the same elements.
+            unsafe { output.set_readable() };
+            input.taken_by = Some(alias.output);
+            states[alias.output].origin = Origin::Donated;
+        }
+    }
+    Ok(())
+}
+
+/// O3, K4: checks all actual shapes, then updates the destinations.
+fn commit_staged(
+    engine: &mut Engine,
+    y: &[Meta],
+    staged: &[Tensor],
+    outputs: &mut [Tensor],
+    modes: Option<&[TargetMode]>,
+) -> Result<(), Error> {
+    let mut pairs = outputs.iter().zip(staged);
+    if !pairs.all(|(output, result)| output.layout().dims() == result.layout().dims()) {
+        return Err(Error::Shape);
+    }
+    for (index, ((output, result), meta)) in outputs.iter_mut().zip(staged).zip(y).enumerate() {
+        let mode = mode_of(modes, index);
+        let mut state = TargetState::new(Origin::Caller, mode, Extent::Exact);
+        let mut target = Target::new(output, &mut state, meta);
+        engine.combine(result.view(), false, &mut target, mode)?;
+        engine.count_staged(result.layout().element_count().map_err(TensorError::from)?);
+        if !state.written {
+            return Err(Error::Unwritten);
+        }
+    }
+    Ok(())
+}
+
+#[cold]
+fn panic_cause(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("non-string kernel panic")
+        .to_owned()
+}

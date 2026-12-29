@@ -2,6 +2,8 @@
 
 use std::{ops::Range, sync::Arc};
 
+use crate::inline::InlineVec;
+
 use strided_view::{RawStridedMut, RawStridedRef};
 use thiserror::Error;
 
@@ -19,9 +21,16 @@ pub enum LayoutError {
     /// The geometry overflows the signed index space or reaches a negative index.
     #[error("layout exceeds the signed element index space")]
     IndexRange,
-    /// A transpose permutation is not a permutation of the axes.
+    /// A transpose permutation is not a permutation of the axes, or a
+    /// broadcast maps two axes to one.
     #[error("invalid axis permutation")]
     Permutation,
+    /// An axis, range or step does not fit the shape.
+    #[error("axis, range or step does not fit the shape")]
+    Bounds,
+    /// The new shape cannot describe the same elements in place.
+    #[error("the new shape cannot describe the same elements in place")]
+    Reshape,
 }
 
 /// Shape, signed element strides and an offset relative to the backing slice.
@@ -63,17 +72,17 @@ impl Repr {
                 strides: inline_strides,
             };
         }
-        let mut uninit = Arc::new_uninit_slice(2 * rank);
-        let slice = Arc::get_mut(&mut uninit).expect("fresh Arc is unique");
-        for (index, &dim) in dims.iter().enumerate() {
-            slice[index].write(dim);
+        let axes: Vec<_> = dims.iter().copied().zip(strides.iter().copied()).collect();
+        Self::spilled(&axes)
+    }
+
+    fn spilled(axes: &[(usize, isize)]) -> Self {
+        let dims = axes.iter().map(|&(dim, _)| dim);
+        let strides = axes.iter().map(|&(_, stride)| stride.cast_unsigned());
+        Self::Spilled {
+            rank: axes.len(),
+            data: dims.chain(strides).collect(),
         }
-        for (index, &stride) in strides.iter().enumerate() {
-            slice[rank + index].write(usize::from_ne_bytes(stride.to_ne_bytes()));
-        }
-        // SAFETY: every element in the 2 * rank slice was initialized above.
-        let data = unsafe { uninit.assume_init() };
-        Self::Spilled { rank, data }
     }
 
     fn rank(&self) -> usize {
@@ -133,53 +142,35 @@ impl Layout {
     /// assert_eq!(Layout::compact(&[2, 3]).unwrap().strides(), &[1, 2]);
     /// ```
     pub fn compact(dims: &[usize]) -> Result<Self, LayoutError> {
-        Ok(Self::compact_counted(dims)?.0)
+        Self::compact_with(dims.len(), |axis| dims[axis])
     }
 
-    pub(crate) fn compact_counted(dims: &[usize]) -> Result<(Self, usize), LayoutError> {
+    pub(crate) fn compact_with(
+        rank: usize,
+        extent: impl Fn(usize) -> usize,
+    ) -> Result<Self, LayoutError> {
         let mut step = 1_isize;
-        let mut inline_strides = [0_isize; 8];
-        let mut spilled = Vec::new();
-        if dims.len() > 8 {
-            spilled.reserve(dims.len());
-        }
-        for (index, &dim) in dims.iter().enumerate() {
-            if index < 8 {
-                inline_strides[index] = step;
-            } else {
-                spilled.push(step);
+        let mut next = |axis| -> Result<(usize, isize), LayoutError> {
+            let (dim, stride) = (extent(axis), step);
+            let signed = isize::try_from(dim).map_err(|_| LayoutError::IndexRange)?;
+            step = step.checked_mul(signed).ok_or(LayoutError::IndexRange)?;
+            Ok((dim, stride))
+        };
+        let repr = if rank <= 8 {
+            let (mut dims, mut strides) = ([0; 8], [0; 8]);
+            for axis in 0..rank {
+                (dims[axis], strides[axis]) = next(axis)?;
             }
-            let dim = isize::try_from(dim).map_err(|_| LayoutError::IndexRange)?;
-            step = step.checked_mul(dim).ok_or(LayoutError::IndexRange)?;
-        }
-        let repr = if dims.len() <= 8 {
-            let mut inline_dims = [0_usize; 8];
-            inline_dims[..dims.len()].copy_from_slice(dims);
             Repr::Inline {
-                rank: dims.len() as u8,
-                dims: inline_dims,
-                strides: inline_strides,
+                rank: rank as u8,
+                dims,
+                strides,
             }
         } else {
-            let mut uninit = Arc::new_uninit_slice(2 * dims.len());
-            let slice = Arc::get_mut(&mut uninit).expect("fresh Arc is unique");
-            for (index, &dim) in dims.iter().enumerate() {
-                slice[index].write(dim);
-                let stride = if index < 8 {
-                    inline_strides[index]
-                } else {
-                    spilled[index - 8]
-                };
-                slice[dims.len() + index].write(usize::from_ne_bytes(stride.to_ne_bytes()));
-            }
-            // SAFETY: every element in the 2 * rank slice was initialized above.
-            let data = unsafe { uninit.assume_init() };
-            Repr::Spilled {
-                rank: dims.len(),
-                data,
-            }
+            let axes = (0..rank).map(next).collect::<Result<Vec<_>, _>>()?;
+            Repr::spilled(&axes)
         };
-        Ok((Self { offset: 0, repr }, step as usize))
+        Ok(Self { offset: 0, repr })
     }
 
     /// Returns whether this is the offset-zero column-major compact layout.
@@ -189,24 +180,39 @@ impl Layout {
     /// assert!(Layout::compact(&[2, 3]).unwrap().is_compact());
     /// assert!(!Layout::new(&[2], &[2], 0).unwrap().is_compact());
     /// ```
+    #[inline]
     pub fn is_compact(&self) -> bool {
-        if self.offset != 0 {
-            return false;
-        }
+        self.offset == 0 && self.is_contiguous()
+    }
+
+    /// Whether the elements follow each other in column-major order from the
+    /// offset on. The stride of an axis with one element does not matter.
+    ///
+    /// ```
+    /// use tenferro_core::layout::Layout;
+    /// assert!(Layout::new(&[2, 1, 3], &[1, 7, 2], 4).unwrap().is_contiguous());
+    /// assert!(!Layout::new(&[2, 3], &[3, 1], 0).unwrap().is_contiguous());
+    /// ```
+    #[inline]
+    pub fn is_contiguous(&self) -> bool {
+        // Extents and strides of a nonempty layout are bounded by its span,
+        // so the running product fits wherever it is still compared.
         let mut step = 1_isize;
-        for (&dim, &stride) in self.dims().iter().zip(self.strides()) {
-            if stride != step {
-                return false;
-            }
-            let Ok(dim) = isize::try_from(dim) else {
-                return false;
-            };
-            let Some(next) = step.checked_mul(dim) else {
-                return false;
-            };
-            step = next;
-        }
-        true
+        let contiguous = self
+            .dims()
+            .iter()
+            .zip(self.strides())
+            .all(|(&dim, &stride)| {
+                let follows = dim == 1 || stride == step;
+                step = step.wrapping_mul(dim as isize);
+                follows
+            });
+        contiguous || self.is_empty()
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.dims().contains(&0)
     }
 
     /// Returns the logical extents, one per axis.
@@ -254,29 +260,149 @@ impl Layout {
     /// ```
     pub fn transpose(&self, perm: &[usize]) -> Result<Self, LayoutError> {
         let rank = self.repr.rank();
-        if perm.len() != rank {
+        let mut seen = vec![false; rank];
+        if perm.len() != rank
+            || perm
+                .iter()
+                .any(|&axis| axis >= rank || std::mem::replace(&mut seen[axis], true))
+        {
             return Err(LayoutError::Permutation);
         }
-        let mut seen = vec![false; rank];
-        for &axis in perm {
-            if axis >= rank || seen[axis] {
-                return Err(LayoutError::Permutation);
-            }
-            seen[axis] = true;
+        Ok(self.with_axes(
+            perm.iter()
+                .map(|&axis| (self.dims()[axis], self.strides()[axis])),
+        ))
+    }
+
+    /// Reverses the order of the axes.
+    ///
+    /// ```
+    /// use tenferro_core::layout::Layout;
+    /// let t = Layout::compact(&[2, 3]).unwrap().reversed();
+    /// assert_eq!((t.dims(), t.strides()), (&[3, 2][..], &[2, 1][..]));
+    /// ```
+    pub fn reversed(&self) -> Self {
+        let axes = self
+            .dims()
+            .iter()
+            .copied()
+            .zip(self.strides().iter().copied());
+        self.with_axes(axes.rev())
+    }
+
+    /// The same offset with other axes, whose span the caller has bounded.
+    fn with_axes(&self, axes: impl Iterator<Item = (usize, isize)>) -> Self {
+        let (dims, strides): (Vec<_>, Vec<_>) = axes.unzip();
+        Self {
+            offset: self.offset,
+            repr: Repr::from_slices(&dims, &strides),
         }
-        let dims = self.dims();
-        let strides = self.strides();
-        let mut new_dims = Vec::with_capacity(rank);
-        let mut new_strides = Vec::with_capacity(rank);
-        for &axis in perm {
-            new_dims.push(dims[axis]);
-            new_strides.push(strides[axis]);
+    }
+
+    /// Describes the same contiguous elements with other dims.
+    ///
+    /// # Errors
+    /// Returns [`LayoutError::Reshape`] when the element counts differ or the
+    /// elements are not contiguous, and [`LayoutError::IndexRange`] on
+    /// overflow.
+    ///
+    /// ```
+    /// use tenferro_core::layout::Layout;
+    /// let layout = Layout::compact(&[2, 3]).unwrap();
+    /// assert_eq!(layout.reshape(&[6]).unwrap().dims(), &[6]);
+    /// assert!(layout.reversed().reshape(&[6]).is_err());
+    /// ```
+    pub fn reshape(&self, dims: &[usize]) -> Result<Self, LayoutError> {
+        let new = Self::compact(dims)?;
+        if new.element_count()? != self.element_count()? || !self.is_contiguous() {
+            return Err(LayoutError::Reshape);
         }
-        span(&new_dims, &new_strides, self.offset)?;
         Ok(Self {
             offset: self.offset,
-            repr: Repr::from_slices(&new_dims, &new_strides),
+            ..new
         })
+    }
+
+    /// Selects every `step`-th element of `range` on one axis. A negative step
+    /// walks from the end of the range to its start.
+    ///
+    /// # Errors
+    /// Returns [`LayoutError::Bounds`] for an axis, range or step that does
+    /// not fit.
+    ///
+    /// ```
+    /// use tenferro_core::layout::Layout;
+    /// let layout = Layout::compact(&[5]).unwrap();
+    /// let odd = layout.slice(0, 1..5, 2).unwrap();
+    /// assert_eq!((odd.dims()[0], odd.strides()[0], odd.offset()), (2, 2, 1));
+    /// let reversed = layout.slice(0, 0..5, -1).unwrap();
+    /// assert_eq!((reversed.strides()[0], reversed.offset()), (-1, 4));
+    /// ```
+    pub fn slice(
+        &self,
+        axis: usize,
+        range: Range<usize>,
+        step: isize,
+    ) -> Result<Self, LayoutError> {
+        let extent = *self.dims().get(axis).ok_or(LayoutError::Bounds)?;
+        if step == 0 || range.start > range.end || range.end > extent {
+            return Err(LayoutError::Bounds);
+        }
+        let count = range.len().div_ceil(step.unsigned_abs());
+        let mut dims = self.dims().to_vec();
+        let mut strides = self.strides().to_vec();
+        dims[axis] = count;
+        if dims.contains(&0) {
+            // No element is reached, so the offset stays inside the storage.
+            strides[axis] = 0;
+            return Self::new(&dims, &strides, self.offset);
+        }
+        let first = if step > 0 { range.start } else { range.end - 1 };
+        let index = |a: isize, b: isize| a.checked_mul(b).ok_or(LayoutError::IndexRange);
+        let offset = index(strides[axis], first as isize)?
+            .checked_add(self.offset)
+            .ok_or(LayoutError::IndexRange)?;
+        // The stride of a single element is never applied.
+        strides[axis] = if count == 1 {
+            0
+        } else {
+            index(strides[axis], step)?
+        };
+        Self::new(&dims, &strides, offset)
+    }
+
+    /// Repeats elements along new or unit axes. Input axis `i` becomes output
+    /// axis `axes[i]`, and its extent is 1 or that of the output axis.
+    ///
+    /// # Errors
+    /// Returns [`LayoutError::RankMismatch`] unless `axes` names one axis per
+    /// input axis, [`LayoutError::Permutation`] if it names one twice, and
+    /// [`LayoutError::Bounds`] if an axis or extent does not fit.
+    ///
+    /// ```
+    /// use tenferro_core::layout::Layout;
+    /// let row = Layout::compact(&[3]).unwrap();
+    /// let matrix = row.broadcast_in_dim(&[2, 3], &[1]).unwrap();
+    /// assert_eq!(matrix.strides(), &[0, 1]);
+    /// ```
+    pub fn broadcast_in_dim(&self, dims: &[usize], axes: &[usize]) -> Result<Self, LayoutError> {
+        if axes.len() != self.dims().len() {
+            return Err(LayoutError::RankMismatch);
+        }
+        let mut strides = vec![0; dims.len()];
+        let mut seen = vec![false; dims.len()];
+        for ((&axis, &extent), &stride) in axes.iter().zip(self.dims()).zip(self.strides()) {
+            let target = *dims.get(axis).ok_or(LayoutError::Bounds)?;
+            if std::mem::replace(&mut seen[axis], true) {
+                return Err(LayoutError::Permutation);
+            }
+            if extent == target {
+                strides[axis] = stride;
+            } else if extent != 1 {
+                return Err(LayoutError::Bounds);
+            }
+        }
+        Self::new(dims, &strides, self.offset)
     }
 
     /// Returns the enclosing range of reachable element indices, including holes.
@@ -301,54 +427,7 @@ impl Layout {
     /// assert!(!Layout::new(&[2, 2], &[1, 1], 0).unwrap().is_injective());
     /// ```
     pub fn is_injective(&self) -> bool {
-        if self.is_compact() || self.dims().contains(&0) {
-            return true;
-        }
-        let Ok(count) = self.element_count() else {
-            return false;
-        };
-        if count <= 1 {
-            return true;
-        }
-        let dims = self.dims();
-        let strides = self.strides();
-        if count <= 65_536 {
-            let mut seen = std::collections::HashSet::with_capacity(count);
-            for linear in 0..count {
-                let mut index = linear;
-                let mut offset = self.offset;
-                for (&dim, &stride) in dims.iter().zip(strides) {
-                    let coordinate = (index % dim) as isize;
-                    index /= dim;
-                    let Some(delta) = coordinate.checked_mul(stride) else {
-                        return false;
-                    };
-                    let Some(next) = offset.checked_add(delta) else {
-                        return false;
-                    };
-                    offset = next;
-                }
-                if !seen.insert(offset) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        let mut axes: Vec<(usize, usize)> = dims
-            .iter()
-            .zip(strides)
-            .filter(|(dim, _)| **dim > 1)
-            .map(|(&dim, &stride)| (dim, stride.unsigned_abs()))
-            .collect();
-        axes.sort_unstable_by_key(|&(_, stride)| stride);
-        let mut covered = 0_u128;
-        for (dim, stride) in axes {
-            if stride == 0 || (covered > 0 && stride as u128 <= covered) {
-                return false;
-            }
-            covered += (dim as u128 - 1) * stride as u128;
-        }
-        true
+        self.is_contiguous() || strided_view::is_injective_layout(self.dims(), self.strides())
     }
 
     pub(crate) fn element_count(&self) -> Result<usize, LayoutError> {
@@ -358,20 +437,16 @@ impl Layout {
             .ok_or(LayoutError::IndexRange)
     }
 
-    pub(crate) fn offset_at(&self, mut linear: usize) -> Result<isize, LayoutError> {
-        let mut offset = self.offset;
-        for (&dim, &stride) in self.dims().iter().zip(self.strides()) {
-            if dim == 0 {
-                return Err(LayoutError::IndexRange);
-            }
-            let coordinate = (linear % dim) as isize;
-            linear /= dim;
-            let delta = coordinate
-                .checked_mul(stride)
-                .ok_or(LayoutError::IndexRange)?;
-            offset = offset.checked_add(delta).ok_or(LayoutError::IndexRange)?;
+    /// Storage offsets of the elements in column-major order of the indices.
+    pub(crate) fn offsets(&self) -> Offsets<'_> {
+        let mut index = InlineVec::new();
+        self.dims().iter().for_each(|_| index.push(0));
+        Offsets {
+            layout: self,
+            index,
+            offset: self.offset,
+            left: self.element_count().unwrap_or(0),
         }
-        Ok(offset)
     }
 
     /// Borrows an initialised host slice as a checked strided descriptor.
@@ -402,6 +477,16 @@ impl Layout {
             self.strides(),
             self.offset - start as isize,
         )
+    }
+
+    /// The mutable counterpart of [`Self::raw_span_ref`].
+    pub(crate) fn raw_span_mut<'a, T>(
+        &'a self,
+        data: &'a mut [T],
+        start: usize,
+    ) -> strided_view::Result<RawStridedMut<'a, T>> {
+        let offset = self.offset - start as isize;
+        RawStridedMut::new(data, self.dims(), self.strides(), offset)
     }
 
     /// Borrows an exclusive initialised slice as a checked mutable descriptor.
@@ -454,11 +539,44 @@ impl Layout {
     }
 }
 
+/// See [`Layout::offsets`].
+pub(crate) struct Offsets<'a> {
+    layout: &'a Layout,
+    index: InlineVec<usize, 8>,
+    offset: isize,
+    left: usize,
+}
+
+impl Iterator for Offsets<'_> {
+    type Item = usize;
+
+    #[inline]
+    fn next(&mut self) -> Option<usize> {
+        self.left = self.left.checked_sub(1)?;
+        let current = self.offset as usize;
+        let axes = self.layout.dims().iter().zip(self.layout.strides());
+        for (index, (&dim, &stride)) in self.index.iter_mut().zip(axes) {
+            if *index + 1 < dim {
+                *index += 1;
+                self.offset += stride;
+                break;
+            }
+            // Every offset stays between those of reachable elements.
+            self.offset -= stride * *index as isize;
+            *index = 0;
+        }
+        Some(current)
+    }
+}
+
 fn span(dims: &[usize], strides: &[isize], offset: isize) -> Result<Range<usize>, LayoutError> {
     if dims.len() != strides.len() {
         return Err(LayoutError::RankMismatch);
     }
     let origin = usize::try_from(offset).map_err(|_| LayoutError::IndexRange)?;
+    if dims.iter().any(|&dim| dim > isize::MAX as usize) {
+        return Err(LayoutError::IndexRange);
+    }
     if dims.contains(&0) {
         return Ok(origin..origin);
     }
@@ -484,7 +602,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn offset_at_rejects_zero_extent() {
-        assert!(Layout::compact(&[0]).unwrap().offset_at(0).is_err());
+    fn offsets_walk_the_indices_in_column_major_order() {
+        let offsets = |layout: &Layout| layout.offsets().collect::<Vec<_>>();
+        let compact = Layout::compact(&[2, 3]).unwrap();
+        assert_eq!(offsets(&compact), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(offsets(&compact.reversed()), [0, 2, 4, 1, 3, 5]);
+        let signed = Layout::new(&[3, 1, 2], &[-2, isize::MAX, 0], 5).unwrap();
+        assert_eq!(offsets(&signed), [5, 3, 1, 5, 3, 1]);
+        assert_eq!(offsets(&Layout::compact(&[]).unwrap()), [0]);
+        assert!(offsets(&Layout::compact(&[2, 0]).unwrap()).is_empty());
+        let mut high = vec![1; 9];
+        high[8] = 3;
+        assert_eq!(offsets(&Layout::compact(&high).unwrap()), [0, 1, 2]);
     }
 }

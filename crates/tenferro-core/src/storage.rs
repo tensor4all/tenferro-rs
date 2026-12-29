@@ -1,21 +1,241 @@
-//! Native and imported host storage (S1).
+//! Where bytes live and who owns them (S1–S6).
 
 mod native;
-pub use native::HostPool;
 pub(crate) use native::Native;
+pub use native::{HostPool, PoolStats};
 
-use crate::tensor::{Element, TensorError};
+use crate::{
+    error::Error,
+    tensor::{Element, ExternalType, TensorError},
+};
 use std::{
     any::Any,
+    fmt,
     mem::MaybeUninit,
+    num::NonZeroU64,
     ops::Range,
     ptr::NonNull,
     slice,
     sync::{
-        atomic::{fence, Ordering},
+        atomic::{fence, AtomicU64, Ordering},
         Arc,
     },
 };
+
+/// The bytes of a tensor. Cloning shares them.
+#[derive(Clone)]
+pub(crate) enum Storage {
+    Host(HostBlock),
+    Device(DeviceBlock),
+    External(ExternalPayload),
+    /// An output that the entry has not allocated yet, or a donated operand
+    /// whose storage moved into its target. No user can reach such a tensor.
+    Vacant,
+}
+
+impl Storage {
+    pub(crate) fn host(&self) -> Option<&HostBlock> {
+        match self {
+            Self::Host(block) => Some(block),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_vacant(&self) -> bool {
+        matches!(self, Self::Vacant)
+    }
+
+    /// K3b: storage that may be written through this handle alone.
+    #[inline]
+    pub(crate) fn check_writable(&self) -> Result<(), Error> {
+        let (writable, exclusive) = match self {
+            Self::Host(block) => return Ok(block.check_writable()?),
+            Self::Device(block) => (block.0.is_writable(), is_unique(&block.0)),
+            Self::External(_) | Self::Vacant => (false, false),
+        };
+        match (writable, exclusive) {
+            (true, true) => Ok(()),
+            (true, false) => Err(TensorError::SharedStorage.into()),
+            (false, _) => Err(TensorError::ReadOnly.into()),
+        }
+    }
+
+    /// S2: storage whose elements an output may take over. Adopted host
+    /// buffers stay with the owner that releases them.
+    pub(crate) fn is_donatable(&self) -> bool {
+        match self {
+            Self::Host(block) => block.is_native() && block.check_writable().is_ok(),
+            Self::Device(_) => self.check_writable().is_ok(),
+            Self::External(_) | Self::Vacant => false,
+        }
+    }
+
+    /// Whether the allocation holds elements `0..end` of `size` bytes.
+    pub(crate) fn holds(&self, end: usize, size: usize) -> bool {
+        match self {
+            Self::Host(block) => end <= block.len,
+            Self::Device(block) => end
+                .checked_mul(size)
+                .is_some_and(|bytes| bytes <= block.0.byte_len()),
+            Self::External(_) => true,
+            Self::Vacant => false,
+        }
+    }
+
+    /// Bytes of an element span, comparable within one address space (K3).
+    pub(crate) fn reach(&self, span: Range<usize>, size: usize) -> Result<Reach, Error> {
+        let (space, base) = match self {
+            Self::Host(block) => (0, block.base.as_ptr().addr()),
+            Self::Device(block) => (block.0.allocation().get(), block.0.byte_offset()),
+            // Opaque payloads and missing storage expose no bytes.
+            Self::External(_) | Self::Vacant => return Ok(Reach::NONE),
+        };
+        let address = |index: usize| {
+            let bytes = index.checked_mul(size)?;
+            base.checked_add(bytes)
+        };
+        match (address(span.start), address(span.end)) {
+            (Some(start), Some(end)) => Ok(Reach { space, start, end }),
+            _ => Err(Error::Layout),
+        }
+    }
+}
+
+/// A byte range inside host memory (space 0) or one device allocation.
+#[derive(Clone, Copy)]
+pub(crate) struct Reach {
+    space: u64,
+    start: usize,
+    end: usize,
+}
+
+impl Reach {
+    const NONE: Self = Self {
+        space: 0,
+        start: 0,
+        end: 0,
+    };
+
+    pub(crate) fn overlaps(self, other: Self) -> bool {
+        // Empty ranges overlap nothing.
+        self.space == other.space && self.start.max(other.start) < self.end.min(other.end)
+    }
+}
+
+/// Identity of one ordered device stream and its memory (S3).
+///
+/// ```
+/// use tenferro_core::storage::Domain;
+/// assert_ne!(Domain::new(), Domain::new());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Domain(NonZeroU64);
+
+impl Domain {
+    /// Creates a domain that differs from every other one of the process.
+    ///
+    /// ```
+    /// let domain = tenferro_core::storage::Domain::new();
+    /// assert_eq!(domain, domain);
+    /// ```
+    #[allow(clippy::new_without_default)] // Each call gives another identity.
+    pub fn new() -> Self {
+        Self(next_id())
+    }
+}
+
+/// Process-wide identity for domains and device allocations.
+fn next_id() -> NonZeroU64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    // 2^64 increments cannot happen; the fallback only avoids a panic path.
+    NonZeroU64::new(id).unwrap_or(NonZeroU64::MIN)
+}
+
+/// Identity of one device allocation, shared by overlapping imports of it.
+///
+/// ```
+/// use tenferro_core::storage::AllocationId;
+/// assert_ne!(AllocationId::new(), AllocationId::new());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AllocationId(NonZeroU64);
+
+impl AllocationId {
+    /// Creates a new identity. A reused address starts with a new one.
+    ///
+    /// ```
+    /// let _ = tenferro_core::storage::AllocationId::new();
+    /// ```
+    #[allow(clippy::new_without_default)] // Each call gives another identity.
+    pub fn new() -> Self {
+        Self(next_id())
+    }
+
+    fn get(self) -> u64 {
+        self.0.get()
+    }
+}
+
+/// Device memory of one tensor allocation, implemented by a backend (S3).
+///
+/// Dropping the box is the release: on any thread, the implementation hands
+/// the allocation and its completion frontier to retirement state that may
+/// outlive the engine.
+///
+/// ```
+/// use tenferro_core::storage::{AllocationId, DeviceMemory, Domain};
+/// #[derive(Debug)]
+/// struct Fake(Domain, AllocationId);
+/// impl DeviceMemory for Fake {
+///     fn domain(&self) -> Domain { self.0 }
+///     fn allocation(&self) -> AllocationId { self.1 }
+///     fn byte_len(&self) -> usize { 64 }
+/// }
+/// let memory: Box<dyn DeviceMemory> = Box::new(Fake(Domain::new(), AllocationId::new()));
+/// assert!(memory.is_writable());
+/// ```
+pub trait DeviceMemory: Any + fmt::Debug + Send + Sync {
+    /// The domain whose stream orders all work on this memory.
+    fn domain(&self) -> Domain;
+
+    /// The allocation that these bytes are part of.
+    fn allocation(&self) -> AllocationId;
+
+    /// Usable bytes from [`byte_offset`](Self::byte_offset) on.
+    fn byte_len(&self) -> usize;
+
+    /// Start of these bytes within the allocation. Only imports that share an
+    /// allocation need another value than zero.
+    fn byte_offset(&self) -> usize {
+        0
+    }
+
+    /// Whether kernels may write here. Imports are read-only.
+    fn is_writable(&self) -> bool {
+        true
+    }
+
+    /// Why the memory must not be used now, if work that may write it has no
+    /// proven completion (S5).
+    fn quarantine(&self) -> Option<String> {
+        None
+    }
+}
+
+/// Shared ownership of device memory.
+#[derive(Clone)]
+pub(crate) struct DeviceBlock(Arc<Box<dyn DeviceMemory>>);
+
+impl DeviceBlock {
+    pub(crate) fn new(memory: Box<dyn DeviceMemory>) -> Self {
+        Self(Arc::new(memory))
+    }
+
+    pub(crate) fn memory(&self) -> &dyn DeviceMemory {
+        &**self.0
+    }
+}
 
 /// One host allocation shared by tensors (S1).
 ///
@@ -71,16 +291,8 @@ impl HostBlock {
         }
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.len
-    }
-
-    pub(crate) fn is_native(&self) -> bool {
+    fn is_native(&self) -> bool {
         matches!(self.owner, Owner::Native(_))
-    }
-
-    pub(crate) fn base_address(&self) -> usize {
-        self.base.as_ptr().addr()
     }
 
     /// K3b: storage that may be written through this handle alone.
@@ -102,6 +314,7 @@ impl HostBlock {
     /// # Safety
     /// `T` is the element type of the block and every element of `span` is
     /// initialised.
+    #[inline]
     pub(crate) unsafe fn span<T: Element>(&self, span: Range<usize>) -> Option<&[T]> {
         if span.start > span.end || span.end > self.len {
             return None;
@@ -118,6 +331,7 @@ impl HostBlock {
     /// # Safety
     /// `T` is the element type of the block. A caller that treats the elements
     /// as initialised, or leaves them uninitialised, answers for S6 and K2.
+    #[inline]
     pub(crate) unsafe fn span_mut<T: Element>(
         &mut self,
         span: Range<usize>,
@@ -144,6 +358,7 @@ impl HostBlock {
 /// a holder of `&mut` to a handle that reads a count of one stays alone. The
 /// fence pairs with the release decrement of every dropped handle, so their
 /// reads happen before a later write.
+#[inline]
 fn is_unique<T: ?Sized>(owner: &Arc<T>) -> bool {
     if Arc::strong_count(owner) != 1 {
         return false;
@@ -152,7 +367,8 @@ fn is_unique<T: ?Sized>(owner: &Arc<T>) -> bool {
     true
 }
 
-/// Shared, type-erased ownership of an external payload. It has no byte view.
+/// Shared, type-erased ownership of an external payload. It has no byte view;
+/// the only access is by the concrete type (S1).
 ///
 /// # Examples
 /// ```
@@ -162,10 +378,13 @@ fn is_unique<T: ?Sized>(owner: &Arc<T>) -> bool {
 /// assert!(payload.get::<u64>().is_none());
 /// ```
 #[derive(Clone)]
-pub struct ExternalPayload(Arc<dyn Any + Send + Sync>);
+pub struct ExternalPayload {
+    owner: Arc<dyn Any + Send + Sync>,
+    ty: ExternalType,
+}
 
 impl ExternalPayload {
-    /// Own a payload without exposing its representation.
+    /// Owns a payload without exposing its representation.
     ///
     /// # Examples
     /// ```
@@ -173,10 +392,13 @@ impl ExternalPayload {
     /// assert_eq!(payload.get::<u32>(), Some(&42));
     /// ```
     pub fn new<T: Send + Sync + 'static>(value: T) -> Self {
-        Self(Arc::new(value))
+        Self {
+            owner: Arc::new(value),
+            ty: ExternalType::of::<T>(),
+        }
     }
 
-    /// Borrow the payload only when its concrete type matches.
+    /// Borrows the payload only when its concrete type matches.
     ///
     /// # Examples
     /// ```
@@ -184,7 +406,24 @@ impl ExternalPayload {
     /// assert_eq!(payload.get::<i32>(), None);
     /// ```
     pub fn get<T: 'static>(&self) -> Option<&T> {
-        self.0.downcast_ref()
+        self.owner.downcast_ref()
+    }
+
+    /// The identity of the payload's type.
+    ///
+    /// # Examples
+    /// ```
+    /// use tenferro_core::{storage::ExternalPayload, tensor::ExternalType};
+    /// assert_eq!(ExternalPayload::new(1_u8).ty(), ExternalType::of::<u8>());
+    /// ```
+    pub fn ty(&self) -> ExternalType {
+        self.ty
+    }
+}
+
+impl fmt::Debug for ExternalPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("ExternalPayload").field(&self.ty).finish()
     }
 }
 
@@ -281,6 +520,15 @@ impl<T> ReadOnlyHost<T> {
         // SAFETY (S1, S6): the constructor established provenance, alignment,
         // immutability and validity for the entire span, and the range fits it.
         Some(unsafe { std::slice::from_raw_parts(self.ptr.as_ptr().add(range.start), count) })
+    }
+}
+
+impl<T> fmt::Debug for ReadOnlyHost<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReadOnlyHost")
+            .field("len", &self.len)
+            .field("span_initialised", &self.span_initialised)
+            .finish_non_exhaustive()
     }
 }
 

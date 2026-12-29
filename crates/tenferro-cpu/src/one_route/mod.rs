@@ -10,6 +10,14 @@ use tenferro_core::engine::{Device, Engine, Execution};
 pub struct Cpu(Option<threadteam::Pool>);
 impl Device for Cpu {}
 
+impl std::fmt::Debug for Cpu {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cpu")
+            .field("pool", &self.0.is_some())
+            .finish()
+    }
+}
+
 /// Checked CPU access for a validated execution borrow.
 ///
 /// ```
@@ -62,7 +70,7 @@ pub fn engine(pool: threadteam::Pool) -> Engine {
 mod tests {
     use super::*;
     use tenferro_core::{
-        op::{apply, Call, Dims, Error, Meta, Metas, Op, Shapes},
+        op::{apply, Call, Dims, Error, Meta, Metas, Op, Shapes, NO_INPUTS},
         tensor::DType,
     };
 
@@ -71,10 +79,7 @@ mod tests {
 
     impl Op for Probe {
         fn infer(&self, _: &mut Shapes, _: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
-            outputs.push(Meta {
-                dtype: DType::F64,
-                dims: Dims::new(&[1]),
-            });
+            outputs.push(Meta::new(DType::F64, Dims::new(&[1])));
             Ok(())
         }
 
@@ -82,17 +87,16 @@ mod tests {
             let (execution, _, mut targets) = call.open(self)?;
             let cpu = execution.cpu().ok_or(Error::Unsupported)?;
             let _ = cpu.pool();
-            targets[0].acquire_fresh::<f64>()?.fill(1.0);
-            Ok(())
+            targets[0].acquire_fresh::<f64>()?.fill(1.0)
         }
     }
 
     #[test]
     fn cpu_resources_and_pool_accessors() {
         let mut serial_engine = serial();
-        apply(&Probe, &mut serial_engine, &[]).unwrap();
+        apply(&Probe, &mut serial_engine, NO_INPUTS).unwrap();
         let pool = threadteam::Pool::builder().threads(1).build().unwrap();
         let mut pooled = engine(pool);
-        apply(&Probe, &mut pooled, &[]).unwrap();
+        apply(&Probe, &mut pooled, NO_INPUTS).unwrap();
     }
 }

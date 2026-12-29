@@ -13,19 +13,22 @@
 //!   median of the 30 paired per-call differences.
 //! - A/A control is two identical bare arms. A run is valid when the median
 //!   absolute A/A paired difference is at most `max(5 ns, 10% of the bare
-//!   median)`; otherwise rerun once and retain both attempts.
+//!   median)`; otherwise the gate reports INVALID, never PASS: rerun once and
+//!   retain both attempts.
+//! - Both arms take their input through `black_box`.
 //! - Gate at n = 4: median(ours - bare) <= 60 ns.
 
 use num_complex::Complex64;
 use rustfft::{Fft, FftPlanner};
 use std::{
     alloc::{GlobalAlloc, Layout as AllocLayout, System},
+    hint::black_box,
     sync::atomic::{AtomicUsize, Ordering},
     time::Instant,
 };
 use tenferro_core::{op::apply, tensor::Tensor};
 use tenferro_cpu::one_route::serial;
-use tenferro_one_route_fft::{C2c, Normalisation};
+use tenferro_one_route_fft::{C2c, Direction, Normalisation};
 
 struct CountingAlloc;
 static ALLOCS: AtomicUsize = AtomicUsize::new(0);
@@ -55,20 +58,20 @@ unsafe impl GlobalAlloc for CountingAlloc {
 static GLOBAL: CountingAlloc = CountingAlloc;
 
 fn bare_call(values: &[Complex64], plan: &std::sync::Arc<dyn Fft<f64>>, scratch: &mut [Complex64]) {
-    let mut data = values.to_vec();
+    let mut data = black_box(values).to_vec();
     plan.process_with_scratch(&mut data, scratch);
-    std::hint::black_box(data);
+    black_box(data);
 }
 
 fn constant_call(n: usize, plan: &std::sync::Arc<dyn Fft<f64>>, scratch: &mut [Complex64]) {
     let mut data = vec![Complex64::new(1.0, 0.5); n];
     plan.process_with_scratch(&mut data, scratch);
-    std::hint::black_box(data);
+    black_box(data);
 }
 
 fn ours_call(op: &C2c, engine: &mut tenferro_core::engine::Engine, input: &Tensor) {
-    let out = apply(op, engine, &[input]).unwrap();
-    std::hint::black_box(out);
+    let out = apply(op, engine, [black_box(input)]).unwrap();
+    black_box(out);
 }
 
 fn median(values: &mut [f64]) -> f64 {
@@ -90,7 +93,7 @@ fn main() {
         let mut engine = serial();
         let op = C2c {
             axis: -1,
-            inverse: false,
+            direction: Direction::Forward,
             normalisation: Normalisation::Backward,
         };
         let plan = FftPlanner::<f64>::new().plan_fft_forward(n);
@@ -189,14 +192,11 @@ fn main() {
             constant_call(n, &plan, &mut scratch);
         }
         let constant_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / 100.0;
-        let gate = if n == 4 {
-            if diff_median <= 60.0 {
-                "PASS"
-            } else {
-                "FAIL"
-            }
-        } else {
-            "REPORT"
+        let gate = match (n, valid) {
+            (4, false) => "INVALID",
+            (4, true) if diff_median <= 60.0 => "PASS",
+            (4, true) => "FAIL",
+            _ => "REPORT",
         };
         let line = format!(
             "SUMMARY length={n} reps={reps} blocks={blocks} ours_median_ns={ours_median:.2} bare_median_ns={bare_median:.2} diff_median_ns={diff_median:.2} constant_median_ns={constant_median:.2} constant_diff_median_ns={constant_diff_median:.2} aa_median_abs_ns={aa_median_abs:.2} aa_limit_ns={validity:.2} valid={valid} ours_alloc_per_call={ours_alloc:.2} bare_alloc_per_call={bare_alloc:.2} constant_alloc_per_call={constant_alloc:.2} gate={gate}"

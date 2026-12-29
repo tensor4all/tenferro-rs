@@ -1,0 +1,73 @@
+use crate::tensor::TensorError;
+
+/// Failure of validation or execution.
+///
+/// ```
+/// use tenferro_core::op::Error;
+/// assert_eq!(Error::Shape.to_string(), "invalid operation shape or arity");
+/// ```
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// Invalid inferred or supplied geometry, or a foreign symbolic extent.
+    #[error("invalid operation shape or arity")]
+    Shape,
+    /// No kernel for this invocation.
+    #[error("unsupported invocation")]
+    Unsupported,
+    /// The call belongs to a different op instance.
+    #[error("validated call opened by a different op")]
+    WrongOp,
+    /// A kernel returned without a complete output.
+    #[error("output was not completed")]
+    Unwritten,
+    /// A target layout is not injective or falls outside its storage.
+    #[error("invalid target layout")]
+    Layout,
+    /// A fresh-only operation was requested on an initialized target.
+    #[error("target is not fresh")]
+    NotFresh,
+    /// An initialized-only operation was requested on a fresh target.
+    #[error("target is not initialized")]
+    NotInitialised,
+    /// A deferred output was written before, or allocated twice, or an exact
+    /// output was given a second shape (O3).
+    #[error("output extent was published out of order")]
+    Extent,
+    /// Two destination or read spans overlap physically.
+    #[error("target overlaps another operand")]
+    Overlap,
+    /// A combine coefficient is not representable in the output dtype.
+    #[error("combine coefficient is not representable in the output dtype")]
+    Coefficient,
+    /// A submission token does not belong to the current acquisition of this
+    /// target (K2).
+    #[error("submission token is not for this acquisition of the target")]
+    Token,
+    /// The memory is not where this engine executes; transfers are explicit.
+    #[error("operand is not in the memory of this engine")]
+    Placement,
+    /// Device memory of another domain; only a transfer crosses domains (S4).
+    #[error("device operand belongs to another domain")]
+    Domain,
+    /// Unproven device work may still write this storage (S5, E5).
+    #[error("device storage is quarantined: {0}")]
+    Quarantined(String),
+    /// A panic or unproven completion broke this engine; recovery is required.
+    #[error("engine broken: {0}")]
+    EngineBroken(String),
+    /// Recovery failed; the engine stays broken with its original cause (E5a).
+    #[error(
+        "engine broken: {cause}; recovery failed: {reason}; \
+         the device context, and usually the process, must be restarted"
+    )]
+    RecoveryFailed {
+        /// What broke the engine first.
+        cause: String,
+        /// Why the backend could not recover.
+        reason: String,
+    },
+    /// The tensor cannot be constructed or mapped.
+    #[error(transparent)]
+    Tensor(#[from] TensorError),
+}
