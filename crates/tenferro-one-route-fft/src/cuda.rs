@@ -73,6 +73,19 @@ pub fn plan_stats() -> PlanStats {
     }
 }
 
+/// Lets the `nth` launch of cuFFT on this thread fail, counted from one, as if
+/// cuFFT had refused it (feature `test-hooks`).
+///
+/// # Examples
+///
+/// ```
+/// tenferro_one_route_fft::cuda::fail_launch(2);
+/// ```
+#[cfg(feature = "test-hooks")]
+pub fn fail_launch(nth: u32) {
+    ffi::faults::arm(nth);
+}
+
 /// The version of cuFFT, which this loads if necessary.
 ///
 /// # Errors
@@ -164,10 +177,21 @@ pub(crate) fn transform(
     let out = (target, &layout);
     // SAFETY: `y` is a compact target, and `source`, `lines` and `runs` were
     // made for it. The code below keeps the plans until the stream is idle.
-    let enqueued = unsafe { enqueue(e, &source, &lines, &runs, scale, dtype, out) };
+    let mut launched = false;
+    let enqueued = unsafe {
+        enqueue(
+            e,
+            &source,
+            &lines,
+            &runs,
+            scale,
+            (out, dtype),
+            &mut launched,
+        )
+    };
     if !runs.is_empty() {
         // Launches may be queued after an error too.
-        let idle = e.wait();
+        let idle = if launched { e.wait() } else { Ok(()) };
         if idle.is_err() {
             plan::QUARANTINED.fetch_add(runs.len() as u64, Ordering::Relaxed);
         } else {
@@ -225,7 +249,7 @@ fn plans(
 }
 
 /// Enqueues the copy that `source` needs, all launches of `runs`, and the
-/// scaling.
+/// scaling. `launched` tells whether a launch may still be running.
 ///
 /// # Safety
 /// The memory of `y` is the target of the running call. Its compact layout
@@ -238,8 +262,8 @@ unsafe fn enqueue(
     lines: &Lines,
     runs: &Runs,
     scale: Option<f64>,
-    dtype: DType,
-    y: (&Memory, &Layout),
+    (y, dtype): ((&Memory, &Layout), DType),
+    launched: &mut bool,
 ) -> Result<(), Error> {
     let copied = match *source {
         Source::Target { conj: true } => Some((y, true)),
@@ -259,7 +283,7 @@ unsafe fn enqueue(
     // SAFETY: the lines of all launches are the elements of a compact tensor,
     // which both operands hold. The plans and their work areas are the only
     // other resources, and the caller keeps them.
-    unsafe {
+    let submitted = unsafe {
         e.with_raw(Vec::new(), |scope| {
             let to = scope.write(y.0)?;
             let from = match *source {
@@ -275,7 +299,11 @@ unsafe fn enqueue(
             }
             Ok(())
         })
-    }?;
+    };
+    // After an ordinary error the engine has waited until the stream was idle,
+    // or it has enqueued nothing.
+    *launched = matches!(submitted, Ok(()) | Err(Error::EngineBroken(_)));
+    submitted?;
     let Some(scale) = scale else {
         return Ok(());
     };

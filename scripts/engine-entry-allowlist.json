@@ -1,6 +1,7 @@
 {
   "CUDA engine open": {},
   "CUDA raw scope": {
+    "crates/tenferro-gpu/src/cuda/one_route/faults.rs::Cuda::break_runtime": "test hook (feature test-hooks, off in production): a panic through the runtime's own closure is the only way to cause its terminal failure on a healthy device (#3454 test 5); it enqueues nothing",
     "crates/tenferro-gpu/src/cuda/one_route/raw.rs::Cuda::submit": "the raw scope of the validated route (#3453 E6): every submission of its engine reserves its resources and closes the scope here, also after an error or a panic",
     "crates/tenferro-gpu/src/cuda/runtime.rs::CudaRuntime::with_raw_locked": "the new CUDA path's one raw-scope entry (#2208 U1/U4): it holds the runtime's submission lock and hands the caller the runtime's own stream and registered addresses, so vendor libraries and future kernels run ordered on it",
     "crates/tenferro-gpu/src/cuda/transfer.rs::submit_download": "explicit device-to-host transfer into a pinned buffer (#2208 U1): the raw scope carries the runtime's own stream and orders the copy, and the pinned destination stays alive in the pending package until its completion is observed",

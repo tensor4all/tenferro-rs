@@ -231,16 +231,22 @@ impl Cuda {
     /// Waits for all submitted work and destroys what it kept.
     pub(super) fn synchronize(&mut self) -> Result<(), rt::Error> {
         self.barriers += 1;
-        // The runtime looks for finished work before its barrier and not after.
-        // Only the second look releases what was still running, and reports it
-        // if that work failed.
-        let idle = self
-            .runtime
-            .synchronize()
-            .and_then(|()| self.runtime.observe());
+        let idle = self.prove_idle();
         // Whatever is on the list is finished, also if the wait failed.
         self.retirement.drain();
         idle
+    }
+
+    fn prove_idle(&mut self) -> Result<(), rt::Error> {
+        #[cfg(feature = "test-hooks")]
+        if let Some(failure) = self.faults.proof() {
+            return Err(failure);
+        }
+        // The runtime looks for finished work before its barrier and not after.
+        // Only the second look releases what was still running, and reports it
+        // if that work failed.
+        self.runtime.synchronize()?;
+        self.runtime.observe()
     }
 
     /// Waits for all submitted work, on behalf of a kernel.

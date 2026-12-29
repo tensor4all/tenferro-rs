@@ -96,8 +96,8 @@ impl Cufft {
     fn resolve(library: Library) -> Result<Self, Error> {
         // SAFETY: each field has the type that `cufft.h` declares for the
         // function of this name.
-        unsafe {
-            Ok(Self {
+        let table = unsafe {
+            Self {
                 get_version: symbol(&library, "cufftGetVersion")?,
                 create: symbol(&library, "cufftCreate")?,
                 set_auto_allocation: symbol(&library, "cufftSetAutoAllocation")?,
@@ -109,8 +109,11 @@ impl Cufft {
                 exec_z2z: symbol(&library, "cufftExecZ2Z")?,
                 destroy: symbol(&library, "cufftDestroy")?,
                 _library: Some(library),
-            })
-        }
+            }
+        };
+        #[cfg(feature = "test-hooks")]
+        let table = faults::install(table);
+        Ok(table)
     }
 }
 
@@ -156,6 +159,59 @@ pub(super) fn check(function: &str, status: Status) -> Result<(), Error> {
     Err(Error::Device(format!(
         "{function} failed with status {status} ({name})"
     )))
+}
+
+/// Launches that fail on demand, in the table of cuFFT (feature `test-hooks`).
+#[cfg(feature = "test-hooks")]
+pub(super) mod faults {
+    use std::cell::Cell;
+
+    use super::{c_void, Cufft, Exec, Handle, OnceLock, Status};
+
+    const INTERNAL_ERROR: Status = 5;
+    const EXEC_FAILED: Status = 6;
+
+    /// The launches of cuFFT itself, for C2C and Z2Z.
+    static VENDOR: OnceLock<[Exec; 2]> = OnceLock::new();
+
+    thread_local! {
+        /// Launches up to the one that fails, or zero.
+        static LEFT: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// Lets the `nth` launch of this thread fail, counted from one.
+    pub(in crate::cuda) fn arm(nth: u32) {
+        LEFT.set(nth);
+    }
+
+    pub(super) fn install(cufft: Cufft) -> Cufft {
+        VENDOR.get_or_init(|| [cufft.exec_c2c, cufft.exec_z2z]);
+        Cufft {
+            exec_c2c: exec::<0>,
+            exec_z2z: exec::<1>,
+            ..cufft
+        }
+    }
+
+    /// # Safety
+    /// As for the launch of cuFFT that it stands for.
+    pub(super) unsafe extern "C" fn exec<const KIND: usize>(
+        plan: Handle,
+        from: *mut c_void,
+        to: *mut c_void,
+        direction: i32,
+    ) -> Status {
+        let left = LEFT.get();
+        LEFT.set(left.saturating_sub(1));
+        if left == 1 {
+            return EXEC_FAILED;
+        }
+        match VENDOR.get() {
+            // SAFETY: forwarded to the caller.
+            Some(vendor) => unsafe { vendor[KIND](plan, from, to, direction) },
+            None => INTERNAL_ERROR,
+        }
+    }
 }
 
 #[cfg(test)]

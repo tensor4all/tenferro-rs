@@ -45,7 +45,8 @@ jobs:
       - run: cargo miri test --locked -p tenferro-core
 
   # Type-checks the CUDA code and its tests. No GPU and no CUDA toolkit is
-  # involved, so success says nothing about behaviour on a device.
+  # involved, so success says nothing about behaviour on a device. The check is
+  # of the code as it ships; the lints also cover the failures made for tests.
   cuda-compile:
     if: github.event.action != 'edited' || github.event.changes.base != null
     runs-on: ubuntu-24.04
@@ -59,4 +60,4 @@ jobs:
           components: clippy
       - run: rustc --version
       - run: cargo check --locked -p tenferro-gpu -p tenferro-one-route-fft --features cuda --all-targets
-      - run: cargo clippy --locked --no-deps -p tenferro-gpu -p tenferro-one-route-fft --features cuda --all-targets -- -D warnings
+      - run: cargo clippy --locked --no-deps -p tenferro-gpu -p tenferro-one-route-fft --features cuda,test-hooks --all-targets -- -D warnings

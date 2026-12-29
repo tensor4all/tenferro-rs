@@ -48,3 +48,14 @@ fn cufft_has_every_function() {
     println!("cuFFT {version}");
     assert!(version >= 10_000);
 }
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn an_armed_launch_fails_once_and_the_others_reach_the_vendor() {
+    use std::ptr::null_mut;
+    faults::arm(2);
+    // Without a vendor, a launch that is passed on is an internal error.
+    // SAFETY: no function of cuFFT is called.
+    let status = [(); 4].map(|()| unsafe { faults::exec::<1>(0, null_mut(), null_mut(), FORWARD) });
+    assert_eq!(status, [5, 6, 5, 5]);
+}

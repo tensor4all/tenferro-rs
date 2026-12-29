@@ -31,6 +31,8 @@
 
 mod combine;
 mod context;
+#[cfg(feature = "test-hooks")]
+mod faults;
 mod import;
 mod memory;
 mod raw;
@@ -54,6 +56,8 @@ use tenferro_core::{
 };
 
 pub use context::Context;
+#[cfg(feature = "test-hooks")]
+pub use faults::QuarantineWatch;
 pub use memory::Memory;
 pub use raw::{Keepalive, Scope};
 pub use t4a_cuda_runtime::{ForeignOwner, ReadyOn};
@@ -101,6 +105,8 @@ pub fn open(device: CudaDeviceId) -> Result<Engine, CudaDeviceError> {
         barriers: 0,
         direct_copies: 0,
         staged_copies: 0,
+        #[cfg(feature = "test-hooks")]
+        faults: faults::Faults::default(),
     }))
 }
 
@@ -129,6 +135,8 @@ pub struct Cuda {
     barriers: u64,
     direct_copies: u64,
     staged_copies: u64,
+    #[cfg(feature = "test-hooks")]
+    faults: faults::Faults,
 }
 
 /// Where device memory comes from.
@@ -172,8 +180,15 @@ pub struct DeviceStats {
     pub imported_bytes: usize,
     /// Host bytes that unfinished work holds.
     pub pending_bytes: usize,
+    /// Host bytes of loaded kernel modules, which share the limit of the
+    /// pending bytes.
+    pub module_bytes: usize,
+    /// The most that pending bytes and module bytes may be together (S5).
+    pub pending_bytes_limit: usize,
     /// Records of unfinished work, as the runtime counts them.
     pub pending_records: usize,
+    /// The most records that may be pending (S5).
+    pub pending_records_limit: usize,
     /// Device bytes that the allocator keeps for reuse.
     pub cached_bytes: u64,
     /// Device bytes that the allocator took from the driver.
@@ -220,7 +235,10 @@ impl Cuda {
             live_imports: stats.foreign_live,
             imported_bytes: stats.foreign_live_bytes,
             pending_bytes: stats.pending_bytes,
+            module_bytes: stats.retirement.module_bytes,
+            pending_bytes_limit: self.runtime.config().pending_host_budget,
             pending_records: stats.pending_records,
+            pending_records_limit: self.runtime.config().max_pending_records,
             cached_bytes: stats
                 .pool_reserved_bytes
                 .saturating_sub(stats.pool_used_bytes),

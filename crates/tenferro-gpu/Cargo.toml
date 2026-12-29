@@ -115,6 +115,11 @@ path = "tests/one_route_engine.rs"
 required-features = ["cuda"]
 
 [[test]]
+name = "cuda_failures"
+path = "tests/cuda_failures.rs"
+required-features = ["cuda", "test-hooks"]
+
+[[test]]
 name = "one_route_transfer"
 path = "tests/one_route_transfer.rs"
 required-features = ["cuda"]
