@@ -126,6 +126,86 @@ impl Layout {
         span(&self.dims, &self.strides, self.offset)
     }
 
+    /// Returns whether distinct logical indices reach distinct element positions.
+    ///
+    /// ```
+    /// use tenferro_core::layout::Layout;
+    /// assert!(Layout::new(&[2, 2], &[1, 2], 0).unwrap().is_injective());
+    /// assert!(!Layout::new(&[2, 2], &[1, 1], 0).unwrap().is_injective());
+    /// ```
+    pub fn is_injective(&self) -> bool {
+        if self.dims.contains(&0) {
+            return true;
+        }
+        let Ok(count) = self.element_count() else {
+            return false;
+        };
+        if count <= 1 {
+            return true;
+        }
+        if count <= 65_536 {
+            let mut seen = std::collections::HashSet::with_capacity(count);
+            for linear in 0..count {
+                let mut index = linear;
+                let mut offset = self.offset;
+                for (&dim, &stride) in self.dims.iter().zip(self.strides.iter()) {
+                    let coordinate = (index % dim) as isize;
+                    index /= dim;
+                    let Some(delta) = coordinate.checked_mul(stride) else {
+                        return false;
+                    };
+                    let Some(next) = offset.checked_add(delta) else {
+                        return false;
+                    };
+                    offset = next;
+                }
+                if !seen.insert(offset) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        let mut axes: Vec<(usize, usize)> = self
+            .dims
+            .iter()
+            .zip(self.strides.iter())
+            .filter(|(dim, _)| **dim > 1)
+            .map(|(&dim, &stride)| (dim, stride.unsigned_abs()))
+            .collect();
+        axes.sort_unstable_by_key(|&(_, stride)| stride);
+        let mut covered = 0_u128;
+        for (dim, stride) in axes {
+            if stride == 0 || (covered > 0 && stride as u128 <= covered) {
+                return false;
+            }
+            covered += (dim as u128 - 1) * stride as u128;
+        }
+        true
+    }
+
+    pub(crate) fn element_count(&self) -> Result<usize, LayoutError> {
+        self.dims
+            .iter()
+            .try_fold(1_usize, |acc, &dim| acc.checked_mul(dim))
+            .ok_or(LayoutError::IndexRange)
+    }
+
+    pub(crate) fn offset_at(&self, mut linear: usize) -> Result<isize, LayoutError> {
+        let mut offset = self.offset;
+        for (&dim, &stride) in self.dims.iter().zip(self.strides.iter()) {
+            if dim == 0 {
+                return Err(LayoutError::IndexRange);
+            }
+            let coordinate = (linear % dim) as isize;
+            linear /= dim;
+            let delta = coordinate
+                .checked_mul(stride)
+                .ok_or(LayoutError::IndexRange)?;
+            offset = offset.checked_add(delta).ok_or(LayoutError::IndexRange)?;
+        }
+        Ok(offset)
+    }
+
     /// Borrows an initialised host slice as a checked strided descriptor.
     ///
     /// # Errors

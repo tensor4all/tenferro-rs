@@ -1,6 +1,7 @@
 use std::{
     alloc::{self, Layout},
     any::TypeId,
+    mem::MaybeUninit,
     ptr::NonNull,
     slice,
     sync::{
@@ -9,7 +10,7 @@ use std::{
     },
 };
 
-use crate::tensor::{Element, TensorError};
+use crate::tensor::{DType, Element, TensorError};
 
 /// Caller-owned cache for native host tensor allocations.
 ///
@@ -95,6 +96,44 @@ impl Native {
         pool: Option<&HostPool>,
         mut value: impl FnMut(usize) -> T,
     ) -> Result<Self, TensorError> {
+        let (block, data) = Self::allocate::<T>(len, pool)?;
+        // SAFETY (S1, S6): the fresh allocation is exclusive and large enough
+        // for every element; each element is written exactly once before return.
+        unsafe {
+            for i in 0..len {
+                data.add(i).write(value(i));
+            }
+        }
+        Ok(block)
+    }
+
+    pub(crate) fn uninit<T: Element>(
+        len: usize,
+        pool: Option<&HostPool>,
+    ) -> Result<Self, TensorError> {
+        Self::allocate::<T>(len, pool).map(|(block, _)| block)
+    }
+
+    pub(crate) fn uninit_dyn(
+        dtype: DType,
+        len: usize,
+        pool: Option<&HostPool>,
+    ) -> Result<Self, TensorError> {
+        match dtype {
+            DType::F32 => Self::uninit::<f32>(len, pool),
+            DType::F64 => Self::uninit::<f64>(len, pool),
+            DType::I32 => Self::uninit::<i32>(len, pool),
+            DType::I64 => Self::uninit::<i64>(len, pool),
+            DType::Bool => Self::uninit::<bool>(len, pool),
+            DType::C32 => Self::uninit::<num_complex::Complex32>(len, pool),
+            DType::C64 => Self::uninit::<num_complex::Complex64>(len, pool),
+        }
+    }
+
+    fn allocate<T: Element>(
+        len: usize,
+        pool: Option<&HostPool>,
+    ) -> Result<(Self, *mut T), TensorError> {
         const { assert!(align_of::<T>() <= align_of::<Header>()) };
         let elements = Layout::array::<T>(len).map_err(|_| TensorError::HostAllocation)?;
         let (layout, offset) = Layout::new::<Header>()
@@ -117,16 +156,11 @@ impl Native {
             // SAFETY: checked nonzero layout including the header.
             NonNull::new(unsafe { alloc::alloc(layout) }).ok_or(TensorError::HostAllocation)?
         };
-        let allocation = Allocation { base, layout };
         let header = base.cast::<Header>();
-        // SAFETY (S1, S6): the allocation is exclusive, properly aligned and
-        // large enough for both regions. Initialize the entire payload before
-        // publishing the header; no typed references exist to stale values.
+        // SAFETY (S1): the allocation is exclusive, properly aligned and large
+        // enough for both regions. The payload remains uninitialised until the
+        // caller has established validity for its represented span (S6).
         unsafe {
-            let data = base.as_ptr().add(offset).cast::<T>();
-            for i in 0..len {
-                data.add(i).write(value(i));
-            }
             header.as_ptr().write(Header {
                 refs: AtomicUsize::new(1),
                 len,
@@ -135,19 +169,46 @@ impl Native {
                 pool: pool.map(Arc::downgrade),
             });
         }
-        std::mem::forget(allocation);
-        Ok(Self(header))
+        let data = unsafe { base.as_ptr().add(offset).cast::<T>() };
+        Ok((Self(header), data))
     }
 
-    pub(crate) fn as_unique_slice_mut<T: Element>(&mut self) -> Option<&mut [T]> {
+    pub(crate) fn is_unique(&self) -> bool {
+        self.header().refs.load(Ordering::Acquire) == 1
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.header().len
+    }
+
+    pub(crate) fn identity(&self) -> usize {
+        self.0.as_ptr() as usize
+    }
+
+    fn unique_payload<T: Element>(&self) -> Option<(NonNull<T>, usize)> {
         let header = self.header();
         if header.refs.load(Ordering::Acquire) != 1 || header.element != TypeId::of::<T>() {
             return None;
         }
-        let len = header.len;
+        // SAFETY: the payload starts after the aligned header and has `len`
+        // elements of the checked type; the allocation keeps it live.
+        let pointer = unsafe { NonNull::new_unchecked(self.0.as_ptr().add(1).cast::<T>()) };
+        Some((pointer, header.len))
+    }
+
+    pub(crate) fn as_unique_slice_mut<T: Element>(&mut self) -> Option<&mut [T]> {
+        let (pointer, len) = self.unique_payload::<T>()?;
         // SAFETY (K3b): this exclusive handle owns the sole strong reference;
         // the type and initialized length were established at allocation.
-        Some(unsafe { slice::from_raw_parts_mut(self.0.as_ptr().add(1).cast::<T>(), len) })
+        Some(unsafe { slice::from_raw_parts_mut(pointer.as_ptr(), len) })
+    }
+
+    pub(crate) fn as_maybe_uninit_mut<T: Element>(&mut self) -> Option<&mut [MaybeUninit<T>]> {
+        let (pointer, len) = self.unique_payload::<T>()?;
+        let pointer = pointer.cast::<MaybeUninit<T>>();
+        // SAFETY (K2): the exclusive handle owns the sole reference; the
+        // payload is reserved for T and exposed as MaybeUninit until finish.
+        Some(unsafe { slice::from_raw_parts_mut(pointer.as_ptr(), len) })
     }
 
     fn header(&self) -> &Header {

@@ -143,6 +143,12 @@ pub enum TensorError {
     /// Invalid host descriptor.
     #[error(transparent)]
     View(#[from] strided_view::StridedError),
+    /// A caller destination shares its allocation with another live handle.
+    #[error("destination storage is shared")]
+    SharedStorage,
+    /// A read-only host allocation cannot be a mutable destination.
+    #[error("destination storage is read-only")]
+    ReadOnly,
 }
 
 /// A tensor with optional dtype and rank claims. Weakening borrows the same tensor.
@@ -264,7 +270,10 @@ impl<T: Element> Tensor<T> {
     ) -> Result<Self, (TensorError, hostbuf::Buffer<T>)> {
         match layout.span() {
             Ok(span) if span.end <= owner.len() => Ok(Self {
-                storage: HostBlock::Adopted(Arc::new(owner)),
+                storage: HostBlock::Adopted {
+                    len: owner.len(),
+                    owner: Arc::new(owner),
+                },
                 layout,
                 dtype: T::TYPE,
                 claim: PhantomData,
@@ -297,6 +306,7 @@ impl<T: Element> Tensor<T> {
         match layout.span() {
             Ok(span) if span.end <= owner.len() => Ok(Self {
                 storage: HostBlock::ReadOnly {
+                    len: owner.len(),
                     readable: owner.readable_prefix(span.end),
                     owner: Arc::new(owner),
                 },
@@ -378,6 +388,52 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
         Ok(HostGuard(self))
     }
 
+    pub(crate) fn storage_identity(&self) -> usize {
+        match &self.storage {
+            HostBlock::Native(owner) => owner.identity(),
+            HostBlock::Adopted { owner, .. } | HostBlock::ReadOnly { owner, .. } => {
+                Arc::as_ptr(owner) as *const () as usize
+            }
+        }
+    }
+
+    pub(crate) fn backing_len(&self) -> usize {
+        match &self.storage {
+            HostBlock::Native(owner) => owner.len(),
+            HostBlock::Adopted { len, .. } | HostBlock::ReadOnly { len, .. } => *len,
+        }
+    }
+
+    pub(crate) fn is_read_only(&self) -> bool {
+        matches!(self.storage, HostBlock::ReadOnly { .. })
+    }
+
+    pub(crate) fn writable_exclusive(&self) -> bool {
+        match &self.storage {
+            HostBlock::Native(owner) => owner.is_unique(),
+            HostBlock::Adopted { owner, .. } => Arc::strong_count(owner) == 1,
+            HostBlock::ReadOnly { .. } => false,
+        }
+    }
+
+    pub(crate) fn writable_slice_mut<T: Element>(&mut self) -> Result<&mut [T], TensorError> {
+        if self.dtype != T::TYPE {
+            return Err(TensorError::DType);
+        }
+        match &mut self.storage {
+            HostBlock::Native(owner) => owner
+                .as_unique_slice_mut::<T>()
+                .ok_or(TensorError::SharedStorage),
+            HostBlock::Adopted { owner, .. } => Arc::get_mut(owner)
+                .and_then(|any| {
+                    (any as &mut dyn std::any::Any).downcast_mut::<hostbuf::Buffer<T>>()
+                })
+                .map(|buffer| buffer.as_mut_slice())
+                .ok_or(TensorError::SharedStorage),
+            HostBlock::ReadOnly { .. } => Err(TensorError::ReadOnly),
+        }
+    }
+
     // T3: only the two Deref implementations call this, each dropping one
     // claim. repr(C) gives identical field layout across instantiations because
     // the sole generic field is PhantomData, always zero-sized and align 1.
@@ -418,7 +474,7 @@ impl<D: Ty, R: Rk> HostGuard<'_, D, R> {
     fn raw<T: Element>(&self) -> Result<RawStridedRef<'_, T>, TensorError> {
         let values = match &self.0.storage {
             HostBlock::Native(owner) => owner.as_slice().ok_or(TensorError::DType)?,
-            HostBlock::Adopted(owner) => owner
+            HostBlock::Adopted { owner, .. } => owner
                 .downcast_ref::<hostbuf::Buffer<T>>()
                 .ok_or(TensorError::DType)?
                 .as_slice(),

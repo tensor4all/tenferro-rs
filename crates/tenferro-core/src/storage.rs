@@ -11,9 +11,13 @@ use std::{any::Any, ptr::NonNull, sync::Arc};
 #[derive(Clone)]
 pub(crate) enum HostBlock {
     Native(Native),
-    Adopted(Arc<dyn Any + Send + Sync>),
+    Adopted {
+        owner: Arc<dyn Any + Send + Sync>,
+        len: usize,
+    },
     ReadOnly {
         owner: Arc<dyn Any + Send + Sync>,
+        len: usize,
         readable: bool,
     },
 }

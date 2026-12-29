@@ -6,7 +6,8 @@ use std::sync::Arc;
 use tenferro_core::{
     engine::Execution,
     layout::Layout,
-    op::{Call, Error, Op, Target},
+    op::{Call, Error, Meta, Op},
+    target::Target,
     tensor::{DType, Element, Tensor, TensorError},
 };
 use tenferro_cpu::one_route::CpuExt;
@@ -58,7 +59,7 @@ impl C2c {
         &self,
         engine: &mut Execution<'_>,
         x: &Tensor,
-        mut y: Target<'_>,
+        y: &mut Target<'_>,
     ) -> Result<(), Error>
     where
         Complex<T>: Element,
@@ -134,7 +135,7 @@ impl C2c {
 struct Plan<T>(Arc<dyn Fft<T>>);
 
 impl Op for C2c {
-    fn infer(&self, inputs: &[&Tensor]) -> Result<(DType, Layout), Error> {
+    fn infer(&self, inputs: &[&Tensor]) -> Result<Vec<Meta>, Error> {
         let [x] = inputs else {
             return Err(Error::Shape);
         };
@@ -142,20 +143,22 @@ impl Op for C2c {
             return Err(Error::Unsupported);
         }
         self.axis(x.layout().dims())?;
-        Ok((
-            x.dtype(),
-            Layout::compact(x.layout().dims()).map_err(TensorError::from)?,
-        ))
+        let _ = Layout::compact(x.layout().dims()).map_err(TensorError::from)?;
+        Ok(vec![Meta {
+            dtype: x.dtype(),
+            dims: x.layout().dims().to_vec(),
+        }])
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, inputs, output) = call.open(self)?;
+        let (mut e, inputs, mut targets) = call.open(self)?;
         if e.cpu().is_none() {
             return Err(Error::Unsupported);
         }
         let [x] = inputs else {
             return Err(Error::Shape);
         };
+        let output = targets.get_mut(0).ok_or(Error::Shape)?;
         match x.dtype() {
             DType::C32 => self.host::<f32>(&mut e, x, output),
             DType::C64 => self.host::<f64>(&mut e, x, output),
