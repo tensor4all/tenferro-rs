@@ -26,7 +26,7 @@ The contract is [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453). 
 
 - The host suite, its doctests and the core tests under Miri pass. The FFT is compared with a direct DFT for lengths 1 to 64 and with `rustfft` for larger ones, on every axis of ranks 1 to 8.
 - Device clauses have evidence from a test device only. Nothing was run on CUDA.
-- **The 60 ns gate at n = 4 is open: evo2 decides, and has not measured this state.** On the development host (Ryzen AI 9 HX 470) `e71b00bd1` is below the limit on both kinds of core, with a valid A/A control. evo2 gave 119 and 139 ns for `a98a918c3`, where this host gave 66 ns; scaled by that, this state is near the limit there, on either side.
+- **The 60 ns gate at n = 4 is open: evo2 decides, and has not measured this state.** On the development host (Ryzen AI 9 HX 470) `e71b00bd1` is below the limit on both kinds of core, with a valid A/A control. For `a98a918c3` evo2 gave 121.6 and 128.6 ns in two valid runs (jobs 9318 to 9320 and 9312 to 9314, 2.98 GHz without boost), which fails the gate; this host gave 66 ns. Scaled by that, this state is near the limit there, on either side.
 - The entry allocates nothing per warm call; the bare call allocates its output.
 - No check was removed. A warm call executes about 1,360 instructions; after the first of the reductions it was 1,840. What remains is spread over the whole path. The largest single item is the atomic exchange that returns the block, at about 20 cycles.
 - The compiler's inlining moves the result by up to 40 cycles between two callers of the same code. Only the harness counts.

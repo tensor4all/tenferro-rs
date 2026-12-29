@@ -833,7 +833,8 @@ impl Execution<'_> {
     /// cheaper call for a kernel that needs the plan only while it runs.
     ///
     /// # Errors
-    /// As for [`plan`](Self::plan).
+    /// Returns the error of `make`, such as [`Error::Unsupported`] for a length
+    /// that the plan library cannot handle. A failed plan is not cached.
     ///
     /// # Examples
     ///
