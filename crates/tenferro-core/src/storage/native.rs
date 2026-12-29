@@ -311,8 +311,9 @@ impl fmt::Debug for HostPool {
     }
 }
 
-/// One aligned payload allocation. The pool retains the whole `Arc<Block>`,
-/// so a warm call reuses the count together with the payload.
+/// One aligned payload allocation. The `Arc` around this record is a second
+/// one, so a cold block takes two (S1). The pool retains the whole
+/// `Arc<Block>`, and a warm call allocates neither.
 struct Block {
     base: NonNull<u8>,
     layout: Layout,

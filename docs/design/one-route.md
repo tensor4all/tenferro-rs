@@ -7,16 +7,18 @@ The contract is [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453); 
 | Module of `tenferro-core` | Content |
 | --- | --- |
 | `layout` | Extents, strides, offset; the span, element count and contiguity are computed once, when a layout is made |
-| `storage` | Host blocks and their pool, the `DeviceMemory` trait, external payloads, read-only imports |
+| `storage` | Host blocks and their pool, the `DeviceMemory` trait and the checks of its imports, external payloads, read-only imports |
 | `tensor` | `Tensor`, claims, host mapping, metadata transforms |
 | `target` | Destinations: write guards, submission tokens, `load`, extent publication |
 | `op` | The `Op` trait, operands, `Call`, symbolic shapes |
-| `engine` | `Engine`, `Execution`, plan cache, leases, recovery |
+| `engine` | `Engine`, `Execution`, `Workspace`, plan cache, leases, recovery |
 | `entry` (private) | The one validated invocation behind `apply`, `apply_outputs`, `run_into`, `run_into_with_modes` |
 
 `tenferro_cpu::one_route` constructs CPU engines. `tenferro-one-route-fft` (unpublished) holds the C2C FFT and the overhead harness.
 
 ## One invocation
+
+Before any call, device memory is checked once where it becomes a tensor or an output: size, address range, alignment for the dtype and the domain. Memory that an engine allocates for an output must also be writable, unshared and not quarantined. A refused import returns the memory to the caller.
 
 1. The engine must be usable, and every operand must be memory it may use: host or its own device domain, initialised, not quarantined.
 2. `infer` writes dtype and extents of every output. A layout is computed once.
@@ -24,9 +26,16 @@ The contract is [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453); 
 4. `support` decides between a direct write and a staged result. The result is also staged when the final extents of any output are still open (O3).
 5. A consumed operand that an output may alias moves its storage into that output (S2). Its elements are then reachable only through the target.
 6. The kernel runs once, inside `catch_unwind`. Every target must be finished.
-7. Staged results are published after all actual shapes have been compared with all destinations.
+7. If an extent was open (O3), the actual shapes are now decided on: the guards of `infer` are evaluated for them, they are compared with all destinations, and `support` is asked again with exact shapes. This also holds for fresh outputs.
+8. The combine kernel must support every staged pair. Only then is the first destination written.
 
 Outputs are completed where they stay: first the layout, then the storage, then the elements. A warm call allocates nothing.
+
+A kernel gets its plan and its scratch together from `Execution::plan_with_workspace`. The engine lends the plan it has at hand, so nothing is counted; `Execution::plan` returns an `Arc` for a kernel that keeps the plan. A scratch request that cannot be served is `TensorError::HostAllocation` and not a panic.
+
+## Storage of a host block
+
+A host block is an `Arc` of a record that points to the payload. A cold block therefore takes **two allocations**: the payload, aligned to 64 bytes, and the `Arc` with count and record. This is accepted. It follows from the decision that the pool keeps the whole `Arc`: a warm block reuses both, and a warm call allocates neither. A count inside the payload allocation would save the second one only for cold blocks, and would need its own reference counting.
 
 ## Clauses and tests
 
@@ -46,20 +55,20 @@ Outputs are completed where they stay: first the layout, then the storage, then 
 | T7 mapping | Host | `a_mutable_map_needs_exclusive_writable_and_distinct_elements`, doctests of `Tensor::map`; `to_host` and `to_device` are open |
 | K1 one entry | Host | `entry.rs` |
 | K2 finish and tokens | Host, test device | `unfinished_*`, `submission_tokens_bind_target_acquisition_and_call` |
-| K3 validation before writes | Host, test device | `k3_*`, `fft/host_spans.rs`, `a_destination_that_cannot_match_is_refused_before_the_kernel_runs` |
+| K3 validation before writes | Host, test device | `k3_*`, `fft/host_spans.rs`, `a_destination_that_cannot_match_is_refused_before_the_kernel_runs`, `imports_are_checked_for_size_and_alignment_and_a_refusal_returns_the_memory` |
 | K3a the validated op and engine | Host | `call_open_rejects_another_type_or_instance_but_accepts_zero_sized_ops`, `configuration_changed_after_inference_cannot_change_validated_target`, `nested_calls_use_the_public_entry_and_a_nested_panic_fails_the_outer_call`, `compile_fail` of `Execution` |
-| K3b exclusive destinations | Host, test device | `k3_rejects_shared_read_only_and_non_injective_destinations_before_writing` |
+| K3b exclusive destinations | Host, test device | `k3_rejects_shared_read_only_and_non_injective_destinations_before_writing`, `an_engine_refuses_allocations_that_break_the_write_contract` |
 | K4 modes | Host, test device | `combine.rs`, `native_combine_*`, `overwrite_and_beta_zero_*`, `invalid_coefficient_*`, `padded_and_combined_device_destinations_are_staged_once` |
 | K5 failures | Host | `error_halfway_*`, `two_output_failure_*` |
 | E1, E2 engine | Host, test device | `device.rs`, `engine.rs`, `cpu_resources_and_pool_accessors` in `tenferro-cpu` |
 | E3 plans and leases | Host, test device | `an_engine_reports_and_clears_all_its_caches`, `plans_are_shared_bounded_and_evicted_least_recently_used_first`, `a_removed_plan_is_not_found_again_even_by_an_engine_that_just_used_it` |
-| E3a retirement | Test device | `leased_plans_are_exclusive_and_outlive_eviction_and_the_engine`; callbacks and witnesses of a real runtime are open |
+| E3a retirement | Test device | `leased_plans_are_exclusive_and_outlive_eviction_and_the_engine`; callbacks and witnesses of a real runtime, and the accounting of device bytes, are open |
 | E4 lanes | Out of scope of stage 1 | |
 | E5, E5a broken engines | Host, test device | `panic_halfway_*`, `pool_worker_panic_*`, `unproven_completion_breaks_the_engine_until_the_device_recovers`, `recovery_discards_private_caches_and_keeps_a_shared_one` |
 | E6 raw vendor access | Open | needs the CUDA engine |
 | O1 op trait | Host | every test op uses public items only |
 | O2 shapes | Host | `shapes.rs`, `o2_concrete_alloc.rs`, `symbolic_and_concrete_inference_agree` in `fft/cpu_fft.rs` |
-| O3 extents | Host | `outputs.rs` |
+| O3 extents | Host | `outputs.rs`, with `guards_and_support_are_decided_for_the_actual_shapes_before_any_caller_write` |
 
 FFT correctness is in `fft/cpu_fft_matrix.rs`; that a strided input is gathered once and a donated one is transformed in place is in `fft/allocations.rs`.
 
@@ -67,8 +76,9 @@ FFT correctness is in `fft/cpu_fft_matrix.rs`; that a strided input is gathered 
 
 - **One base pointer.** A host block takes its pointer once, before it is shared. Every slice is derived from it and covers only the span of the layout, so two descriptors of one foreign allocation never form references to each other's elements.
 - **Uniqueness.** A write needs `Arc::strong_count == 1` and an acquire fence. No `Weak` to these owners is ever made, and a new handle can only be cloned from an existing one, so the holder of `&mut` to the only handle stays alone.
+- **Why not `Arc::get_mut`.** It is the same test, but it also locks the weak count, which is an atomic exchange, to exclude a `Weak` that never exists here. Each host call asks twice on its warm path, when the kernel writes the output and when the last handle returns the block; there `get_mut` costs about 27 cycles per call. The remaining places decide through a shared reference (destination checks, donation), where it cannot be used. One function, `storage::is_unique`, therefore serves all of them.
 - **Initialisation.** A fresh target is exposed as `MaybeUninit`; its tensor becomes readable only after the kernel declared every element written. A fresh output is compact, so its span has no holes. A donated target is exposed as initialised elements and never as `MaybeUninit`.
-- **Pool slot.** The lock-free slot of `HostPool` holds one `Arc` as a raw pointer. An atomic exchange takes it out, so its count is adopted once. After a block is stored, nothing reached through it is touched, because another thread may free it. Closing the pool leaves a marker in the slot, which refuses later blocks.
+- **Pool slot.** The lock-free slot of `HostPool` holds one `Arc` as a raw pointer. An atomic exchange takes it out, so its count is adopted once. An engine with the only `HostPool` handle uses a load and a store instead: it borrows that handle exclusively, blocks are taken out only through a handle, and a returning thread only replaces null, so nothing changes the slot between the two. After a block is stored, nothing reached through it is touched, because another thread may free it. Closing the pool leaves a marker in the slot, which refuses later blocks.
 - **Leases.** A plan is reached only through the one lease that holds its busy flag, set with acquire and cleared with release.
 
 ## Caches
@@ -82,7 +92,9 @@ FFT correctness is in `fft/cpu_fft_matrix.rs`; that a strided input is gathered 
 
 `Engine::cache_usage` reports what all of them keep, and `Engine::clear_caches` frees it. A shared plan cache is cleared only through its own handle.
 
-An engine keeps the plan of its last two equal lookups at hand and uses it without the lock. A generation counter ends that as soon as any plan is removed from the cache. Plans are opaque, so the plan cache counts entries and not bytes.
+An engine keeps the plan of its last two equal lookups at hand and uses it without the lock. A generation counter ends that as soon as any plan is removed from the cache. Plans are opaque, so the plan cache and the leases count entries and not bytes.
+
+These numbers cover host memory only. The byte counters that E3a wants for a device (live, pending, cached, reserved and quarantined) do not exist yet. They come with the CUDA engine, whose stream decides when bytes change from one state to the next.
 
 `Engine::usage` reports input elements that kernels rearranged, result elements that were staged, and the largest scratch request.
 

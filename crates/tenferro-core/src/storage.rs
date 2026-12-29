@@ -477,6 +477,9 @@ impl HostBlock {
 /// a holder of `&mut` to a handle that reads a count of one stays alone. The
 /// fence pairs with the release decrement of every dropped handle, so their
 /// reads happen before a later write.
+///
+/// `Arc::get_mut` itself would also lock the weak count, an atomic exchange in
+/// every check, and it cannot decide through a shared reference.
 #[inline]
 fn is_unique<T: ?Sized>(owner: &Arc<T>) -> bool {
     if Arc::strong_count(owner) != 1 {
