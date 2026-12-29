@@ -2049,6 +2049,7 @@ dependencies = [
  "t4a-cuda-runtime",
  "t4a-hip-runtime",
  "t4a-metal-runtime",
+ "tenferro-core",
  "tenferro-core-ops",
  "tenferro-cpu",
  "tenferro-runtime",

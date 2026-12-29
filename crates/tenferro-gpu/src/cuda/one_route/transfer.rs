@@ -1,0 +1,100 @@
+//! Transfers between the host and the memory of one engine (S4).
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use cudarc::driver::sys;
+use t4a_cuda_runtime as rt;
+use tenferro_core::{
+    engine::HostBytes,
+    layout::Layout,
+    op::Error,
+    tensor::{DType, Tensor, View},
+};
+
+use super::{memory::Buffer, raw::Keepalive, Cuda, Memory};
+
+type Staging = Arc<Mutex<rt::PinnedHostBuffer>>;
+
+fn lock(staging: &Staging) -> MutexGuard<'_, rt::PinnedHostBuffer> {
+    staging.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Cuda {
+    pub(super) fn send(
+        &mut self,
+        bytes: &[u8],
+        layout: Layout,
+        dtype: DType,
+    ) -> Result<Tensor, Error> {
+        self.prepare()?;
+        // The runtime copies `bytes` to pinned memory of its own first.
+        let buffer = match self.runtime.upload(bytes) {
+            Ok(buffer) => buffer,
+            Err(error) => return Err(self.refused(error)),
+        };
+        let memory = Box::new(self.memory(Buffer::Filled(buffer)));
+        // SAFETY: the enqueued copy fills the memory with the elements of the
+        // compact `layout`, before all later work of the stream.
+        let tensor = unsafe { Tensor::from_device(layout, dtype, memory) };
+        tensor.map_err(|(error, _)| error.into())
+    }
+
+    /// Copies in chunks through one pinned buffer and waits for each of them.
+    pub(super) fn receive(&mut self, x: View<'_>, mut y: HostBytes<'_>) -> Result<(), Error> {
+        let memory = x.device::<Memory>().ok_or(Error::Placement)?;
+        let size = x.dtype().size().ok_or(Error::Unsupported)?;
+        let start = x.layout().span().start.checked_mul(size);
+        let mut from = start.ok_or(Error::Layout)?;
+        let staging = self.staging(y.as_mut_slice().len())?;
+        let capacity = self.staging_len();
+        for part in y.as_mut_slice().chunks_mut(capacity.max(1)) {
+            let to = lock(&staging).as_mut_slice().as_mut_ptr();
+            let len = part.len();
+            let keep = vec![Keepalive::new(Arc::clone(&staging), capacity)];
+            // SAFETY: the core checked that the elements of `x` are inside its
+            // memory. The staging buffer holds `len` bytes, is kept until the
+            // copy is complete, and is not looked at before.
+            unsafe {
+                self.submit(keep, |scope| {
+                    let from = scope.read(memory)? + from as sys::CUdeviceptr;
+                    sys::cuMemcpyDtoHAsync_v2(to.cast(), from, len, scope.stream())
+                        .result()
+                        .map_err(|error| Error::Device(format!("cuMemcpyDtoHAsync: {error}")))
+                })
+            }?;
+            if let Err(error) = self.synchronize() {
+                return Err(self.unproven(error.to_string()));
+            }
+            part.write_copy_of_slice(&lock(&staging).as_slice()[..len]);
+            from += len;
+        }
+        // SAFETY: every byte is a copy of one that arrived, and the elements of
+        // a readable tensor are valid.
+        unsafe { y.finish() };
+        Ok(())
+    }
+
+    /// Pinned memory for `bytes`, but at most one chunk of the runtime.
+    fn staging(&mut self, bytes: usize) -> Result<Staging, Error> {
+        let len = bytes.min(self.runtime.config().max_chunk_bytes);
+        if let Some(staging) = &self.staging {
+            if self.staging_len() >= len {
+                return Ok(Arc::clone(staging));
+            }
+        }
+        self.staging = None;
+        let pinned = match self.runtime.alloc_pinned(len) {
+            Ok(pinned) => pinned,
+            Err(error) => return Err(self.refused(error)),
+        };
+        let staging = Arc::new(Mutex::new(pinned));
+        self.staging = Some(Arc::clone(&staging));
+        Ok(staging)
+    }
+
+    pub(super) fn staging_len(&self) -> usize {
+        self.staging
+            .as_ref()
+            .map_or(0, |staging| lock(staging).len())
+    }
+}

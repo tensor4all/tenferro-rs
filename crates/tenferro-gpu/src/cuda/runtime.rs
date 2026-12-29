@@ -308,6 +308,32 @@ fn default_config(total_memory_bytes: u64) -> t4a_cuda_runtime::Config {
     }
 }
 
+/// Open a bare runtime on `device_id` with the configuration and allocator that the environment
+/// selects, as [`CudaRuntime::new`] does. The engine of `cuda::one_route` owns it alone.
+pub(super) fn open_configured(
+    device_id: CudaDeviceId,
+) -> Result<
+    (
+        t4a_cuda_runtime::Runtime,
+        Option<Arc<t4a_cuda_runtime::CachingAllocator>>,
+    ),
+    CudaDeviceError,
+> {
+    crate::cuda::device_record::record_device_open(device_id.ordinal());
+    let choice = crate::cuda::vmm::configured_choice(device_id)?;
+    let devices = crate::cuda::cuda_devices()?;
+    let Some(info) = devices.iter().find(|info| info.id() == device_id) else {
+        return Err(CudaDeviceError::Unavailable {
+            requested: device_id,
+            discovered: devices.into_boxed_slice(),
+        });
+    };
+    let config = default_config(info.total_memory_bytes());
+    let (mut runtime, allocator) = crate::cuda::vmm::open_runtime(device_id, config, choice)?;
+    apply_artifact_cache_bound(&mut runtime, |name| std::env::var_os(name));
+    Ok((runtime, allocator))
+}
+
 /// The environment variable that overrides the allocation pool's retention budget, in MiB.
 const POOL_RELEASE_ENV: &str = "TENFERRO_CUDA_POOL_RELEASE_MIB";
 /// The least idle device memory the pool keeps mapped, whatever the device size.
