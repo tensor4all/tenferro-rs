@@ -1,11 +1,11 @@
 use std::{
     alloc::{self, Layout},
     any::TypeId,
-    mem::MaybeUninit,
+    mem::{ManuallyDrop, MaybeUninit},
     ptr::NonNull,
     slice,
     sync::{
-        atomic::{fence, AtomicUsize, Ordering},
+        atomic::{fence, Ordering},
         Arc, Mutex, Weak,
     },
 };
@@ -13,33 +13,15 @@ use std::{
 use crate::tensor::{DType, Element, TensorError};
 
 /// Caller-owned cache for native host tensor allocations.
-///
-/// Retains at most one idle allocation up to the requested byte limit, including
-/// the header. Live tensors remain usable after the pool is dropped.
-///
-/// # Examples
-/// ```
-/// use tenferro_core::{storage::HostPool, tensor::Tensor};
-/// let pool = HostPool::new(4096);
-/// let tensor = Tensor::new_in([2], &[1_i32, 2], &pool).unwrap();
-/// drop(pool);
-/// assert!(tensor.map().is_ok());
-/// ```
 #[derive(Clone)]
 pub struct HostPool(Arc<Pool>);
 
 struct Pool {
-    idle: Mutex<Option<Allocation>>,
+    idle: Mutex<Option<Arc<Block>>>,
     max_bytes: usize,
 }
 
 impl HostPool {
-    /// Creates an empty cache with the given retention limit in bytes.
-    ///
-    /// # Examples
-    /// ```
-    /// let pool = tenferro_core::storage::HostPool::new(4096);
-    /// ```
     pub fn new(max_bytes: usize) -> Self {
         Self(Arc::new(Pool {
             idle: Mutex::new(None),
@@ -48,61 +30,63 @@ impl HostPool {
     }
 }
 
-struct Allocation {
+/// One 64-byte aligned payload allocation. The pool retains the whole
+/// `Arc<Block>`, so a warm call reuses the `Arc` and its allocation.
+struct Block {
     base: NonNull<u8>,
-    layout: Layout,
-}
-
-// SAFETY: an idle allocation is uniquely owned and has no live header or
-// element references. Moving that ownership to another thread is safe.
-unsafe impl Send for Allocation {}
-
-impl Drop for Allocation {
-    fn drop(&mut self) {
-        // SAFETY: the uniquely owned allocation was allocated with this layout.
-        unsafe { alloc::dealloc(self.base.as_ptr(), self.layout) };
-    }
-}
-
-// The header's size is a multiple of its alignment, so both the base and
-// payload start at a 64-byte boundary (also for empty payloads).
-#[repr(align(64))]
-struct Header {
-    refs: AtomicUsize,
-    len: usize,
-    element: TypeId,
     layout: Layout,
     pool: Option<Weak<Pool>>,
 }
 
-pub(crate) struct Native(NonNull<Header>);
+// SAFETY: a Block owns an immutable allocation of `Send + Sync` element
+// storage. Only shared reads or, through `Arc::get_mut`, exclusive access is
+// exposed. The pool weak reference is thread-safe.
+unsafe impl Send for Block {}
+// SAFETY: as above.
+unsafe impl Sync for Block {}
 
-// S2 intrusive exclusivity soundness:
-//
-// Who can create a reference: the only operation that increments `refs` is
-// `Native::clone`, which requires an existing `Native` handle (there is no
-// `Weak<Header>` and no constructor from a raw pointer). `HostPool` receives an
-// allocation only after the final drop destroys the header. A caller holding
-// `&mut Native` through `&mut Tensor` has exclusive Rust access to that handle,
-// so it cannot race with cloning that handle. Another thread can hold a separate
-// handle only when `refs >= 2`; it cannot clone a reference into existence after
-// the count has reached 1.
-//
-// Memory ordering: `clone` increments with Relaxed (it publishes no payload
-// data). Every non-final drop decrements with Release; the final drop decrements
-// with Release and then fences Acquire before reading the header or recycling
-// the allocation. `is_unique` and `unique_payload` load with Acquire. If that
-// load observes 1, every other strong reference's Release decrement precedes the
-// load in the modification order, and the Acquire load synchronizes with that
-// release sequence. All accesses through the dropped handles therefore
-// happen-before subsequent writes through the exclusive borrow. If another drop
-// races after the load, the count was still >= 2 and the load cannot observe 1.
-// Thus observing 1 proves exclusive ownership for the duration of the borrow.
+impl Drop for Block {
+    fn drop(&mut self) {
+        // SAFETY: the allocation was made with this exact layout and is no
+        // longer reachable through any Native handle.
+        unsafe { alloc::dealloc(self.base.as_ptr(), self.layout) };
+    }
+}
+
+impl Block {
+    fn retained_bytes(&self) -> usize {
+        self.layout
+            .size()
+            .saturating_add(std::mem::size_of::<Block>() + 2 * std::mem::size_of::<usize>())
+    }
+}
+
+/// Owned handle to a pooled native block.
+///
+/// S2 soundness: the only strong reference count is `Arc`'s own count, and
+/// every handle owns an `Arc<Block>`. A caller holding `&mut Native` through
+/// `&mut Tensor` has exclusive Rust access to that handle, so it cannot race
+/// with cloning it. Another thread can hold a separate handle only while the
+/// strong count is at least two, and no handle can be cloned into existence
+/// after the count has reached one. `Arc::get_mut` checks that count with
+/// Acquire ordering, so observing one establishes that every earlier handle's
+/// Release decrement happens-before any mutable borrow of the payload.
+/// `is_unique` performs the same check on a shared handle: it loads the
+/// strong count and, only when it reads one, executes an Acquire fence, which
+/// synchronizes with the release sequence of all prior decrements. On the last
+/// drop, `Arc::get_mut` either observes that the handle is alone and returns
+/// the `Arc` to the pool, or another drop is still in flight and both handles
+/// simply drop the `Arc`, freeing the block when the count reaches zero.
+pub(crate) struct Native {
+    block: ManuallyDrop<Arc<Block>>,
+    len: usize,
+    element: TypeId,
+}
 
 // SAFETY: Native owns a strong reference to an immutable initialized payload
-// of sealed Send + Sync elements. Only the atomic refcount is mutated in place.
+// of sealed Send + Sync elements; only Arc's atomic count is shared.
 unsafe impl Send for Native {}
-// SAFETY: sharing a Native only allows shared payload reads and atomic cloning.
+// SAFETY: sharing a Native only allows shared payload reads and Arc cloning.
 unsafe impl Sync for Native {}
 
 impl Native {
@@ -156,67 +140,69 @@ impl Native {
         len: usize,
         pool: Option<&HostPool>,
     ) -> Result<(Self, *mut T), TensorError> {
-        const { assert!(align_of::<T>() <= align_of::<Header>()) };
+        const { assert!(align_of::<T>() <= 64) };
         let elements = Layout::array::<T>(len).map_err(|_| TensorError::HostAllocation)?;
-        let (layout, offset) = Layout::new::<Header>()
-            .extend(elements)
+        // Empty payloads still need a non-zero allocation layout, and every
+        // payload starts at a 64-byte boundary.
+        let layout = Layout::from_size_align(elements.size().max(1), 64)
             .map_err(|_| TensorError::HostAllocation)?;
         let pool = pool.map(|pool| &pool.0);
         let cached = pool.and_then(|pool| {
             let mut idle = pool.idle.lock().unwrap_or_else(|err| err.into_inner());
-            if idle.as_ref().is_some_and(|block| block.layout == layout) {
+            if idle
+                .as_ref()
+                .is_some_and(|block| block.layout == layout && block.pool.is_some())
+            {
                 idle.take()
             } else {
                 None
             }
         });
-        let base = if let Some(block) = cached {
-            let base = block.base;
-            std::mem::forget(block);
-            base
+        let block = if let Some(block) = cached {
+            block
         } else {
-            // SAFETY: checked nonzero layout including the header.
-            NonNull::new(unsafe { alloc::alloc(layout) }).ok_or(TensorError::HostAllocation)?
-        };
-        let header = base.cast::<Header>();
-        // SAFETY (S1): the allocation is exclusive, properly aligned and large
-        // enough for both regions. The payload remains uninitialised until the
-        // caller has established validity for its represented span (S6).
-        unsafe {
-            header.as_ptr().write(Header {
-                refs: AtomicUsize::new(1),
-                len,
-                element: TypeId::of::<T>(),
+            // SAFETY: the layout has non-zero size.
+            let base =
+                NonNull::new(unsafe { alloc::alloc(layout) }).ok_or(TensorError::HostAllocation)?;
+            Arc::new(Block {
+                base,
                 layout,
                 pool: pool.map(Arc::downgrade),
-            });
-        }
-        let data = unsafe { base.as_ptr().add(offset).cast::<T>() };
-        Ok((Self(header), data))
+            })
+        };
+        let data = block.base.as_ptr().cast::<T>();
+        Ok((
+            Self {
+                block: ManuallyDrop::new(block),
+                len,
+                element: TypeId::of::<T>(),
+            },
+            data,
+        ))
     }
 
     pub(crate) fn is_unique(&self) -> bool {
-        self.header().refs.load(Ordering::Acquire) == 1
+        if Arc::strong_count(&self.block) != 1 {
+            return false;
+        }
+        fence(Ordering::Acquire);
+        true
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.header().len
+        self.len
     }
 
     pub(crate) fn payload_address(&self) -> usize {
-        // SAFETY: the payload starts immediately after the aligned header.
-        unsafe { self.0.as_ptr().add(1) as usize }
+        self.block.base.as_ptr() as usize
     }
 
-    fn unique_payload<T: Element>(&self) -> Option<(NonNull<T>, usize)> {
-        let header = self.header();
-        if header.refs.load(Ordering::Acquire) != 1 || header.element != TypeId::of::<T>() {
+    fn unique_payload<T: Element>(&mut self) -> Option<(NonNull<T>, usize)> {
+        if self.element != TypeId::of::<T>() {
             return None;
         }
-        // SAFETY: the payload starts after the aligned header and has `len`
-        // elements of the checked type; the allocation keeps it live.
-        let pointer = unsafe { NonNull::new_unchecked(self.0.as_ptr().add(1).cast::<T>()) };
-        Some((pointer, header.len))
+        let block = Arc::get_mut(&mut self.block)?;
+        Some((block.base.cast::<T>(), self.len))
     }
 
     pub(crate) fn as_unique_slice_mut<T: Element>(&mut self) -> Option<&mut [T]> {
@@ -234,54 +220,46 @@ impl Native {
         Some(unsafe { slice::from_raw_parts_mut(pointer.as_ptr(), len) })
     }
 
-    fn header(&self) -> &Header {
-        // SAFETY: this handle owns a strong reference to the initialized header.
-        unsafe { self.0.as_ref() }
-    }
-
     pub(crate) fn as_slice<T: Element>(&self) -> Option<&[T]> {
-        let header = self.header();
-        if header.element != TypeId::of::<T>() {
+        if self.element != TypeId::of::<T>() {
             return None;
         }
         // SAFETY: the checked type, initialized length and aligned offset were
         // established together at allocation time; the handle keeps them live.
-        Some(unsafe { slice::from_raw_parts(self.0.as_ptr().add(1).cast::<T>(), header.len) })
+        Some(unsafe { slice::from_raw_parts(self.block.base.as_ptr().cast::<T>(), self.len) })
     }
 }
 
 impl Clone for Native {
     fn clone(&self) -> Self {
-        if self.header().refs.fetch_add(1, Ordering::Relaxed) >= isize::MAX as usize {
-            std::process::abort();
+        Self {
+            block: ManuallyDrop::new(Arc::clone(&self.block)),
+            len: self.len,
+            element: self.element,
         }
-        Self(self.0)
     }
 }
 
 impl Drop for Native {
     fn drop(&mut self) {
-        if self.header().refs.fetch_sub(1, Ordering::Release) != 1 {
+        // SAFETY: `self.block` is initialized and taken exactly once here;
+        // Native has no other Drop path.
+        let mut block = unsafe { ManuallyDrop::take(&mut self.block) };
+        let Some(block_ref) = Arc::get_mut(&mut block) else {
+            // Another handle still exists or is dropping concurrently; that
+            // last drop will free the allocation.
             return;
-        }
-        fence(Ordering::Acquire);
-        // SAFETY: this was the final reference; all earlier releases are
-        // ordered before teardown. Elements are Copy and need no drop glue.
-        let Header { layout, pool, .. } = unsafe { self.0.as_ptr().read() };
-        let block = Allocation {
-            base: self.0.cast(),
-            layout,
         };
-        if let Some(pool) = pool
-            .and_then(|pool| pool.upgrade())
-            .filter(|pool| layout.size() <= pool.max_bytes)
-        {
-            let old = pool
-                .idle
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .replace(block);
-            drop(old);
-        }
+        let pool = block_ref.pool.as_ref().and_then(Weak::upgrade);
+        let Some(pool) = pool.filter(|pool| block_ref.retained_bytes() <= pool.max_bytes) else {
+            // No live pool or the block is too large: `block` drops below.
+            return;
+        };
+        let old = pool
+            .idle
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .replace(block);
+        drop(old);
     }
 }
