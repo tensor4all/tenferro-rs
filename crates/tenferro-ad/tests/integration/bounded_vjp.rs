@@ -272,7 +272,7 @@ fn input(dtype: DType, shape: &[usize], seed: usize) -> Tensor {
     }
 }
 
-fn bounded_masked_softmax_program(size: usize, dynamic: bool) -> FrozenProgram {
+fn bounded_masked_softmax_program(size: usize, dynamic: bool, log: bool) -> FrozenProgram {
     let mut builder = SemanticProgramBuilder::new();
     let mut x = builder
         .input(ProgramInputSpec::new(
@@ -312,24 +312,28 @@ fn bounded_masked_softmax_program(size: usize, dynamic: bool) -> FrozenProgram {
         .add_op(
             CoreSemanticOp::Softmax {
                 axis: 1,
-                log: false,
+                log,
                 masked: true,
             },
             &[x, mask],
         )
         .unwrap()[0];
-    let squared = builder
-        .add_op(CoreSemanticOp::Mul, &[softmax, softmax])
-        .unwrap()[0];
-    let output = builder
-        .add_op(CoreSemanticOp::ReduceSum { axes: vec![0, 1] }, &[squared])
-        .unwrap()[0];
+    let output = if log {
+        softmax
+    } else {
+        let squared = builder
+            .add_op(CoreSemanticOp::Mul, &[softmax, softmax])
+            .unwrap()[0];
+        builder
+            .add_op(CoreSemanticOp::ReduceSum { axes: vec![0, 1] }, &[squared])
+            .unwrap()[0]
+    };
     builder.finish(&[output]).unwrap()
 }
 
 fn check_bounded_masked_softmax(size: usize) {
-    let source = bounded_masked_softmax_program(size, true);
-    let reference = bounded_masked_softmax_program(size, false);
+    let source = bounded_masked_softmax_program(size, true, false);
+    let reference = bounded_masked_softmax_program(size, false, false);
     let inputs = vec![
         input(DType::F64, &[4, 3], 0),
         Tensor::from_vec_col_major(vec![1, 3], vec![true; 3]).unwrap(),
@@ -350,6 +354,37 @@ fn check_bounded_masked_softmax(size: usize) {
         assert!(
             (actual - expected).abs() <= 1e-12,
             "masked softmax size={size} gradient[{index}]: {actual} != {expected}"
+        );
+    }
+}
+
+fn check_bounded_masked_log_softmax_jvp(size: usize) {
+    let source = bounded_masked_softmax_program(size, true, true);
+    let reference = bounded_masked_softmax_program(size, false, true);
+    let inputs = [
+        input(DType::F64, &[4, 3], 0),
+        Tensor::from_vec_col_major(vec![1, 3], vec![true, false, true]).unwrap(),
+        Tensor::from_vec_col_major(vec![], vec![size as f64]).unwrap(),
+        input(DType::F64, &[4, 3], 5),
+    ];
+    let ad = AdContext::builder().build().unwrap();
+    let actual_jvp = ad.jvp_program(&source, &[true, false, false]).unwrap();
+    let expected_jvp = ad.jvp_program(&reference, &[true, false, false]).unwrap();
+    let input_refs = inputs.iter().collect::<Vec<_>>();
+    let actual = run(actual_jvp.frozen(), &input_refs);
+    let expected = run(expected_jvp.frozen(), &input_refs);
+
+    assert_eq!(actual.len(), 1);
+    assert_eq!(expected.len(), 1);
+    assert_eq!(actual[0].shape(), expected[0].shape());
+    let actual_values = actual[0].as_slice::<f64>().unwrap();
+    let expected_values = expected[0].as_slice::<f64>().unwrap();
+    for (index, (&actual, &expected)) in actual_values.iter().zip(expected_values).enumerate() {
+        assert!(
+            (actual - expected).abs() <= 1e-12,
+            "masked log-softmax size={size} JVP[{index}]: {actual} != {expected}; actual={:?}, expected={:?}",
+            actual_values,
+            expected_values,
         );
     }
 }
@@ -466,5 +501,12 @@ fn bounded_upper_bound_one_can_have_zero_runtime_extent() {
 fn bounded_masked_softmax_vjp_matches_direct_short_slice() {
     for size in [2, 4] {
         check_bounded_masked_softmax(size);
+    }
+}
+
+#[test]
+fn bounded_masked_log_softmax_jvp_uses_runtime_mask_shape() {
+    for size in [0, 2, 4] {
+        check_bounded_masked_log_softmax_jvp(size);
     }
 }
