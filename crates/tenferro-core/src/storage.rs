@@ -153,8 +153,8 @@ impl Domain {
     }
 }
 
-/// Process-wide identity for domains and device allocations.
-fn next_id() -> NonZeroU64 {
+/// Process-wide identity for domains, device allocations and submissions.
+pub(crate) fn next_id() -> NonZeroU64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     // 2^64 increments cannot happen; the fallback only avoids a panic path.

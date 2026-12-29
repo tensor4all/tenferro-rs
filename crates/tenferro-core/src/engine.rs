@@ -353,7 +353,6 @@ pub struct CacheUsage {
 pub struct Engine {
     device: Erased<Box<dyn Device>>,
     target: EngineTarget,
-    submission: u64,
     pool: HostPool,
     broken: Option<String>,
     plans: Plans,
@@ -385,7 +384,6 @@ impl Engine {
         Self {
             target: device.target(),
             device: Erased::device(device),
-            submission: 0,
             pool: HostPool::new(DEFAULT_POOL_BYTES),
             broken: None,
             plans: Plans::new(PlanCache::new(DEFAULT_PLANS)),
@@ -671,8 +669,7 @@ impl Engine {
         if target.domain() != Some(domain) {
             return Err(Error::Placement);
         }
-        self.submission += 1;
-        Ok(target.submit(domain, self.submission))
+        Ok(target.submit())
     }
 }
 

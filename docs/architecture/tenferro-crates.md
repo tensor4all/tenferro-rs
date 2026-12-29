@@ -181,6 +181,13 @@ tenferro-linalg           -> tenferro-runtime,
 tenferro-mpi              -> tenferro-tensor
 ```
 
+That list covers the published crates. The unpublished crate of the one-route
+redesign has these dependencies:
+
+```text
+tenferro-one-route-fft    -> tenferro-core, tenferro-cpu
+```
+
 Additional internal dependencies:
 
 - `tenferro-runtime`, `tenferro-tensor`, `tenferro-gpu`, and

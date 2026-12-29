@@ -204,7 +204,12 @@ struct Fixture {
 }
 
 fn gpu(combines: bool) -> Fixture {
-    let (domain, queue) = (Domain::new(), Queue::default());
+    gpu_in(Domain::new(), combines)
+}
+
+/// Another engine for the stream and the memory of `domain`.
+fn gpu_in(domain: Domain, combines: bool) -> Fixture {
+    let queue = Queue::default();
     let recovery = Rc::new(RefCell::new(Ok(())));
     let defect = Rc::default();
     let device = Gpu {
@@ -629,6 +634,54 @@ fn submission_tokens_bind_target_acquisition_and_call() {
     let result = apply_two(&TokenProbe, &mut host, &x);
     *KEPT.lock().unwrap() = None;
     assert!(matches!(result, Err(Error::Placement)));
+}
+
+/// Keeps the first token of one engine and offers it to the next engine.
+#[derive(Debug, Default)]
+struct ForeignToken(Mutex<Option<SubmissionToken>>);
+
+impl Op for ForeignToken {
+    fn infer(&self, _: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+        y.push(x[0].clone());
+        Ok(())
+    }
+
+    fn support(&self, _: &EngineTarget, _: &[Meta], _: &[TargetMeta<'_>]) -> Support {
+        Support::Native
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (mut e, _, y) = call.open(self)?;
+        let first = e.submission_token(&mut y[0])?;
+        let mut kept = self.0.lock().unwrap();
+        if let Some(foreign) = kept.take() {
+            // SAFETY: the destination is initialised already.
+            let result = unsafe { y[0].finish_enqueued(foreign) };
+            assert!(matches!(result, Err(Error::Token)), "{result:?}");
+        } else {
+            *kept = Some(first);
+        }
+        let own = e.submission_token(&mut y[0])?;
+        // SAFETY: the destination is initialised already.
+        unsafe { y[0].finish_enqueued(own) }
+    }
+}
+
+#[test]
+fn a_submission_token_does_not_finish_a_target_of_another_engine_of_the_domain() {
+    let domain = Domain::new();
+    let mut engines = [gpu_in(domain, true), gpu_in(domain, true)];
+    let new = || Memory::new(domain, &[1.0]).tensor(compact(&[1]));
+    let (x, op) = (new(), ForeignToken::default());
+    // Every run takes two tokens, so in both rounds the two engines have
+    // issued equally many when one is offered the token of the other.
+    for [keeps, is_offered] in [[0, 1], [1, 0]] {
+        for engine in [keeps, is_offered] {
+            let gpu = &mut engines[engine];
+            run_into(&op, &mut gpu.engine, [&x], &mut [new()]).unwrap();
+        }
+        assert!(op.0.lock().unwrap().is_none(), "the token was not offered");
+    }
 }
 
 fn apply_two(op: &impl Op, e: &mut Engine, x: &Tensor) -> Result<Vec<Tensor>, Error> {

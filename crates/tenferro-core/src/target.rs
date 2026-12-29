@@ -1,13 +1,13 @@
 //! Validated targets, write guards and submission tokens (K1–K5, O3).
 
-use std::{fmt, mem::MaybeUninit, ptr};
+use std::{fmt, mem::MaybeUninit, num::NonZeroU64, ptr};
 
 use crate::{
     engine::Placement,
     error::Error,
     layout::Layout,
     op::{Extent, Meta, Operand},
-    storage::{DeviceMemory, Domain, ExternalPayload, Storage},
+    storage::{next_id, DeviceMemory, Domain, ExternalPayload, Storage},
     tensor::{DType, Element, Tensor, TensorError, View},
 };
 
@@ -185,10 +185,10 @@ impl<'a> TargetMeta<'a> {
 #[derive(Debug, PartialEq, Eq)]
 #[must_use = "a device target is finished by `finish_enqueued(token)`"]
 pub struct SubmissionToken {
-    domain: Domain,
-    /// Never repeats within the domain, so it also names the target and its
-    /// generation.
-    submission: u64,
+    /// Never repeats within the process, not even in another engine of the same
+    /// domain. It therefore also names the engine, its domain, the target and
+    /// the generation of the target.
+    submission: NonZeroU64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,7 +212,8 @@ pub(crate) struct TargetState {
     shaped: bool,
     /// Full coverage was declared for the current acquisition (K2).
     pub(crate) written: bool,
-    pending: Option<(Domain, u64)>,
+    /// The submission whose token finishes this acquisition.
+    pending: Option<NonZeroU64>,
 }
 
 impl TargetState {
@@ -355,17 +356,18 @@ impl<'a> Target<'a> {
     }
 
     /// Starts a new acquisition for enqueued work.
-    pub(crate) fn submit(&mut self, domain: Domain, submission: u64) -> SubmissionToken {
+    pub(crate) fn submit(&mut self) -> SubmissionToken {
+        let submission = next_id();
         self.state.acquire();
-        self.state.pending = Some((domain, submission));
-        SubmissionToken { domain, submission }
+        self.state.pending = Some(submission);
+        SubmissionToken { submission }
     }
 
     /// Declares that enqueued work writes this device target.
     ///
     /// # Errors
-    /// Returns [`Error::Token`] unless the token was created for this target
-    /// and the target was not acquired again since.
+    /// Returns [`Error::Token`] unless the token was created for this target, by
+    /// the engine of this call, and the target was not acquired again since.
     ///
     /// # Safety
     /// The enqueued writes cover every logical element with valid values.
@@ -380,7 +382,7 @@ impl<'a> Target<'a> {
     /// }
     /// ```
     pub unsafe fn finish_enqueued(&mut self, token: SubmissionToken) -> Result<(), Error> {
-        if self.state.pending.take() != Some((token.domain, token.submission)) {
+        if self.state.pending.take() != Some(token.submission) {
             return Err(Error::Token);
         }
         self.state.finish();
