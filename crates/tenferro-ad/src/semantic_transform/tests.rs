@@ -142,13 +142,13 @@ fn single_active_input_emits_only_its_own_cotangent_ops() {
             CoreSemanticOp::Div,
             DType::F64,
             vec![F, T],
-            vec!["Mul", "Mul", "Div", "Neg"],
+            vec!["Mul", "Div", "Div", "Neg"],
         ),
         (
             CoreSemanticOp::Div,
             DType::F64,
             vec![T, T],
-            vec!["Div", "Mul", "Mul", "Div", "Neg"],
+            vec!["Div", "Mul", "Div", "Div", "Neg"],
         ),
         (
             CoreSemanticOp::Div,
@@ -160,7 +160,31 @@ fn single_active_input_emits_only_its_own_cotangent_ops() {
             CoreSemanticOp::Div,
             DType::C64,
             vec![F, T],
-            vec!["Conj", "Conj", "Mul", "Mul", "Div", "Neg"],
+            vec!["Conj", "Conj", "Mul", "Div", "Div", "Neg"],
+        ),
+        (
+            CoreSemanticOp::Div,
+            DType::C64,
+            vec![T, T],
+            vec!["Conj", "Div", "Conj", "Mul", "Div", "Div", "Neg"],
+        ),
+        (
+            CoreSemanticOp::Div,
+            DType::C32,
+            vec![T, F],
+            vec!["Conj", "Div"],
+        ),
+        (
+            CoreSemanticOp::Div,
+            DType::C32,
+            vec![F, T],
+            vec!["Conj", "Conj", "Mul", "Div", "Div", "Neg"],
+        ),
+        (
+            CoreSemanticOp::Div,
+            DType::C32,
+            vec![T, T],
+            vec!["Conj", "Div", "Conj", "Mul", "Div", "Div", "Neg"],
         ),
         (
             CoreSemanticOp::Pow,
