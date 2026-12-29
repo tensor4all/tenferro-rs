@@ -69,6 +69,10 @@ impl AliasKind {
 
 /// Declaration that an output may overwrite a consumed operand (S2).
 ///
+/// Whether it does depends on the call, for example on another handle of the
+/// operand. The kernel must therefore accept the operand in either form, and
+/// use it for this output: no other target can load it once it is donated.
+///
 /// # Examples
 ///
 /// ```
@@ -227,7 +231,8 @@ pub enum Operand<'a> {
         /// Whether the kernel uses the complex conjugate of the elements.
         conj: bool,
     },
-    /// A consumed operand whose elements are in an output's target.
+    /// A consumed operand whose elements are in an output's target. No other
+    /// target can load it.
     InTarget {
         /// The output that holds it.
         output: usize,

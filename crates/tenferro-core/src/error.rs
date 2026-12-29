@@ -29,7 +29,8 @@ pub enum Error {
     /// A fresh-only operation was requested on an initialized target.
     #[error("target is not fresh")]
     NotFresh,
-    /// An initialized-only operation was requested on a fresh target.
+    /// An initialized-only operation was requested on a fresh target, or a
+    /// donated operand was loaded into a target that does not hold it.
     #[error("target is not initialized")]
     NotInitialised,
     /// A deferred output was written before, or allocated twice, or an exact

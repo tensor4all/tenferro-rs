@@ -895,6 +895,86 @@ fn donation_happens_only_when_s2_holds_and_result_matches() {
     assert_eq!(read_f64(&borrowed), read_f64(&compacted));
 }
 
+/// Adds ten to two operands. Output `i` loads operand `operands[i]`, whichever
+/// target the entry moved that operand into.
+#[derive(Debug)]
+struct PairedLoads {
+    aliases: [Alias; 2],
+    operands: [usize; 2],
+}
+
+impl PairedLoads {
+    /// `donors[i]` is the operand whose storage output `i` may take over.
+    fn new(donors: [usize; 2], operands: [usize; 2]) -> Self {
+        let alias = |output: usize| Alias {
+            input: donors[output],
+            output,
+            kind: AliasKind::SameLayout,
+        };
+        Self {
+            aliases: [alias(0), alias(1)],
+            operands,
+        }
+    }
+}
+
+impl Op for PairedLoads {
+    fn infer(&self, _: &mut Shapes, inputs: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+        for &operand in &self.operands {
+            outputs.push(inputs[operand].clone());
+        }
+        Ok(())
+    }
+
+    fn aliases(&self) -> &[Alias] {
+        &self.aliases
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (_, inputs, targets) = call.open(self)?;
+        for (target, &operand) in targets.iter_mut().zip(&self.operands) {
+            target.load(inputs[operand], |values: &mut [f64]| {
+                values.iter_mut().for_each(|value| *value += 10.0);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn load_accepts_a_donated_operand_only_in_the_target_that_holds_it() {
+    let mut engine = engine();
+    let operands = || -> [Tensor; 2] {
+        [[1.0_f64, 2.0], [3.0, 4.0]].map(|x| Tensor::new([2], &x).unwrap().into_dyn())
+    };
+    let address = |x: &Tensor| x.map().unwrap().host::<f64>().unwrap().ptr();
+    let sums = [[11.0, 12.0], [13.0, 14.0]];
+
+    for donors in [[0, 1], [1, 0]] {
+        // Each output loads the operand that its own target holds.
+        let x = operands();
+        let held = donors.map(|operand| address(&x[operand]));
+        let y = apply_outputs(&PairedLoads::new(donors, donors), &mut engine, x).unwrap();
+        for output in 0..2 {
+            assert_eq!(address(&y[output]), held[output]);
+            assert_eq!(read_f64(&y[output]), sums[donors[output]]);
+        }
+
+        // Both targets hold an operand, but each is asked for the other one.
+        let swapped = PairedLoads::new(donors, [donors[1], donors[0]]);
+        let result = apply_outputs(&swapped, &mut engine, operands());
+        assert!(matches!(result, Err(Error::NotInitialised)), "{result:?}");
+
+        // Borrowed operands stay readable, so any target can load them.
+        let x = operands();
+        let y = apply_outputs(&swapped, &mut engine, &x).unwrap();
+        assert_eq!(read_f64(&y[0]), sums[donors[1]]);
+        assert_eq!(read_f64(&y[1]), sums[donors[0]]);
+        assert_eq!(x.each_ref().map(read_f64), [[1.0, 2.0], [3.0, 4.0]]);
+    }
+}
+
 trait TestScalar: Element {
     fn from_parts(re: f64, im: f64) -> Self;
     fn scale(new: Self, alpha: Self) -> Self;

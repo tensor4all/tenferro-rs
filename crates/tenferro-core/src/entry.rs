@@ -705,7 +705,9 @@ fn take_over(
             // output's compact span holds the same elements.
             unsafe { output.set_readable() };
             input.taken_by = Some(alias.output);
-            states[alias.output].origin = Origin::Donated;
+            states[alias.output].origin = Origin::Donated {
+                output: alias.output,
+            };
         }
     }
     Ok(())

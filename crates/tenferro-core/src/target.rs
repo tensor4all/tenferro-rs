@@ -197,8 +197,9 @@ pub(crate) enum Origin {
     Fresh,
     /// The caller's initialised destination.
     Caller,
-    /// The storage of a consumed operand.
-    Donated,
+    /// The storage of the consumed operand that [`Operand::InTarget`] places
+    /// in this output.
+    Donated { output: usize },
 }
 
 /// What the entry tracks for one target while the kernel runs.
@@ -302,8 +303,8 @@ impl<'a> Target<'a> {
         self.state.origin == Origin::Fresh
     }
 
-    /// Whether the target holds the operand
-    /// [`Operand::InTarget`].
+    /// Whether the target holds a consumed operand, the one whose
+    /// [`Operand::InTarget`] names this output.
     ///
     /// # Examples
     ///
@@ -313,7 +314,7 @@ impl<'a> Target<'a> {
     /// ```
     #[inline]
     pub fn is_donated(&self) -> bool {
-        self.state.origin == Origin::Donated
+        matches!(self.state.origin, Origin::Donated { .. })
     }
 
     /// The update that the kernel must perform.
@@ -519,8 +520,9 @@ impl<'a> Target<'a> {
     ///
     /// # Errors
     /// Returns [`Error::Layout`] for a non-compact target, [`Error::Shape`]
-    /// when the element counts differ, a [`TensorError`] for another dtype or
-    /// device memory, and any error of `update`.
+    /// when the element counts differ, [`Error::NotInitialised`] for a donated
+    /// operand that another target holds, a [`TensorError`] for another dtype
+    /// or device memory, and any error of `update`.
     ///
     /// # Examples
     ///
@@ -543,8 +545,10 @@ impl<'a> Target<'a> {
             return Err(Error::Layout);
         }
         match x {
-            Operand::InTarget { conj, .. } => {
-                if !self.is_donated() {
+            Operand::InTarget { output, conj } => {
+                // Another target cannot reach the operand, and its own
+                // elements may be those of a different one.
+                if self.state.origin != (Origin::Donated { output }) {
                     return Err(Error::NotInitialised);
                 }
                 let guard = self.acquire_mut::<T>()?;
