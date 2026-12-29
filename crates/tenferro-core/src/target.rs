@@ -306,7 +306,7 @@ impl<'a> Target<'a> {
     /// fn fresh(t: &Target<'_>) -> bool { t.is_fresh() }
     /// ```
     pub fn is_fresh(&self) -> bool {
-        matches!(self.kind, TargetKind::Fresh)
+        matches!(self.kind, TargetKind::Fresh) && !self.record.donated
     }
 
     /// Returns whether this fresh target reuses a consumed input's storage.
@@ -361,7 +361,7 @@ impl<'a> Target<'a> {
     /// }
     /// ```
     pub fn acquire_fresh<T: Element>(&mut self) -> Result<FreshGuard<'_, 'a, T>, Error> {
-        if !matches!(self.kind, TargetKind::Fresh) {
+        if !self.is_fresh() {
             return Err(Error::NotFresh);
         }
         if self.record.dtype != T::TYPE {
@@ -377,7 +377,7 @@ impl<'a> Target<'a> {
         })
     }
 
-    /// Acquires a write guard for an initialized caller destination.
+    /// Acquires a write guard for an initialized caller destination or donation.
     ///
     /// # Errors
     /// Rejects a fresh target, a dtype mismatch, or storage that is shared or
@@ -393,13 +393,10 @@ impl<'a> Target<'a> {
     /// }
     /// ```
     pub fn acquire_mut<T: Element>(&mut self) -> Result<WriteGuard<'_, 'a, T>, Error> {
-        let TargetKind::Overwrite { tensor } = &mut self.kind else {
-            return Err(Error::NotInitialised);
-        };
         if self.record.dtype != T::TYPE {
             return Err(TensorError::DType.into());
         }
-        let _ = tensor.writable_slice_mut::<T>()?;
+        let _ = self.overwrite_slice::<T>()?;
         self.record.acquire();
         Ok(WriteGuard {
             target: self,
@@ -474,6 +471,14 @@ impl<'a> Target<'a> {
     }
 
     fn overwrite_slice<T: Element>(&mut self) -> Result<&mut [T], Error> {
+        if self.record.donated {
+            return self
+                .record
+                .block
+                .as_mut()
+                .and_then(HostBlock::writable_slice_mut::<T>)
+                .ok_or_else(|| TensorError::SharedStorage.into());
+        }
         let TargetKind::Overwrite { tensor } = &mut self.kind else {
             return Err(Error::NotInitialised);
         };

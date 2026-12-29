@@ -2,7 +2,10 @@ use num_complex::Complex64;
 use tenferro_core::{
     engine::EngineTarget,
     layout::Layout,
-    op::{apply, apply_owned, run_into, run_into_with_modes, Dims, Meta, Op, Support},
+    op::{
+        apply, apply_conjugated, apply_owned, apply_owned_conjugated, run_into,
+        run_into_with_modes, Dims, Meta, Op, Support,
+    },
     target::{Coeff, TargetMeta, TargetMode},
     tensor::{DType, Dyn, Rank, Tensor},
 };
@@ -44,6 +47,30 @@ fn c2c_through_validated_cpu_entry() {
         .unwrap();
     assert_eq!(output.layout().dims(), &[2, 2]);
     assert_eq!(output.map().unwrap().host().unwrap().data(), &EXPECTED);
+}
+
+#[test]
+fn c2c_conjugates_borrowed_and_donated_operands() {
+    let mut engine = serial();
+    let input = input();
+    let reference = Tensor::new([2, 2], &INPUT.map(|x| x.conj())).unwrap();
+    let expected = apply(&op(), &mut engine, &[&reference]).unwrap();
+    let expected_guard = expected.map().unwrap();
+    let expected = expected_guard.host::<Complex64>().unwrap();
+    let borrowed = apply_conjugated(&op(), &mut engine, &input).unwrap();
+    assert_eq!(
+        borrowed.map().unwrap().host::<Complex64>().unwrap().data(),
+        expected.data()
+    );
+    assert_eq!(input.map().unwrap().host().unwrap().data(), &INPUT);
+    let ptr = input.map().unwrap().host().unwrap().ptr();
+    let owned = input.cast::<Dyn, Dyn>().unwrap();
+    drop(input);
+    let donated = apply_owned_conjugated(&op(), &mut engine, owned).unwrap();
+    let guard = donated.map().unwrap();
+    let result = guard.host::<Complex64>().unwrap();
+    assert_eq!(result.ptr(), ptr);
+    assert_eq!(result.data(), expected.data());
 }
 
 #[test]

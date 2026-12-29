@@ -198,10 +198,6 @@ impl Tensor {
     pub(crate) fn into_parts(self) -> (HostBlock, Layout, DType) {
         (self.storage, self.layout, self.dtype)
     }
-
-    pub(crate) fn borrowed_storage(&self) -> Result<HostBlock, TensorError> {
-        self.storage.borrowed(self.dtype)
-    }
 }
 
 impl<T: Element, const N: usize> Tensor<T, Rank<N>> {
@@ -462,7 +458,38 @@ impl<T: Element> Deref for Tensor<T> {
 /// let guard = a.map().unwrap();
 /// assert_eq!(guard.host().unwrap().dims(), &[1]);
 /// ```
+///
+/// A typed, fixed-rank guard takes an array of exactly that rank:
+///
+/// ```
+/// use tenferro_core::tensor::Tensor;
+/// let a = Tensor::new([2, 2], &[1, 2, 3, 4]).unwrap();
+/// assert_eq!(a.map().unwrap()[[0, 1]], 3);
+/// ```
+///
+/// ```compile_fail,E0308
+/// use tenferro_core::tensor::Tensor;
+/// let a = Tensor::new([2, 2], &[1, 2, 3, 4]).unwrap();
+/// let _ = a.map().unwrap()[[0]];
+/// ```
 pub struct HostGuard<'a, D: Ty = Dyn, R: Rk = Dyn>(&'a Tensor<D, R>);
+
+impl<T: Element, const N: usize> std::ops::Index<[usize; N]> for HostGuard<'_, T, Rank<N>> {
+    type Output = T;
+
+    fn index(&self, index: [usize; N]) -> &T {
+        let view = match self.host() {
+            Ok(view) => view,
+            Err(err) => panic!("invalid host descriptor: {err}"),
+        };
+        let mut offset = view.offset() as i128;
+        for ((i, &dim), &stride) in index.into_iter().zip(view.dims()).zip(view.strides()) {
+            assert!(i < dim, "host index out of bounds");
+            offset += i as i128 * stride as i128;
+        }
+        &view.data()[offset as usize]
+    }
+}
 
 impl<D: Ty, R: Rk> HostGuard<'_, D, R> {
     fn raw<T: Element>(&self) -> Result<RawStridedRef<'_, T>, TensorError> {
@@ -477,23 +504,6 @@ impl<D: Ty, R: Rk> HostGuard<'_, D, R> {
                 .ok_or(TensorError::DType)?
                 .span(0..self.0.layout.span()?.end)
                 .ok_or(TensorError::Uninitialised)?,
-            HostBlock::Borrowed { ptr, len, dtype } => {
-                if *dtype != T::TYPE {
-                    return Err(TensorError::DType);
-                }
-                let end = self.0.layout.span()?.end;
-                if end > *len {
-                    return Err(TensorError::Layout(LayoutError::IndexRange));
-                }
-                if *len == 0 {
-                    &[]
-                } else {
-                    // SAFETY (S1, K1): a borrowed view is created only for the
-                    // donated input of one validated call and the donated target
-                    // keeps the allocation alive throughout that call.
-                    unsafe { std::slice::from_raw_parts(ptr.cast::<T>().as_ptr(), *len) }
-                }
-            }
         };
         Ok(self.0.layout.raw_ref(values)?)
     }

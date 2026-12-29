@@ -21,27 +21,13 @@ pub(crate) enum HostBlock {
         len: usize,
         readable: bool,
     },
-    /// Non-owning read view used only while a donated target owns the block.
-    Borrowed {
-        ptr: NonNull<u8>,
-        len: usize,
-        dtype: DType,
-    },
 }
-
-// SAFETY: the borrowed variant is created and dropped inside one validated
-// invocation, while the donated target keeps the allocation alive on the same
-// thread. All owning variants are Send and Sync.
-unsafe impl Send for HostBlock {}
-unsafe impl Sync for HostBlock {}
 
 impl HostBlock {
     pub(crate) fn backing_len(&self) -> usize {
         match self {
             HostBlock::Native(owner) => owner.len(),
-            HostBlock::Adopted { len, .. }
-            | HostBlock::ReadOnly { len, .. }
-            | HostBlock::Borrowed { len, .. } => *len,
+            HostBlock::Adopted { len, .. } | HostBlock::ReadOnly { len, .. } => *len,
         }
     }
 
@@ -63,16 +49,6 @@ impl HostBlock {
                         .downcast_ref::<ReadOnlyHost<$t>>()
                         .ok_or(TensorError::DType)?
                         .base_address(),
-                    HostBlock::Borrowed {
-                        ptr,
-                        dtype: block_dtype,
-                        ..
-                    } => {
-                        if *block_dtype != <$t>::TYPE {
-                            return Err(TensorError::DType);
-                        }
-                        ptr.as_ptr() as usize
-                    }
                 }
             }};
         }
@@ -88,17 +64,14 @@ impl HostBlock {
     }
 
     pub(crate) fn is_read_only(&self) -> bool {
-        matches!(
-            self,
-            HostBlock::ReadOnly { .. } | HostBlock::Borrowed { .. }
-        )
+        matches!(self, HostBlock::ReadOnly { .. })
     }
 
     pub(crate) fn writable_exclusive(&self) -> bool {
         match self {
             HostBlock::Native(owner) => owner.is_unique(),
             HostBlock::Adopted { owner, .. } => Arc::strong_count(owner) == 1,
-            HostBlock::ReadOnly { .. } | HostBlock::Borrowed { .. } => false,
+            HostBlock::ReadOnly { .. } => false,
         }
     }
 
@@ -108,7 +81,7 @@ impl HostBlock {
             HostBlock::Adopted { owner, .. } => Arc::get_mut(owner)
                 .and_then(|any| (any as &mut dyn Any).downcast_mut::<hostbuf::Buffer<T>>())
                 .map(|buffer| buffer.as_mut_slice()),
-            HostBlock::ReadOnly { .. } | HostBlock::Borrowed { .. } => None,
+            HostBlock::ReadOnly { .. } => None,
         }
     }
 
@@ -126,43 +99,8 @@ impl HostBlock {
                     )
                 })
             }
-            HostBlock::ReadOnly { .. } | HostBlock::Borrowed { .. } => None,
+            HostBlock::ReadOnly { .. } => None,
         }
-    }
-
-    pub(crate) fn borrowed(&self, dtype: DType) -> Result<Self, TensorError> {
-        macro_rules! ptr {
-            ($t:ty) => {{
-                match self {
-                    HostBlock::Native(owner) => {
-                        owner.as_slice::<$t>().ok_or(TensorError::DType)?.as_ptr() as *mut u8
-                    }
-                    HostBlock::Adopted { owner, .. } => owner
-                        .downcast_ref::<hostbuf::Buffer<$t>>()
-                        .ok_or(TensorError::DType)?
-                        .as_slice()
-                        .as_ptr() as *mut u8,
-                    HostBlock::ReadOnly { .. } | HostBlock::Borrowed { .. } => {
-                        return Err(TensorError::ReadOnly)
-                    }
-                }
-            }};
-        }
-        let ptr = match dtype {
-            DType::F32 => ptr!(f32),
-            DType::F64 => ptr!(f64),
-            DType::I32 => ptr!(i32),
-            DType::I64 => ptr!(i64),
-            DType::Bool => ptr!(bool),
-            DType::C32 => ptr!(num_complex::Complex32),
-            DType::C64 => ptr!(num_complex::Complex64),
-        };
-        Ok(HostBlock::Borrowed {
-            // SAFETY: a slice pointer from a live allocation is never null.
-            ptr: unsafe { NonNull::new_unchecked(ptr) },
-            len: self.backing_len(),
-            dtype,
-        })
     }
 }
 

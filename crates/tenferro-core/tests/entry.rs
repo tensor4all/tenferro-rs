@@ -6,7 +6,7 @@ use tenferro_core::{
     layout::Layout,
     op::{
         apply, apply_outputs, apply_owned, run_into, run_into_with_modes, Alias, AliasKind, Call,
-        Dims, Error, Meta, Metas, Op, Shapes, Support,
+        Dims, Error, Meta, Metas, Op, Operand, Shapes, Support,
     },
     storage::ReadOnlyHost,
     target::{Coeff, Target, TargetMeta, TargetMode},
@@ -684,8 +684,7 @@ impl Op for Echo {
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         let (_, inputs, mut targets) = call.open(self)?;
-        let values = read_logical_f64(inputs[0]);
-        targets[0].acquire_fresh::<f64>()?.copy_from(&values)
+        echo_operand(inputs[0], &mut targets[0])
     }
 
     fn aliases(&self) -> &[Alias] {
@@ -694,6 +693,25 @@ impl Op for Echo {
             output: 0,
             kind: AliasKind::SameLayout,
         }]
+    }
+}
+
+fn echo_operand(input: Operand<'_>, target: &mut Target<'_>) -> Result<(), Error> {
+    match input {
+        Operand::Read { view, .. } => target
+            .acquire_fresh::<f64>()?
+            .copy_from(&read_logical_f64(view)),
+        Operand::InTarget { output: 0, .. } => {
+            assert!(matches!(
+                target.acquire_fresh::<f64>(),
+                Err(Error::NotFresh)
+            ));
+            let guard = target.acquire_mut::<f64>()?;
+            // SAFETY: the initialized donated elements are unchanged.
+            unsafe { guard.finish() };
+            Ok(())
+        }
+        _ => Err(Error::Shape),
     }
 }
 
@@ -714,8 +732,7 @@ impl Op for TwoEcho {
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         let (_, inputs, mut targets) = call.open(self)?;
-        let values = read_logical_f64(inputs[0]);
-        targets[0].acquire_fresh::<f64>()?.copy_from(&values)
+        echo_operand(inputs[0], &mut targets[0])
     }
 
     fn aliases(&self) -> &[Alias] {
@@ -783,6 +800,33 @@ fn k3_overlap_uses_enclosing_byte_spans_across_separate_descriptors() {
     );
     assert!(matches!(result, Err(Error::Overlap)));
     assert_eq!(read_f64(&dest), [10.0, 20.0, 30.0]);
+}
+
+#[test]
+fn k3_rejects_overlapping_guard_spans_even_for_disjoint_layouts() {
+    let mut engine = engine();
+    let mut backing = hostbuf::Buffer::from(vec![1.0_f64, 2.0, 3.0, 4.0]);
+    let ptr = std::ptr::NonNull::new(backing.as_mut_slice()[2..].as_mut_ptr()).unwrap();
+    // SAFETY: the destination keeps the allocation alive. Echo only attempts
+    // a fresh guard, which cannot write to this caller destination.
+    let owner = unsafe { ReadOnlyHost::new(ptr, 2, true, || {}) };
+    let input: Tensor = Tensor::from_read_only_host(Layout::compact(&[2]).unwrap(), owner)
+        .ok()
+        .unwrap()
+        .cast()
+        .unwrap();
+    let mut dest: Tensor = Tensor::from_host_buffer(Layout::compact(&[2]).unwrap(), backing)
+        .ok()
+        .unwrap()
+        .cast()
+        .unwrap();
+    let result = run_into(
+        &Echo,
+        &mut engine,
+        &[&input],
+        std::slice::from_mut(&mut dest),
+    );
+    assert!(matches!(result, Err(Error::Overlap)));
 }
 
 #[test]
@@ -1038,9 +1082,12 @@ impl Op for NativeCombine {
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         let (_, inputs, mut targets) = call.open(self)?;
-        match inputs[0].dtype() {
-            DType::F64 => combine_typed::<f64>(inputs[0], &mut targets[0]),
-            DType::C64 => combine_typed::<Complex64>(inputs[0], &mut targets[0]),
+        let Operand::Read { view, .. } = inputs[0] else {
+            return Err(Error::Shape);
+        };
+        match view.dtype() {
+            DType::F64 => combine_typed::<f64>(view, &mut targets[0]),
+            DType::C64 => combine_typed::<Complex64>(view, &mut targets[0]),
             _ => Err(Error::Unsupported),
         }
     }

@@ -863,8 +863,28 @@ pub trait Op: Debug + Send + Sync + 'static {
 pub struct Call<'a> {
     op: (TypeId, *const ()),
     engine: &'a mut Engine,
-    inputs: &'a [&'a Tensor],
+    inputs: &'a [Operand<'a>],
     targets: Targets<'a>,
+}
+
+/// Validated operand. A donated input is accessible only through its target.
+///
+/// ```
+/// use tenferro_core::op::Operand;
+/// let operand = Operand::InTarget { output: 0, conj: false };
+/// assert!(matches!(operand, Operand::InTarget { output: 0, .. }));
+/// ```
+///
+/// ```compile_fail
+/// use tenferro_core::op::Operand;
+/// fn escape(operand: Operand<'_>) -> Operand<'static> { operand }
+/// ```
+#[derive(Clone, Copy)]
+pub enum Operand<'a> {
+    /// A read-only tensor and its logical conjugation flag.
+    Read { view: &'a Tensor, conj: bool },
+    /// Initialized operand storage owned exclusively by an output target.
+    InTarget { output: usize, conj: bool },
 }
 
 /// Validated targets of one invocation.
@@ -917,7 +937,7 @@ impl<'a> Call<'a> {
     pub fn open(
         self,
         op: &impl Op,
-    ) -> Result<(Execution<'a>, &'a [&'a Tensor], Targets<'a>), Error> {
+    ) -> Result<(Execution<'a>, &'a [Operand<'a>], Targets<'a>), Error> {
         if self.op != identity(op) {
             return Err(Error::WrongOp);
         }
@@ -927,7 +947,9 @@ impl<'a> Call<'a> {
 
 enum Inputs<'a> {
     Borrowed(&'a [&'a Tensor]),
-    Owned(&'a mut [Tensor]),
+    Owned(Vec<Tensor>),
+    Conjugated(&'a Tensor),
+    ConjugatedOwned(Tensor),
 }
 
 /// Runs an op through the validated entry and publishes one fresh output.
@@ -961,9 +983,49 @@ pub fn apply(op: &impl Op, engine: &mut Engine, inputs: &[&Tensor]) -> Result<Te
 pub fn apply_owned(
     op: &impl Op,
     engine: &mut Engine,
-    mut inputs: Vec<Tensor>,
+    inputs: Vec<Tensor>,
 ) -> Result<Tensor, Error> {
-    let mut outputs = run_entry::<1>(op, engine, Inputs::Owned(&mut inputs), None, &[], true)?;
+    let mut outputs = run_entry::<1>(op, engine, Inputs::Owned(inputs), None, &[], true)?;
+    outputs.pop().ok_or(Error::Shape)
+}
+
+/// Runs a single-input op with a logically conjugated borrowed operand.
+///
+/// # Errors
+/// Rejects invalid metadata or storage and propagates execution failures.
+///
+/// ```
+/// use tenferro_core::{engine::Engine, op::{apply_conjugated, Error, Op}, tensor::Tensor};
+/// fn run(op: &impl Op, e: &mut Engine, x: &Tensor) -> Result<Tensor, Error> {
+///     apply_conjugated(op, e, x)
+/// }
+/// ```
+pub fn apply_conjugated(
+    op: &impl Op,
+    engine: &mut Engine,
+    input: &Tensor,
+) -> Result<Tensor, Error> {
+    let mut outputs = run_entry::<1>(op, engine, Inputs::Conjugated(input), None, &[], true)?;
+    outputs.pop().ok_or(Error::Shape)
+}
+
+/// Runs a single-input op with a logically conjugated owned operand, allowing donation.
+///
+/// # Errors
+/// Rejects invalid metadata or storage and propagates execution failures.
+///
+/// ```
+/// use tenferro_core::{engine::Engine, op::{apply_owned_conjugated, Error, Op}, tensor::Tensor};
+/// fn run(op: &impl Op, e: &mut Engine, x: Tensor) -> Result<Tensor, Error> {
+///     apply_owned_conjugated(op, e, x)
+/// }
+/// ```
+pub fn apply_owned_conjugated(
+    op: &impl Op,
+    engine: &mut Engine,
+    input: Tensor,
+) -> Result<Tensor, Error> {
+    let mut outputs = run_entry::<1>(op, engine, Inputs::ConjugatedOwned(input), None, &[], true)?;
     outputs.pop().ok_or(Error::Shape)
 }
 
@@ -1165,28 +1227,20 @@ fn element_size(dtype: DType) -> usize {
     }
 }
 
-fn byte_span_for(
-    layout: &Layout,
-    dtype: DType,
-    backing_len: usize,
-    base_address: usize,
-) -> Result<std::ops::Range<usize>, Error> {
-    let span = layout.span().map_err(TensorError::from)?;
-    let size = element_size(dtype);
-    let start = span.start.checked_mul(size).ok_or(Error::Layout)?;
-    let end = span.end.checked_mul(size).ok_or(Error::Layout)?;
-    let backing_bytes = backing_len.checked_mul(size).ok_or(Error::Layout)?;
-    if end > backing_bytes {
-        return Err(Error::Layout);
-    }
-    let start = base_address.checked_add(start).ok_or(Error::Layout)?;
-    let end = base_address.checked_add(end).ok_or(Error::Layout)?;
-    Ok(start..end)
-}
-
 fn byte_span(tensor: &Tensor) -> Result<std::ops::Range<usize>, Error> {
-    let base = tensor.base_address().map_err(Error::Tensor)?;
-    byte_span_for(tensor.layout(), tensor.dtype(), tensor.backing_len(), base)
+    let base = tensor.base_address()?;
+    // Validate the slices that guards actually borrow, not just the logical
+    // indices. Imported read-only guards expose a prefix; the others expose
+    // the whole backing buffer until guard span narrowing is implemented.
+    let len = if tensor.is_read_only() {
+        tensor.layout().span().map_err(TensorError::from)?.end
+    } else {
+        tensor.backing_len()
+    };
+    let bytes = len
+        .checked_mul(element_size(tensor.dtype()))
+        .ok_or(Error::Layout)?;
+    Ok(base..base.checked_add(bytes).ok_or(Error::Layout)?)
 }
 
 fn ranges_overlap(a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> bool {
@@ -1258,13 +1312,7 @@ fn donation_candidate(
         {
             continue;
         }
-        let base = input.base_address().map_err(Error::Tensor)?;
-        let target_span = byte_span_for(
-            &target_meta.layout,
-            target_meta.dtype,
-            input.backing_len(),
-            base,
-        )?;
+        let target_span = byte_span(input)?;
         let mut overlap = false;
         for (index, other) in owned.iter().enumerate() {
             if index == alias.input {
@@ -1291,9 +1339,15 @@ fn run_entry<const N: usize>(
     modes: &[TargetMode],
     single: bool,
 ) -> Result<InlineVec<Tensor, N>, Error> {
-    let (borrowed_inputs, mut owned_inputs) = match inputs {
-        Inputs::Borrowed(slice) => (Some(slice), None),
-        Inputs::Owned(slice) => (None, Some(slice)),
+    let single_read;
+    let (borrowed_inputs, mut owned_inputs, conj) = match inputs {
+        Inputs::Borrowed(slice) => (Some(slice), None, false),
+        Inputs::Owned(slice) => (None, Some(slice), false),
+        Inputs::Conjugated(view) => {
+            single_read = [view];
+            (Some(single_read.as_slice()), None, true)
+        }
+        Inputs::ConjugatedOwned(input) => (None, Some(vec![input]), true),
     };
     if let Some(cause) = &engine.broken {
         return Err(Error::EngineBroken(cause.clone()));
@@ -1380,16 +1434,13 @@ fn run_entry<const N: usize>(
     }
 
     let mut donated_block: Option<HostBlock> = None;
+    let mut donor = None;
     if outputs.is_none() && count == 1 {
-        if let Some(owned) = owned_inputs.as_deref_mut() {
+        if let Some(owned) = owned_inputs.as_mut() {
             if let Some(index) = donation_candidate(op, owned, &metas[0], &target_metas[0])? {
-                let borrowed = owned[index].borrowed_storage()?;
-                let layout = owned[index].layout().clone();
-                let dtype = owned[index].dtype();
-                let borrowed_tensor = Tensor::from_block(layout, dtype, borrowed);
-                let original = std::mem::replace(&mut owned[index], borrowed_tensor);
-                let (block, _, _) = original.into_parts();
+                let (block, _, _) = owned.remove(index).into_parts();
                 donated_block = Some(block);
+                donor = Some(index);
             }
         }
     }
@@ -1470,14 +1521,22 @@ fn run_entry<const N: usize>(
         }
     }
 
-    let mut input_refs = InlineVec::<&Tensor, 4>::new();
+    let mut input_refs = InlineVec::<Operand<'_>, 4>::new();
     if let Some(slice) = borrowed_inputs {
-        for input in slice {
-            input_refs.push(input);
+        for view in slice {
+            input_refs.push(Operand::Read { view, conj });
         }
     } else if let Some(slice) = owned_inputs.as_deref() {
-        for input in slice {
-            input_refs.push(input);
+        let mut remaining = slice.iter();
+        for index in 0..input_metas.as_slice().len() {
+            input_refs.push(if donor == Some(index) {
+                Operand::InTarget { output: 0, conj }
+            } else {
+                Operand::Read {
+                    view: remaining.next().ok_or(Error::Shape)?,
+                    conj,
+                }
+            });
         }
     }
 

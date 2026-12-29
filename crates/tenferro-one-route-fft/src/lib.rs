@@ -5,7 +5,7 @@ use rustfft::{Fft, FftNum, FftPlanner};
 use std::sync::Arc;
 use tenferro_core::{
     engine::{EngineTarget, Execution},
-    op::{Alias, AliasKind, Call, Error, Meta, Metas, Op, Shapes, Support},
+    op::{Alias, AliasKind, Call, Error, Meta, Metas, Op, Operand, Shapes, Support},
     target::{Target, TargetMeta, TargetMode},
     tensor::{DType, Element, Tensor},
 };
@@ -57,13 +57,14 @@ impl C2c {
     fn host<T: FftNum>(
         &self,
         engine: &mut Execution<'_>,
-        x: &Tensor,
+        x: Option<&Tensor>,
+        conj: bool,
         y: &mut Target<'_>,
     ) -> Result<(), Error>
     where
         Complex<T>: Element,
     {
-        let dims = x.layout().dims();
+        let dims = x.map_or_else(|| y.layout(), Tensor::layout).dims();
         let axis = self.axis(dims)?;
         let n = dims[axis];
         let inner: usize = dims[..axis].iter().product();
@@ -133,8 +134,20 @@ impl C2c {
                 }
                 Ok(())
             };
-        let compact_input = x.layout().is_compact();
-        if compact_input && !y.is_donated() {
+        let Some(x) = x else {
+            let mut guard = y.acquire_mut::<Complex<T>>()?;
+            let output = guard.as_mut_slice();
+            if conj {
+                for value in output.iter_mut() {
+                    *value = value.conj();
+                }
+            }
+            transform(output, engine)?;
+            // SAFETY (K2): the initialized donated elements were transformed in place.
+            unsafe { guard.finish() };
+            return Ok(());
+        };
+        if x.layout().is_compact() && !conj {
             if y.is_fresh() {
                 let mut guard = y.acquire_fresh::<Complex<T>>()?;
                 {
@@ -182,7 +195,8 @@ impl C2c {
                     offset += (rest % dim) as i128 * stride as i128;
                     rest /= dim;
                 }
-                values.push(view.data()[offset as usize]);
+                let value = view.data()[offset as usize];
+                values.push(if conj { value.conj() } else { value });
             }
             values
         };
@@ -259,9 +273,14 @@ impl Op for C2c {
             return Err(Error::Shape);
         };
         let output = targets.get_mut(0).ok_or(Error::Shape)?;
-        match x.dtype() {
-            DType::C32 => self.host::<f32>(&mut e, x, output),
-            DType::C64 => self.host::<f64>(&mut e, x, output),
+        let (view, conj, dtype) = match *x {
+            Operand::Read { view, conj } => (Some(view), conj, view.dtype()),
+            Operand::InTarget { output: 0, conj } => (None, conj, output.dtype()),
+            Operand::InTarget { .. } => return Err(Error::Shape),
+        };
+        match dtype {
+            DType::C32 => self.host::<f32>(&mut e, view, conj, output),
+            DType::C64 => self.host::<f64>(&mut e, view, conj, output),
             _ => Err(Error::Unsupported),
         }
     }
