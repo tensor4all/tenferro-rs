@@ -2,8 +2,9 @@
 //!
 //! [`open`] makes an [`Engine`] that owns one stream. Tensors move with
 //! [`Tensor::to_device`] and [`Tensor::to_host`]; a kernel reaches the stream
-//! through [`CudaExt::with_raw`]. There is no combine kernel yet, so elements
-//! with gaps cannot be gathered on the device.
+//! through [`CudaExt::with_raw`]. [`CudaExt::update`] scales and copies between
+//! arbitrary layouts; the engine uses it too, for the targets of K4 and for
+//! elements with gaps.
 //!
 //! The engine is independent of [`CudaEngine`](super::CudaEngine): it has a
 //! stream and memory of its own and no submission lock.
@@ -26,6 +27,7 @@
 //! }
 //! ```
 
+mod combine;
 mod context;
 mod memory;
 mod raw;
@@ -39,10 +41,11 @@ use std::{
 
 use t4a_cuda_runtime as rt;
 use tenferro_core::{
-    engine::{Device, Engine, EngineTarget, Execution, HostBytes},
+    engine::{Capability, Device, Engine, EngineTarget, Execution, HostBytes},
     layout::Layout,
     op::Error,
     storage::{DeviceMemory, Domain},
+    target::{SubmissionToken, Target, TargetMode},
     tensor::{DType, Tensor, View},
 };
 
@@ -51,6 +54,7 @@ pub use memory::Memory;
 pub use raw::{Keepalive, Scope};
 
 use super::{runtime::open_configured, CudaDeviceError, CudaDeviceId};
+use combine::Kernels;
 use memory::{Buffer, ALIGNMENT};
 use retire::Retirement;
 
@@ -74,14 +78,16 @@ use retire::Retirement;
 /// }
 /// ```
 pub fn open(device: CudaDeviceId) -> Result<Engine, CudaDeviceError> {
-    let (runtime, caching) = open_configured(device)?;
+    let (runtime, caching, capability) = open_configured(device)?;
     Ok(Engine::new(Cuda {
         runtime,
         allocator: match caching {
             Some(_) => Allocator::Vmm,
             None => Allocator::Pool,
         },
+        arch: format!("sm_{}{}", capability.major, capability.minor),
         domain: Domain::new(),
+        kernels: Kernels::default(),
         retirement: Retirement::new(),
         staging: None,
         barriers: 0,
@@ -101,7 +107,10 @@ pub fn open(device: CudaDeviceId) -> Result<Engine, CudaDeviceError> {
 pub struct Cuda {
     runtime: rt::Runtime,
     allocator: Allocator,
+    /// The architecture that the compiler targets.
+    arch: String,
     domain: Domain,
+    kernels: Kernels,
     retirement: Arc<Retirement<Buffer>>,
     /// Pinned host memory of the last download, kept for the next one. The
     /// lock is never contended: it only makes the share of a submission `Send`.
@@ -160,6 +169,9 @@ pub struct DeviceStats {
     pub quarantined_bytes: usize,
     /// How often the engine waited until its stream was idle.
     pub barriers: u64,
+    /// Launches of catalogue kernels, which are those of
+    /// [`CudaExt::update`] and of the engine itself.
+    pub launches: u64,
 }
 
 impl Cuda {
@@ -188,6 +200,7 @@ impl Cuda {
             quarantined_allocations,
             quarantined_bytes,
             barriers: self.barriers,
+            launches: stats.retirement.launches,
         }
     }
 
@@ -239,11 +252,30 @@ impl Cuda {
 
 impl Device for Cuda {
     fn target(&self) -> EngineTarget {
-        EngineTarget::device(self.domain)
+        EngineTarget::device(self.domain).with(Capability::COMBINE)
     }
 
     fn allocate(&mut self, bytes: usize) -> Result<Box<dyn DeviceMemory>, Error> {
         Ok(Box::new(Cuda::memory(self, bytes)?))
+    }
+
+    fn combine(
+        &mut self,
+        x: View<'_>,
+        conj: bool,
+        y: &mut Target<'_>,
+        mode: TargetMode,
+        token: SubmissionToken,
+    ) -> Result<(), Error> {
+        let from = x.device::<Memory>().ok_or(Error::Placement)?;
+        let to = y.device::<Memory>().ok_or(Error::Placement)?;
+        let (from, to) = ((from, x.layout()), (to, y.layout()));
+        // SAFETY: the core checked that the elements of `x` are initialised,
+        // and those of `y` too unless the mode overwrites them. It gives `y`
+        // exclusively and with distinct elements.
+        unsafe { self.update(y.dtype(), from, conj, to, mode) }?;
+        // SAFETY: the update writes every element of `y`.
+        unsafe { y.finish_enqueued(token) }
     }
 
     fn upload(&mut self, bytes: &[u8], layout: Layout, dtype: DType) -> Result<Tensor, Error> {
@@ -364,6 +396,54 @@ pub trait CudaExt {
         enqueue: impl FnOnce(&Scope<'_>) -> Result<R, Error>,
     ) -> Result<R, Error>;
 
+    /// Enqueues `y = alpha * x + beta * y`, or a copy for
+    /// [`TargetMode::Overwrite`], for elements that may have gaps. It does not
+    /// wait. With `conj`, the complex conjugate of `x` takes the place of `x`.
+    ///
+    /// The old values of `y` are read only if `beta` is not zero (K4). This is
+    /// how a kernel packs an operand or scales its result; it counts packed
+    /// elements itself with [`Execution::count_packed`].
+    ///
+    /// # Errors
+    /// Returns [`Error::Shape`] if the extents differ, [`Error::Layout`] if an
+    /// element is outside its memory or the elements of `y` overlap in an
+    /// evident way, and [`Error::Unsupported`] for coefficients of a dtype
+    /// without arithmetic or for more than 25 axes that cannot be merged.
+    /// Nothing is enqueued then. Other errors are those of
+    /// [`with_raw`](Self::with_raw).
+    ///
+    /// # Safety
+    /// - The elements of `x` are initialised, and those of `y` too if `beta` is
+    ///   not zero.
+    /// - The kernel may write `y`, which is a target of the running call or
+    ///   scratch that the kernel holds, and the elements of `y` are distinct.
+    /// - Both operands name the same elements in the same order, or no common
+    ///   element.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::{engine::Execution, layout::Layout, op::Error};
+    /// use tenferro_core::{target::{Coeff, TargetMode}, tensor::DType};
+    /// use tenferro_gpu::cuda::one_route::{CudaExt, Memory};
+    ///
+    /// /// Halves the elements of `y`, all of which are initialised.
+    /// fn halve(e: &mut Execution<'_>, y: &Memory, elements: usize) -> Result<(), Error> {
+    ///     let y = (y, &Layout::compact(&[elements])?);
+    ///     let mode = TargetMode::Combine { alpha: Coeff::real(0.5), beta: Coeff::real(0.0) };
+    ///     // SAFETY: this kernel may write `y`, and both operands are the same.
+    ///     unsafe { e.update(DType::F64, y, false, y, mode) }
+    /// }
+    /// ```
+    unsafe fn update(
+        &mut self,
+        dtype: DType,
+        x: (&Memory, &Layout),
+        conj: bool,
+        y: (&Memory, &Layout),
+        mode: TargetMode,
+    ) -> Result<(), Error>;
+
     /// Waits until all work of the engine is complete, and destroys what it
     /// kept. [`DeviceStats::barriers`] counts the waits.
     ///
@@ -402,18 +482,36 @@ impl CudaExt for Execution<'_> {
     ) -> Result<R, Error> {
         let cuda = self.device_mut::<Cuda>().ok_or(Error::Placement)?;
         // SAFETY: forwarded to the caller.
-        match unsafe { cuda.submit(keep, enqueue) } {
-            // The kernel cannot hide it by dropping the error.
-            Err(Error::EngineBroken(cause)) => Err(self.completion_unproven(cause)),
-            result => result,
-        }
+        let result = unsafe { cuda.submit(keep, enqueue) };
+        report(self, result)
+    }
+
+    unsafe fn update(
+        &mut self,
+        dtype: DType,
+        x: (&Memory, &Layout),
+        conj: bool,
+        y: (&Memory, &Layout),
+        mode: TargetMode,
+    ) -> Result<(), Error> {
+        let cuda = self.device_mut::<Cuda>().ok_or(Error::Placement)?;
+        // SAFETY: forwarded to the caller.
+        let result = unsafe { cuda.update(dtype, x, conj, y, mode) };
+        report(self, result)
     }
 
     fn wait(&mut self) -> Result<(), Error> {
         let cuda = self.device_mut::<Cuda>().ok_or(Error::Placement)?;
-        match cuda.finish() {
-            Err(Error::EngineBroken(cause)) => Err(self.completion_unproven(cause)),
-            result => result,
-        }
+        let result = cuda.finish();
+        report(self, result)
+    }
+}
+
+/// Tells the engine that it is broken, so that a kernel cannot hide it by
+/// dropping the error.
+fn report<R>(e: &mut Execution<'_>, result: Result<R, Error>) -> Result<R, Error> {
+    match result {
+        Err(Error::EngineBroken(cause)) => Err(e.completion_unproven(cause)),
+        result => result,
     }
 }

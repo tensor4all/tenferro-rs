@@ -74,7 +74,7 @@ impl fmt::Debug for Keepalive {
 /// }
 /// ```
 pub struct Scope<'a> {
-    raw: &'a rt::RawScope<'a>,
+    pub(super) raw: &'a rt::RawScope<'a>,
 }
 
 impl Scope<'_> {

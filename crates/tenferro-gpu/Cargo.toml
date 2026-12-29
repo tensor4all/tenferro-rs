@@ -80,6 +80,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+hostbuf.workspace = true
 trybuild.workspace = true
 libm.workspace = true
 

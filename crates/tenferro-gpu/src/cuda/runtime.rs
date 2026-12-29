@@ -316,6 +316,7 @@ pub(super) fn open_configured(
     (
         t4a_cuda_runtime::Runtime,
         Option<Arc<t4a_cuda_runtime::CachingAllocator>>,
+        super::CudaComputeCapability,
     ),
     CudaDeviceError,
 > {
@@ -331,7 +332,7 @@ pub(super) fn open_configured(
     let config = default_config(info.total_memory_bytes());
     let (mut runtime, allocator) = crate::cuda::vmm::open_runtime(device_id, config, choice)?;
     apply_artifact_cache_bound(&mut runtime, |name| std::env::var_os(name));
-    Ok((runtime, allocator))
+    Ok((runtime, allocator, info.compute_capability()))
 }
 
 /// The environment variable that overrides the allocation pool's retention budget, in MiB.

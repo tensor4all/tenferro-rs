@@ -1,4 +1,5 @@
-//! The CUDA engine of the validated route on a real device (S3, S5, T7, E5, E6).
+//! The CUDA engine of the validated route on a real device (S3, S5, T7, E5, E6,
+//! K4).
 //!
 //! Run each allocator once:
 //!
@@ -25,9 +26,12 @@ use std::{
 use num_complex::{Complex32, Complex64};
 use tenferro_core::{
     engine::{Engine, EngineTarget, Execution},
-    op::{apply, Call, Dims, Error, Meta, Metas, Op, Operand, Shapes, Support, NO_INPUTS},
+    op::{
+        apply, run_into, run_into_with_modes, Call, Combine, Dims, Error, Input, Meta, Metas, Op,
+        Operand, Shapes, Support, NO_INPUTS,
+    },
     storage::DeviceMemory,
-    target::{Target, TargetMeta},
+    target::{Coeff, Target, TargetMeta, TargetMode},
     tensor::{DType, Element, Tensor, TensorError, View},
 };
 use tenferro_gpu::cuda::{
@@ -323,9 +327,13 @@ fn every_dtype_survives_a_round_trip_with_offsets_and_gaps() {
         let turned = x.permute(&[1, 0]).unwrap().to_device(gpu).unwrap();
         let expected = [v[0], v[2], v[4], v[1], v[3], v[5]];
         assert_eq!(values::<T>(&turned, gpu), expected);
-        // Gaps in device memory need the combine kernel.
+        // Gaps in device memory are gathered there first.
+        let packed = gpu.usage().packed;
         let row = there.slice(0, 1..2, 1).unwrap();
-        assert!(matches!(row.to_host(gpu), Err(Error::Unsupported)));
+        assert_eq!(values::<T>(&row, gpu), [v[1], v[3], v[5]]);
+        let turned = there.permute(&[1, 0]).unwrap();
+        assert_eq!(values::<T>(&turned, gpu), expected);
+        assert_eq!(gpu.usage().packed, packed + 3 + 6);
     }
     on_device(|gpu| {
         check(gpu, [1.5_f32, -2.0, 3.0, 4.0, 5.0, 6.0]);
@@ -671,4 +679,191 @@ fn all_counters_return_to_the_warmed_baseline() {
         assert_eq!(after.reserved_bytes, warm.reserved_bytes);
         assert_eq!(after.barriers, warm.barriers + 20);
     });
+}
+
+fn scaled(alpha: Coeff, beta: Coeff) -> TargetMode {
+    TargetMode::Combine { alpha, beta }
+}
+
+/// Parts of a `[5, 8]` tensor, all of them `[2, 3]`.
+const PARTS: [fn(&Tensor) -> Result<Tensor, TensorError>; 4] = [
+    |x| x.slice(0, 1..3, 1)?.slice(1, 2..5, 1),
+    |x| x.slice(0, 0..3, 1)?.slice(1, 4..6, 1)?.permute(&[1, 0]),
+    |x| x.slice(0, 0..5, -3)?.slice(1, 1..7, 2),
+    |x| x.slice(0, 1..3, 1)?.slice(1, 0..3, -1),
+];
+const WHOLE: usize = 5 * 8;
+
+/// The elements of a host tensor.
+fn elements<T: Element>(x: &Tensor) -> Vec<T> {
+    let x = apply(&Combine, &mut tenferro_cpu::one_route::serial(), [x]).unwrap();
+    let values = x.map().unwrap().host::<T>().unwrap().data().to_vec();
+    values
+}
+
+/// All of the memory of `y`, gaps included.
+fn memory<T: Element>(y: &Tensor, gpu: &mut Engine) -> Vec<T> {
+    let len = WHOLE * size_of::<T>() / 8;
+    let bytes = values::<f64>(&apply(&duplicate(len), gpu, [y]).unwrap(), gpu);
+    // SAFETY: these are the bytes of `WHOLE` elements, and none of the dtypes
+    // of the callers needs a larger alignment.
+    unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<T>(), WHOLE) }.to_vec()
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn a_combine_agrees_with_the_host_for_every_dtype_layout_and_mode() {
+    /// The numbers are small, so that all results are exact.
+    fn check<T: Element + PartialEq + fmt::Debug>(
+        gpu: &mut Engine,
+        of: impl Fn(f64) -> T,
+        modes: &[TargetMode],
+    ) {
+        let tensor = |values: &[T]| Tensor::new([5, 8], values).unwrap().into_dyn();
+        let fresh: Vec<T> = (0..WHOLE).map(|index| of(index as f64 - 9.0)).collect();
+        let old: Vec<T> = (0..WHOLE).map(|index| of(100.0 - index as f64)).collect();
+        let index: Vec<i64> = (0..WHOLE as i64).collect();
+        let index = Tensor::new([5, 8], &index).unwrap().into_dyn();
+        let (x, there) = (tensor(&fresh), tensor(&fresh).to_device(gpu).unwrap());
+        for (from, to) in PARTS.iter().flat_map(|x| PARTS.map(|y| (x, y))) {
+            for mode in modes {
+                let run = |engine: &mut Engine, x: &Tensor, conj: bool, y: &mut Tensor| {
+                    let x = from(x).unwrap();
+                    let x = if conj {
+                        Input::from(&x).conj()
+                    } else {
+                        Input::from(&x)
+                    };
+                    let y = std::slice::from_mut(y);
+                    run_into_with_modes(&Combine, engine, [x], y, &[*mode]).unwrap();
+                };
+                for conj in [false, true] {
+                    let mut y = to(&tensor(&old)).unwrap();
+                    run(&mut tenferro_cpu::one_route::serial(), &x, conj, &mut y);
+                    let mut expected = old.clone();
+                    let places = elements::<i64>(&to(&index).unwrap());
+                    for (place, value) in places.into_iter().zip(elements::<T>(&y)) {
+                        expected[place as usize] = value;
+                    }
+                    let mut y = to(&tensor(&old).to_device(gpu).unwrap()).unwrap();
+                    run(gpu, &there, conj, &mut y);
+                    assert_eq!(memory::<T>(&y, gpu), expected, "{mode:?}, conj {conj}");
+                }
+            }
+        }
+    }
+    on_device(|gpu| {
+        let (zero, one) = (Coeff::real(0.0), Coeff::real(1.0));
+        let real = [
+            TargetMode::Overwrite,
+            scaled(Coeff::real(0.5), zero),
+            scaled(one, one),
+            scaled(Coeff::real(-2.0), Coeff::real(0.25)),
+        ];
+        let mut complex = real.to_vec();
+        complex.push(scaled(Coeff::complex(0.5, -2.0), zero));
+        complex.push(scaled(Coeff::complex(0.0, 3.0), Coeff::complex(-1.0, 0.5)));
+        check(gpu, |v| v as f32, &real);
+        check(gpu, |v| v, &real);
+        check(gpu, |v| Complex32::new(v as f32, 2.0 - v as f32), &complex);
+        check(gpu, |v| Complex64::new(v, 2.0 - v), &complex);
+        check(gpu, |v| v as i32, &real[..1]);
+        check(gpu, |v| v as i64, &real[..1]);
+        check(gpu, |v| v as i64 % 3 == 0, &real[..1]);
+    });
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn a_combine_with_beta_zero_never_reads_and_an_empty_one_never_launches() {
+    on_device(|gpu| {
+        let nan = Complex64::new(f64::NAN, f64::NAN);
+        let x = [1.0, 2.0, 3.0].map(|v| Complex64::new(v, -v));
+        let there = Tensor::new([3], &x).unwrap().into_dyn();
+        let there = there.to_device(gpu).unwrap();
+        let old = Tensor::new([3], &[nan; 3]).unwrap().into_dyn();
+        for conj in [false, true] {
+            let mut y = old.to_device(gpu).unwrap();
+            let mode = scaled(Coeff::real(2.0), Coeff::real(0.0));
+            let x_in = if conj {
+                Input::from(&there).conj()
+            } else {
+                Input::from(&there)
+            };
+            let out = std::slice::from_mut(&mut y);
+            run_into_with_modes(&Combine, gpu, [x_in], out, &[mode]).unwrap();
+            let expected = x.map(|x| 2.0 * if conj { x.conj() } else { x });
+            assert_eq!(values::<Complex64>(&y, gpu), expected);
+        }
+        let empty = Tensor::new([0, 3], &[0.0_f64; 0]).unwrap().into_dyn();
+        let empty = empty.to_device(gpu).unwrap();
+        let before = stats(gpu);
+        let mut y = apply(&Combine, gpu, [&empty]).unwrap();
+        let mode = scaled(Coeff::real(2.0), Coeff::real(1.0));
+        let out = std::slice::from_mut(&mut y);
+        run_into_with_modes(&Combine, gpu, [&empty], out, &[mode]).unwrap();
+        let after = stats(gpu);
+        assert_eq!(after.launches, before.launches);
+        assert_eq!(after.barriers, before.barriers);
+    });
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn a_thousand_delayed_combines_keep_their_dropped_operands() {
+    on_device(|gpu| {
+        let len = 1 << 10;
+        let mode = scaled(Coeff::real(2.0), Coeff::real(-1.0));
+        let of = |value: f64, gpu: &mut Engine| {
+            let x = Tensor::new([len], &vec![value; len]).unwrap().into_dyn();
+            x.to_device(gpu).unwrap()
+        };
+        // Compiles the kernels, which must not happen behind a gate.
+        let (x, mut y) = (of(1.0, gpu), of(1.0, gpu));
+        let warm = std::slice::from_mut(&mut y);
+        run_into_with_modes(&Combine, gpu, [&x], warm, &[mode]).unwrap();
+        run_into(&Combine, gpu, [&x], warm).unwrap();
+        drop((x, y));
+        let before = stats(gpu);
+        for round in 0..10 {
+            let first = 100 * round;
+            let pairs: Vec<(Tensor, Tensor)> = (first..first + 100)
+                .map(|case| (of(case as f64, gpu), of(3.0, gpu)))
+                .collect();
+            let gate = Gate::close(gpu);
+            let mut results = Vec::new();
+            for (x, mut y) in pairs {
+                let out = std::slice::from_mut(&mut y);
+                run_into_with_modes(&Combine, gpu, [&x], out, &[mode]).unwrap();
+                drop(x);
+                // New memory, perhaps that of an operand which has just gone.
+                results.push(apply(&Combine, gpu, [&y]).unwrap());
+                drop(y);
+            }
+            assert!(stats(gpu).pending_records > 0, "nothing is queued");
+            assert_eq!(stats(gpu).barriers, before.barriers + 100 * round);
+            gate.open();
+            for (case, y) in (first..).zip(results) {
+                let expected = vec![2.0 * case as f64 - 3.0; len];
+                assert!(values::<f64>(&y, gpu) == expected, "case {case}");
+            }
+        }
+        let after = stats(gpu);
+        println!("{after:?}");
+        assert_eq!(after.launches, before.launches + 2000);
+        assert_eq!(after.live_bytes, before.live_bytes);
+    });
+}
+
+#[test]
+fn the_parts_of_the_combine_test_match_each_other() {
+    let numbers: Vec<i64> = (0..WHOLE as i64).collect();
+    let whole = Tensor::new([5, 8], &numbers).unwrap().into_dyn();
+    let parts = PARTS.map(|part| part(&whole).unwrap());
+    assert!(parts.iter().all(|part| part.layout().dims() == [2, 3]));
+    let places = parts.each_ref().map(elements::<i64>);
+    assert_eq!(places[0], [11, 12, 16, 17, 21, 22]);
+    assert_eq!(places[1], [20, 25, 21, 26, 22, 27]);
+    assert_eq!(places[2], [9, 6, 19, 16, 29, 26]);
+    assert_eq!(places[3], [11, 12, 6, 7, 1, 2]);
 }
