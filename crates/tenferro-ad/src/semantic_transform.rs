@@ -1851,17 +1851,13 @@ fn div_denominator_term<E: AdEmitter>(
     if matches!(seed, AdValue::Absent) {
         return Ok(AdValue::Absent);
     }
-    if matches!(builder.value_metadata(b)?.dtype(), DType::F32 | DType::C32) {
-        // A real f32 spectrum gap has b = eps² on the diagonal. Squaring
-        // 1e-24 underflows to zero, turning a zero contribution into 0/0.
-        // The same squaring underflows or overflows for extreme C32 values.
-        let numerator = multiply_ad_value(builder, seed, a)?;
-        let scaled = divide_ad_value(builder, numerator, b)?;
-        return divide_ad_value(builder, scaled, b);
-    }
-    let square = builder.add_op(CoreSemanticOp::Mul, &[b, b])?[0];
+    // Squaring `b` underflows or overflows for extreme denominators. The
+    // regularized f32 spectrum denominator has `b = 1 + eps^2` on the
+    // diagonal, where `eps^2 = 1e-24`. Divide sequentially for every dtype
+    // so a representable `b` is never squared.
     let numerator = multiply_ad_value(builder, seed, a)?;
-    divide_ad_value(builder, numerator, square)
+    let scaled = divide_ad_value(builder, numerator, b)?;
+    divide_ad_value(builder, scaled, b)
 }
 
 fn divide_ad_value<E: AdEmitter>(

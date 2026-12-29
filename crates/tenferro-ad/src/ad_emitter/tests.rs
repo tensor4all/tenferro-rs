@@ -168,21 +168,21 @@ fn div_vjp_emits_the_quotient_rule_in_order() {
     let mut rec = Recorder::default();
     let [x, y, z, ct] = operands(&mut rec, DType::F64);
     vjp(&mut rec, &CoreSemanticOp::Div, [x, y, z, ct], [true, true]);
-    // lhs = ct / y; denominator = y * y; rhs = -((ct * x) / denominator).
+    // lhs = ct / y; rhs = -(((ct * x) / y) / y).
     assert_eq!(
         kinds(&rec),
         [
             &CoreSemanticOp::Div,
             &CoreSemanticOp::Mul,
-            &CoreSemanticOp::Mul,
+            &CoreSemanticOp::Div,
             &CoreSemanticOp::Div,
             &CoreSemanticOp::Neg
         ]
     );
     assert_eq!(rec.ops[0].1, [ct, y]);
-    assert_eq!(rec.ops[1].1, [y, y]);
-    assert_eq!(rec.ops[2].1, [ct, x]);
-    assert_eq!(rec.ops[3].1, [rec.ops[2].2, rec.ops[1].2]);
+    assert_eq!(rec.ops[1].1, [ct, x]);
+    assert_eq!(rec.ops[2].1, [rec.ops[1].2, y]);
+    assert_eq!(rec.ops[3].1, [rec.ops[2].2, y]);
 }
 
 #[test]
