@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/tenferro-core",
     # v2 core crates
     "crates/tenferro-tensor-core",
     "crates/tenferro-tensor",

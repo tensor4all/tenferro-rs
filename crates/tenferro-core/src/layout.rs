@@ -1,0 +1,187 @@
+//! Element geometry independent of storage and dtype (T6).
+
+use std::ops::Range;
+
+use strided_view::{AxisVec, RawStridedMut, RawStridedRef, StrideVec};
+use thiserror::Error;
+
+/// A layout cannot describe a valid range of element indices.
+///
+/// ```
+/// use tenferro_core::layout::{Layout, LayoutError};
+/// assert_eq!(Layout::new(&[2], &[], 0), Err(LayoutError::RankMismatch));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum LayoutError {
+    /// Shape and strides have different ranks.
+    #[error("shape and stride ranks differ")]
+    RankMismatch,
+    /// The geometry overflows the signed index space or reaches a negative index.
+    #[error("layout exceeds the signed element index space")]
+    IndexRange,
+}
+
+/// Shape, signed element strides and an offset relative to the backing slice.
+///
+/// ```
+/// use tenferro_core::layout::Layout;
+/// let reversed = Layout::new(&[3], &[-1], 2)?;
+/// assert_eq!(reversed.span()?, 0..3);
+/// # Ok::<(), tenferro_core::layout::LayoutError>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layout {
+    dims: AxisVec,
+    strides: StrideVec,
+    offset: isize,
+}
+
+impl Layout {
+    /// Checks rank and reachable element indices, but not the backing length.
+    ///
+    /// ```
+    /// use tenferro_core::layout::Layout;
+    /// assert!(Layout::new(&[2], &[-1], 0).is_err());
+    /// ```
+    pub fn new(dims: &[usize], strides: &[isize], offset: isize) -> Result<Self, LayoutError> {
+        span(dims, strides, offset)?;
+        Ok(Self {
+            dims: AxisVec::from(dims),
+            strides: StrideVec::from(strides),
+            offset,
+        })
+    }
+
+    /// Constructs an offset-zero, column-major layout.
+    ///
+    /// ```
+    /// use tenferro_core::layout::Layout;
+    /// assert_eq!(Layout::compact(&[2, 3]).unwrap().strides(), &[1, 2]);
+    /// ```
+    pub fn compact(dims: &[usize]) -> Result<Self, LayoutError> {
+        let mut step = 1_isize;
+        let mut strides = StrideVec::new();
+        for &dim in dims {
+            strides.push(step);
+            let dim = isize::try_from(dim).map_err(|_| LayoutError::IndexRange)?;
+            step = step.checked_mul(dim).ok_or(LayoutError::IndexRange)?;
+        }
+        Ok(Self {
+            dims: AxisVec::from(dims),
+            strides,
+            offset: 0,
+        })
+    }
+
+    /// Returns the logical extents, one per axis.
+    ///
+    /// ```
+    /// use tenferro_core::layout::Layout;
+    /// assert_eq!(Layout::compact(&[3]).unwrap().dims(), &[3]);
+    /// ```
+    pub fn dims(&self) -> &[usize] {
+        &self.dims
+    }
+
+    /// Returns signed strides in elements.
+    ///
+    /// ```
+    /// use tenferro_core::layout::Layout;
+    /// assert_eq!(Layout::new(&[2], &[0], 0).unwrap().strides(), &[0]);
+    /// ```
+    pub fn strides(&self) -> &[isize] {
+        &self.strides
+    }
+
+    /// Returns the backing index of the logical origin.
+    ///
+    /// ```
+    /// use tenferro_core::layout::Layout;
+    /// assert_eq!(Layout::new(&[2], &[-1], 1).unwrap().offset(), 1);
+    /// ```
+    pub fn offset(&self) -> isize {
+        self.offset
+    }
+
+    /// Returns the enclosing range of reachable element indices, including holes.
+    ///
+    /// ```
+    /// use tenferro_core::layout::Layout;
+    /// assert_eq!(Layout::new(&[2], &[3], 1).unwrap().span().unwrap(), 1..5);
+    /// ```
+    pub fn span(&self) -> Result<Range<usize>, LayoutError> {
+        span(&self.dims, &self.strides, self.offset)
+    }
+
+    /// Borrows an initialised host slice as a checked strided descriptor.
+    ///
+    /// ```
+    /// use tenferro_core::layout::Layout;
+    /// let layout = Layout::new(&[2], &[-1], 1).unwrap();
+    /// assert_eq!(layout.raw_ref(&[1, 2]).unwrap().offset(), 1);
+    /// ```
+    pub fn raw_ref<'a, T>(&'a self, data: &'a [T]) -> strided_view::Result<RawStridedRef<'a, T>> {
+        RawStridedRef::new(data, &self.dims, &self.strides, self.offset)
+    }
+
+    /// Borrows an exclusive initialised slice as a checked mutable descriptor.
+    ///
+    /// ```
+    /// use tenferro_core::layout::Layout;
+    /// let layout = Layout::compact(&[2]).unwrap();
+    /// assert!(layout.raw_mut(&mut [1]).is_err());
+    /// ```
+    pub fn raw_mut<'a, T>(
+        &'a self,
+        data: &'a mut [T],
+    ) -> strided_view::Result<RawStridedMut<'a, T>> {
+        RawStridedMut::new(data, &self.dims, &self.strides, self.offset)
+    }
+
+    /// Copies geometry from an immutable host descriptor.
+    ///
+    /// ```
+    /// use tenferro_core::layout::Layout;
+    /// let layout = Layout::compact(&[2]).unwrap();
+    /// assert_eq!(Layout::from_raw_ref(&layout.raw_ref(&[1, 2]).unwrap()).unwrap(), layout);
+    /// ```
+    pub fn from_raw_ref<T>(view: &RawStridedRef<'_, T>) -> Result<Self, LayoutError> {
+        Self::new(view.dims(), view.strides(), view.offset())
+    }
+
+    /// Copies geometry from a mutable host descriptor.
+    ///
+    /// ```
+    /// use tenferro_core::layout::Layout;
+    /// let layout = Layout::compact(&[2]).unwrap();
+    /// assert_eq!(Layout::from_raw_mut(&layout.raw_mut(&mut [1, 2]).unwrap()).unwrap(), layout);
+    /// ```
+    pub fn from_raw_mut<T>(view: &RawStridedMut<'_, T>) -> Result<Self, LayoutError> {
+        Self::new(view.dims(), view.strides(), view.offset())
+    }
+}
+
+fn span(dims: &[usize], strides: &[isize], offset: isize) -> Result<Range<usize>, LayoutError> {
+    if dims.len() != strides.len() {
+        return Err(LayoutError::RankMismatch);
+    }
+    let origin = usize::try_from(offset).map_err(|_| LayoutError::IndexRange)?;
+    if dims.contains(&0) {
+        return Ok(origin..origin);
+    }
+    let (mut lo, mut hi) = (offset, offset);
+    for (&dim, &stride) in dims.iter().zip(strides) {
+        if stride == 0 {
+            continue;
+        }
+        let last = isize::try_from(dim - 1).map_err(|_| LayoutError::IndexRange)?;
+        let delta = stride.checked_mul(last).ok_or(LayoutError::IndexRange)?;
+        lo = lo
+            .checked_add(delta.min(0))
+            .ok_or(LayoutError::IndexRange)?;
+        hi = hi
+            .checked_add(delta.max(0))
+            .ok_or(LayoutError::IndexRange)?;
+    }
+    Ok(usize::try_from(lo).map_err(|_| LayoutError::IndexRange)?..(hi as usize + 1))
+}
