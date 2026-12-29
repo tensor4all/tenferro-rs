@@ -1,6 +1,6 @@
 # One route: Stage 1 implementation status
 
-The contract is [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453); the scope and gates are in [#3454](https://github.com/tensor4all/tenferro-rs/issues/3454). The integration branch starts at `23b468cf9`. This page covers the host part. No CUDA code exists yet, and nothing here is evidence about a real device.
+The contract is [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453); the scope and gates are in [#3454](https://github.com/tensor4all/tenferro-rs/issues/3454). The integration branch starts at `23b468cf9`. The host part is merged ([#3458](https://github.com/tensor4all/tenferro-rs/pull/3458)). The CUDA part has begun with what the core needs for a device. There is no CUDA engine yet: device behaviour is tested on a simulated device, and CI only compiles the CUDA code. Nothing here is evidence about a real device.
 
 ## Where things are
 
@@ -11,7 +11,8 @@ The contract is [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453); 
 | `tensor` | `Tensor`, claims, host mapping, metadata transforms |
 | `target` | Destinations: write guards, submission tokens, `load`, extent publication |
 | `op` | The `Op` trait, operands, `Call`, symbolic shapes |
-| `engine` | `Engine`, `Execution`, `Workspace`, plan cache, leases, recovery |
+| `engine` | `Engine`, `Execution`, `Workspace`, the `Device` trait, device scratch, plan cache, leases, recovery |
+| `transfer` (private) | `Tensor::to_device` and `Tensor::to_host` |
 | `entry` (private) | The one validated invocation behind `apply`, `apply_outputs`, `run_into`, `run_into_with_modes` |
 
 `tenferro_cpu::one_route` constructs CPU engines. `tenferro-one-route-fft` (unpublished) holds the C2C FFT and the overhead harness.
@@ -33,6 +34,26 @@ Outputs are completed where they stay: first the layout, then the storage, then 
 
 A kernel gets its plan and its scratch together from `Execution::plan_with_workspace`. The engine lends the plan it has at hand, so nothing is counted; `Execution::plan` returns an `Arc` for a kernel that keeps the plan. A scratch request that cannot be served is `TensorError::HostAllocation` and not a panic.
 
+## Device access and transfers
+
+A backend implements `Device`. The engine calls its hooks for output memory, the combine of K4 and the two transfers. `Execution` lends the backend to a kernel:
+
+- `device_mut` borrows it exclusively, because the right to submit belongs to the running call (E2). `device_and_plans` lends the plans next to it, so that a plan can be made on the device.
+- `device_scratch` allocates device memory for the kernel, for example for a packed operand. It passes the checks of a fresh output. The kernel drops it once the work is submitted, and the stream orders the release (S3).
+
+**The backend cannot be replaced (K3a), but its own crate has to see to that.** `&mut D` would let safe code swap two values of a public type. A backend type therefore has no public constructor, and its crate never hands out a value.
+
+`to_device` and `to_host` copy exactly the elements of the view into a compact tensor (S4). A tensor that is already on the right side is shared.
+
+| Direction | Elements with gaps | When the call returns |
+| --- | --- | --- |
+| `to_device` | Packed once on the host | The copy may be queued; it reads a staging copy, never the caller's memory |
+| `to_host` | Gathered on the device by the combine kernel | All elements have arrived |
+
+Both take one engine and refuse memory of another domain. The transfer between two engines on one GPU is open.
+
+A hook that returns an ordinary error leaves the engine usable; `Error::Device` carries the message of the driver. A panic, or `Error::EngineBroken` for completion that the backend cannot prove, breaks the engine. This holds outside a kernel too (E5).
+
 ## Storage of a host block
 
 A host block is a counted record that points to the payload. A cold block therefore takes **two allocations**: the payload, aligned to 64 bytes, and the record with its count (`Counted`, an `Arc`). S1 of the contract asks for one. The pool keeps record and payload together, so a warm block reuses both and a warm call allocates neither.
@@ -50,32 +71,32 @@ The samples and the intrusive variant are in the [raw data](../worklogs/2026-12-
 
 ## Clauses and tests
 
-"Host" means implemented and tested on the CPU. "Test device" means that the core's part is tested with the queue device of `tests/device.rs`, whose work runs only when it is drained; the real device part is open. File names without a directory are in `crates/tenferro-core/tests`; `fft/` is `crates/tenferro-one-route-fft/tests`.
+"Host" means implemented and tested on the CPU. "Test device" means that the core's part is tested with the queue device of `tests/queue_device`, whose work runs only when it is drained; the real device part is open. File names without a directory are in `crates/tenferro-core/tests`; `fft/` is `crates/tenferro-one-route-fft/tests`.
 
 | Clause | State | Tests |
 | --- | --- | --- |
 | S1 storage variants | Host, test device | `native_storage.rs`, `storage.rs`, `external_payloads_pass_the_entry_and_are_released_once` |
 | S2 donation | Host, test device | `donation_*`, `a_kernel_cannot_keep_or_read_a_donated_operand`, `load_accepts_a_donated_operand_only_in_the_target_that_holds_it`, `compact_relabel_donates_between_different_shapes`, `a_permuted_operand_with_equal_extents_is_not_taken_over`, `a_device_op_runs_after_submission_and_reuses_a_consumed_operand` |
-| S3 device memory | Trait only | `device_destinations_must_be_exclusive_writable_disjoint_and_not_quarantined`; stream-ordered allocation is open |
-| S4 domains | Check only | `placement_and_domain_are_checked_for_operands_and_destinations`; transfers are open |
+| S3 device memory | Test device | `device_destinations_must_be_exclusive_writable_disjoint_and_not_quarantined`, `a_kernel_gets_the_device_its_plans_and_device_scratch`, `device_scratch_obeys_the_rules_of_an_allocation`; stream-ordered allocation is open |
+| S4 domains | Test device | `placement_and_domain_are_checked_for_operands_and_destinations`; `transfer.rs` for the transfers between the host and one domain; transfers between two engines are open |
 | S5, S5a bounded work | Quarantine check only | as S3; admission, reservations and accounting are open |
 | S6 initialisation | Host | `padded_foreign_tensor_requires_span_initialisation_before_mapping`, `unfinished_reacquired_and_forgotten_guards_leave_outputs_unwritten`, `load_initialises_fresh_caller_and_donated_targets_and_conjugates` |
 | T1–T4 claims and casts | Host | `tensor_claims.rs`, doctests with `compile_fail` twins |
 | T5 dtypes | Host | `external_payloads_pass_the_entry_and_are_released_once` |
 | T6 layouts | Host | `layout.rs`, `transforms_share_storage_and_select_the_right_elements` |
-| T7 mapping | Host | `a_mutable_map_needs_exclusive_writable_and_distinct_elements`, doctests of `Tensor::map`; `to_host` and `to_device` are open |
+| T7 mapping and transfer | Host, test device | `a_mutable_map_needs_exclusive_writable_and_distinct_elements`, doctests of `Tensor::map`; `transfer.rs` for `to_host` and `to_device` |
 | K1 one entry | Host | `entry.rs` |
 | K2 finish and tokens | Host, test device | `unfinished_*`, `submission_tokens_bind_target_acquisition_and_call`, `a_submission_token_does_not_finish_a_target_of_another_engine_of_the_domain` |
 | K3 validation before writes | Host, test device | `k3_*`, `fft/host_spans.rs`, `a_destination_that_cannot_match_is_refused_before_the_kernel_runs`, `imports_are_checked_for_size_and_alignment_and_a_refusal_returns_the_memory` |
 | K3a the validated op and engine | Host | `call_open_rejects_another_type_or_instance_but_accepts_zero_sized_ops`, `configuration_changed_after_inference_cannot_change_validated_target`, `nested_calls_use_the_public_entry_and_a_nested_panic_fails_the_outer_call`, `compile_fail` of `Execution` |
 | K3b exclusive destinations | Host, test device | `k3_rejects_shared_read_only_and_non_injective_destinations_before_writing`, `a_live_descriptor_outside_the_call_prevents_writes_and_donation`, `an_engine_refuses_allocations_that_break_the_write_contract` |
-| K4 modes | Host, test device | `combine.rs`, `native_combine_*`, `overwrite_and_beta_zero_*`, `invalid_coefficient_*`, `padded_and_combined_device_destinations_are_staged_once` |
+| K4 modes | Host, test device | `combine.rs`, `native_combine_*`, `overwrite_and_beta_zero_*`, `invalid_coefficient_*`, `padded_and_combined_device_destinations_are_staged_once`, `a_device_combines_a_conjugated_operand_and_complex_coefficients` |
 | K5 failures | Host | `error_halfway_*`, `two_output_failure_*` |
 | E1, E2 engine | Host, test device | `device.rs`, `engine.rs`, `cpu_resources_and_pool_accessors` in `tenferro-cpu` |
 | E3 plans and leases | Host, test device | `an_engine_reports_and_clears_all_its_caches`, `plans_are_shared_bounded_and_evicted_least_recently_used_first`, `a_removed_plan_is_not_found_again_even_by_an_engine_that_just_used_it` |
 | E3a retirement | Test device | `leased_plans_are_exclusive_and_outlive_eviction_and_the_engine`; callbacks and witnesses of a real runtime, and the accounting of device bytes, are open |
 | E4 lanes | Out of scope of stage 1 | |
-| E5, E5a broken engines | Host, test device | `panic_halfway_*`, `pool_worker_panic_*`, `unproven_completion_breaks_the_engine_until_the_device_recovers`, `recovery_discards_private_caches_and_keeps_a_shared_one` |
+| E5, E5a broken engines | Host, test device | `panic_halfway_*`, `pool_worker_panic_*`, `unproven_completion_breaks_the_engine_until_the_device_recovers`, `a_device_failure_outside_a_kernel_breaks_the_engine_only_if_work_may_be_left`, `a_failed_transfer_leaves_the_engine_usable_unless_completion_is_unproven`, `recovery_discards_private_caches_and_keeps_a_shared_one` |
 | E6 raw vendor access | Open | needs the CUDA engine |
 | O1 op trait | Host | every test op uses public items only |
 | O2 shapes | Host | `shapes.rs`, `o2_concrete_alloc.rs`, `symbolic_and_concrete_inference_agree` in `fft/cpu_fft.rs` |
@@ -91,6 +112,7 @@ FFT correctness is in `fft/cpu_fft_matrix.rs`; that a strided input is gathered 
 - **S2 without `Arc::get_mut`.** S2 names a proof by `Arc::get_mut`. The implementation uses the check of `storage::Counted` instead: a count of one, followed by an acquire fence. The maintainer accepted it in this place, with its Miri tests ([decision on #3453](https://github.com/tensor4all/tenferro-rs/issues/3453#issuecomment-8199521446), 2026-12-30). Both checks decide the same. But `get_mut` also locks the weak count, an atomic exchange in each of the three checks of a warm call, to exclude a `Weak` that the type already rules out. With it a call takes 7 to 9 ns longer on the fast core of the development host and 13 to 14 ns longer on the small one, where the gate then fails with 63 ns. `Counted` relies on the release decrement of the standard `Arc`, as `get_mut` does, but that is not a documented promise. Tests that race a drop against the check therefore run under Miri; they report a data race if the fence is removed.
 - **Submission tokens.** Several engines may share a domain, so a count kept by each engine would give two of them equal tokens. A submission takes its number from the process-wide counter that also issues domains and allocations. The number never repeats, so it alone binds a token to its engine, domain, target and acquisition (K2). A call on the host does not touch this counter.
 - **Initialisation.** A fresh target is exposed as `MaybeUninit`; its tensor becomes readable only after the kernel declared every element written. A fresh output is compact, so its span has no holes. A donated target is exposed as initialised elements and never as `MaybeUninit`.
+- **Transfers.** An upload hands the backend the bytes of a borrowed slice; the element types have no padding. The backend makes the device tensor itself through the unsafe `Tensor::from_device`, and the core checks it like a fresh output. A download fills `HostBytes`, which exposes the host memory as uninitialised. The tensor becomes readable only after the unsafe `finish`, by which the backend declares that all bytes have arrived.
 - **Pool slot.** The slot of `HostPool` holds one counted block as a raw pointer. A block is returned to it without a lock, but taken out or looked at only under the lock of the pool, or by an engine that borrows the only `HostPool` handle exclusively. So there is one taker at a time, and a returning thread only replaces null: a load and a store take the block out and adopt its count once, and `stats` can read the size of a block that stays where it is. After a block is stored, nothing reached through it is touched, because another thread may free it. Closing the pool leaves a marker in the slot, which refuses later blocks.
 - **Erased values.** The engine keeps its backend, plans, plan keys and scratch buffers behind `dyn` pointers together with their `TypeId`. One private module, `erased`, sets both from the typed value and never replaces them, and casts only after comparing the type.
 - **Leases.** A plan is reached only through the one lease that holds its busy flag, set with acquire and cleared with release.
@@ -118,7 +140,7 @@ The limit is 60 ns above a bare `rustfft` call with its output allocation, at n 
 
 ## Open: CUDA
 
-- The engine on the pinned `t4a-cuda-runtime`: `Device`, `DeviceMemory`, stream-ordered retirement, admission, transfers.
+- The engine on the pinned `t4a-cuda-runtime`: `Device`, `DeviceMemory`, stream-ordered retirement, admission, the transfer between two engines.
 - The FFT parity matrix, lifetime and failure tests listed in #3454.
 - The measurement that decides between waiting and retiring for cuFFT (E3).
 
