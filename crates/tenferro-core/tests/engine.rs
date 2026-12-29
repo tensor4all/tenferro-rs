@@ -224,6 +224,58 @@ fn recovery_discards_private_caches_and_keeps_a_shared_one() {
     }
 }
 
+#[test]
+fn an_engine_alone_with_its_pool_reuses_blocks_that_other_threads_return() {
+    let mut engine = Engine::new(Host);
+    let op = Scale::by(2);
+    let calls = if cfg!(miri) { 40 } else { 4000 };
+    let (send, receive) = std::sync::mpsc::sync_channel::<Tensor>(2);
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            for (index, tensor) in receive.into_iter().enumerate() {
+                assert_eq!(value(&tensor), 2.0 * index as f64);
+            }
+        });
+        for index in 0..calls {
+            let y = apply(&op, &mut engine, [&scalar(index as f64)]).unwrap();
+            send.send(y).unwrap();
+        }
+        drop(send);
+    });
+    // Two wait in the channel, one is at each end and one is on its way.
+    let stats = engine.host_pool().stats();
+    assert!(stats.allocations <= 5, "{stats:?}");
+    assert_eq!(stats.idle_blocks as u64, stats.allocations);
+}
+
+#[test]
+fn a_second_pool_handle_takes_and_frees_blocks_of_the_engine() {
+    let mut engine = Engine::new(Host);
+    let op = Scale::by(3);
+    let call = |engine: &mut Engine| {
+        assert_eq!(value(&apply(&op, engine, [&scalar(1.0)]).unwrap()), 3.0);
+    };
+    call(&mut engine);
+    let pool = engine.host_pool().clone();
+    assert_eq!((pool.stats().idle_blocks, pool.stats().allocations), (1, 1));
+    // The block goes to a tensor of the other handle, so the engine needs one
+    // more. Then both are idle, and the handle frees them.
+    let kept = Tensor::new_in([], &[5.0], &pool).unwrap();
+    call(&mut engine);
+    assert_eq!(pool.stats().allocations, 2);
+    assert_eq!(kept.map().unwrap()[[]], 5.0);
+    drop(kept);
+    assert_eq!(pool.stats().idle_blocks, 2);
+    pool.clear();
+    assert_eq!(pool.stats().idle_blocks, 0);
+    // Alone again.
+    drop(pool);
+    call(&mut engine);
+    call(&mut engine);
+    let stats = engine.host_pool().stats();
+    assert_eq!((stats.idle_blocks, stats.allocations), (1, 3));
+}
+
 /// Uses one leased plan and scratch of two element types.
 #[derive(Debug)]
 struct Keeps;

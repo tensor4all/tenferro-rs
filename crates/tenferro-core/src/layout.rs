@@ -103,9 +103,12 @@ impl Axes {
 
     #[inline]
     fn dims(&self) -> &[usize] {
+        if self.rank <= 8 {
+            return &self.dims[..self.rank];
+        }
         match &self.spill {
-            None => &self.dims[..self.rank],
             Some(data) => &data[..self.rank],
+            None => &[],
         }
     }
 

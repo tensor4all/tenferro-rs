@@ -206,10 +206,10 @@ impl Deref for Dims {
 
     #[inline]
     fn deref(&self) -> &[Dim] {
-        match &self.spill {
-            None => &self.inline[..self.rank.min(8)],
-            Some(dims) => dims,
+        if self.rank <= 8 {
+            return &self.inline[..self.rank];
         }
+        self.spill.as_deref().unwrap_or_default()
     }
 }
 

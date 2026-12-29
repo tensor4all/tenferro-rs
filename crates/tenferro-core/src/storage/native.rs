@@ -150,10 +150,21 @@ impl HostPool {
     #[inline]
     fn take(&self, bytes: usize) -> Option<Arc<Block>> {
         let shared = self.shared();
-        match shared.take_slot(ptr::null_mut()) {
-            Some(block) if block.serves(bytes) => Some(block),
-            other => shared.take_idle(bytes, other),
+        shared.serve(bytes, shared.take_slot(ptr::null_mut()))
+    }
+
+    /// As [`take`](Self::take), without an atomic exchange if this is the only
+    /// handle of the pool.
+    #[inline]
+    fn take_mut(&mut self, bytes: usize) -> Option<Arc<Block>> {
+        if !super::is_unique(&self.0) {
+            return self.take(bytes);
         }
+        let shared = self.shared();
+        // SAFETY: blocks are taken out only through a `HostPool`. This is the
+        // only one, it is borrowed exclusively, and no `Weak` to a `Handle` is
+        // ever made, so no other thread takes from the slot meanwhile.
+        shared.serve(bytes, unsafe { shared.take_slot_alone() })
     }
 }
 
@@ -181,6 +192,32 @@ impl Shared {
         // SAFETY: a non-null pointer came from `Arc::into_raw` in `give`, and
         // the swap took it out, so its count is adopted exactly once.
         (!block.is_null()).then(|| unsafe { Arc::from_raw(block) })
+    }
+
+    /// [`take_slot`](Self::take_slot) as two plain accesses.
+    ///
+    /// # Safety
+    /// No other thread takes from the slot during the call. Others may return
+    /// blocks: that only replaces a null, so between the two accesses a block
+    /// stays where it is.
+    #[inline]
+    unsafe fn take_slot_alone(&self) -> Option<Arc<Block>> {
+        let block = self.slot.load(Ordering::Acquire);
+        if block.is_null() {
+            return None;
+        }
+        self.slot.store(ptr::null_mut(), Ordering::Relaxed);
+        // SAFETY: as in `take_slot`; the caller excludes a second taker.
+        Some(unsafe { Arc::from_raw(block) })
+    }
+
+    /// Serves a request from the block of the slot or else from the list.
+    #[inline]
+    fn serve(&self, bytes: usize, block: Option<Arc<Block>>) -> Option<Arc<Block>> {
+        match block {
+            Some(block) if block.serves(bytes) => Some(block),
+            other => self.take_idle(bytes, other),
+        }
     }
 
     #[cold]
@@ -337,18 +374,42 @@ impl Native {
         len: usize,
         pool: Option<&HostPool>,
     ) -> Result<HostBlock, TensorError> {
-        // An empty payload still needs a non-zero allocation.
-        let bytes = dtype.size().and_then(|size| size.checked_mul(len));
-        let Some(bytes) = bytes else {
-            return Err(TensorError::HostAllocation);
-        };
-        let bytes = bytes.max(1);
+        let bytes = Self::bytes(dtype, len)?;
         let block = match pool.and_then(|pool| pool.take(bytes)) {
             Some(block) => block,
             None => Self::allocate(bytes, pool)?,
         };
+        Ok(Self::own(block, len))
+    }
+
+    /// [`uninit`](Self::uninit) from a pool that the caller holds exclusively.
+    #[inline]
+    pub(crate) fn uninit_mut(
+        dtype: DType,
+        len: usize,
+        pool: &mut HostPool,
+    ) -> Result<HostBlock, TensorError> {
+        let bytes = Self::bytes(dtype, len)?;
+        let block = match pool.take_mut(bytes) {
+            Some(block) => block,
+            None => Self::allocate(bytes, Some(pool))?,
+        };
+        Ok(Self::own(block, len))
+    }
+
+    #[inline]
+    fn bytes(dtype: DType, len: usize) -> Result<usize, TensorError> {
+        match dtype.size().and_then(|size| size.checked_mul(len)) {
+            // An empty payload still needs a non-zero allocation.
+            Some(bytes) => Ok(bytes.max(1)),
+            None => Err(TensorError::HostAllocation),
+        }
+    }
+
+    #[inline]
+    fn own(block: Arc<Block>, len: usize) -> HostBlock {
         let block = ManuallyDrop::new(block);
-        Ok(HostBlock::native(Self { block }, len))
+        HostBlock::native(Self { block }, len)
     }
 
     #[cold]

@@ -11,7 +11,7 @@ use crate::{
     error::Error,
     inline::{InlineVec, Slots},
     layout::Layout,
-    op::{Call, Combine, Extent, Meta, Metas, Op, Operand, Shapes, Support},
+    op::{Alias, Call, Combine, Extent, Meta, Metas, Op, Operand, Shapes, Support},
     storage::{Reach, Storage},
     target::{Origin, Target, TargetMeta, TargetMode, TargetState},
     tensor::{DType, Rk, Tensor, TensorError, Ty, View},
@@ -202,12 +202,7 @@ where
 {
     let mut outputs = Outputs::new();
     invoke(op, engine, &mut collect(inputs), Request::All, &mut outputs)?;
-    let mut result = Vec::with_capacity(outputs.len());
-    while let Some(output) = outputs.pop() {
-        result.push(output);
-    }
-    result.reverse();
-    Ok(result)
+    Ok(outputs.into_vec())
 }
 
 /// Runs an op into the caller's tensors, which it overwrites.
@@ -531,7 +526,7 @@ fn accept_actual(
 
 /// Adds an output with its layout but without storage. A deferred output has
 /// zero extents until the kernel allocates it.
-#[inline]
+#[inline(always)]
 fn vacant(places: &mut impl Places, meta: &Meta) -> Result<(), Error> {
     let dims = &*meta.dims;
     let known = meta.extent != Extent::Deferred;
@@ -547,7 +542,8 @@ fn vacant(places: &mut impl Places, meta: &Meta) -> Result<(), Error> {
     Ok(())
 }
 
-#[inline]
+/// Asks the op, once per call on the warm path.
+#[inline(always)]
 fn support_of<'a>(
     op: &impl Op,
     engine: &Engine,
@@ -647,7 +643,7 @@ fn reach_of(tensor: &Tensor) -> Result<Reach, Error> {
 
 /// S2: moves the storage of consumed operands into the outputs that the op
 /// declared as aliases, where every condition holds.
-#[inline]
+#[inline(always)]
 fn donate(
     op: &impl Op,
     inputs: &mut [Input<'_>],
@@ -655,7 +651,23 @@ fn donate(
     fresh: &mut [Tensor],
     states: &mut [TargetState],
 ) -> Result<(), Error> {
-    for alias in op.aliases() {
+    let owned = |input: &Input<'_>| matches!(input.source, Source::Owned(_));
+    if !inputs.iter().any(owned) {
+        return Ok(());
+    }
+    take_over(op.aliases(), inputs, y, fresh, states)
+}
+
+/// [`donate`] for a call that consumes an operand.
+#[inline(never)]
+fn take_over(
+    aliases: &[Alias],
+    inputs: &mut [Input<'_>],
+    y: &[Meta],
+    fresh: &mut [Tensor],
+    states: &mut [TargetState],
+) -> Result<(), Error> {
+    for alias in aliases {
         let (Some(output), Some(meta), Some(input)) = (
             fresh.get_mut(alias.output),
             y.get(alias.output),

@@ -633,11 +633,8 @@ impl Engine {
     #[inline]
     pub(crate) fn allocate(&mut self, dtype: DType, count: usize) -> Result<Storage, Error> {
         let Some(domain) = self.target.domain else {
-            return Ok(Storage::Host(Native::uninit(
-                dtype,
-                count,
-                Some(&self.pool),
-            )?));
+            let block = Native::uninit_mut(dtype, count, &mut self.pool)?;
+            return Ok(Storage::Host(block));
         };
         let size = dtype.size().ok_or(Error::Unsupported)?;
         let bytes = size.checked_mul(count).ok_or(Error::Unsupported)?;
