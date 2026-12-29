@@ -503,8 +503,14 @@ fn overlapping_imports_share_one_read_only_allocation_until_their_last_use() {
 fn an_import_crosses_to_another_engine_and_may_outlive_its_own() {
     on_device(|gpu| {
         let producer = Producer::new(gpu);
-        let gate = producer.write();
+        // Opening an engine and its first update, which loads a module, may
+        // wait for all work of the context. They have to come before the gate.
+        // `warm_calls_do_not_wait_for_a_stream_that_is_held` times them.
         let mut two = open();
+        let warm = send(&numbers(LEN), gpu).slice(0, 2..6, 1).unwrap();
+        drop(warm.to_engine(gpu, &mut two).unwrap());
+        let before = [stats(gpu).host_waits, stats(&mut two).host_waits];
+        let gate = producer.write();
         // SAFETY: the stream is alive and has all writes.
         let ready = unsafe { ReadyOn::from_raw_stream(producer.stream as u64) };
         let x = producer.lend(gpu, 0, LEN, ready);
@@ -513,6 +519,8 @@ fn an_import_crosses_to_another_engine_and_may_outlive_its_own() {
         let part = part.to_engine(gpu, &mut two).unwrap();
         drop(x.tensor);
         assert_eq!(x.released.load(Ordering::Relaxed), 0);
+        let after = [stats(gpu).host_waits, stats(&mut two).host_waits];
+        assert_eq!(after, before);
         gate.open();
         assert_eq!(values::<f64>(&whole, &mut two), Producer::numbers(0, LEN));
         assert_eq!(values::<f64>(&part, &mut two), Producer::numbers(2, 4));
