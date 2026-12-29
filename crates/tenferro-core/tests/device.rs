@@ -421,30 +421,54 @@ fn device_destinations_must_be_exclusive_writable_disjoint_and_not_quarantined()
 fn a_live_descriptor_outside_the_call_prevents_writes_and_donation() {
     let mut gpu = gpu(true);
     let x = Memory::new(gpu.domain, &[1.0, 2.0]).tensor(compact(&[2]));
-    let memory = Memory::new(gpu.domain, &[5.0, 6.0, 7.0]);
-    let mut y = [memory.part(0, 2).tensor(compact(&[2]))];
 
-    // Each has a handle count of one. A read-only alias counts as well, and
-    // so does one whose layout reaches less than its memory.
-    let mut read_only = memory.part(1, 2);
-    read_only.writable = false;
-    for alias in [
-        memory.part(1, 2).tensor(compact(&[2])),
-        read_only.tensor(compact(&[2])),
-        memory.tensor(compact(&[0])),
-    ] {
+    // Each alias is the only one in its round, so it alone is the reason for
+    // the refusals. All but the clone leave the handle count of `y` at one.
+    type MakeAlias = fn(&Memory, &Tensor) -> Tensor;
+    let aliases: [(&str, MakeAlias); 4] = [
+        ("overlapping descriptor", |memory, _| {
+            memory.part(1, 2).tensor(compact(&[2]))
+        }),
+        ("read-only descriptor", |memory, _| {
+            let mut read_only = memory.part(1, 2);
+            read_only.writable = false;
+            read_only.tensor(compact(&[2]))
+        }),
+        ("layout shorter than its memory", |memory, _| {
+            memory.tensor(compact(&[0]))
+        }),
+        ("clone of the handle", |_, y| y.cast().unwrap()),
+    ];
+    for (name, make_alias) in aliases {
+        let memory = Memory::new(gpu.domain, &[5.0, 6.0, 7.0]);
+        let mut y = [memory.part(0, 2).tensor(compact(&[2]))];
+        let alias = make_alias(&memory, &y[0]);
         let error = run_into(&Negate, &mut gpu.engine, [&x], &mut y).unwrap_err();
-        assert!(matches!(error, Error::Tensor(TensorError::SharedStorage)));
-        assert!(gpu.queue.0.borrow().is_empty());
+        let shared = matches!(error, Error::Tensor(TensorError::SharedStorage));
+        assert!(shared, "{name}: {error}");
+        assert!(gpu.queue.0.borrow().is_empty(), "{name}");
 
         // A consumed operand is read, and the result gets storage of its own.
-        let consumed = memory.part(0, 2).tensor(compact(&[2]));
+        let [consumed] = y;
         let result = apply(&Negate, &mut gpu.engine, [consumed]).unwrap();
         gpu.queue.drain();
-        assert_eq!(cells(&result), [-5.0, -6.0]);
-        assert_eq!(memory.values(), [5.0, 6.0, 7.0]);
+        assert_eq!(cells(&result), [-5.0, -6.0], "{name}");
+        assert_eq!(memory.values(), [5.0, 6.0, 7.0], "{name}");
+
+        // Once the alias is gone, both the write and the donation happen.
         drop(alias);
+        let mut y = [memory.part(0, 2).tensor(compact(&[2]))];
+        run_into(&Negate, &mut gpu.engine, [&x], &mut y).unwrap();
+        gpu.queue.drain();
+        assert_eq!(memory.values(), [-1.0, -2.0, 7.0], "{name}");
+        let [consumed] = y;
+        apply(&Negate, &mut gpu.engine, [consumed]).unwrap();
+        gpu.queue.drain();
+        assert_eq!(memory.values(), [1.0, 2.0, 7.0], "{name}");
     }
+
+    let memory = Memory::new(gpu.domain, &[5.0, 6.0, 7.0]);
+    let mut y = [memory.part(0, 2).tensor(compact(&[2]))];
 
     // Descriptors of other bytes, of no bytes, and refused ones do not count.
     let _apart = memory.part(2, 1).tensor(compact(&[1]));

@@ -246,8 +246,8 @@ pub trait DeviceMemory: Any + fmt::Debug + Send + Sync {
 
     /// Whether kernels may write here. `true` promises that the provider
     /// permits writes and that every other use of these bytes goes through a
-    /// tensor with the same [`allocation`](Self::allocation). Imports are
-    /// read-only.
+    /// tensor with the same [`allocation`](Self::allocation). This holds for
+    /// an import as well; one that cannot promise it returns `false`.
     ///
     /// # Examples
     ///
@@ -321,13 +321,15 @@ impl DeviceBlock {
         self.0.domain
     }
 
-    /// S2, K3b: whether these bytes are reached through this handle alone. The
-    /// count of the handle covers its clones, the extent every other descriptor
-    /// that was accepted for the allocation.
+    /// S2, K3b: whether these bytes are reached through this handle alone at
+    /// this moment. The count of the handle covers its clones, the extent every
+    /// other descriptor that is registered for the allocation.
     ///
-    /// A descriptor that is accepted after this check does no harm to the call:
-    /// it is used only by work of the same domain, whose stream orders that
-    /// after the work of the call (S3).
+    /// This is a check at admission and not a lock. It excludes overlapping
+    /// descriptors that are registered when it runs; it does not prevent that
+    /// one is registered later, even while the call still runs. Such a
+    /// descriptor does no harm to the call: it is used only by work of the same
+    /// domain, whose stream orders that after the work of the call (S3).
     fn is_exclusive(&self) -> bool {
         self.0.appears_exclusive() && self.0.extent.is_exclusive()
     }
