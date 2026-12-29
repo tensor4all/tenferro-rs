@@ -177,6 +177,11 @@ path = "tests/lane_allocation.rs"
 name = "small_linalg_allocation"
 path = "tests/small_linalg_allocation.rs"
 
+[[test]]
+name = "eager_residual_retention"
+path = "tests/eager_residual_retention.rs"
+required-features = ["autodiff"]
+
 [[example]]
 name = "eigh_hvp_degenerate_pair"
 path = "examples/eigh_hvp_degenerate_pair.rs"

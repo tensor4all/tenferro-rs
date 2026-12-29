@@ -95,23 +95,34 @@ pub(crate) fn linearize_append(
     Ok(vec![Some(packed), None])
 }
 
+fn recover_thin_q(
+    builder: &mut dyn PrimitiveRuleBuilder,
+    primal_in: &[ValueKey<StdTensorOp>],
+    gauge: QrGauge,
+) -> LocalValueId {
+    let inputs = vec![
+        ValueRef::External(primal_in[0].clone()),
+        ValueRef::External(primal_in[1].clone()),
+    ];
+    builder.add_operation(
+        linalg_std_op(LinalgOp::HouseholderQrThinQ { gauge }),
+        inputs,
+        OperationRole::Primary,
+    )[0]
+}
+
 fn recover_factors(
     builder: &mut dyn PrimitiveRuleBuilder,
     primal_in: &[ValueKey<StdTensorOp>],
     gauge: QrGauge,
 ) -> (LocalValueId, LocalValueId) {
-    let inputs = vec![
-        ValueRef::External(primal_in[0].clone()),
-        ValueRef::External(primal_in[1].clone()),
-    ];
-    let q = builder.add_operation(
-        linalg_std_op(LinalgOp::HouseholderQrThinQ { gauge }),
-        inputs.clone(),
-        OperationRole::Primary,
-    )[0];
+    let q = recover_thin_q(builder, primal_in, gauge);
     let r = builder.add_operation(
         linalg_std_op(LinalgOp::HouseholderQrR { gauge }),
-        inputs,
+        vec![
+            ValueRef::External(primal_in[0].clone()),
+            ValueRef::External(primal_in[1].clone()),
+        ],
         OperationRole::Primary,
     )[0];
     (q, r)
@@ -131,13 +142,13 @@ pub(crate) fn linearize_r(
     if !ctx.is_value_active_in_linearize(&primal_out[0]) {
         return Ok(vec![None]);
     }
-    let (q, r) = recover_factors(builder, primal_in, gauge);
+    let q = recover_thin_q(builder, primal_in, gauge);
     let derivatives = linearize_qr_with_factors(
         builder,
         primal_in,
         da,
         ValueRef::Local(q),
-        ValueRef::Local(r),
+        ValueRef::External(primal_out[0].clone()),
         false,
         true,
         ctx,
