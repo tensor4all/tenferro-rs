@@ -51,6 +51,19 @@ impl QuarantineWatch {
     pub fn read(&self) -> (usize, usize) {
         self.0.quarantined()
     }
+
+    /// Plans of [`Cuda::stream_plan`] that are not destroyed. While the engine
+    /// is broken none of them is used.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_gpu::cuda::one_route::QuarantineWatch;
+    /// fn is_empty(watch: &QuarantineWatch) -> bool { watch.plans() == 0 }
+    /// ```
+    pub fn plans(&self) -> usize {
+        self.0.plans()
+    }
 }
 
 impl fmt::Debug for QuarantineWatch {

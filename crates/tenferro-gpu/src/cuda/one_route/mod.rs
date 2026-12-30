@@ -37,6 +37,7 @@ mod import;
 mod memory;
 mod raw;
 mod retire;
+mod stream_plan;
 mod transfer;
 
 use std::{
@@ -60,6 +61,7 @@ pub use context::Context;
 pub use faults::QuarantineWatch;
 pub use memory::Memory;
 pub use raw::{Keepalive, Scope};
+pub use stream_plan::StreamPlan;
 pub use t4a_cuda_runtime::{ForeignOwner, ReadyOn};
 
 use super::{runtime::open_configured, CudaDeviceError, CudaDeviceId};
@@ -199,6 +201,9 @@ pub struct DeviceStats {
     pub quarantined_allocations: usize,
     /// Device bytes of those allocations.
     pub quarantined_bytes: usize,
+    /// Plans of [`Cuda::stream_plan`] that are not destroyed: cached, in use, or
+    /// kept by unfinished work after their eviction.
+    pub stream_plans: usize,
     /// How often the engine waited until its stream was idle.
     pub barriers: u64,
     /// How often the runtime waited on the host for work of its stream. The
@@ -246,6 +251,7 @@ impl Cuda {
             staging_bytes: stats.idle_pinned_bytes + self.staging_len(),
             quarantined_allocations,
             quarantined_bytes,
+            stream_plans: self.retirement.plans(),
             barriers: self.barriers,
             host_waits: stats.retirement.host_waits,
             pressure_polls: stats.retirement.pressure_polls,
@@ -453,6 +459,49 @@ pub trait CudaExt {
         enqueue: impl FnOnce(&Scope<'_>) -> Result<R, Error>,
     ) -> Result<R, Error>;
 
+    /// Enqueues work that uses `plans` as one submission. It does not wait for
+    /// earlier work of the plans, and they can be used again as soon as it
+    /// returns (E3).
+    ///
+    /// The submission reserves a share of each plan before `enqueue` runs, and
+    /// holds it until its work is complete. `enqueue` gets the plans in the same
+    /// order.
+    ///
+    /// # Errors
+    /// Returns [`Error::Domain`] for a plan of another engine, and
+    /// [`Error::Device`] for one that was made before the engine lost the
+    /// completion of some work. Nothing is enqueued then. Other errors are
+    /// those of [`with_raw`](Self::with_raw).
+    ///
+    /// # Safety
+    /// As for [`with_raw`](Self::with_raw), where the plans count as kept. In
+    /// addition `enqueue` binds no plan to another stream or work area, and
+    /// keeps no copy of a vendor handle.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::{engine::Execution, op::Error};
+    /// use tenferro_gpu::cuda::one_route::{CudaExt, Memory, StreamPlan};
+    ///
+    /// struct Vendor;
+    /// impl Vendor {
+    ///     unsafe fn launch(&self, _in_place: u64) -> Result<(), Error> { Ok(()) }
+    /// }
+    ///
+    /// fn run(e: &mut Execution<'_>, plan: &mut StreamPlan<Vendor>, y: &Memory) -> Result<(), Error> {
+    ///     // SAFETY: the plan works inside `y`, which this kernel may write.
+    ///     unsafe {
+    ///         e.with_plans(&mut [plan], |scope, plans| plans[0].launch(scope.write(y)?))
+    ///     }
+    /// }
+    /// ```
+    unsafe fn with_plans<P: Send + Sync + 'static, R>(
+        &mut self,
+        plans: &mut [&mut StreamPlan<P>],
+        enqueue: impl FnOnce(&Scope<'_>, &[&P]) -> Result<R, Error>,
+    ) -> Result<R, Error>;
+
     /// Enqueues `y = alpha * x + beta * y`, or a copy for
     /// [`TargetMode::Overwrite`], for elements that may have gaps. It does not
     /// wait, except that the first use of a kernel may (E6). With `conj`, the
@@ -596,6 +645,17 @@ impl CudaExt for Execution<'_> {
         let cuda = self.device_mut::<Cuda>().ok_or(Error::Placement)?;
         // SAFETY: forwarded to the caller.
         let result = unsafe { cuda.submit(keep, enqueue) };
+        report(self, result)
+    }
+
+    unsafe fn with_plans<P: Send + Sync + 'static, R>(
+        &mut self,
+        plans: &mut [&mut StreamPlan<P>],
+        enqueue: impl FnOnce(&Scope<'_>, &[&P]) -> Result<R, Error>,
+    ) -> Result<R, Error> {
+        let cuda = self.device_mut::<Cuda>().ok_or(Error::Placement)?;
+        // SAFETY: forwarded to the caller.
+        let result = unsafe { cuda.submit_plans(plans, enqueue) };
         report(self, result)
     }
 

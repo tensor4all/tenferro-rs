@@ -5,7 +5,7 @@ use std::{
     any::Any,
     mem,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex, MutexGuard,
     },
 };
@@ -15,6 +15,10 @@ use std::{
 pub(super) struct Retirement<B> {
     /// Whether `State::lost` is set, readable without the lock.
     broken: AtomicBool,
+    /// How often completion was lost. Several failures before a proof are one.
+    losses: AtomicU64,
+    /// Stream plans that are not destroyed.
+    plans: AtomicUsize,
     state: Mutex<State<B>>,
 }
 
@@ -31,6 +35,8 @@ impl<B> Retirement<B> {
     pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             broken: AtomicBool::new(false),
+            losses: AtomicU64::new(0),
+            plans: AtomicUsize::new(0),
             state: Mutex::new(State {
                 lost: None,
                 quarantine: Vec::new(),
@@ -57,8 +63,29 @@ impl<B> Retirement<B> {
     /// Records that completion is unknown, and returns the first cause.
     pub(super) fn lose(&self, cause: String) -> String {
         let mut state = self.state();
+        if state.lost.is_none() {
+            self.losses.fetch_add(1, Ordering::Release);
+        }
         self.broken.store(true, Ordering::Release);
         state.lost.get_or_insert(cause).clone()
+    }
+
+    /// A number that changes whenever completion is lost.
+    pub(super) fn losses(&self) -> u64 {
+        self.losses.load(Ordering::Acquire)
+    }
+
+    pub(super) fn count_plan(&self) {
+        self.plans.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn uncount_plan(&self) {
+        self.plans.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// Stream plans that are cached, in use or kept by unfinished work.
+    pub(super) fn plans(&self) -> usize {
+        self.plans.load(Ordering::Relaxed)
     }
 
     /// All work is proven complete: releases the quarantine.

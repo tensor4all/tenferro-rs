@@ -51,6 +51,11 @@ impl Keepalive {
             bytes,
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn into_value(self) -> Box<dyn Any + Send> {
+        self.value
+    }
 }
 
 impl fmt::Debug for Keepalive {
