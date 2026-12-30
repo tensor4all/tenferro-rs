@@ -1,0 +1,32 @@
+[package]
+name = "tenferro-one-route-m2"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Measurement M2 of #3454: one warm FFT of the one route against tenferro-fft at 87032c7."
+
+# The reference brings the released tenferro crates, whose names are those of
+# this repository. They stay out of its lock file.
+[workspace]
+resolver = "2"
+
+[[bin]]
+name = "cuda_submit_time"
+path = "src/main.rs"
+
+[dependencies]
+hostbuf = "0.1.1"
+num-complex = "0.4"
+tenferro-core = { path = "../../crates/tenferro-core" }
+tenferro-cpu = { path = "../../crates/tenferro-cpu" }
+tenferro-gpu = { path = "../../crates/tenferro-gpu", features = ["cuda"] }
+tenferro-one-route-fft = { path = "../../crates/tenferro-one-route-fft", features = ["cuda"] }
+
+reference-fft = { package = "tenferro-fft", git = "https://github.com/tensor4all/tenferro-sci-rs", rev = "87032c786a7ef05f03e3ffacdb7f90518b463217", features = ["cuda"] }
+reference-gpu = { package = "tenferro-gpu", version = "=0.19.0", features = ["cuda"] }
+reference-tensor = { package = "tenferro-tensor", version = "=0.19.0" }
+
+# As in the root workspace.
+[profile.dev]
+debug = 0

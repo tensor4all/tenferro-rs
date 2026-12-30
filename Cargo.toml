@@ -31,6 +31,8 @@ members = [
 ]
 exclude = [
     "ext/sparse",
+    # Standalone workspace: its reference brings released crates of the same names.
+    "ext/one-route-m2",
     # Standalone workspace: `cargo creusot` needs the proof crate to be its own
     # workspace root so its `why3find.json` applies (#2682).
     "ext/proofs/split-ranges",
