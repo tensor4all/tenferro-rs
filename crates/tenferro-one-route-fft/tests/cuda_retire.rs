@@ -18,7 +18,11 @@
 
 mod device;
 
-use std::{sync::Arc, thread, time::Duration};
+use std::{
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
 
 use device::{close, compact, inspect, on_device, plans, stats, tensor, values, Gate};
 use num_complex::{Complex, Complex32, Complex64};
@@ -586,15 +590,52 @@ mod failures {
                 cuda.break_runtime();
                 watch
             });
-            gate.open();
             let failed = apply(&OP, &mut gpu, [&there]).unwrap_err();
             println!("{failed}");
             assert!(matches!(&failed, Error::EngineBroken(_)));
             assert!(gpu.recover().is_err());
+            assert!(!gate.gave_up(), "the work was not held");
+            // The engine looks for finished work for the last time here. The
+            // gate is still closed, so it cannot see that of the plan complete.
             drop(gpu);
             drop((there, y));
             assert_eq!(watch.plans(), 1);
             assert_eq!(plans(made), [0, 0, 0]);
+            // The work may go on: all that it uses is leaked.
+            gate.open();
+        });
+    }
+
+    /// Retirement still runs on a broken engine (E5). The event of a submission
+    /// proves that one complete, also if nothing can prove the whole stream.
+    #[test]
+    #[ignore = "requires CUDA"]
+    fn an_engine_broken_for_good_destroys_a_plan_whose_work_is_seen_complete() {
+        on_device(|mut gpu| {
+            let (gate, made, [y, _]) = evicted(&mut gpu);
+            let watch = inspect(&mut gpu, |e| {
+                let cuda = e.device_mut::<Cuda>().unwrap();
+                let watch = cuda.quarantine_watch();
+                cuda.break_runtime();
+                watch
+            });
+            let failed = apply(&Combine, &mut gpu, [&y]).unwrap_err();
+            assert!(matches!(&failed, Error::EngineBroken(_)));
+            assert!(gpu.recover().is_err());
+            assert!(!gate.gave_up(), "the work was not held");
+            assert_eq!((watch.plans(), plans(made)), (1, [0, 0, 0]));
+            let held = watch.read();
+
+            gate.open();
+            let start = Instant::now();
+            while watch.plans() != 0 && start.elapsed() < Duration::from_secs(10) {
+                assert!(gpu.recover().is_err(), "the runtime is broken for good");
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!((watch.plans(), plans(made)), (0, [0, 1, 0]));
+            assert_eq!(watch.read(), held, "the work area stays in quarantine");
+            drop(gpu);
+            assert_eq!(plans(made), [0, 1, 0], "destroyed once");
         });
     }
 }

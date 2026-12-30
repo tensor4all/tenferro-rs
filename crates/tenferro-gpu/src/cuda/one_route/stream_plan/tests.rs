@@ -107,6 +107,23 @@ fn a_lost_completion_refuses_the_plan_for_ever_and_keeps_it_until_the_proof() {
 }
 
 #[test]
+fn a_plan_goes_when_its_own_work_is_seen_complete_on_a_broken_engine() {
+    let (mut fixture, mut plan) = Fixture::new();
+    fixture.submit(&mut plan);
+    fixture.submit(&mut plan);
+    fixture.retirement.lose("the runtime is broken".into());
+    drop(plan);
+    // The runtime gives up a share only for the event of its submission.
+    for destroyed in [0, 1] {
+        drop(fixture.pending.remove(0));
+        fixture.retirement.drain();
+        assert_eq!(fixture.retirement.plans(), 1 - destroyed);
+    }
+    assert_eq!(fixture.log(), ["plan", "area"]);
+    assert!(fixture.retirement.lost().is_some(), "nothing is recovered");
+}
+
+#[test]
 fn a_plan_whose_work_is_never_proven_is_never_destroyed() {
     let (mut fixture, mut plan) = Fixture::new();
     fixture.submit(&mut plan);

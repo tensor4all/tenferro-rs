@@ -51,7 +51,7 @@ pub struct PlanStats {
     /// Plans destroyed.
     pub destroyed: u64,
     /// Plans that cuFFT did not destroy. A plan that unproven work may still use
-    /// is in no count but the first until a recovery destroys it;
+    /// is in no count but the first until that work is seen complete;
     /// [`DeviceStats::stream_plans`](tenferro_gpu::cuda::one_route::DeviceStats::stream_plans)
     /// has the plans that are left.
     pub quarantined: u64,
