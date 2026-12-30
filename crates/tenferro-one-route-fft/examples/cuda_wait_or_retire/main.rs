@@ -41,6 +41,9 @@
 //!   started on the node during it, even one that has ended, if one of the
 //!   readings says that the GPU is throttled, or if the power cap differs
 //!   between two of them. It is printed all the same, and repeated.
+//! - Jobs on the node count whatever their partition, also a hidden one. One
+//!   that started during a block and was requeued before its end is not noticed,
+//!   because Slurm then shows it as a job that waits.
 //! - Others go first: if a job of another user waits for the resources of this
 //!   one, this one ends without a decision.
 //! - Clocks, all reasons for lower clocks, power, governor and boost are logged.

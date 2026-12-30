@@ -8,7 +8,7 @@ mod decision;
 mod host;
 
 use decision::{decide, Case, Decision, Outcome, Samples, PAIRS};
-use host::{is_pinned, load, memory, other_jobs, others, Block, Gpu, Job, Stage, State};
+use host::{is_pinned, load, memory, other_jobs, others, questions, Block, Gpu, Job, Stage, State};
 use std::time::Duration;
 
 fn case(speedup: f64, band: f64) -> Case {
@@ -142,6 +142,34 @@ fn the_state_of_a_host_is_read_from_what_its_tools_print() {
     assert_eq!(other_jobs(list, "1", "me"), Ok(expected));
     assert_eq!(other_jobs("\n", "1", "me"), Ok(vec![]));
     assert!(other_jobs("error", "1", "me").is_err());
+}
+
+#[test]
+fn jobs_of_every_partition_are_asked_for_and_count() {
+    let [here, waiting] = questions("node1", "gpu");
+    for question in [&here, &waiting] {
+        assert!(question.contains(&"--all"), "{question:?}");
+        // The fields that `other_jobs` reads, in its order.
+        assert!(question.contains(&"--format=%A|%u|%T|%S|%r"));
+    }
+    // The node is not narrowed to a partition.
+    assert!(here.ends_with(&["--states=all", "--nodelist", "node1"]));
+    assert!(waiting.ends_with(&["--states=PENDING", "--partition", "gpu"]));
+
+    // This job, one of a hidden partition on the same node, and one that another
+    // cluster took. The last two are in the output only with `--all`.
+    let shown = "1|me|RUNNING|T1|None\n";
+    let hidden = "2|somebody|RUNNING|T2|None\n3|somebody|REVOKED|N/A|None\n";
+    let state = |list: &str| State {
+        jobs: other_jobs(list, "1", "me").unwrap(),
+        ..State::default()
+    };
+    assert_eq!(state(shown).violation(), None);
+    let all = state(&format!("{shown}{hidden}"));
+    let expected = [job("2", Stage::Runs, "T2"), job("3", Stage::Ended, "N/A")];
+    assert_eq!(all.jobs, expected);
+    assert!(all.violation().is_some());
+    assert_eq!(state("3|somebody|REVOKED|N/A|None").violation(), None);
 }
 
 #[test]

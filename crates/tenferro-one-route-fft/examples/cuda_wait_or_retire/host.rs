@@ -183,23 +183,38 @@ pub fn is_pinned(cores: &str) -> bool {
 }
 
 /// Asks Slurm for all jobs but this one. Fails outside of a job.
+///
+/// Slurm shows one record per job, with its present state. So this does not see
+/// that a job ran if it started on this node during a block and was requeued
+/// before the end of it: it waits again, without a node, as if it had never
+/// started. Once it has started again, its new start gives it away.
 fn jobs() -> Result<Vec<Job>, String> {
     let of = |name: &str| std::env::var(name).map_err(|_| format!("no Slurm job: {name} is unset"));
     let (id, user) = (of("SLURM_JOB_ID")?, of("SLURM_JOB_USER")?);
     let (node, partition) = (of("SLURMD_NODENAME")?, of("SLURM_JOB_PARTITION")?);
-    let ask = |which: &[&str]| {
-        let format = ["--noheader", "--format=%A|%u|%T|%S|%r"];
-        output("squeue", &[&format, which].concat())
-    };
-    let here = ask(&["--states=all", "--nodelist", &node])?;
-    let waiting = ask(&["--states=PENDING", "--partition", &partition])?;
+    let [here, waiting] = questions(&node, &partition);
+    let (here, waiting) = (output("squeue", &here)?, output("squeue", &waiting)?);
     other_jobs(&format!("{here}\n{waiting}"), &id, &user)
+}
+
+/// The arguments of `squeue` for the jobs on `node`, and for those that wait in
+/// `partition`. Without `--all` it leaves out the partitions that are hidden or
+/// closed to this user, although their jobs can run on the same node.
+pub fn questions<'a>(node: &'a str, partition: &'a str) -> [[&'a str; 6]; 2] {
+    let ask = |states, by, what| {
+        let format = "--format=%A|%u|%T|%S|%r";
+        ["--all", "--noheader", format, states, by, what]
+    };
+    [
+        ask("--states=all", "--nodelist", node),
+        ask("--states=PENDING", "--partition", partition),
+    ]
 }
 
 /// The jobs in lines such as `12|somebody|PENDING|N/A|Resources` without the job
 /// `this` of `user`.
 pub fn other_jobs(list: &str, this: &str, user: &str) -> Result<Vec<Job>, String> {
-    const ENDED: [&str; 9] = [
+    const ENDED: [&str; 10] = [
         "BOOT_FAIL",
         "CANCELLED",
         "COMPLETED",
@@ -208,6 +223,8 @@ pub fn other_jobs(list: &str, this: &str, user: &str) -> Result<Vec<Job>, String
         "NODE_FAIL",
         "OUT_OF_MEMORY",
         "PREEMPTED",
+        // Another cluster of a federation runs it. Only `--all` shows these.
+        "REVOKED",
         "TIMEOUT",
     ];
     let mut jobs = Vec::new();
