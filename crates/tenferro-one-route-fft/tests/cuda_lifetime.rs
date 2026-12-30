@@ -16,74 +16,17 @@
 mod device;
 
 use std::{
-    ffi::c_void,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Condvar, Mutex,
-    },
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
 
-use device::{close, compact, inspect, on_device, plans, stats, tensor, values};
+use device::{close, compact, on_device, plans, stats, tensor, values, Gate};
 use num_complex::{Complex, Complex32, Complex64};
-use tenferro_core::{
-    engine::Engine,
-    op::{apply, Error, Input},
-};
+use tenferro_core::op::{apply, Input};
 use tenferro_cpu::one_route::serial;
-use tenferro_gpu::cuda::{
-    cudarc::driver::sys,
-    one_route::{CudaExt, Keepalive},
-};
+use tenferro_gpu::cuda::cudarc::driver::sys;
 use tenferro_one_route_fft::{cuda::plan_stats, C2c, Direction, Normalisation};
-
-/// Holds the stream until it is opened, or for ten seconds.
-#[derive(Default)]
-struct Gate {
-    open: Mutex<bool>,
-    changed: Condvar,
-    late: AtomicBool,
-}
-
-impl Gate {
-    unsafe extern "C" fn wait(gate: *mut c_void) {
-        // SAFETY: `close` passes a gate that its submission keeps.
-        let gate = unsafe { &*gate.cast_const().cast::<Gate>() };
-        let open = gate.open.lock().unwrap();
-        let limit = Duration::from_secs(10);
-        let (_open, result) = gate
-            .changed
-            .wait_timeout_while(open, limit, |open| !*open)
-            .unwrap();
-        gate.late.store(result.timed_out(), Ordering::Relaxed);
-    }
-
-    /// Holds all work that `gpu` gets from now on.
-    fn close(gpu: &mut Engine) -> Arc<Self> {
-        let gate = Arc::new(Self::default());
-        let held = Arc::clone(&gate);
-        inspect(gpu, move |e| {
-            let data = Arc::as_ptr(&held).cast_mut().cast();
-            let keep = vec![Keepalive::new(Arc::clone(&held), 1)];
-            // SAFETY: the callback uses only the gate, which is kept.
-            unsafe {
-                e.with_raw(keep, |scope| {
-                    sys::cuLaunchHostFunc(scope.stream(), Some(Self::wait), data)
-                        .result()
-                        .map_err(|error| Error::Device(error.to_string()))
-                })
-            }
-            .unwrap();
-        });
-        gate
-    }
-
-    fn open(&self) {
-        *self.open.lock().unwrap() = true;
-        self.changed.notify_all();
-    }
-}
 
 /// An unscaled transform.
 fn fft(axis: isize, direction: Direction) -> C2c {
@@ -208,7 +151,7 @@ fn a_plan_is_given_back_only_after_the_stream_is_idle() {
         let y = apply(&op, &mut gpu, [&there]).unwrap();
         let returned = Instant::now();
         assert!(returned >= opener.join().unwrap(), "the call did not wait");
-        assert!(!gate.late.load(Ordering::Relaxed), "the gate gave up");
+        assert!(!gate.gave_up(), "the gate gave up");
 
         let after = stats(&mut gpu);
         println!("plans {:?}; {after:?}", plans(before));

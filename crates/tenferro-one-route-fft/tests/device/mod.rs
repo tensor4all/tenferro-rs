@@ -1,7 +1,14 @@
 //! What the device tests share.
 
+// Each test binary uses another part.
+#![allow(dead_code)]
+
 use std::{
-    sync::{mpsc, Arc, Mutex},
+    ffi::c_void,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Condvar, Mutex,
+    },
     thread,
     time::Duration,
 };
@@ -16,7 +23,8 @@ use tenferro_core::{
 };
 use tenferro_gpu::cuda::{
     cuda_devices,
-    one_route::{self, CudaExt, DeviceStats},
+    cudarc::driver::sys,
+    one_route::{self, CudaExt, DeviceStats, Keepalive},
     CudaDeviceId,
 };
 use tenferro_one_route_fft::cuda::{cufft_version, plan_stats, PlanStats};
@@ -73,18 +81,73 @@ impl Op for Inspect {
     }
 }
 
-pub fn inspect(gpu: &mut Engine, look: impl Fn(&mut Execution<'_>) + Send + Sync + 'static) {
-    drop(apply(&Inspect(Box::new(look)), gpu, NO_INPUTS).unwrap());
+/// Looks at the engine inside a call and returns what `look` does.
+pub fn inspect<T: Send + 'static>(
+    gpu: &mut Engine,
+    look: impl Fn(&mut Execution<'_>) -> T + Send + Sync + 'static,
+) -> T {
+    let seen = Arc::new(Mutex::new(None));
+    let out = Arc::clone(&seen);
+    let look = Inspect(Box::new(move |e| *out.lock().unwrap() = Some(look(e))));
+    drop(apply(&look, gpu, NO_INPUTS).unwrap());
+    let value = seen.lock().unwrap().take();
+    value.unwrap()
 }
 
 pub fn stats(gpu: &mut Engine) -> DeviceStats {
-    let seen = Arc::new(Mutex::new(None));
-    let out = Arc::clone(&seen);
-    inspect(gpu, move |e| {
-        *out.lock().unwrap() = e.cuda().map(|cuda| cuda.stats())
-    });
-    let stats = seen.lock().unwrap().take();
-    stats.unwrap()
+    inspect(gpu, |e| e.cuda().unwrap().stats())
+}
+
+/// Holds the stream until it is opened, or for ten seconds.
+#[derive(Default)]
+pub struct Gate {
+    open: Mutex<bool>,
+    changed: Condvar,
+    late: AtomicBool,
+}
+
+impl Gate {
+    unsafe extern "C" fn wait(gate: *mut c_void) {
+        // SAFETY: `close` passes a gate that its submission keeps.
+        let gate = unsafe { &*gate.cast_const().cast::<Gate>() };
+        let open = gate.open.lock().unwrap();
+        let limit = Duration::from_secs(10);
+        let (_open, result) = gate
+            .changed
+            .wait_timeout_while(open, limit, |open| !*open)
+            .unwrap();
+        gate.late.store(result.timed_out(), Ordering::Relaxed);
+    }
+
+    /// Holds all work that `gpu` gets from now on.
+    pub fn close(gpu: &mut Engine) -> Arc<Self> {
+        let gate = Arc::new(Self::default());
+        let held = Arc::clone(&gate);
+        inspect(gpu, move |e| {
+            let data = Arc::as_ptr(&held).cast_mut().cast();
+            let keep = vec![Keepalive::new(Arc::clone(&held), 1)];
+            // SAFETY: the callback uses only the gate, which is kept.
+            unsafe {
+                e.with_raw(keep, |scope| {
+                    sys::cuLaunchHostFunc(scope.stream(), Some(Self::wait), data)
+                        .result()
+                        .map_err(|error| Error::Device(error.to_string()))
+                })
+            }
+            .unwrap();
+        });
+        gate
+    }
+
+    /// Whether work went on before the gate was opened.
+    pub fn gave_up(&self) -> bool {
+        self.late.load(Ordering::Relaxed)
+    }
+
+    pub fn open(&self) {
+        *self.open.lock().unwrap() = true;
+        self.changed.notify_all();
+    }
 }
 
 /// What happened to plans since `before`: created, destroyed, quarantined.
