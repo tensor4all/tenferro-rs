@@ -175,7 +175,7 @@ pub(crate) fn checked_col_major_strides(shape: &[usize], strides: &mut [isize]) 
     })
 )]
 #[allow(dead_code)]
-pub(crate) fn checked_col_major_strides_contract_client(
+fn checked_col_major_strides_contract_client(
     shape: &[usize],
     strides: &mut [isize],
 ) -> Option<()> {
