@@ -44,7 +44,13 @@ pub enum Decision {
 }
 
 impl Samples {
-    /// Fails if pairs are missing or a time is not positive.
+    /// The speedup and the noise band of this case.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if the input is missing pairs: `wait` and `retire`, or
+    /// `first` and `second`, differ in length or have fewer than [`PAIRS`]
+    /// samples. Also returns one if a wall time is zero, negative or not finite.
     pub fn evaluate(&self) -> Result<Case, String> {
         let change = ratios(&self.wait, &self.retire)?;
         let noise = ratios(&self.first, &self.second)?;

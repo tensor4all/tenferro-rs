@@ -28,6 +28,12 @@ pub struct Gpu {
 }
 
 impl Gpu {
+    /// Asks `nvidia-smi` about the GPU that this process sees first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if `nvidia-smi` cannot be started or exits with a
+    /// failure, or if its output is invalid for [`Gpu::parse`].
     pub fn read() -> Result<Self, String> {
         Self::parse(&smi(
             "--query-gpu=clocks_throttle_reasons.active,power.limit,clocks.sm,clocks.mem,\
@@ -36,6 +42,12 @@ impl Gpu {
     }
 
     /// Reads a line such as `0x0000000000000001, 300.00 W, 210 MHz`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message with the line if the input is missing one of the three
+    /// fields, the `0x` before the reasons or the unit `W` after the power cap, or
+    /// if the reasons are no hexadecimal `u64` or the power cap is no number.
     pub fn parse(line: &str) -> Result<Self, String> {
         let wrong = || format!("no reasons and power cap: {line}");
         let mut parts = line.splitn(3, ',').map(str::trim);
@@ -94,6 +106,19 @@ pub struct State {
 impl State {
     /// Reads the load first and the jobs second, so that no question to the GPU
     /// comes between them and the end of a block.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if
+    ///
+    /// - `/proc/loadavg` or `/proc/self/status` cannot be read, or is missing the
+    ///   load or the list of cores;
+    /// - this process is not in a Slurm job, so that `SLURM_JOB_ID`,
+    ///   `SLURM_JOB_USER`, `SLURMD_NODENAME` or `SLURM_JOB_PARTITION` is unset;
+    /// - `squeue` or `nvidia-smi` cannot be started or exits with a failure, or
+    ///   its output is invalid for [`other_jobs`], [`Gpu::parse`] or [`others`].
+    ///
+    /// A governor or boost setting that cannot be read is `unknown`, not an error.
     pub fn read() -> Result<Self, String> {
         let load = load(&read("/proc/loadavg")?)?;
         let jobs = jobs()?;
@@ -213,6 +238,11 @@ pub fn questions<'a>(node: &'a str, partition: &'a str) -> [[&'a str; 6]; 2] {
 
 /// The jobs in lines such as `12|somebody|PENDING|N/A|Resources` without the job
 /// `this` of `user`.
+///
+/// # Errors
+///
+/// Returns a message with the line if a line of the input is missing one of the
+/// five fields. An unknown state is not an error: it counts as running.
 pub fn other_jobs(list: &str, this: &str, user: &str) -> Result<Vec<Job>, String> {
     const ENDED: [&str; 10] = [
         "BOOT_FAIL",
@@ -252,12 +282,23 @@ pub fn other_jobs(list: &str, this: &str, user: &str) -> Result<Vec<Job>, String
 }
 
 /// How long Slurm shows a job after its end.
+///
+/// # Errors
+///
+/// Returns a message if `scontrol` cannot be started or exits with a failure, or
+/// if its output is invalid for [`memory`].
 pub fn job_memory() -> Result<Duration, String> {
     memory(&output("scontrol", &["show", "config"])?)
 }
 
-/// Reads `MinJobAge` from the configuration of Slurm. Fails if Slurm hides the
-/// jobs of others, because then none of them would be noticed.
+/// Reads `MinJobAge` from the configuration of Slurm.
+///
+/// # Errors
+///
+/// Returns a message if the configuration is missing `PrivateData` or
+/// `MinJobAge`, or if `MinJobAge` does not start with a whole number of seconds.
+/// Also returns one if `PrivateData` lists `jobs`: Slurm then hides the jobs of
+/// others, and none of them would be noticed.
 pub fn memory(config: &str) -> Result<Duration, String> {
     let of = |name: &str| {
         let mut pairs = config.lines().filter_map(|line| line.split_once('='));
@@ -282,6 +323,11 @@ pub fn memory(config: &str) -> Result<Duration, String> {
 }
 
 /// The cores that this process may use, such as `3` or `0-7,16`.
+///
+/// # Errors
+///
+/// Returns a message if `/proc/self/status` cannot be read, or if this file is
+/// missing the line `Cpus_allowed_list`.
 pub fn cores() -> Result<String, String> {
     let status = read("/proc/self/status")?;
     let line = status
@@ -291,6 +337,11 @@ pub fn cores() -> Result<String, String> {
 }
 
 /// Asks about the GPU that this process sees first.
+///
+/// # Errors
+///
+/// Returns a message if `nvidia-smi` cannot be started, or if it exits with a
+/// failure, for example because the device is unavailable.
 pub fn smi(query: &str) -> Result<String, String> {
     let visible = std::env::var("CUDA_VISIBLE_DEVICES").unwrap_or_default();
     let gpu = visible.split(',').next().filter(|gpu| !gpu.is_empty());
@@ -298,6 +349,13 @@ pub fn smi(query: &str) -> Result<String, String> {
     output("nvidia-smi", &["-i", gpu, query, "--format=csv,noheader"])
 }
 
+/// Runs `program` and returns its trimmed standard output.
+///
+/// # Errors
+///
+/// Returns a message if `program` cannot be started, for example because its file
+/// is missing, or if it does not exit successfully. The message has the exit
+/// status, but not the standard error of the program.
 pub fn output(program: &str, arguments: &[&str]) -> Result<String, String> {
     let mut command = Command::new(program);
     // Slurm prints times in the format of this variable.
@@ -311,6 +369,11 @@ pub fn output(program: &str, arguments: &[&str]) -> Result<String, String> {
 }
 
 /// The processes of `list` without `own`.
+///
+/// # Errors
+///
+/// Returns a message with the first line of the input that is an invalid process
+/// number, that is, neither empty nor a `u32`.
 pub fn others(list: &str, own: u32) -> Result<Vec<u32>, String> {
     let pids = list.lines().map(str::trim).filter(|line| !line.is_empty());
     let pids = pids.map(|pid| pid.parse().map_err(|_| format!("no process: {pid}")));
@@ -320,6 +383,11 @@ pub fn others(list: &str, own: u32) -> Result<Vec<u32>, String> {
 }
 
 /// The 1-minute load from `/proc/loadavg`.
+///
+/// # Errors
+///
+/// Returns a message with `text` if it is missing a first word or that word is
+/// no number.
 pub fn load(text: &str) -> Result<f64, String> {
     let first = text.split_whitespace().next();
     first
