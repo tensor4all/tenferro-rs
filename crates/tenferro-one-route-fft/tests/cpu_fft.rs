@@ -1,4 +1,4 @@
-use num_complex::Complex64;
+use num_complex::{Complex32, Complex64};
 use tenferro_core::{
     layout::Layout,
     op::{
@@ -170,6 +170,96 @@ fn c2c_overwrite_padded_combine_and_donation() {
         donated.map().unwrap().host::<Complex64>().unwrap().data(),
         &EXPECTED
     );
+}
+
+/// From 256 elements on, a caller destination is computed from the operand
+/// itself. The lengths cover both sides of that limit, a prime, and a product
+/// of primes; the operands are those it applies to and those it does not.
+#[test]
+fn a_long_transform_into_a_caller_destination_agrees_with_a_fresh_output() {
+    let mut engine = serial();
+    for n in [255_usize, 256, 257, 1009, 1024, 1155] {
+        for batch in [0_usize, 1, 3] {
+            let count = n * batch;
+            let source: Vec<_> = (0..2 * count + 5)
+                .map(|i| Complex64::new((i % 13) as f64 - 6.0, (i % 7) as f64))
+                .collect();
+            let operand = |strides: &[isize; 2], offset| -> Tensor {
+                let layout = Layout::new(&[n, batch], strides, offset).unwrap();
+                let buffer = hostbuf::Buffer::from(source.clone());
+                let x = Tensor::from_host_buffer(layout, buffer).ok().unwrap();
+                x.into_dyn()
+            };
+            let lanes = n as isize;
+            let contiguous = operand(&[1, lanes], 5);
+            let strided = operand(&[2, 2 * lanes], 0);
+            for (direction, normalisation) in [
+                (Direction::Forward, Normalisation::Backward),
+                (Direction::Forward, Normalisation::Ortho),
+                (Direction::Inverse, Normalisation::Backward),
+            ] {
+                let op = C2c {
+                    axis: 0,
+                    direction,
+                    normalisation,
+                };
+                for (x, conj) in [(&contiguous, false), (&contiguous, true), (&strided, false)] {
+                    let input = || {
+                        let input = Input::from(x);
+                        if conj {
+                            input.conj()
+                        } else {
+                            input
+                        }
+                    };
+                    let expected = apply(&op, &mut engine, [input()]).unwrap();
+                    let old = vec![Complex64::new(f64::NAN, f64::NAN); count];
+                    let mut y = [Tensor::new([n, batch], &old).unwrap().into_dyn()];
+                    run_into(&op, &mut engine, [input()], &mut y).unwrap();
+                    let (y, expected) = (y[0].map().unwrap(), expected.map().unwrap());
+                    let y = y.host::<Complex64>().unwrap();
+                    let expected = expected.host::<Complex64>().unwrap();
+                    let scale = expected.data().iter().fold(1.0, |m, v| v.norm().max(m));
+                    let error = y.data().iter().zip(expected.data());
+                    let error = error.fold(0.0, |m, (a, b)| {
+                        let error = (a - b).norm();
+                        assert!(!error.is_nan(), "n = {n}, batch = {batch}, {op:?}");
+                        error.max(m)
+                    });
+                    assert!(
+                        error <= 1e-13 * scale,
+                        "n = {n}, batch = {batch}, {op:?}, conj = {conj}: {error:e} of {scale:e}"
+                    );
+                }
+            }
+            // The operand is only read.
+            let guard = contiguous.map().unwrap();
+            let x = guard.host::<Complex64>().unwrap();
+            assert_eq!(x.data(), &source[5..5 + count]);
+        }
+    }
+}
+
+#[test]
+fn a_long_single_precision_transform_reaches_a_caller_destination() {
+    let n = 512;
+    let values: Vec<_> = (0..n)
+        .map(|i| Complex32::new((i % 5) as f32, 1.0))
+        .collect();
+    let x = Tensor::new([n], &values).unwrap();
+    let mut y = [Tensor::new([n], &vec![Complex32::new(f32::NAN, 0.0); n])
+        .unwrap()
+        .into_dyn()];
+    run_into(&op(), &mut serial(), [&x], &mut y).unwrap();
+    let mut expected = values;
+    rustfft::FftPlanner::new()
+        .plan_fft_forward(n)
+        .process(&mut expected);
+    let y = y[0].map().unwrap();
+    let y = y.host::<Complex32>().unwrap();
+    for (a, b) in y.data().iter().zip(&expected) {
+        assert!((a - b).norm() <= 1e-3, "{a} and {b}");
+    }
 }
 
 #[test]

@@ -12,6 +12,7 @@
 //! | `reused_immutable` | the aligned buffer | read by the provider |
 //! | `copy_only` | the aligned buffer | copied, no transform |
 //! | `route` | pooled block of the engine | `apply` |
+//! | `route_into` | one tensor of the caller | `run_into` |
 //!
 //! The provider takes the output as `&mut [Complex64]`, so new memory has to
 //! be initialised before the call that reads the input directly.
@@ -24,12 +25,15 @@
 use num_complex::Complex64;
 use rustfft::FftPlanner;
 use std::{hint::black_box, time::Instant};
-use tenferro_core::{op::apply, tensor::Tensor};
+use tenferro_core::{
+    op::{apply, run_into},
+    tensor::Tensor,
+};
 use tenferro_cpu::one_route::serial;
 use tenferro_one_route_fft::{C2c, Direction, Normalisation};
 
 const BLOCKS: usize = 64;
-const ARMS: [&str; 7] = [
+const ARMS: [&str; 8] = [
     "fresh_copy",
     "control",
     "reused_copy",
@@ -37,6 +41,7 @@ const ARMS: [&str; 7] = [
     "reused_immutable",
     "copy_only",
     "route",
+    "route_into",
 ];
 
 fn median(mut values: Vec<f64>) -> f64 {
@@ -73,6 +78,7 @@ fn main() {
         let mut buffer = vec![zero; n + 4];
         let output = aligned(&mut buffer, n);
         let mut engine = serial();
+        let mut destination = [Tensor::new([n], &values).unwrap().cast().unwrap()];
 
         let mut call = |arm: &str| match arm {
             "fresh_copy" | "control" => {
@@ -97,6 +103,10 @@ fn main() {
             "copy_only" => {
                 output.copy_from_slice(black_box(&values));
                 black_box(&*output);
+            }
+            "route_into" => {
+                run_into(&op, &mut engine, [black_box(&input)], &mut destination).unwrap();
+                black_box(&destination);
             }
             _ => {
                 black_box(apply(&op, &mut engine, [black_box(&input)]).unwrap());

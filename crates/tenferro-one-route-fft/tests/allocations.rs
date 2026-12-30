@@ -81,9 +81,11 @@ fn a_warm_call_allocates_nothing_for_any_ownership_of_its_operand() {
         let tensor = || -> Tensor { Tensor::new([n], &values(n)).unwrap().cast().unwrap() };
         let input = tensor();
         let mut destination = [tensor()];
-        // The plan, its scratch and one pooled block exist after two calls.
+        // The plan, one pooled block and the scratch of both ways to transform
+        // exist after two calls of each.
         for _ in 0..2 {
             drop(apply(&op(), &mut engine, [&input]).unwrap());
+            run_into(&op(), &mut engine, [&input], &mut destination).unwrap();
         }
         let borrowed = allocations(|| drop(apply(&op(), &mut engine, [&input]).unwrap()));
         let into = allocations(|| {

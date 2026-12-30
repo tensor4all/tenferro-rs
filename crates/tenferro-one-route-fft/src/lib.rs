@@ -25,10 +25,10 @@ use num_complex::Complex;
 use rustfft::{Fft, FftDirection, FftNum, FftPlanner};
 use std::sync::Arc;
 use tenferro_core::{
-    engine::{EngineTarget, Execution},
+    engine::{EngineTarget, Execution, Workspace},
     op::{Alias, AliasKind, Call, Dim, Error, Meta, Metas, Op, Operand, Shapes, Support},
     target::{Target, TargetMeta},
-    tensor::{DType, Element},
+    tensor::{DType, Element, View},
 };
 use tenferro_cpu::one_route::CpuExt;
 
@@ -104,7 +104,13 @@ pub struct C2c {
 struct Plan<T> {
     fft: Arc<dyn Fft<T>>,
     scratch_len: usize,
+    /// For the transform that reads its input from another buffer.
+    direct_scratch_len: usize,
 }
+
+/// Shortest transform that reads the operand of a caller destination directly.
+/// At 64 elements the gain was within the noise on one of two cores.
+const DIRECT_LEN: usize = 256;
 
 impl C2c {
     #[inline]
@@ -149,12 +155,24 @@ impl C2c {
             };
             let fft = FftPlanner::<T>::new().plan_fft(n, direction);
             let scratch_len = fft.get_inplace_scratch_len();
-            Ok(Arc::new(Plan { fft, scratch_len }))
+            let direct_scratch_len = fft.get_immutable_scratch_len();
+            Ok(Arc::new(Plan {
+                fft,
+                scratch_len,
+                direct_scratch_len,
+            }))
         })?;
         let scale = match self.scale(n) {
             Some(scale) => Some(T::from_f64(scale).ok_or(Error::Unsupported)?),
             None => None,
         };
+        if n >= DIRECT_LEN && inner == 1 && !y.is_fresh() && !y.is_donated() {
+            if let Operand::Read { view, conj: false } = x {
+                if view.layout().is_contiguous() && y.layout().is_compact() {
+                    return transform_into(&plan, &mut work, view, y, scale);
+                }
+            }
+        }
         if let Operand::Read { view, .. } = x {
             if !view.layout().is_contiguous() {
                 work.count_packed(y.layout().dims().iter().product());
@@ -189,6 +207,44 @@ impl C2c {
             Ok(())
         })
     }
+}
+
+/// Transforms contiguous lanes from the operand into a compact destination of
+/// the caller, without the copy that a transform in place needs.
+///
+/// A fresh output does not take this way: its elements are uninitialised, and
+/// the provider accepts only initialised ones.
+#[inline(never)]
+fn transform_into<T: FftNum>(
+    plan: &Plan<T>,
+    work: &mut Workspace<'_>,
+    x: View<'_>,
+    y: &mut Target<'_>,
+    scale: Option<T>,
+) -> Result<(), Error>
+where
+    Complex<T>: Element,
+{
+    let x = x.map()?;
+    let x = x.host::<Complex<T>>()?;
+    let mut target = y.acquire_mut::<Complex<T>>()?;
+    let values = target.as_mut_slice();
+    if x.data().len() != values.len() {
+        return Err(Error::Shape);
+    }
+    if !values.is_empty() {
+        let zero = Complex::new(T::zero(), T::zero());
+        let scratch = work.scratch(plan.direct_scratch_len, zero)?;
+        plan.fft
+            .process_immutable_with_scratch(x.data(), values, scratch);
+        if let Some(scale) = scale {
+            values.iter_mut().for_each(|value| *value = *value * scale);
+        }
+    }
+    // SAFETY (K2): the target is compact, so its elements are exactly
+    // `values`, and the provider wrote the transform of every lane to them.
+    unsafe { target.finish() };
+    Ok(())
 }
 
 impl Op for C2c {
