@@ -1,0 +1,123 @@
+{
+  "base_commits": {
+    "tenferro-rs": "99666418ed3522d8b4369101ccf3826fdb006a39",
+    "tenferro-sci-rs": "87032c786a7ef05f03e3ffacdb7f90518b463217"
+  },
+  "counterparts": [
+    {
+      "old_locations": [
+        "crates/tenferro-linalg/src/options/gauge.rs",
+        "crates/tenferro-linalg/src/options/gauge/svd.rs",
+        "crates/tenferro-linalg/src/rank_revealing_qr.rs"
+      ],
+      "owner": "tlinalg",
+      "part": "gauges of SVD, eigh and rank-revealing QR; normalization of eigenvectors",
+      "row": 1,
+      "stage": 2,
+      "status": "frozen; stage 2 counterpart"
+    },
+    {
+      "old_locations": [
+        "crates/tenferro-linalg/src/householder.rs",
+        "crates/tenferro-linalg/src/cpu/linalg/faer_linalg.rs"
+      ],
+      "owner": "tlinalg",
+      "part": "state of the compact Householder QR (factor, append, apply Q). tlinalg says today that it stays in the host; that decision is to be changed then",
+      "row": 2,
+      "stage": 2,
+      "status": "frozen; stage 2 counterpart"
+    },
+    {
+      "old_locations": [
+        "crates/tenferro-tensor/src/validate/mod.rs",
+        "crates/tenferro-tensor/src/backend.rs"
+      ],
+      "owner": "strided-kernel",
+      "part": "checked conversion between dtypes",
+      "row": 3,
+      "stage": 2,
+      "status": "frozen; stage 2 counterpart"
+    },
+    {
+      "old_locations": [
+        "crates/tenferro-core/src/combine.rs",
+        "crates/tenferro-tensor/src/dest.rs"
+      ],
+      "owner": "strided-basic",
+      "part": "alpha * op + beta * out over strided layouts that does not read out for beta = 0 (K4)",
+      "row": 4,
+      "stage": 2,
+      "status": "frozen; stage 2 counterpart"
+    }
+  ],
+  "deferred_rows": [
+    {
+      "closing_stage": 2,
+      "family": "core and linalg CPU rows",
+      "reason": "stage 2 CPU breadth (86 core ops, 23 linalg ops, thread pool)",
+      "suites": [
+        "cpu/cpu_ops",
+        "cpu/linalg_jvp_vjp",
+        "cpu/public_api",
+        "cpu/small_work",
+        "cpu/session_matrix",
+        "cpu/overhead_smoke",
+        "cpu/perf_issues"
+      ]
+    },
+    {
+      "closing_stage": 3,
+      "family": "tracked / AD rows",
+      "reason": "AD port",
+      "suites": [
+        "cpu/linalg_jvp_vjp",
+        "cpu/perf_issues"
+      ]
+    },
+    {
+      "cases": [
+        "tanh_chain_f32_compiled-prepared_k10_1024x64",
+        "tanh_chain_f32_compiled-prepared_k100_1024x64",
+        "tanh_chain_f32_compiled-prepared_k200_1024x64"
+      ],
+      "closing_stage": 4,
+      "family": "fused programs",
+      "reason": "P5 Map fusion and programs"
+    },
+    {
+      "closing_stage": 6,
+      "family": "cpu/fft and cpu/einsum family rows",
+      "reason": "family crates in tenferro-sci-rs",
+      "suites": [
+        "cpu/fft",
+        "cpu/einsum"
+      ]
+    },
+    {
+      "closing_stage": 5,
+      "family": "GPU rows",
+      "reason": "GPU breadth (not in CPU baseline)",
+      "suites": []
+    }
+  ],
+  "inventory_files": {
+    "benchmarks.json": {
+      "sha256": "66c8fece8b270541de8e35db6398efc7554a26616574db939eb1a8da193fb0ed"
+    },
+    "capabilities.json": {
+      "sha256": "92f8ae3a5fd184d6fd98e43c160aa5aaf1adc0e45768441f7b70f200f8dbcedd"
+    },
+    "tests.json": {
+      "sha256": "6d90064f69dad78ae30c23c9c39a0385dca1fff82d545019b28fa4127e55abd8"
+    }
+  },
+  "issue": 3453,
+  "schema_version": 1,
+  "scope": {
+    "core_ops": 86,
+    "cpu_thread_pool": true,
+    "linalg_ops": 23
+  },
+  "stage": 2,
+  "stage_line": "CPU breadth. All core ops, linalg and the CPU thread pool. Apply the untracked gates in section 14 to the migrated CPU rows, including the stage 1 FFT. Inventory deferred rows and their owning stages."
+}

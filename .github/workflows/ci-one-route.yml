@@ -23,9 +23,15 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - run: rustc --version
-      - run: cargo test --locked -p tenferro-core -p tenferro-one-route-fft -p tenferro-cpu
+      - name: Check frozen one-route inventories
+        run: python3 scripts/check-one-route-inventory.py
+      - name: Test one-route host packages
+        run: |
+          mapfile -t args < <(python3 scripts/one-route-ci-packages.py --cargo-args)
+          cargo test --locked "${args[@]}"
 
   miri:
     if: github.event.action != 'edited' || github.event.changes.base != null

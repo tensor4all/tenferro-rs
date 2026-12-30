@@ -1,0 +1,100 @@
+# One-route stage 2: frozen inventories and baseline
+
+This directory freezes the reference inventories required by
+[#3453](https://github.com/tensor4all/tenferro-rs/issues/3453) section 13 for
+stage 2 (CPU breadth), and records the section 14 speed baseline. The contract
+is #3453; the stage gates are in #3454. The inventories are checked in CI by
+`scripts/check-one-route-inventory.py`.
+
+## Base commits and stage-2 line
+
+- `tenferro-rs`: `99666418ed3522d8b4369101ccf3826fdb006a39` (`99666418e`)
+- `tenferro-sci-rs`: `87032c786a7ef05f03e3ffacdb7f90518b463217` (`87032c7`)
+- Stage 2 line of #3453 section 13: **CPU breadth.** All core ops, linalg and
+  the CPU thread pool. Apply the untracked gates in section 14 to the migrated
+  CPU rows, including the stage 1 FFT. Inventory deferred rows and their owning
+  stages.
+- Stage 2 scope recorded here: **86 core ops**, **23 linalg ops**, and the CPU
+  thread pool. The op names come from the frozen capability inventory
+  (`capabilities.json`); the counts match the section 13 stage line.
+
+## Frozen inventories
+
+| File | Contents |
+| --- | --- |
+| `tests.json` | Every `#[test]` annotation at the base commits: 4,786 tests in 588 files of `tenferro-rs` at `99666418e`, and 2,485 tests in 353 files of `tenferro-sci-rs` at `87032c7`. The `tenferro-rs` part is regenerated from the base commit in CI. |
+| `capabilities.json` | The `api_ops!` registries at `99666418e` (core 86, linalg 23, eager AD 21) with their surfaces, suffixes and destination-policy rows; the CUDA capability table rendered in the guide; and SHA-256 digests of the CPU/CUDA capability descriptors and capability/spec pages at the base commit. |
+| `benchmarks.json` | The CPU benchmark inventory and measured baseline at `99666418e` on the maintained `evo2-zen5-16c` profile (tenferro-benchmark `67ff54bf`): 5,304 tenferro rows with frozen medians/IQRs, all thread counts, reference-backend row counts, and the fused-program rows. |
+| `stage2.json` | Machine-readable stage-2 scope, base commits, counterpart table, deferred-row ledger and SHA-256 digests of the frozen files. |
+
+### Counterpart table for the four stage-2 rows
+
+These are the four stage-2 items approved by the maintainer on 2026-12-30 in
+#3453 ("What moves to lower crates together with the redesign"). The
+counterpart table records where the tensor-free part moves; it is not a change
+to sections 1 to 14.
+
+| Stage | Part | Counterpart owner | Old location | Status |
+| --- | --- | --- | --- | --- |
+| 2 | gauges of SVD, eigh and rank-revealing QR; normalization of eigenvectors | `tlinalg` | `crates/tenferro-linalg/src/options/gauge.rs`, `crates/tenferro-linalg/src/options/gauge/svd.rs`, `crates/tenferro-linalg/src/rank_revealing_qr.rs` | Frozen; stage 2 counterpart |
+| 2 | state of the compact Householder QR (factor, append, apply Q). `tlinalg` says today that it stays in the host; that decision is to be changed then | `tlinalg` | `crates/tenferro-linalg/src/householder.rs`, `crates/tenferro-linalg/src/cpu/linalg/faer_linalg.rs` | Frozen; stage 2 counterpart |
+| 2 | checked conversion between dtypes | `strided-kernel` | `crates/tenferro-tensor/src/validate/mod.rs`, `crates/tenferro-tensor/src/backend.rs` | Frozen; stage 2 counterpart |
+| 2 | `alpha * op + beta * out` over strided layouts that does not read `out` for beta = 0 (K4) | `strided-basic` | `crates/tenferro-core/src/combine.rs`, `crates/tenferro-tensor/src/dest.rs` | Frozen; stage 2 counterpart |
+
+## Speed baseline (section 14)
+
+Section 14 sets the baseline at the head of `main` on the final merge day, or
+`99666418e` where that is faster. At the start of stage 2 the frozen reference
+baseline is `99666418e`. The maintained `evo2-zen5-16c` campaign already has a
+complete CPU run at that commit (tenferro-benchmark `67ff54bf`, Slurm jobs
+8676-8685 and 9566 on EVO-X2, 16 physical CPUs, SMT off, boost off, performance
+governor, 3.0 GHz cap). The rows below are those measured rows; the full frozen
+rows and medians are in `benchmarks.json`.
+
+| Suite | Tenferro rows | Thread counts |
+| --- | ---: | --- |
+| `cpu/cpu_ops` | 1794 | 1, 4, 8 |
+| `cpu/einsum` | 288 | 1, 4, 8 |
+| `cpu/fft` | 80 | 1, 4 |
+| `cpu/latency` | 8 | 1, 8 |
+| `cpu/linalg_jvp_vjp` | 480 | 1, 4, 8 |
+| `cpu/overhead_smoke` | 12 | 1 |
+| `cpu/perf_issues` | 677 | 1, 4, 8 |
+| `cpu/public_api` | 1650 | 4, 8 |
+| `cpu/session_matrix` | 99 | 1, 4, 8 |
+| `cpu/small_work` | 216 | 1, 4, 8 |
+| **Total** | **5304** | |
+
+The baseline has 10,339 rows in total including the reference backends. The
+fused-program rows in the baseline are `tanh_chain_f32_compiled-prepared_k10_1024x64`,
+`tanh_chain_f32_compiled-prepared_k100_1024x64` and
+`tanh_chain_f32_compiled-prepared_k200_1024x64` (each at 1, 4 and 8 threads in
+`cpu/perf_issues`); `layer_norm_f32_pytorch-fused_*` and
+`rms_norm_f32_pytorch-fused_*` are reference arms.
+
+### Deferred rows and the stage that closes them
+
+At T1 the branch has no migrated new-route CPU benchmark rows other than the
+stage-1 FFT, so no candidate row is yet measured slower than this baseline.
+The families whose counterpart arrives in a later stage are recorded here with
+the stage that closes them; any row measured slower once stage 2 implements it
+is added to this ledger with the same rule.
+
+| Row family | Closing stage | Reason |
+| --- | --- | --- |
+| Core and linalg CPU rows in `cpu/cpu_ops`, `cpu/linalg_jvp_vjp`, `cpu/public_api`, `cpu/small_work`, `cpu/session_matrix`, `cpu/overhead_smoke`, `cpu/perf_issues` | 2 | Stage 2 migrates CPU breadth (86 core ops, 23 linalg ops, thread pool) |
+| Tracked / AD rows (`grad_sum_*`, `cpu/linalg_jvp_vjp`, eager-tracked rows) | 3 | AD port |
+| Fused programs (`tanh_chain_f32_compiled-prepared_*`) | 4 | P5 `Map` fusion and programs |
+| `cpu/fft` and `cpu/einsum` family rows | 6 | Family crates in `tenferro-sci-rs` |
+| GPU rows (not in the CPU baseline) | 5 | GPU breadth |
+
+## CI coverage
+
+`scripts/one-route-ci-packages.py` lists the packages the `host` job of
+`.github/workflows/ci-one-route.yml` tests. It always covers `tenferro-core`,
+`tenferro-one-route-fft` and `tenferro-cpu`, and automatically adds every new
+crate under `crates/` relative to the base commit (for example `tenferro-ops`
+when it lands) as well as any `tenferro-one-route*` crate. `scripts/check-one-route-inventory.py`
+runs in that job and checks the frozen files against their digests, the base
+commit inventories, the stage-2 scope, the counterpart table and the host-job
+package coverage.

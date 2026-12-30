@@ -1,0 +1,2243 @@
+{
+  "api_ops": {
+    "core": {
+      "count": 86,
+      "destination_policy": {
+        "abs": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "add": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "broadcast_in_dim": {
+          "aliasing": "forbidden",
+          "class": "view_transform",
+          "current": "\u2014",
+          "planned": "\u2014",
+          "rationale": "View transform: no destination spelling; concrete returns an owned copy, eager shares a stride-0 retained view, and traced `BroadcastInDim` folds as a metadata input view or reads a borrowed input as a view and otherwise materializes (#3359).",
+          "target": "\u2014",
+          "view_route": "metadata_view"
+        },
+        "cast": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "clamp": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "compare": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "concatenate": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "conj": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "convert": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "cos": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "div": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "dot_general": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite, accumulate, scaled",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite, accumulate, scaled",
+          "view_route": "\u2014"
+        },
+        "dynamic_slice": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "dynamic_truncate": {
+          "aliasing": "forbidden",
+          "class": "non_concrete",
+          "current": "\u2014",
+          "planned": "\u2014",
+          "rationale": "No concrete receiver: traced-only graph op; concrete and eager forms are intentionally omitted (#3359).",
+          "target": "\u2014",
+          "view_route": "\u2014"
+        },
+        "dynamic_update_slice": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "embed_diag": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "erf": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "erfc": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "exp": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "expand_dims": {
+          "aliasing": "forbidden",
+          "class": "view_transform",
+          "current": "\u2014",
+          "planned": "\u2014",
+          "rationale": "Conditional view transform: no destination spelling; composed from `reshape`, so concrete copies, eager shares a retained view only when the layout is expressible, and traced follows the conditional reshape route (#3359).",
+          "target": "\u2014",
+          "view_route": "conditional_view"
+        },
+        "expm1": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "extract_diag": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "gather": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "gelu": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "gelu_tanh": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "index_select": {
+          "aliasing": "forbidden",
+          "class": "non_concrete",
+          "current": "\u2014",
+          "planned": "\u2014",
+          "rationale": "No concrete receiver: traced/eager only; the concrete form is intentionally omitted in favor of `gather` (#3359).",
+          "target": "\u2014",
+          "view_route": "\u2014"
+        },
+        "layer_norm": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "log": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "log1p": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "log_softmax": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "masked_log_softmax": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "masked_softmax": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "matmul": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite, accumulate, scaled",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite, accumulate, scaled",
+          "view_route": "\u2014"
+        },
+        "maximum": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "minimum": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "moveaxis": {
+          "aliasing": "forbidden",
+          "class": "view_transform",
+          "current": "\u2014",
+          "planned": "\u2014",
+          "rationale": "View transform: no destination spelling; composed from `transpose`, so concrete copies, eager shares a retained view, and traced follows the metadata transpose view route and otherwise materializes (#3359).",
+          "target": "\u2014",
+          "view_route": "metadata_view"
+        },
+        "mul": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "neg": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "ones_like": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "\u2014",
+          "planned": "overwrite",
+          "rationale": "Overwrite destination not yet implemented; remaining scope is the concrete `ones_like_into` with the shared destination validation, tracked in #3349.",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "pad": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "pad_to_match": {
+          "aliasing": "forbidden",
+          "class": "non_concrete",
+          "current": "\u2014",
+          "planned": "\u2014",
+          "rationale": "No concrete receiver: traced-only graph op; concrete and eager forms are intentionally omitted (#3359).",
+          "target": "\u2014",
+          "view_route": "\u2014"
+        },
+        "pow": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "reduce_max": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "reduce_max_keepdims": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "reduce_mean": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "reduce_mean_keepdims": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "reduce_min": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "reduce_min_keepdims": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "reduce_prod": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "reduce_prod_keepdims": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "reduce_sum": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "reduce_sum_keepdims": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "reduce_sum_squares": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "rem": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "reshape": {
+          "aliasing": "forbidden",
+          "class": "view_transform",
+          "current": "\u2014",
+          "planned": "\u2014",
+          "rationale": "Conditional view transform: no destination spelling; concrete returns an owned copy, eager shares a retained view when the layout can express it and otherwise materializes, and traced `Reshape` folds/reuses a compact source only conditionally (#3359).",
+          "target": "\u2014",
+          "view_route": "conditional_view"
+        },
+        "reverse": {
+          "aliasing": "forbidden",
+          "class": "view_transform",
+          "current": "\u2014",
+          "planned": "\u2014",
+          "rationale": "Materializing transform: no destination spelling; concrete, eager and traced `Reverse` materialize an owned result because reverse has no metadata view form (#3359).",
+          "target": "\u2014",
+          "view_route": "materializing"
+        },
+        "rms_norm": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "rsqrt": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "scale_complex": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "scale_real": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "scatter": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "select": {
+          "aliasing": "forbidden",
+          "class": "non_concrete",
+          "current": "\u2014",
+          "planned": "\u2014",
+          "rationale": "No concrete receiver: traced/eager alias of `where_select`; the concrete form is intentionally omitted (#3359).",
+          "target": "\u2014",
+          "view_route": "\u2014"
+        },
+        "sigmoid": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "sign": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "silu": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "sin": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "slice": {
+          "aliasing": "forbidden",
+          "class": "view_transform",
+          "current": "\u2014",
+          "planned": "\u2014",
+          "rationale": "View transform: no destination spelling; concrete returns an owned copy, eager shares a retained view, and traced `Slice` folds as a metadata input view or reads a borrowed input as a view and otherwise materializes (#3359).",
+          "target": "\u2014",
+          "view_route": "metadata_view"
+        },
+        "slice_axis": {
+          "aliasing": "forbidden",
+          "class": "non_concrete",
+          "current": "\u2014",
+          "planned": "\u2014",
+          "rationale": "No concrete receiver: traced/eager only; the concrete form is intentionally omitted in favor of `slice` (#3359).",
+          "target": "\u2014",
+          "view_route": "\u2014"
+        },
+        "softmax": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "softplus": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "sqrt": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "squeeze": {
+          "aliasing": "forbidden",
+          "class": "view_transform",
+          "current": "\u2014",
+          "planned": "\u2014",
+          "rationale": "Conditional view transform: no destination spelling; composed from `reshape`, so concrete copies, eager shares a retained view only when the layout is expressible, and traced follows the conditional reshape route (#3359).",
+          "target": "\u2014",
+          "view_route": "conditional_view"
+        },
+        "stack": {
+          "aliasing": "forbidden",
+          "class": "non_concrete",
+          "current": "\u2014",
+          "planned": "\u2014",
+          "rationale": "No concrete receiver: traced/eager only; the concrete form is intentionally omitted in favor of `reshape` and `concatenate` (#3359).",
+          "target": "\u2014",
+          "view_route": "\u2014"
+        },
+        "sub": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "take_along_axis": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "take_axis": {
+          "aliasing": "forbidden",
+          "class": "non_concrete",
+          "current": "\u2014",
+          "planned": "\u2014",
+          "rationale": "No concrete receiver: traced/eager only; the concrete form is intentionally omitted in favor of `gather` (#3359).",
+          "target": "\u2014",
+          "view_route": "\u2014"
+        },
+        "take_block": {
+          "aliasing": "forbidden",
+          "class": "non_concrete",
+          "current": "\u2014",
+          "planned": "\u2014",
+          "rationale": "No concrete receiver: eager-only helper; concrete and traced forms are intentionally omitted (#3359).",
+          "target": "\u2014",
+          "view_route": "\u2014"
+        },
+        "take_cols": {
+          "aliasing": "forbidden",
+          "class": "non_concrete",
+          "current": "\u2014",
+          "planned": "\u2014",
+          "rationale": "No concrete receiver: eager-only helper; concrete and traced forms are intentionally omitted (#3359).",
+          "target": "\u2014",
+          "view_route": "\u2014"
+        },
+        "take_rows": {
+          "aliasing": "forbidden",
+          "class": "non_concrete",
+          "current": "\u2014",
+          "planned": "\u2014",
+          "rationale": "No concrete receiver: eager-only helper; concrete and traced forms are intentionally omitted (#3359).",
+          "target": "\u2014",
+          "view_route": "\u2014"
+        },
+        "tanh": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "transpose": {
+          "aliasing": "forbidden",
+          "class": "view_transform",
+          "current": "\u2014",
+          "planned": "\u2014",
+          "rationale": "View transform: no destination spelling; concrete returns an owned copy, eager shares a retained view, and traced `Transpose` folds as a metadata input view or reads a borrowed input as a view and otherwise materializes (#3359).",
+          "target": "\u2014",
+          "view_route": "metadata_view"
+        },
+        "tril": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "triu": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "where_select": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "xlogy": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "zeros_like": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "\u2014",
+          "planned": "overwrite",
+          "rationale": "Overwrite destination not yet implemented; remaining scope is the concrete `zeros_like_into` with the shared destination validation, tracked in #3349.",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        }
+      },
+      "headers": [
+        "Op",
+        "concrete",
+        "traced",
+        "eager",
+        "Suffixes"
+      ],
+      "ops": [
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "exp",
+          "suffixes": "`exp`, `exp_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "neg",
+          "suffixes": "`neg`, `neg_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "sign",
+          "suffixes": "`sign`, `sign_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "conj",
+          "suffixes": "`conj`, `conj_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "log",
+          "suffixes": "`log`, `log_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "expm1",
+          "suffixes": "`expm1`, `expm1_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "log1p",
+          "suffixes": "`log1p`, `log1p_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "erf",
+          "suffixes": "`erf`, `erf_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "erfc",
+          "suffixes": "`erfc`, `erfc_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "sin",
+          "suffixes": "`sin`, `sin_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "cos",
+          "suffixes": "`cos`, `cos_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "tanh",
+          "suffixes": "`tanh`, `tanh_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "sqrt",
+          "suffixes": "`sqrt`, `sqrt_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "rsqrt",
+          "suffixes": "`rsqrt`, `rsqrt_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "abs",
+          "suffixes": "`abs`, `abs_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "sigmoid",
+          "suffixes": "`sigmoid`, `sigmoid_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "silu",
+          "suffixes": "`silu`, `silu_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "softplus",
+          "suffixes": "`softplus`, `softplus_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "gelu",
+          "suffixes": "`gelu`, `gelu_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "gelu_tanh",
+          "suffixes": "`gelu_tanh`, `gelu_tanh_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "mul",
+          "suffixes": "`mul`, `mul_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "sub",
+          "suffixes": "`sub`, `sub_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "div",
+          "suffixes": "`div`, `div_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "rem",
+          "suffixes": "`rem`, `rem_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "pow",
+          "suffixes": "`pow`, `pow_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "xlogy",
+          "suffixes": "`xlogy`, `xlogy_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "maximum",
+          "suffixes": "`maximum`, `maximum_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "minimum",
+          "suffixes": "`minimum`, `minimum_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "add",
+          "suffixes": "`add`, `add_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "matmul",
+          "suffixes": "`matmul`, `matmul_into` (overwrite, accumulate, scaled)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "compare",
+          "suffixes": "`compare`, `compare_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "clamp",
+          "suffixes": "`clamp`, `clamp_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "where_select",
+          "suffixes": "`where_select`, `where_select_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "dot_general",
+          "suffixes": "`dot_general`, `dot_general_with`, `dot_general_into` (overwrite, accumulate, scaled)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "reduce_sum",
+          "suffixes": "`reduce_sum`, `reduce_sum_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "reduce_max",
+          "suffixes": "`reduce_max`, `reduce_max_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "reduce_min",
+          "suffixes": "`reduce_min`, `reduce_min_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "reduce_prod",
+          "suffixes": "`reduce_prod`, `reduce_prod_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "reduce_sum_squares",
+          "suffixes": "`reduce_sum_squares`, `reduce_sum_squares_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "reduce_mean",
+          "suffixes": "`reduce_mean`, `reduce_mean_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "reshape",
+          "suffixes": "`reshape`",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "broadcast_in_dim",
+          "suffixes": "`broadcast_in_dim`",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "transpose",
+          "suffixes": "`transpose`",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "reverse",
+          "suffixes": "`reverse`",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "tril",
+          "suffixes": "`tril`, `tril_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "triu",
+          "suffixes": "`triu`, `triu_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "extract_diag",
+          "suffixes": "`extract_diag`, `extract_diag_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "embed_diag",
+          "suffixes": "`embed_diag`, `embed_diag_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "slice",
+          "suffixes": "`slice`",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "pad",
+          "suffixes": "`pad`, `pad_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "gather",
+          "suffixes": "`gather`, `gather_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "scatter",
+          "suffixes": "`scatter`, `scatter_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "dynamic_slice",
+          "suffixes": "`dynamic_slice`, `dynamic_slice_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "\u2014",
+          "name": "dynamic_update_slice",
+          "suffixes": "`dynamic_update_slice`, `dynamic_update_slice_into` (overwrite)",
+          "traced": "\u2014"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "concatenate",
+          "suffixes": "`concatenate`, `concatenate_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "convert",
+          "suffixes": "`convert`, `convert_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "cast",
+          "suffixes": "`cast`, `cast_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "scale_real",
+          "suffixes": "`scale_real`, `scale_real_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "scale_complex",
+          "suffixes": "`scale_complex`, `scale_complex_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "softmax",
+          "suffixes": "`softmax`, `softmax_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "log_softmax",
+          "suffixes": "`log_softmax`, `log_softmax_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "masked_softmax",
+          "suffixes": "`masked_softmax`, `masked_softmax_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "masked_log_softmax",
+          "suffixes": "`masked_log_softmax`, `masked_log_softmax_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "take_along_axis",
+          "suffixes": "`take_along_axis`, `take_along_axis_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "layer_norm",
+          "suffixes": "`layer_norm`, `layer_norm_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "rms_norm",
+          "suffixes": "`rms_norm`, `rms_norm_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "\u2014",
+          "eager": "described",
+          "name": "select",
+          "suffixes": "`select`",
+          "traced": "described"
+        },
+        {
+          "concrete": "\u2014",
+          "eager": "described",
+          "name": "stack",
+          "suffixes": "`stack`",
+          "traced": "described"
+        },
+        {
+          "concrete": "\u2014",
+          "eager": "described",
+          "name": "index_select",
+          "suffixes": "`index_select`",
+          "traced": "described"
+        },
+        {
+          "concrete": "\u2014",
+          "eager": "described",
+          "name": "slice_axis",
+          "suffixes": "`slice_axis`",
+          "traced": "described"
+        },
+        {
+          "concrete": "\u2014",
+          "eager": "described",
+          "name": "take_axis",
+          "suffixes": "`take_axis`",
+          "traced": "described"
+        },
+        {
+          "concrete": "\u2014",
+          "eager": "described",
+          "name": "take_rows",
+          "suffixes": "`take_rows`",
+          "traced": "\u2014"
+        },
+        {
+          "concrete": "\u2014",
+          "eager": "described",
+          "name": "take_cols",
+          "suffixes": "`take_cols`",
+          "traced": "\u2014"
+        },
+        {
+          "concrete": "\u2014",
+          "eager": "described",
+          "name": "take_block",
+          "suffixes": "`take_block`",
+          "traced": "\u2014"
+        },
+        {
+          "concrete": "\u2014",
+          "eager": "\u2014",
+          "name": "dynamic_truncate",
+          "suffixes": "`dynamic_truncate`",
+          "traced": "described"
+        },
+        {
+          "concrete": "\u2014",
+          "eager": "\u2014",
+          "name": "pad_to_match",
+          "suffixes": "`pad_to_match`",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "reduce_sum_keepdims",
+          "suffixes": "`reduce_sum_keepdims`, `reduce_sum_keepdims_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "reduce_mean_keepdims",
+          "suffixes": "`reduce_mean_keepdims`, `reduce_mean_keepdims_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "reduce_max_keepdims",
+          "suffixes": "`reduce_max_keepdims`, `reduce_max_keepdims_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "reduce_min_keepdims",
+          "suffixes": "`reduce_min_keepdims`, `reduce_min_keepdims_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "reduce_prod_keepdims",
+          "suffixes": "`reduce_prod_keepdims`, `reduce_prod_keepdims_into` (overwrite)",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "expand_dims",
+          "suffixes": "`expand_dims`",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "squeeze",
+          "suffixes": "`squeeze`",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "moveaxis",
+          "suffixes": "`moveaxis`",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "zeros_like",
+          "suffixes": "`zeros_like`",
+          "traced": "described"
+        },
+        {
+          "concrete": "CoreOps",
+          "eager": "described",
+          "name": "ones_like",
+          "suffixes": "`ones_like`",
+          "traced": "described"
+        }
+      ]
+    },
+    "eager_ad": {
+      "count": 21,
+      "destination_policy": {},
+      "headers": [
+        "Op",
+        "eager",
+        "Suffixes"
+      ],
+      "ops": [
+        {
+          "eager": "described",
+          "name": "grad",
+          "suffixes": "`grad`"
+        },
+        {
+          "eager": "described",
+          "name": "vjp",
+          "suffixes": "`vjp`"
+        },
+        {
+          "eager": "described",
+          "name": "jvp",
+          "suffixes": "`jvp`"
+        },
+        {
+          "eager": "described",
+          "name": "backward",
+          "suffixes": "`backward`"
+        },
+        {
+          "eager": "described",
+          "name": "detach",
+          "suffixes": "`detach`"
+        },
+        {
+          "eager": "described",
+          "name": "duplicate_value",
+          "suffixes": "`duplicate_value`"
+        },
+        {
+          "eager": "described",
+          "name": "constant_from",
+          "suffixes": "`constant_from`"
+        },
+        {
+          "eager": "described",
+          "name": "constant_from_host",
+          "suffixes": "`constant_from_host`"
+        },
+        {
+          "eager": "described",
+          "name": "variable_from",
+          "suffixes": "`variable_from`"
+        },
+        {
+          "eager": "described",
+          "name": "erfc",
+          "suffixes": "`erfc`"
+        },
+        {
+          "eager": "described",
+          "name": "xlogy",
+          "suffixes": "`xlogy`"
+        },
+        {
+          "eager": "described",
+          "name": "reduce_sum_keepdims",
+          "suffixes": "`reduce_sum_keepdims`"
+        },
+        {
+          "eager": "described",
+          "name": "reduce_mean_keepdims",
+          "suffixes": "`reduce_mean_keepdims`"
+        },
+        {
+          "eager": "described",
+          "name": "reduce_max_keepdims",
+          "suffixes": "`reduce_max_keepdims`"
+        },
+        {
+          "eager": "described",
+          "name": "reduce_min_keepdims",
+          "suffixes": "`reduce_min_keepdims`"
+        },
+        {
+          "eager": "described",
+          "name": "reduce_prod_keepdims",
+          "suffixes": "`reduce_prod_keepdims`"
+        },
+        {
+          "eager": "described",
+          "name": "expand_dims",
+          "suffixes": "`expand_dims`"
+        },
+        {
+          "eager": "described",
+          "name": "squeeze",
+          "suffixes": "`squeeze`"
+        },
+        {
+          "eager": "described",
+          "name": "moveaxis",
+          "suffixes": "`moveaxis`"
+        },
+        {
+          "eager": "described",
+          "name": "zeros_like",
+          "suffixes": "`zeros_like`"
+        },
+        {
+          "eager": "described",
+          "name": "ones_like",
+          "suffixes": "`ones_like`"
+        }
+      ]
+    },
+    "linalg": {
+      "count": 23,
+      "destination_policy": {
+        "cholesky": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "det": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "eig": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "eigh": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "eigvals": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "eigvalsh": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "full_piv_lu": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "full_piv_lu_solve": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "full_piv_lu_truncated": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "householder_qr": {
+          "aliasing": "forbidden",
+          "class": "opaque_state",
+          "current": "\u2014",
+          "planned": "\u2014",
+          "rationale": "Opaque Householder state is not a writable destination (#3366).",
+          "target": "\u2014",
+          "view_route": "\u2014"
+        },
+        "inv": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "lstsq": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "lu": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "norm": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "outer": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "\u2014",
+          "planned": "overwrite, accumulate, scaled",
+          "rationale": "Overwrite, accumulate and scaled destinations not yet implemented; remaining scope is the concrete `outer_into` composed from `dot_general_into`, tracked in #3349.",
+          "target": "overwrite, accumulate, scaled",
+          "view_route": "\u2014"
+        },
+        "pinv": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "qr": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "rank_revealing_qr": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "slogdet": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "solve": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "svd": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "svdvals": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        },
+        "triangular_solve": {
+          "aliasing": "forbidden",
+          "class": "materializing",
+          "current": "overwrite",
+          "planned": "\u2014",
+          "rationale": "\u2014",
+          "target": "overwrite",
+          "view_route": "\u2014"
+        }
+      },
+      "headers": [
+        "Op",
+        "concrete",
+        "traced",
+        "eager",
+        "Suffixes"
+      ],
+      "ops": [
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "svd",
+          "suffixes": "`svd`, `svd_with`, `svd_into` (overwrite)",
+          "traced": "TracedLinalgOps"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "svdvals",
+          "suffixes": "`svdvals`, `svdvals_with`, `svdvals_into` (overwrite)",
+          "traced": "TracedLinalgOps"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "qr",
+          "suffixes": "`qr`, `qr_with`, `qr_into` (overwrite)",
+          "traced": "TracedLinalgOps"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "householder_qr",
+          "suffixes": "`householder_qr`",
+          "traced": "TracedLinalgOps"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "rank_revealing_qr",
+          "suffixes": "`rank_revealing_qr`, `rank_revealing_qr_with`, `rank_revealing_qr_into` (overwrite)",
+          "traced": "TracedLinalgOps"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "lu",
+          "suffixes": "`lu`, `lu_into` (overwrite)",
+          "traced": "TracedLinalgOps"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "full_piv_lu",
+          "suffixes": "`full_piv_lu`, `full_piv_lu_into` (overwrite)",
+          "traced": "TracedLinalgOps"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "\u2014",
+          "name": "full_piv_lu_truncated",
+          "suffixes": "`full_piv_lu_truncated`, `full_piv_lu_truncated_with`, `full_piv_lu_truncated_into` (overwrite)",
+          "traced": "\u2014"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "full_piv_lu_solve",
+          "suffixes": "`full_piv_lu_solve`, `full_piv_lu_solve_into` (overwrite)",
+          "traced": "TracedLinalgOps"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "solve",
+          "suffixes": "`solve`, `solve_into` (overwrite)",
+          "traced": "TracedLinalgOps"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "lstsq",
+          "suffixes": "`lstsq`, `lstsq_into` (overwrite)",
+          "traced": "TracedLinalgOps"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "triangular_solve",
+          "suffixes": "`triangular_solve`, `triangular_solve_with`, `triangular_solve_into` (overwrite)",
+          "traced": "TracedLinalgOps"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "cholesky",
+          "suffixes": "`cholesky`, `cholesky_with`, `cholesky_into` (overwrite)",
+          "traced": "TracedLinalgOps"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "eig",
+          "suffixes": "`eig`, `eig_into` (overwrite)",
+          "traced": "TracedLinalgOps"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "eigvals",
+          "suffixes": "`eigvals`, `eigvals_into` (overwrite)",
+          "traced": "TracedLinalgOps"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "eigh",
+          "suffixes": "`eigh`, `eigh_with`, `eigh_into` (overwrite)",
+          "traced": "TracedLinalgOps"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "eigvalsh",
+          "suffixes": "`eigvalsh`, `eigvalsh_with`, `eigvalsh_into` (overwrite)",
+          "traced": "TracedLinalgOps"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "slogdet",
+          "suffixes": "`slogdet`, `slogdet_into` (overwrite)",
+          "traced": "TracedLinalgOps"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "det",
+          "suffixes": "`det`, `det_into` (overwrite)",
+          "traced": "TracedLinalgOps"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "inv",
+          "suffixes": "`inv`, `inv_into` (overwrite)",
+          "traced": "TracedLinalgOps"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "pinv",
+          "suffixes": "`pinv`, `pinv_with`, `pinv_into` (overwrite)",
+          "traced": "TracedLinalgOps"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "norm",
+          "suffixes": "`norm`, `norm_with`, `norm_into` (overwrite)",
+          "traced": "TracedLinalgOps"
+        },
+        {
+          "concrete": "LinalgOps",
+          "eager": "EagerLinalgOps",
+          "name": "outer",
+          "suffixes": "`outer`",
+          "traced": "TracedLinalgOps"
+        }
+      ]
+    }
+  },
+  "backend_capability": {
+    "cuda_table": [
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`, `I32`, `I64`, `C32`, `C64`",
+        "op": "add",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`, `I32`, `I64`, `C32`, `C64`",
+        "op": "sub",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`, `I32`, `I64`, `C32`, `C64`",
+        "op": "mul",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`, `I32`, `I64`, `C32`, `C64`",
+        "op": "neg",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`, `C32`, `C64`",
+        "op": "conj",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`, `I32`, `I64`, `C32`, `C64`",
+        "op": "div",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`, `I32`, `I64`",
+        "op": "rem",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`, `I32`, `I64`, `C32`, `C64`",
+        "op": "abs",
+        "output_dtype": "`F32->F32`, `F64->F64`, `I32->I32`, `I64->I64`, `C32->F32`, `C64->F64`",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`, `I32`, `I64`, `C32`, `C64`",
+        "op": "sign",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`, `I32`, `I64`",
+        "op": "maximum",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`, `I32`, `I64`",
+        "op": "minimum",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`, `I32`, `I64`",
+        "op": "compare",
+        "output_dtype": "`Bool`",
+        "unsupported_dtypes": "`Bool`"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`, `I32`, `I64`",
+        "op": "select",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "`Bool`, `C32`, `C64`"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "clamp",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "exp",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "`C32`, `C64`"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "log",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "`C32`, `C64`"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "sin",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "`C32`, `C64`"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "cos",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "`C32`, `C64`"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "tanh",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "`C32`, `C64`"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "sqrt",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "`C32`, `C64`"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "rsqrt",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "`C32`, `C64`"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`, `I32`, `I64`",
+        "op": "pow",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "`C32`, `C64`"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "expm1",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "`C32`, `C64`"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "log1p",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "`C32`, `C64`"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "erf",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Unsupported; read Unsupported; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "none",
+        "op": "erfc",
+        "output_dtype": "none",
+        "unsupported_dtypes": "`F32`, `F64`"
+      },
+      {
+        "axis_levels": "result Unsupported; read Unsupported; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "none",
+        "op": "xlogy",
+        "output_dtype": "none",
+        "unsupported_dtypes": "`F32`, `F64`"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "sigmoid",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "silu",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "softplus",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "gelu",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "gelu_tanh",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Native; strided FallbackCopy; accumulation Native",
+        "native_dtypes": "`F32`, `F64`, `C32`, `C64`",
+        "op": "dot_general",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`, `I32`, `I64`, `C32`, `C64`",
+        "op": "reduce_sum",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "reduce_sum_squares",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`, `I32`, `I64`, `C32`, `C64`",
+        "op": "reduce_prod",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`, `I32`, `I64`",
+        "op": "reduce_max",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "softmax",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "softmax_vjp",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "norm_row",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "norm_row_vjp_input",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`",
+        "op": "norm_row_vjp_params",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "`F32`, `F64`, `I32`, `I64`",
+        "op": "reduce_min",
+        "output_dtype": "same as input",
+        "unsupported_dtypes": "none"
+      },
+      {
+        "axis_levels": "result Unsupported; read Unsupported; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "none",
+        "op": "rng_split",
+        "output_dtype": "none",
+        "unsupported_dtypes": "`I32`"
+      },
+      {
+        "axis_levels": "result Unsupported; read Unsupported; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "none",
+        "op": "rng_fold_in",
+        "output_dtype": "none",
+        "unsupported_dtypes": "`I32`"
+      },
+      {
+        "axis_levels": "result Unsupported; read Unsupported; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "none",
+        "op": "rng_uniform",
+        "output_dtype": "none",
+        "unsupported_dtypes": "`F32`, `F64`, `C32`, `C64`"
+      },
+      {
+        "axis_levels": "result Unsupported; read Unsupported; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "none",
+        "op": "rng_normal",
+        "output_dtype": "none",
+        "unsupported_dtypes": "`F32`, `F64`, `C32`, `C64`"
+      },
+      {
+        "axis_levels": "result Unsupported; read Unsupported; write Unsupported; strided Unsupported; accumulation Unsupported",
+        "native_dtypes": "none",
+        "op": "rng_integer",
+        "output_dtype": "none",
+        "unsupported_dtypes": "`I32`, `I64`"
+      }
+    ],
+    "cuda_table_count": 48,
+    "descriptor": {
+      "crates/tenferro-cpu/src/capability.rs": "46c6980b1b9c4feb95722b7a043a3c7471c2aa1827340ccd213d36d86f6da4a5",
+      "crates/tenferro-gpu/src/capability.rs": "ffbbc474aa9b9e520683a551022a5c5e7935ab4dd17111d19430caeaca5d8c60",
+      "docs/design/backend-capability.md": "9508c7f8f06d86d20a00bfb397c817fda6abe8d9d2204a99671168f79536f0be",
+      "docs/design/supported-ops.md": "282a58346a14a59cdec6f78ea1c9ceb29bc7c9d6df2869d218ff1313ff44f86a",
+      "docs/spec/primitive-catalog.md": "5b45e5eec707520e870be791f44d0610ba1a1a815101b04804abb6a69452a40f"
+    }
+  },
+  "purpose": "Frozen reference capability inventory at the base commit of #3453 section 13.",
+  "schema_version": 1,
+  "tenferro_rs_commit": "99666418ed3522d8b4369101ccf3826fdb006a39"
+}
