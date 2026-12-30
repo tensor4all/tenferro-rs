@@ -110,6 +110,36 @@ fn record_destroy(handles: &mut super::PlanHandles, log: &mut Vec<DestroyedHandl
 }
 
 #[test]
+fn a_failed_raw_scope_seal_retires_the_created_plan() {
+    use cudarc::cutensor::sys::cutensorStatus_t::CUTENSOR_STATUS_SUCCESS;
+
+    fn fail_to_seal<T>(body: impl FnOnce() -> T) -> Result<T, &'static str> {
+        let _ = body();
+        Err("injected raw scope seal failure")
+    }
+
+    let mut destroyed = Vec::new();
+    let (created_before, retired_before) = super::plan_handles();
+    let result = (|| {
+        let mut build = super::PlanBuild::with_teardown(|handles| {
+            record_destroy(handles, &mut destroyed);
+        });
+        fail_to_seal(|| {
+            build
+                .record_plan_creation(CUTENSOR_STATUS_SUCCESS, fake_plan(41), "permute")
+                .expect("native plan creation succeeds before the seal fails");
+        })?;
+        Ok(())
+    })();
+    assert_eq!(result, Err("injected raw scope seal failure"));
+    assert_eq!(destroyed, [DestroyedHandle::Plan(41)]);
+    assert_eq!(
+        super::plan_handles(),
+        (created_before + 1, retired_before + 1)
+    );
+}
+
+#[test]
 fn a_refused_plan_build_destroys_every_acquired_handle_in_reverse_order() {
     use std::cell::RefCell;
     use std::rc::Rc;
