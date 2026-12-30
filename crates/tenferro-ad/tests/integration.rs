@@ -13,6 +13,8 @@ mod ad_structural_primitives;
 mod array_api;
 #[path = "integration/binding_validation.rs"]
 mod binding_validation;
+#[path = "integration/bounded_vjp.rs"]
+mod bounded_vjp;
 #[path = "integration/broadcast_error_parity.rs"]
 mod broadcast_error_parity;
 #[path = "integration/cache_management.rs"]
