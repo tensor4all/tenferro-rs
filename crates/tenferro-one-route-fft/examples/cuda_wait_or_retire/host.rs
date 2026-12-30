@@ -1,48 +1,111 @@
 //! What the machine does around a block. All of it is read off the clock, and
 //! no setting is changed.
 
-use std::{fs, process::Command};
+use std::{fs, process::Command, time::Duration};
 
 /// Largest 1-minute load around a block.
 pub const LOAD: f64 = 2.0;
+
+/// The bits of NVML that reject a block, with their names. An idle GPU (`0x1`),
+/// the setting of the application clocks (`0x2`), and an active software power
+/// cap (`0x4`) are other bits: they are logged and reject nothing.
+pub const THROTTLED: [(u64, &str); 4] = [
+    (0x08, "hardware slowdown"),
+    (0x20, "software thermal slowdown"),
+    (0x40, "hardware thermal slowdown"),
+    (0x80, "hardware power brake"),
+];
+
+/// What `nvidia-smi` said about the GPU at one moment.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Gpu {
+    /// The mask of the active reasons for lower clocks.
+    pub reasons: u64,
+    /// The configured software power cap in watts.
+    pub cap: f64,
+    /// Clocks, performance state, power, temperature and use, as printed.
+    pub rest: String,
+}
+
+impl Gpu {
+    pub fn read() -> Result<Self, String> {
+        Self::parse(&smi(
+            "--query-gpu=clocks_throttle_reasons.active,power.limit,clocks.sm,clocks.mem,\
+             pstate,power.draw,temperature.gpu,utilization.gpu",
+        )?)
+    }
+
+    /// Reads a line such as `0x0000000000000001, 300.00 W, 210 MHz`.
+    pub fn parse(line: &str) -> Result<Self, String> {
+        let wrong = || format!("no reasons and power cap: {line}");
+        let mut parts = line.splitn(3, ',').map(str::trim);
+        let mut part = || parts.next().ok_or_else(wrong);
+        let (reasons, cap, rest) = (part()?, part()?, part()?);
+        let reasons = reasons.strip_prefix("0x").ok_or_else(wrong)?;
+        let cap = cap.strip_suffix(" W").ok_or_else(wrong)?;
+        Ok(Self {
+            reasons: u64::from_str_radix(reasons, 16).map_err(|_| wrong())?,
+            cap: cap.parse().map_err(|_| wrong())?,
+            rest: rest.to_owned(),
+        })
+    }
+
+    /// The active reasons that reject a block.
+    pub fn throttled(&self) -> Option<String> {
+        let active = THROTTLED.iter().filter(|(bit, _)| self.reasons & bit != 0);
+        let names: Vec<&str> = active.map(|(_, name)| *name).collect();
+        (!names.is_empty()).then(|| format!("the GPU is throttled: {}", names.join(", ")))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stage {
+    /// It does not run yet, for this reason.
+    Waits(String),
+    Runs,
+    Ended,
+}
 
 /// A job of Slurm.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
     pub id: String,
-    pub user: String,
-    /// Why it does not run yet, or `None` for a job that runs.
-    pub waits_for: Option<String>,
+    /// Whether the user of this job owns it.
+    pub own: bool,
+    pub stage: Stage,
+    /// When it started, as printed.
+    pub start: String,
 }
 
 /// What `nvidia-smi`, Slurm and the kernel said at one moment.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
-    /// Clocks, reasons for throttling, power and temperature, as printed.
-    pub gpu: String,
+    pub load: f64,
+    /// All other jobs on this node, with those that ended a short while ago, and
+    /// those that wait in the partition of this one.
+    pub jobs: Vec<Job>,
+    pub gpu: Gpu,
     /// Processes on the GPU besides this one.
     pub others: Vec<u32>,
-    /// Jobs of other users: those on this node, and those that wait in the
-    /// partition of this job.
-    pub jobs: Vec<Job>,
-    pub load: f64,
     pub governor: String,
     pub boost: String,
 }
 
 impl State {
+    /// Reads the load first and the jobs second, so that no question to the GPU
+    /// comes between them and the end of a block.
     pub fn read() -> Result<Self, String> {
-        let query = "clocks.sm,clocks.mem,clocks_throttle_reasons.active,pstate,\
-                     power.draw,temperature.gpu,utilization.gpu";
+        let load = load(&read("/proc/loadavg")?)?;
+        let jobs = jobs()?;
         let core = cores()?;
         let core = core.split(['-', ',']).next().unwrap_or("0").to_owned();
         let cpu = "/sys/devices/system/cpu";
         let governor = format!("{cpu}/cpu{core}/cpufreq/scaling_governor");
         Ok(Self {
-            gpu: smi(&format!("--query-gpu={query}"))?,
+            load,
+            jobs,
+            gpu: Gpu::read()?,
             others: others(&smi("--query-compute-apps=pid")?, std::process::id())?,
-            jobs: jobs()?,
-            load: load(&read("/proc/loadavg")?)?,
             governor: setting(&governor),
             boost: setting(&format!("{cpu}/cpufreq/boost")),
         })
@@ -50,25 +113,67 @@ impl State {
 
     /// Why no block may start now, and why one that ends now does not count.
     pub fn violation(&self) -> Option<String> {
-        let mut running = self.jobs.iter().filter(|job| job.waits_for.is_none());
+        let mut jobs = self.jobs.iter();
         if !self.others.is_empty() {
             Some(format!("other processes on the GPU: {:?}", self.others))
         } else if self.load > LOAD {
             Some(format!("the load is {}, more than {LOAD}", self.load))
+        } else if let Some(job) = jobs.find(|job| !job.own && job.stage == Stage::Runs) {
+            Some(format!("another user runs {job:?}"))
         } else {
-            running
-                .next()
-                .map(|job| format!("another user runs {job:?}"))
+            self.gpu.throttled()
         }
     }
 
     /// A job of another user that waits for what this one holds. Waiting would
     /// not help it, so this one has to end.
     pub fn needed_by(&self) -> Option<&Job> {
-        self.jobs.iter().find(|job| {
-            let reason = job.waits_for.as_deref();
-            reason.is_some_and(|reason| ["Resources", "Priority"].contains(&reason))
+        self.jobs.iter().find(|job| match &job.stage {
+            Stage::Waits(reason) => !job.own && ["Resources", "Priority"].contains(&&**reason),
+            _ => false,
         })
+    }
+
+    /// A job on this node, of any user, that started after `before` was read,
+    /// even if it has ended.
+    pub fn started_since(&self, before: &Self) -> Option<&Job> {
+        let started = |job: &&Job| !matches!(job.stage, Stage::Waits(_));
+        self.jobs.iter().filter(started).find(|job| {
+            let mut known = before.jobs.iter().filter(started);
+            // A job that is started again keeps its number.
+            !known.any(|known| (&known.id, &known.start) == (&job.id, &job.start))
+        })
+    }
+}
+
+/// What was read around and within one block.
+#[derive(Debug)]
+pub struct Block {
+    pub before: State,
+    /// The GPU before the first arm, between the arms, and after the last one.
+    pub gpus: Vec<Gpu>,
+    pub after: State,
+    /// From the start of `before` to the end of `after`.
+    pub lasted: Duration,
+}
+
+impl Block {
+    /// Why the block does not count. Slurm shows ended jobs for `memory`.
+    pub fn rejection(&self, memory: Duration) -> Option<String> {
+        let changed = |pair: &&[Gpu]| pair[0].cap != pair[1].cap;
+        if let Some(reason) = self.after.violation() {
+            Some(reason)
+        } else if let Some(job) = self.after.started_since(&self.before) {
+            Some(format!("started during the block: {job:?}"))
+        } else if self.lasted >= memory {
+            Some(format!("Slurm forgets jobs within {:?}", self.lasted))
+        } else if let Some(reason) = self.gpus.iter().find_map(Gpu::throttled) {
+            Some(reason)
+        } else {
+            let pair = self.gpus.windows(2).find(changed)?;
+            let (one, two) = (pair[0].cap, pair[1].cap);
+            Some(format!("the power cap changed from {one} W to {two} W"))
+        }
     }
 }
 
@@ -77,39 +182,86 @@ pub fn is_pinned(cores: &str) -> bool {
     !cores.is_empty() && !cores.contains(['-', ','])
 }
 
-/// Asks Slurm for the jobs of other users. Fails outside of a job.
+/// Asks Slurm for all jobs but this one. Fails outside of a job.
 fn jobs() -> Result<Vec<Job>, String> {
     let of = |name: &str| std::env::var(name).map_err(|_| format!("no Slurm job: {name} is unset"));
-    let (own, node) = (of("SLURM_JOB_USER")?, of("SLURMD_NODENAME")?);
-    let partition = of("SLURM_JOB_PARTITION")?;
+    let (id, user) = (of("SLURM_JOB_ID")?, of("SLURM_JOB_USER")?);
+    let (node, partition) = (of("SLURMD_NODENAME")?, of("SLURM_JOB_PARTITION")?);
     let ask = |which: &[&str]| {
-        let format = ["--noheader", "--format=%i|%u|%T|%r"];
+        let format = ["--noheader", "--format=%A|%u|%T|%S|%r"];
         output("squeue", &[&format, which].concat())
     };
-    let here = ask(&["--nodelist", &node])?;
+    let here = ask(&["--states=all", "--nodelist", &node])?;
     let waiting = ask(&["--states=PENDING", "--partition", &partition])?;
-    jobs_of_others(&format!("{here}\n{waiting}"), &own)
+    other_jobs(&format!("{here}\n{waiting}"), &id, &user)
 }
 
-/// The jobs in lines such as `12|somebody|PENDING|Resources` without those of
-/// `own`.
-pub fn jobs_of_others(list: &str, own: &str) -> Result<Vec<Job>, String> {
+/// The jobs in lines such as `12|somebody|PENDING|N/A|Resources` without the job
+/// `this` of `user`.
+pub fn other_jobs(list: &str, this: &str, user: &str) -> Result<Vec<Job>, String> {
+    const ENDED: [&str; 9] = [
+        "BOOT_FAIL",
+        "CANCELLED",
+        "COMPLETED",
+        "DEADLINE",
+        "FAILED",
+        "NODE_FAIL",
+        "OUT_OF_MEMORY",
+        "PREEMPTED",
+        "TIMEOUT",
+    ];
     let mut jobs = Vec::new();
     for line in list.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        let parts: Vec<&str> = line.splitn(4, '|').collect();
-        let [id, user, state, reason] = parts[..] else {
+        let parts: Vec<&str> = line.splitn(5, '|').collect();
+        let [id, owner, state, start, reason] = parts[..] else {
             return Err(format!("no job: {line}"));
         };
         let job = Job {
             id: id.into(),
-            user: user.into(),
-            waits_for: (state == "PENDING").then(|| reason.into()),
+            own: owner == user,
+            stage: match state {
+                "PENDING" => Stage::Waits(reason.into()),
+                // Whatever else there is counts as running.
+                state if ENDED.contains(&state) => Stage::Ended,
+                _ => Stage::Runs,
+            },
+            start: start.into(),
         };
-        if user != own && !jobs.contains(&job) {
+        if id != this && !jobs.contains(&job) {
             jobs.push(job);
         }
     }
     Ok(jobs)
+}
+
+/// How long Slurm shows a job after its end.
+pub fn job_memory() -> Result<Duration, String> {
+    memory(&output("scontrol", &["show", "config"])?)
+}
+
+/// Reads `MinJobAge` from the configuration of Slurm. Fails if Slurm hides the
+/// jobs of others, because then none of them would be noticed.
+pub fn memory(config: &str) -> Result<Duration, String> {
+    let of = |name: &str| {
+        let mut pairs = config.lines().filter_map(|line| line.split_once('='));
+        let pair = pairs.find(|(key, _)| key.trim() == name);
+        pair.map(|(_, value)| value.trim())
+            .ok_or_else(|| format!("Slurm does not say its {name}"))
+    };
+    let private = of("PrivateData")?;
+    if private.split(',').any(|what| what.trim() == "jobs") {
+        return Err(format!("Slurm hides the jobs of others: {private}"));
+    }
+    let age = of("MinJobAge")?;
+    let seconds = age
+        .split_whitespace()
+        .next()
+        .and_then(|age| age.parse().ok());
+    match seconds.ok_or_else(|| format!("no MinJobAge: {age}"))? {
+        // It never forgets one.
+        0 => Ok(Duration::MAX),
+        seconds => Ok(Duration::from_secs(seconds)),
+    }
 }
 
 /// The cores that this process may use, such as `3` or `0-7,16`.
@@ -130,7 +282,10 @@ pub fn smi(query: &str) -> Result<String, String> {
 }
 
 pub fn output(program: &str, arguments: &[&str]) -> Result<String, String> {
-    let output = Command::new(program).args(arguments).output();
+    let mut command = Command::new(program);
+    // Slurm prints times in the format of this variable.
+    command.args(arguments).env("SLURM_TIME_FORMAT", "standard");
+    let output = command.output();
     let output = output.map_err(|error| format!("{program}: {error}"))?;
     if !output.status.success() {
         return Err(format!("{program}: {}", output.status));

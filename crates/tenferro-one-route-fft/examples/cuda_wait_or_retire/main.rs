@@ -3,14 +3,17 @@
 //! ```text
 //! cargo build --locked -j4 --release -p tenferro-one-route-fft --features cuda \
 //!   --example cuda_wait_or_retire
-//! TENFERRO_CUDA_ALLOCATOR=<vmm|pool> taskset -c <core> \
-//!   target/release/examples/cuda_wait_or_retire > <raw data>
+//! sbatch --gres=gpu:1 --ntasks=1 --cpus-per-task=1 --time=04:00:00 \
+//!   --deadline=2027-01-03T23:59:00 --output=<raw data> --wrap '
+//!     core=$(sed -n "s/^Cpus_allowed_list:[^0-9]*\([0-9]*\).*/\1/p" /proc/self/status)
+//!     TENFERRO_CUDA_ALLOCATOR=<vmm|pool> taskset -c "$core" \
+//!       target/release/examples/cuda_wait_or_retire'
 //! ```
 //!
-//! It runs inside a job of Slurm with `--gres=gpu:1`, whose `--deadline` is the
-//! end of the window that the owner of the machine gave. Before that, the head
-//! needs its audit and all device tests. The decision goes to the owner before
-//! one of the forms is deleted.
+//! The deadline is the end of the window that the owner of the machine gave, and
+//! `core` the first one that Slurm gave to the job. Before that, the head needs
+//! its audit and all device tests. The decision goes to the owner before one of
+//! the forms is deleted.
 //!
 //! Predeclared rules:
 //! - Six cases: C64 with n = 1024 batch 1, n = 1024 batch 1024 and n = 2^20
@@ -25,13 +28,20 @@
 //! - A block is one A/B pair and one A/A pair of the form that waits. Order
 //!   within and between the pairs alternates over four blocks.
 //! - The machine is quiet if no other process is on the GPU, the 1-minute load
-//!   is at most 2, and no job of another user runs on the node. Every block
-//!   waits for that, up to an hour. If the machine is not quiet right after a
-//!   block, the block is rejected, printed all the same, and repeated.
+//!   is at most 2, no job of another user runs on the node, and the GPU is not
+//!   throttled: no hardware slowdown, thermal slowdown by hardware or software,
+//!   or power brake. Every block waits for that, up to an hour.
+//! - The load is read first after a block, the jobs of Slurm next. The reasons
+//!   for lower clocks and the configured power cap are read before the first
+//!   arm, between the arms, and after the last one.
+//! - A block is rejected if the machine is not quiet right after it, if any job
+//!   started on the node during it, even one that has ended, if one of the
+//!   readings says that the GPU is throttled, or if the power cap differs
+//!   between two of them. It is printed all the same, and repeated.
 //! - Others go first: if a job of another user waits for the resources of this
 //!   one, this one ends without a decision.
-//! - Clocks, throttling, governor and boost are logged. They reject nothing, and
-//!   nothing changes them.
+//! - Clocks, all reasons for lower clocks, power, governor and boost are logged.
+//!   Nothing changes them.
 //! - A case needs 30 valid blocks. `decision.rs` holds the rule.
 //! - It refuses to run if it is not pinned to one core.
 //!
@@ -47,7 +57,7 @@ use std::{
 };
 
 use decision::{decide, median, Decision, Samples, PAIRS};
-use host::State;
+use host::{Block, Gpu, State};
 use num_complex::Complex64;
 use tenferro_core::{
     engine::{Engine, EngineTarget},
@@ -294,20 +304,32 @@ fn state(smoke: bool) -> Result<State, Failure> {
     }
 }
 
-/// Waits until the machine is quiet.
-fn quiet(smoke: bool) -> Result<State, Failure> {
+fn gpu_state(smoke: bool) -> Result<Gpu, Failure> {
+    match Gpu::read() {
+        Err(error) if smoke => {
+            println!("GPU unknown: {error}");
+            Ok(Gpu::default())
+        }
+        gpu => Ok(gpu?),
+    }
+}
+
+/// Waits until the machine is quiet. Returns when it began to look for the last
+/// time, and what it saw.
+fn quiet(smoke: bool) -> Result<(Instant, State), Failure> {
     let start = Instant::now();
     loop {
+        let look = Instant::now();
         let state = state(smoke)?;
         if let Some(job) = state.needed_by() {
             return Err(format!("STOPPED: others go first: {job:?}").into());
         }
         let Some(reason) = state.violation() else {
-            return Ok(state);
+            return Ok((look, state));
         };
         if smoke {
             println!("SMOKE the machine is not quiet: {reason}");
-            return Ok(state);
+            return Ok((look, state));
         }
         if start.elapsed() >= PATIENCE {
             return Err(format!("STOPPED: the machine is not quiet: {reason}").into());
@@ -319,7 +341,13 @@ fn quiet(smoke: bool) -> Result<State, Failure> {
 
 /// The samples of the valid blocks of one case. The host time is reported and
 /// decides nothing.
-fn measure(gpu: &mut Engine, name: &str, setup: &Setup, run: &Options) -> Result<Samples, Failure> {
+fn measure(
+    gpu: &mut Engine,
+    name: &str,
+    setup: &Setup,
+    run: &Options,
+    memory: Duration,
+) -> Result<Samples, Failure> {
     use Arm::{Retire, Wait};
     let blocks = if run.smoke { 2 } else { PAIRS };
     let mut samples = Samples::default();
@@ -337,28 +365,43 @@ fn measure(gpu: &mut Engine, name: &str, setup: &Setup, run: &Options) -> Result
             2 => ([Wait, Retire], true),
             _ => ([Retire, Wait], false),
         };
-        let before = quiet(run.smoke)?;
-        let mut pair = |arms: [Arm; 2]| -> Result<[Sample; 2], Failure> {
-            let first = setup.sample(gpu, arms[0], run.chains)?;
-            Ok([first, setup.sample(gpu, arms[1], run.chains)?])
+        let arms = if control_first {
+            [Wait, Wait, order[0], order[1]]
+        } else {
+            [order[0], order[1], Wait, Wait]
         };
-        let early = control_first.then(|| pair([Wait, Wait])).transpose()?;
-        let [one, two] = pair(order)?;
-        let control = match early {
-            Some(control) => control,
-            None => pair([Wait, Wait])?,
-        };
+        let (start, before) = quiet(run.smoke)?;
+        let mut gpus = vec![before.gpu.clone()];
+        let mut taken = Vec::new();
+        for (index, arm) in arms.into_iter().enumerate() {
+            if index > 0 {
+                gpus.push(gpu_state(run.smoke)?);
+            }
+            taken.push(setup.sample(gpu, arm, run.chains)?);
+        }
+        // The load and the jobs come before the GPU here.
         let after = state(run.smoke)?;
+        gpus.push(after.gpu.clone());
+        let block = Block {
+            before,
+            gpus,
+            after,
+            lasted: start.elapsed(),
+        };
+        let taken = <[Sample; 4]>::try_from(taken).map_err(|_| "a sample is missing")?;
+        let ([one, two], control) = match (taken, control_first) {
+            ([first, second, one, two], true) => ([one, two], [first, second]),
+            ([one, two, first, second], false) => ([one, two], [first, second]),
+        };
         let (wait, retire) = if order[0] == Wait {
             (one, two)
         } else {
             (two, one)
         };
-        let rejected = after.violation();
+        let rejected = block.rejection(memory);
         println!(
             "RAW case={name} attempt={attempts} order={order:?} control_first={control_first} \
-             rejected={rejected:?} wait={wait:?} retire={retire:?} control={control:?} \
-             before={before:?} after={after:?}"
+             rejected={rejected:?} wait={wait:?} retire={retire:?} control={control:?} {block:?}"
         );
         if rejected.is_none() || run.smoke {
             samples.wait.push(wait.wall);
@@ -380,7 +423,14 @@ fn main() -> Result<(), Failure> {
     if !run.smoke && !host::is_pinned(&cores) {
         return Err(format!("this process is not pinned to one core: {cores}").into());
     }
-    let start = quiet(run.smoke)?;
+    let memory = match host::job_memory() {
+        Err(error) if run.smoke => {
+            println!("SLURM unknown: {error}");
+            Duration::MAX
+        }
+        memory => memory?,
+    };
+    let (_, start) = quiet(run.smoke)?;
     let mut gpu = one_route::open(CudaDeviceId::from_ordinal(0))?;
     let git = |arguments: &[&str]| host::output("git", arguments).unwrap_or_else(|error| error);
     println!("CHECKOUT {}", git(&["rev-parse", "HEAD"]));
@@ -393,7 +443,7 @@ fn main() -> Result<(), Failure> {
     );
     println!("CUFFT {}", cufft_version()?);
     println!("ENGINE {:?}", probe(&mut gpu, true)?);
-    println!("HOST core={cores} {start:?}");
+    println!("HOST core={cores} job_memory={memory:?} {start:?}");
     println!(
         "RULES calls={CALLS} chains={} pairs={PAIRS} alpha={ALPHA} beta={BETA} gain={} noise={} load={}",
         run.chains,
@@ -414,7 +464,7 @@ fn main() -> Result<(), Failure> {
                 setup.sample(&mut gpu, arm, 1)?;
             }
             let made = plan_stats();
-            let samples = measure(&mut gpu, &name, &setup, &run)?;
+            let samples = measure(&mut gpu, &name, &setup, &run, memory)?;
             if plan_stats() != made {
                 return Err(format!("{name}: a plan was made or destroyed on the clock").into());
             }
