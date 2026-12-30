@@ -97,6 +97,9 @@ fn is_reclaimed_after_the_proof<O: Op>(op: &O, fail: fn(&mut Engine), failed_pro
             assert!(matches!(&refused, Error::RecoveryFailed { .. }));
             assert_eq!(plans(before), [1, 0, 0], "nothing is proven");
             assert_eq!(watch.plans(), 1);
+            let (allocations, bytes) = watch.read();
+            assert!(allocations >= 1, "the work area is not counted");
+            assert!(bytes >= warm.live_bytes - idle.live_bytes);
         }
         assert_eq!(plans(before), [1, 0, 0]);
 

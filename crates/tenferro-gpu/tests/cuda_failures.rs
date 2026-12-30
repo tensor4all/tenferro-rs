@@ -174,6 +174,7 @@ fn unproven_completion_quarantines_until_the_engine_recovers_in_place() {
     on_device(|gpu| {
         let len = 1 << 12;
         let x = send(&numbers(len), gpu);
+        settle(gpu);
         let (place, domain) = (stream(gpu), gpu.target().domain());
         let watch = watch(gpu);
         let gate = Gate::close(gpu);
@@ -198,7 +199,7 @@ fn unproven_completion_quarantines_until_the_engine_recovers_in_place() {
         assert_eq!(broken(apply(&duplicate(len), gpu, [&x])), cause);
         assert_eq!(broken(x.to_host(gpu)), cause);
         assert_eq!(broken(x.to_device(gpu)), cause);
-        assert!(quarantine(&x).is_some());
+        assert!(quarantine(&x).is_none(), "its values were proven before");
         assert_eq!(watch.read(), (1, 8 * len));
 
         // The recovery waits for the work, which is still queued.
@@ -251,30 +252,48 @@ fn results_of_unproven_work_are_refused_until_a_recovery_proves_them() {
     on_device(|gpu| {
         let len = 1 << 12;
         let watch = watch(gpu);
-        let x = send(&numbers(len), gpu);
+        let [x, operand, unrelated, other] = [(); 4].map(|()| send(&numbers(len), gpu));
+        settle(gpu);
+        let idle = stats(gpu);
+        assert_eq!(idle.live_allocations, 4);
         let gate = Gate::close(gpu);
-        // An output, an alias of it, a result made from it, and one more.
+        // An output, an alias of it, a result made from it, and two more.
         let y = apply(&duplicate(len), gpu, [&x]).unwrap();
         let alias = y.view().to_tensor();
         let z = apply(&duplicate(len), gpu, [&alias]).unwrap();
-        let spare = apply(&duplicate(len), gpu, [&z]).unwrap();
+        let spare = apply(&duplicate(len), gpu, [&operand]).unwrap();
+        assert_eq!(watch.read(), (0, 0));
         hook(gpu, |cuda| cuda.fail_next_proofs(2, "event is lost"));
         let wait = kernel(0, |e, _, _| e.wait());
         let cause = broken(apply(&wait, gpu, NO_INPUTS));
         assert!(cause.ends_with("event is lost"));
 
+        // Before anything is dropped: the three outputs, and the alias is none.
+        let size = 8 * len;
+        assert_eq!(watch.read(), (3, 3 * size));
         let refused = |gpu: &mut Engine| {
-            for tensor in [&x, &y, &alias, &z] {
-                assert!(quarantine(tensor).is_some());
+            for tensor in [&y, &alias, &z] {
+                assert_eq!(quarantine(tensor).as_ref(), Some(&cause));
+            }
+            for tensor in [&x, &unrelated] {
+                assert_eq!(quarantine(tensor), None);
+            }
+            // The engine itself refuses every call.
+            for tensor in [&x, &y, &alias, &z, &unrelated] {
                 assert_eq!(broken(tensor.to_host(gpu)), cause);
                 assert_eq!(broken(apply(&duplicate(len), gpu, [tensor])), cause);
             }
         };
         refused(gpu);
-        // Only the empty output of the failed call has no owner.
-        assert_eq!(watch.read(), (1, 0));
+        // An output counts with an owner and without. Memory that the work does
+        // not reach is released, and an operand of the work is kept.
         drop(spare);
-        assert_eq!(watch.read(), (2, 8 * len));
+        assert_eq!(watch.read(), (3, 3 * size));
+        drop(other);
+        assert_eq!(watch.read(), (3, 3 * size));
+        assert_eq!(quarantine(&operand), None);
+        drop(operand);
+        assert_eq!(watch.read(), (4, 4 * size));
 
         // A recovery without a proof changes nothing.
         match gpu.recover().unwrap_err() {
@@ -282,19 +301,21 @@ fn results_of_unproven_work_are_refused_until_a_recovery_proves_them() {
             other => panic!("unexpected {other:?}"),
         }
         refused(gpu);
-        // An allocation is kept when its last owner goes, and not before.
-        drop(y);
-        assert_eq!(watch.read(), (2, 8 * len));
+        assert_eq!(watch.read(), (4, 4 * size));
 
         // A proof covers all work of the stream, so every result is valid.
         let opener = open_later(gate);
         gpu.recover().unwrap();
         opener.join().unwrap();
         assert_eq!(watch.read(), (0, 0));
-        for tensor in [&x, &alias, &z] {
+        for tensor in [&x, &y, &alias, &z, &unrelated] {
             assert!(quarantine(tensor).is_none());
             assert!(values::<f64>(tensor, gpu) == numbers(len));
         }
+        let after = stats(gpu);
+        println!("{idle:?}\n{after:?}");
+        assert_eq!(after.live_allocations, 4, "x, y, z and the unrelated one");
+        assert_eq!(after.live_bytes, idle.live_bytes);
     });
 }
 
@@ -310,9 +331,11 @@ fn a_terminal_failure_of_the_runtime_is_never_recovered() {
         hook(&mut gpu, |cuda| cuda.break_runtime());
         let cause = broken(apply(&duplicate(len), &mut gpu, [&x]));
         println!("cause: {cause}");
-        drop(y);
+        // The upload of `x` is as unproven as the work that reads it.
         let kept = watch.read();
-        assert!(kept.0 >= 1 && kept.1 >= 8 * len, "{kept:?}");
+        assert_eq!(kept, (2, 16 * len));
+        drop(y);
+        assert_eq!(watch.read(), kept);
         for _ in 0..2 {
             match gpu.recover().unwrap_err() {
                 Error::RecoveryFailed {
@@ -333,7 +356,7 @@ fn a_terminal_failure_of_the_runtime_is_never_recovered() {
         drop(gpu);
         assert_eq!(watch.read(), kept, "kept without the engine too");
         drop(x);
-        assert_eq!(watch.read(), (kept.0 + 1, kept.1 + 8 * len));
+        assert_eq!(watch.read(), kept);
         // Other engines of the process are not affected.
         let z = send(&numbers(len), healthy);
         assert!(values::<f64>(&z, healthy) == numbers(len));
@@ -366,6 +389,7 @@ fn a_source_that_fails_for_good_never_gives_its_allocation_back() {
             ));
             assert_eq!(broken(x.to_engine(&mut one, two)), cause);
         }
+        assert_eq!(source.read(), (1, 8 * len));
         drop(x);
         assert_eq!(source.read(), (1, 8 * len));
         assert_eq!(broken(own.to_device(&mut one)), cause);

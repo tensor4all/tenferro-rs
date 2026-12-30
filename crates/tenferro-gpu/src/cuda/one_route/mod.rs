@@ -197,7 +197,10 @@ pub struct DeviceStats {
     pub reserved_bytes: u64,
     /// Pinned host bytes kept for the next transfer.
     pub staging_bytes: usize,
-    /// Dropped allocations that unproven work may still use.
+    /// Allocations in quarantine, because the completion of some work is
+    /// unknown: those that this work may have written, with an owner or without,
+    /// and dropped ones that it may still read (S5). Views of one allocation
+    /// count once.
     pub quarantined_allocations: usize,
     /// Device bytes of those allocations.
     pub quarantined_bytes: usize,
@@ -304,6 +307,13 @@ impl Cuda {
 
     fn wrap(&self, buffer: Buffer) -> Memory {
         Memory::new(buffer, self.domain, &self.retirement)
+    }
+
+    /// Memory that a copy of the runtime, which is enqueued, fills.
+    fn filled(&self, buffer: rt::Buffer) -> Memory {
+        let memory = self.wrap(Buffer::Filled(buffer));
+        memory.wrote();
+        memory
     }
 }
 

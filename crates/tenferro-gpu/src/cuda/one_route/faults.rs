@@ -42,8 +42,9 @@ impl Faults {
 pub struct QuarantineWatch(Arc<Retirement<Buffer>>);
 
 impl QuarantineWatch {
-    /// Number and device bytes of the dropped allocations that unproven work
-    /// may still use.
+    /// Number and device bytes of the allocations in quarantine, as
+    /// [`DeviceStats::quarantined_allocations`](super::DeviceStats::quarantined_allocations)
+    /// counts them.
     ///
     /// # Examples
     ///

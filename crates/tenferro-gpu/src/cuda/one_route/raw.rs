@@ -109,12 +109,14 @@ impl Scope<'_> {
     /// fn source(scope: &Scope<'_>, x: &Memory) -> Result<u64, Error> { scope.read(x) }
     /// ```
     pub fn read(&self, memory: &Memory) -> Result<sys::CUdeviceptr, Error> {
-        memory
+        let address = memory
             .with(|buffer| match buffer {
                 Buffer::Fresh(buffer) => self.raw.register_uninit(buffer),
                 Buffer::Filled(buffer) => self.raw.register(buffer),
             })?
-            .map_err(describe)
+            .map_err(describe)?;
+        memory.read();
+        Ok(address)
     }
 
     /// The device address of memory that the work writes, as [`read`](Self::read).
@@ -131,12 +133,14 @@ impl Scope<'_> {
     /// fn destination(scope: &Scope<'_>, y: &Memory) -> Result<u64, Error> { scope.write(y) }
     /// ```
     pub fn write(&self, memory: &Memory) -> Result<sys::CUdeviceptr, Error> {
-        memory
+        let address = memory
             .with(|buffer| match buffer {
                 Buffer::Fresh(buffer) => self.raw.register_uninit(buffer),
                 Buffer::Filled(buffer) => self.raw.register_write(buffer),
             })?
-            .map_err(describe)
+            .map_err(describe)?;
+        memory.wrote();
+        Ok(address)
     }
 }
 
@@ -237,6 +241,9 @@ impl Cuda {
     pub(super) fn synchronize(&mut self) -> Result<(), rt::Error> {
         self.barriers += 1;
         let idle = self.prove_idle();
+        if idle.is_ok() {
+            self.retirement.completed();
+        }
         // Whatever is on the list is finished, also if the wait failed.
         self.retirement.drain();
         idle

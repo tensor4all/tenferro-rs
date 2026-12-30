@@ -11,7 +11,7 @@ use tenferro_core::{
     storage::{AllocationId, DeviceMemory, Domain},
 };
 
-use super::retire::Retirement;
+use super::retire::{Retirement, Uses};
 
 /// Every allocation of an engine starts at a multiple of this many bytes.
 pub(super) const ALIGNMENT: usize = 256;
@@ -35,6 +35,7 @@ pub struct Memory {
     buffer: Mutex<Option<Buffer>>,
     place: Place,
     domain: Domain,
+    uses: Uses,
     retirement: Arc<Retirement<Buffer>>,
 }
 
@@ -93,6 +94,7 @@ impl Memory {
             buffer: Mutex::new(Some(buffer)),
             place,
             domain,
+            uses: Uses::default(),
             retirement: Arc::clone(retirement),
         }
     }
@@ -100,6 +102,16 @@ impl Memory {
     fn lock(&self) -> MutexGuard<'_, Option<Buffer>> {
         // The buffer is whole whenever a callee may panic.
         self.buffer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Records that work which is submitted now writes this memory.
+    pub(super) fn wrote(&self) {
+        self.retirement.wrote(&self.uses, self.place.bytes);
+    }
+
+    /// Records that work which is submitted now reads this memory.
+    pub(super) fn read(&self) {
+        self.retirement.read(&self.uses);
     }
 
     /// Lends the buffer to one call of the runtime.
@@ -161,14 +173,15 @@ impl DeviceMemory for Memory {
     }
 
     fn quarantine(&self) -> Option<String> {
-        self.retirement.lost()
+        self.retirement.quarantine(&self.uses)
     }
 }
 
 impl Drop for Memory {
     fn drop(&mut self) {
         if let Some(buffer) = self.lock().take() {
-            self.retirement.release(buffer, self.place.bytes);
+            self.retirement
+                .release(buffer, self.place.bytes, &self.uses);
         }
     }
 }

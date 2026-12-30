@@ -3,7 +3,7 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use super::{Retirement, Retiring};
+use super::{Retirement, Retiring, Uses};
 
 /// Counts its drops.
 struct Counting(Arc<AtomicUsize>);
@@ -67,35 +67,147 @@ fn a_destructor_may_take_the_lock_of_the_runtime_and_retire_more() {
     assert_eq!((*runtime.lock().unwrap(), count(&drops)), (1, 1));
 }
 
+/// An allocation, which goes back to `retirement` when it is dropped. Tensors
+/// share it, as views do.
+struct Allocation {
+    uses: Uses,
+    bytes: usize,
+    buffer: Option<Counting>,
+    retirement: Arc<Retirement<Counting>>,
+}
+
+impl Drop for Allocation {
+    fn drop(&mut self) {
+        let buffer = self.buffer.take().unwrap();
+        self.retirement.release(buffer, self.bytes, &self.uses);
+    }
+}
+
+struct Engine {
+    drops: Arc<AtomicUsize>,
+    retirement: Arc<Retirement<Counting>>,
+}
+
+impl Engine {
+    fn new() -> Self {
+        Self {
+            drops: Arc::default(),
+            retirement: Retirement::new(),
+        }
+    }
+
+    fn unused(&self, bytes: usize) -> Arc<Allocation> {
+        Arc::new(Allocation {
+            uses: Uses::default(),
+            bytes,
+            buffer: Some(Counting(Arc::clone(&self.drops))),
+            retirement: Arc::clone(&self.retirement),
+        })
+    }
+
+    /// Submits work that reads `x` and writes new memory.
+    fn write(&self, bytes: usize, x: &[&Arc<Allocation>]) -> Arc<Allocation> {
+        x.iter().for_each(|x| self.retirement.read(&x.uses));
+        let y = self.unused(bytes);
+        self.retirement.wrote(&y.uses, bytes);
+        y
+    }
+
+    fn cause(&self, x: &Allocation) -> Option<String> {
+        self.retirement.quarantine(&x.uses)
+    }
+
+    fn released(&self) -> usize {
+        count(&self.drops)
+    }
+}
+
 #[test]
-fn memory_is_released_at_once_unless_completion_is_lost() {
-    let (drops, buffer) = counter();
-    let retirement = Retirement::new();
-    retirement.release(buffer(), 8);
-    assert_eq!(count(&drops), 1);
+fn only_what_unproven_work_may_have_written_is_quarantined() {
+    let engine = Engine::new();
+    let (x, unrelated) = (engine.write(1, &[]), engine.write(2, &[]));
+    engine.retirement.completed();
+    let y = engine.write(4, &[&x]);
+    let alias = Arc::clone(&y);
+    let z = engine.write(8, &[&alias]);
+    let unused = engine.unused(16);
+    assert_eq!(engine.retirement.quarantined(), (0, 0));
 
-    assert_eq!(retirement.lose("first".into()), "first");
-    assert_eq!(retirement.lose("second".into()), "first");
-    retirement.release(buffer(), 8);
-    retirement.release(buffer(), 16);
-    assert_eq!(count(&drops), 1);
-    assert_eq!(retirement.quarantined(), (2, 24));
-    assert_eq!(retirement.lost().as_deref(), Some("first"));
+    // Two causes, and nobody has dropped anything.
+    assert_eq!(engine.retirement.lose("first".into()), "first");
+    assert_eq!(engine.retirement.lose("second".into()), "first");
+    assert_eq!(engine.retirement.lost().as_deref(), Some("first"));
+    assert_eq!(engine.retirement.quarantined(), (2, 12));
+    for refused in [&y, &alias, &z] {
+        assert_eq!(engine.cause(refused).as_deref(), Some("first"));
+    }
+    for valid in [&x, &unrelated, &unused] {
+        assert_eq!(engine.cause(valid), None);
+    }
 
-    retirement.prove();
-    assert_eq!(count(&drops), 3);
-    assert_eq!(retirement.quarantined(), (0, 0));
-    assert_eq!(retirement.lost(), None);
+    // What the work does not reach is released. An operand is kept.
+    drop((unrelated, unused));
+    assert_eq!(
+        (engine.released(), engine.retirement.quarantined()),
+        (2, (2, 12))
+    );
+    drop(x);
+    assert_eq!(
+        (engine.released(), engine.retirement.quarantined()),
+        (2, (3, 13))
+    );
+    // A quarantined allocation counts once, with an owner and without.
+    drop(y);
+    drop(alias);
+    assert_eq!(
+        (engine.released(), engine.retirement.quarantined()),
+        (2, (3, 13))
+    );
+
+    // The wait of a recovery is not enough while the engine is broken.
+    engine.retirement.completed();
+    assert_eq!(engine.retirement.quarantined(), (3, 13));
+    engine.retirement.prove();
+    assert_eq!(
+        (engine.released(), engine.retirement.quarantined()),
+        (4, (0, 0))
+    );
+    assert_eq!((engine.cause(&z), engine.retirement.lost()), (None, None));
+    drop(z);
+    assert_eq!(engine.released(), 5);
+}
+
+#[test]
+fn an_allocation_counts_from_its_first_unproven_write_until_a_proof() {
+    let engine = Engine::new();
+    let y = engine.write(4, &[]);
+    engine.retirement.wrote(&y.uses, 4);
+    // Released in the order of the stream, so it is gone before the loss.
+    drop(engine.write(8, &[]));
+    engine.retirement.wrote(&engine.unused(0).uses, 0);
+    engine.retirement.lose("lost".into());
+    assert_eq!(engine.retirement.quarantined(), (1, 4));
+    engine.retirement.prove();
+
+    engine.retirement.lose("lost again".into());
+    assert_eq!(engine.retirement.quarantined(), (0, 0));
+    assert_eq!(engine.cause(&y), None);
+    engine.retirement.prove();
+    engine.retirement.wrote(&y.uses, 4);
+    engine.retirement.lose("a later write".into());
+    assert_eq!(engine.retirement.quarantined(), (1, 4));
+    assert!(engine.cause(&y).is_some());
+    assert_eq!(engine.released(), 2);
 }
 
 #[test]
 fn a_quarantine_that_nobody_proves_is_leaked() {
-    let (drops, buffer) = counter();
-    let retirement = Retirement::new();
-    retirement.lose("event is lost".into());
-    retirement.release(buffer(), 8);
-    drop(retirement);
-    assert_eq!(count(&drops), 0);
+    let engine = Engine::new();
+    let y = engine.write(8, &[]);
+    engine.retirement.lose("event is lost".into());
+    drop(y);
+    drop(engine.retirement);
+    assert_eq!(count(&engine.drops), 0);
 }
 
 #[test]

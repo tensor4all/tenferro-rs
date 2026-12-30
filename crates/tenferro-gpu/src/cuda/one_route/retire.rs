@@ -19,14 +19,34 @@ pub(super) struct Retirement<B> {
     losses: AtomicU64,
     /// Stream plans that are not destroyed.
     plans: AtomicUsize,
+    /// Grows whenever all work is proven complete. Only the thread that has the
+    /// engine changes it.
+    epoch: AtomicU64,
     state: Mutex<State<B>>,
 }
+
+/// In which epochs the work of its engine last used one allocation, or zero.
+///
+/// A use in the current epoch is one whose completion nobody has proven. The
+/// engine may have seen parts of the work complete before; that does not count.
+#[derive(Debug, Default)]
+pub(super) struct Uses {
+    written: AtomicU64,
+    read: AtomicU64,
+}
+
+/// Allocations and their bytes.
+type Count = (usize, usize);
 
 struct State<B> {
     /// Why the completion of earlier work is unknown: the first cause.
     lost: Option<String>,
-    /// Buffers dropped since then, with their sizes.
-    quarantine: Vec<(B, usize)>,
+    /// Allocations written in this epoch that are not released. If completion is
+    /// lost, they are the quarantine, together with what is only read by
+    /// unproven work and dropped after that.
+    unproven: Count,
+    /// Buffers of the quarantine that nobody owns.
+    kept: Vec<B>,
     /// Values whose last use is over.
     retired: Vec<Box<dyn Any + Send>>,
 }
@@ -37,9 +57,11 @@ impl<B> Retirement<B> {
             broken: AtomicBool::new(false),
             losses: AtomicU64::new(0),
             plans: AtomicUsize::new(0),
+            epoch: AtomicU64::new(1),
             state: Mutex::new(State {
                 lost: None,
-                quarantine: Vec::new(),
+                unproven: (0, 0),
+                kept: Vec::new(),
                 retired: Vec::new(),
             }),
         })
@@ -52,7 +74,7 @@ impl<B> Retirement<B> {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Why memory of this domain must not be used now.
+    /// Why the engine must not submit work now.
     pub(super) fn lost(&self) -> Option<String> {
         if !self.broken.load(Ordering::Acquire) {
             return None;
@@ -88,35 +110,91 @@ impl<B> Retirement<B> {
         self.plans.load(Ordering::Relaxed)
     }
 
-    /// All work is proven complete: releases the quarantine.
+    /// Work that is submitted now writes an allocation of so many bytes.
+    pub(super) fn wrote(&self, uses: &Uses, bytes: usize) {
+        let epoch = self.epoch.load(Ordering::Relaxed);
+        if bytes != 0 && uses.written.load(Ordering::Relaxed) != epoch {
+            let mut state = self.state();
+            uses.written.store(epoch, Ordering::Relaxed);
+            state.unproven.0 += 1;
+            state.unproven.1 += bytes;
+        }
+    }
+
+    /// Work that is submitted now reads an allocation.
+    pub(super) fn read(&self, uses: &Uses) {
+        let epoch = self.epoch.load(Ordering::Relaxed);
+        uses.read.store(epoch, Ordering::Relaxed);
+    }
+
+    /// Why an allocation must not be used now: work that may have written it is
+    /// unproven (S5, E5). One that is only read keeps its values.
+    pub(super) fn quarantine(&self, uses: &Uses) -> Option<String> {
+        if !self.broken.load(Ordering::Acquire) {
+            return None;
+        }
+        let state = self.state();
+        let unproven = uses.written.load(Ordering::Relaxed) == self.epoch.load(Ordering::Relaxed);
+        state.lost.clone().filter(|_| unproven)
+    }
+
+    /// All work so far is complete. This ends no quarantine; see
+    /// [`prove`](Self::prove).
+    pub(super) fn completed(&self) {
+        let mut state = self.state();
+        if state.lost.is_none() {
+            self.next_epoch(&mut state);
+        }
+    }
+
+    /// All work so far is complete, also that of which it was unknown: releases
+    /// the quarantine.
     pub(super) fn prove(&self) {
-        let quarantine = {
+        let kept = {
             let mut state = self.state();
             state.lost = None;
             self.broken.store(false, Ordering::Release);
-            mem::take(&mut state.quarantine)
+            self.next_epoch(&mut state);
+            mem::take(&mut state.kept)
         };
-        drop(quarantine);
+        drop(kept);
+    }
+
+    fn next_epoch(&self, state: &mut State<B>) {
+        self.epoch.fetch_add(1, Ordering::Relaxed);
+        state.unproven = (0, 0);
     }
 
     /// Releases a buffer in the order of its stream, or keeps it if unproven
     /// work may still use it.
-    pub(super) fn release(&self, buffer: B, bytes: usize) {
+    pub(super) fn release(&self, buffer: B, bytes: usize, uses: &Uses) {
         {
             let mut state = self.state();
-            if state.lost.is_some() {
-                state.quarantine.push((buffer, bytes));
+            let epoch = self.epoch.load(Ordering::Relaxed);
+            let written = uses.written.load(Ordering::Relaxed) == epoch;
+            let read = uses.read.load(Ordering::Relaxed) == epoch;
+            if state.lost.is_none() {
+                if written {
+                    state.unproven.0 -= 1;
+                    state.unproven.1 -= bytes;
+                }
+            } else if written || read {
+                if !written {
+                    state.unproven.0 += 1;
+                    state.unproven.1 += bytes;
+                }
+                state.kept.push(buffer);
                 return;
             }
         }
         drop(buffer);
     }
 
-    /// Number and bytes of the buffers in quarantine.
-    pub(super) fn quarantined(&self) -> (usize, usize) {
+    /// Number and bytes of the allocations in quarantine, whether somebody owns
+    /// them or not.
+    pub(super) fn quarantined(&self) -> Count {
         let state = self.state();
-        let bytes = state.quarantine.iter().map(|(_, bytes)| bytes).sum();
-        (state.quarantine.len(), bytes)
+        state.lost.as_ref().map_or((0, 0), |_| state.unproven)
     }
 
     /// Destroys the retired values. The caller holds no lock of the runtime.
@@ -141,7 +219,7 @@ impl<B> Drop for Retirement<B> {
         if state.lost.is_some() {
             // INVARIANT: nobody can prove any more that the device is done with
             // these buffers. A leak is the only safe end (S5).
-            mem::forget(mem::take(&mut state.quarantine));
+            mem::forget(mem::take(&mut state.kept));
         }
     }
 }

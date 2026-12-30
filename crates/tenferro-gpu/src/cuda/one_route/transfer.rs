@@ -14,7 +14,6 @@ use tenferro_core::{
 };
 
 use super::{
-    memory::Buffer,
     raw::{describe, Keepalive},
     Cuda, Memory,
 };
@@ -38,7 +37,7 @@ impl Cuda {
             Ok(buffer) => buffer,
             Err(error) => return Err(self.refused(error)),
         };
-        let memory = Box::new(self.wrap(Buffer::Filled(buffer)));
+        let memory = Box::new(self.filled(buffer));
         // SAFETY: the enqueued copy fills the memory with the elements of the
         // compact `layout`, before all later work of the stream.
         let tensor = unsafe { Tensor::from_device(layout, dtype, memory) };
@@ -105,6 +104,8 @@ impl Cuda {
             unsafe { source.update(x.dtype(), from, false, to, TargetMode::Overwrite) }?;
             &part
         };
+        // The stream of `source` waits for the copy, so its proof covers it too.
+        whole.read();
         let copy = |buffer: &rt::Buffer| self.runtime.copy_between(&mut source.runtime, buffer);
         // SAFETY: `whole` holds the elements of `x` and no other byte. They are
         // the initialised elements of a tensor, or the update above wrote them,
@@ -118,7 +119,7 @@ impl Cuda {
             rt::CopyRoute::SameDevice => self.direct_copies += 1,
             rt::CopyRoute::Staged => self.staged_copies += 1,
         }
-        let memory = Box::new(self.wrap(Buffer::Filled(buffer)));
+        let memory = Box::new(self.filled(buffer));
         // SAFETY: the enqueued copy fills the memory with the elements of the
         // compact `layout`, before all later work of this stream.
         let tensor = unsafe { Tensor::from_device(layout, x.dtype(), memory) };

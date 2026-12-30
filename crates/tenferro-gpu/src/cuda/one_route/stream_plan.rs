@@ -64,7 +64,7 @@ struct Uses<P, A> {
 /// its work area.
 struct Shared<P, A> {
     plan: P,
-    _area: A,
+    area: A,
     live: Live,
 }
 
@@ -90,7 +90,7 @@ impl<P: Send + Sync + 'static, A: Send + Sync + 'static> Uses<P, A> {
             losses: retirement.losses(),
             shared: Arc::new(Shared {
                 plan,
-                _area: area,
+                area,
                 live: Live::new(retirement),
             }),
         }
@@ -207,9 +207,16 @@ impl Cuda {
             }
             keep.push(plan.uses.share(bytes)?);
         }
-        let plans: Vec<&P> = plans.iter().map(|plan| &plan.uses.shared.plan).collect();
+        let shared: Vec<&Shared<P, Memory>> = plans.iter().map(|plan| &*plan.uses.shared).collect();
+        let plans: Vec<&P> = shared.iter().map(|shared| &shared.plan).collect();
         // SAFETY: forwarded to the caller.
-        unsafe { self.submit(keep, |scope| enqueue(scope, &plans)) }
+        unsafe {
+            self.submit(keep, |scope| {
+                // The plans know the addresses of their work areas already.
+                shared.iter().for_each(|shared| shared.area.wrote());
+                enqueue(scope, &plans)
+            })
+        }
     }
 }
 

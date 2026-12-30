@@ -21,7 +21,6 @@ use tenferro_core::{
 
 use super::{
     super::{launch::layout_arg, structural::coalesce_strided_pair},
-    memory::Buffer,
     raw::describe,
     Cuda, Memory,
 };
@@ -304,7 +303,7 @@ impl Kernels {
         if !matches!(&self.coefficients, Some((known, _)) if *known == values) {
             let uploaded = cuda.runtime.upload(&values);
             let buffer = uploaded.map_err(|error| cuda.refused(error))?;
-            self.coefficients = Some((values, cuda.wrap(Buffer::Filled(buffer))));
+            self.coefficients = Some((values, cuda.filled(buffer)));
         }
         Ok(())
     }
