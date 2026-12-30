@@ -37,6 +37,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reused primal factorizations for singular values and eigenvalues.
 - **Reverse mode over symbolic lengths** (#3465): concatenate, slice, pad and
   dynamic update VJP rules use run-time shapes for symbolic and bounded lengths.
+- **Bounded VJP runtime shapes** (#3469): VJP shape comparison handles bounds and
+  preserves the runtime shape of bounded inputs through reshape, broadcast, and
+  reduction cotangents, including reduced singleton axes.
 - **`Div` derivatives at extreme denominators** (#3446, #3455): sequential
   division avoids C32/F32 overflow and underflow.
 - **cuTENSOR plan handle lifecycle** (#3459): one tracked handle group per plan
