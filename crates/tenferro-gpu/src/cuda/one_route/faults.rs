@@ -16,6 +16,9 @@ use super::{memory::Buffer, retire::Retirement, Cuda};
 pub(super) struct Faults {
     proofs: usize,
     cause: String,
+    /// Host bytes that a share of a stream plan is charged with, instead of its
+    /// size.
+    pub(super) plan_charge: Option<usize>,
 }
 
 impl Faults {
@@ -90,10 +93,25 @@ impl Cuda {
     /// }
     /// ```
     pub fn fail_next_proofs(&mut self, times: usize, cause: &str) {
-        self.faults = Faults {
-            proofs: times,
-            cause: cause.into(),
-        };
+        self.faults.proofs = times;
+        self.faults.cause = cause.into();
+    }
+
+    /// Charges every share of a [`StreamPlan`](super::StreamPlan) that a
+    /// submission keeps with `bytes` of host memory. A real share is too small
+    /// to reach the limit of the runtime. `None` restores the real charge.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_gpu::cuda::one_route::Cuda;
+    /// fn charge_all_that_fits(cuda: &mut Cuda) {
+    ///     let stats = cuda.stats();
+    ///     cuda.charge_plans(Some(stats.pending_bytes_limit - stats.module_bytes));
+    /// }
+    /// ```
+    pub fn charge_plans(&mut self, bytes: Option<usize>) {
+        self.faults.plan_charge = bytes;
     }
 
     /// Breaks the runtime for good, by a panic through its own closure. The

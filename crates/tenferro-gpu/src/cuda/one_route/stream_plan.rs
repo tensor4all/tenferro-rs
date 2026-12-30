@@ -96,15 +96,17 @@ impl<P: Send + Sync + 'static, A: Send + Sync + 'static> Uses<P, A> {
         }
     }
 
-    /// What one submission keeps.
-    fn share(&mut self) -> Result<Keepalive, Error> {
+    /// Host bytes that a share is charged with. The work area is device memory,
+    /// which is no charge on them (S5).
+    const CHARGE: usize = size_of::<Shared<P, A>>();
+
+    /// What one submission keeps, for a charge of so many host bytes.
+    fn share(&mut self, bytes: usize) -> Result<Keepalive, Error> {
         if self.shared.live.0.losses() != self.losses {
             return Err(Error::Device(
                 "the completion of earlier work of this plan's engine was never proven".into(),
             ));
         }
-        // The work area is device memory, which is no charge on host bytes (S5).
-        let bytes = size_of::<Shared<P, A>>();
         Ok(Keepalive::new(Arc::clone(&self.shared), bytes))
     }
 }
@@ -195,12 +197,15 @@ impl Cuda {
         enqueue: impl FnOnce(&Scope<'_>, &[&P]) -> Result<R, Error>,
     ) -> Result<R, Error> {
         self.prepare()?;
+        let bytes = Uses::<P, Memory>::CHARGE;
+        #[cfg(feature = "test-hooks")]
+        let bytes = self.faults.plan_charge.unwrap_or(bytes);
         let mut keep = Vec::with_capacity(plans.len());
         for plan in &mut *plans {
             if plan.domain != self.domain {
                 return Err(Error::Domain);
             }
-            keep.push(plan.uses.share()?);
+            keep.push(plan.uses.share(bytes)?);
         }
         let plans: Vec<&P> = plans.iter().map(|plan| &plan.uses.shared.plan).collect();
         // SAFETY: forwarded to the caller.

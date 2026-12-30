@@ -37,7 +37,7 @@ impl Fixture {
     }
 
     fn submit(&mut self, plan: &mut Uses<Part, Part>) {
-        let share = plan.share().unwrap().into_value();
+        let share = plan.share(1).unwrap().into_value();
         self.pending.push(Retiring::new(share, &self.retirement));
     }
 
@@ -86,7 +86,7 @@ fn a_lost_completion_refuses_the_plan_for_ever_and_keeps_it_until_the_proof() {
     let (mut fixture, mut plan) = Fixture::new();
     fixture.submit(&mut plan);
     fixture.retirement.lose("event is lost".into());
-    assert!(matches!(plan.share(), Err(Error::Device(_))));
+    assert!(matches!(plan.share(1), Err(Error::Device(_))));
     drop(plan);
     fixture.retirement.drain();
     assert!(fixture.log().is_empty());
@@ -100,10 +100,10 @@ fn a_lost_completion_refuses_the_plan_for_ever_and_keeps_it_until_the_proof() {
 
     let part = |name| Part(name, Arc::clone(&fixture.log));
     let mut old = Uses::new(part("plan"), part("area"), &fixture.retirement);
-    assert!(old.share().is_ok(), "a plan made after the recovery");
+    assert!(old.share(1).is_ok(), "a plan made after the recovery");
     fixture.retirement.lose("again".into());
     fixture.retirement.prove();
-    assert!(old.share().is_err(), "a plan made before the last one");
+    assert!(old.share(1).is_err(), "a plan made before the last one");
 }
 
 #[test]

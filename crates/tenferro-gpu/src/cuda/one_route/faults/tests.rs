@@ -5,6 +5,7 @@ fn an_armed_failure_replaces_so_many_proofs_and_no_more() {
     let mut faults = Faults {
         proofs: 2,
         cause: "event is lost".into(),
+        ..Faults::default()
     };
     for _ in 0..2 {
         let error = faults.proof().unwrap().to_string();
