@@ -172,3 +172,13 @@ incremental = true
 inherits = "test"
 incremental = false
 strip = "symbols"
+
+# Nightly release-optimized CPU tests (`.github/workflows/nightly-release.yml`).
+# Keep release semantics (no debug assertions, no overflow checks) while
+# dropping incremental state and symbols that hosted CI does not need.
+[profile.release-nightly]
+inherits = "release"
+debug-assertions = false
+overflow-checks = false
+incremental = false
+strip = "symbols"
