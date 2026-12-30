@@ -90,6 +90,14 @@ const FFT: C2c = C2c {
     normalisation: Normalisation::Ortho,
 };
 
+/// How to read the table.
+const HEADER: [&str; 3] = [
+    "TABLE synchronised: compare the arms by this one; it covers the transform and the scaling",
+    "TABLE submitted: not like for like; the reference returns after its wait for the transform, \
+     with its scaling launched and not waited for",
+    "TABLE submitted: `wait` returns after the wait for both, and `retire` waits for neither",
+];
+
 /// How often a machine that is not quiet is looked at, and for how long.
 const LOOK: Duration = Duration::from_secs(30);
 const PATIENCE: Duration = Duration::from_secs(3600);
@@ -502,6 +510,7 @@ fn main() -> Result<(), Failure> {
         }
         table.extend(summary(dims, &blocks));
     }
+    HEADER.iter().for_each(|line| println!("{line}"));
     table.iter().for_each(|line| println!("{line}"));
     if smoke {
         println!("SMOKE these numbers mean nothing");
