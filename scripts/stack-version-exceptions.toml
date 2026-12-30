@@ -17,46 +17,6 @@
 # weekly `stack-version-check` workflow, never per PR.
 
 [[exception]]
-package = "strided-basic"
-reason = "Lock 0.19.3, crates.io 0.19.5. Kept at 0.19.3 for tenferro 0.19.1: strided-nn 0.19.5 makes axis-0 log_softmax slower (strided-rs#636), and 0.19.1 adds only #3456. Moves with the strided-rs#638 release. Delete this entry when the lock moves to 0.19.5."
-issue = "https://github.com/tensor4all/tenferro-rs/pull/3470"
-
-[[exception]]
-package = "strided-fused"
-reason = "Lock 0.19.3, crates.io 0.19.5. Kept at 0.19.3 for tenferro 0.19.1: strided-nn 0.19.5 makes axis-0 log_softmax slower (strided-rs#636), and 0.19.1 adds only #3456. Moves with the strided-rs#638 release. Delete this entry when the lock moves to 0.19.5."
-issue = "https://github.com/tensor4all/tenferro-rs/pull/3470"
-
-[[exception]]
-package = "strided-kernel"
-reason = "Lock 0.19.3, crates.io 0.19.5. Kept at 0.19.3 for tenferro 0.19.1: strided-nn 0.19.5 makes axis-0 log_softmax slower (strided-rs#636), and 0.19.1 adds only #3456. Moves with the strided-rs#638 release. Delete this entry when the lock moves to 0.19.5."
-issue = "https://github.com/tensor4all/tenferro-rs/pull/3470"
-
-[[exception]]
-package = "strided-nn"
-reason = "Lock 0.19.3, crates.io 0.19.5. Kept at 0.19.3 for tenferro 0.19.1: strided-nn 0.19.5 makes axis-0 log_softmax slower (strided-rs#636), and 0.19.1 adds only #3456. Moves with the strided-rs#638 release. Delete this entry when the lock moves to 0.19.5."
-issue = "https://github.com/tensor4all/tenferro-rs/pull/3470"
-
-[[exception]]
-package = "strided-perm"
-reason = "Lock 0.19.3, crates.io 0.19.5. Kept at 0.19.3 for tenferro 0.19.1: strided-nn 0.19.5 makes axis-0 log_softmax slower (strided-rs#636), and 0.19.1 adds only #3456. Moves with the strided-rs#638 release. Delete this entry when the lock moves to 0.19.5."
-issue = "https://github.com/tensor4all/tenferro-rs/pull/3470"
-
-[[exception]]
-package = "strided-traits"
-reason = "Lock 0.19.3, crates.io 0.19.5. Kept at 0.19.3 for tenferro 0.19.1: strided-nn 0.19.5 makes axis-0 log_softmax slower (strided-rs#636), and 0.19.1 adds only #3456. Moves with the strided-rs#638 release. Delete this entry when the lock moves to 0.19.5."
-issue = "https://github.com/tensor4all/tenferro-rs/pull/3470"
-
-[[exception]]
-package = "strided-view"
-reason = "Lock 0.19.3, crates.io 0.19.5. Kept at 0.19.3 for tenferro 0.19.1: strided-nn 0.19.5 makes axis-0 log_softmax slower (strided-rs#636), and 0.19.1 adds only #3456. Moves with the strided-rs#638 release. Delete this entry when the lock moves to 0.19.5."
-issue = "https://github.com/tensor4all/tenferro-rs/pull/3470"
-
-[[exception]]
-package = "threadteam"
-reason = "Lock 0.7.5, crates.io 0.7.6. Kept at 0.7.5 with the strided-* 0.19.3 train for tenferro 0.19.1, which adds only #3456. Moves with the strided-rs#638 release. Delete this entry when the lock moves to 0.7.6."
-issue = "https://github.com/tensor4all/tenferro-rs/pull/3470"
-
-[[exception]]
 package = "t4a-private-gemm-x86"
 reason = "Lock 0.1.34, crates.io 0.1.35. The 0.1.35 release is on HOLD (p1079.1): the 7-cell evo2 re-measure must be accepted first. Keep 0.1.34 until the hold is lifted; delete this entry when the lock moves to 0.1.35."
 issue = "https://github.com/tensor4all/tenferro-rs/pull/3470"
