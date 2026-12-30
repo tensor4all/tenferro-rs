@@ -175,6 +175,38 @@ fn lanes_share_plans_and_the_host_pool_and_their_tensors_outlive_them() {
     }
 }
 
+/// Makes its plan only when both lanes are making it.
+#[derive(Debug)]
+struct Meet(Barrier);
+
+impl Op for Meet {
+    fn infer(&self, _: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+        y.push(x[0].clone());
+        Ok(())
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (mut e, x, y) = call.open(self)?;
+        e.plan("meet", || {
+            self.0.wait();
+            Ok(Arc::new(()))
+        })?;
+        y[0].acquire_fresh::<f64>()?.fill(read(&x[0])?)
+    }
+}
+
+#[test]
+fn a_plan_that_two_lanes_make_at_once_is_kept_once() {
+    let mut engine = Engine::new(Host);
+    let op = Meet(Barrier::new(2));
+    let run = |_: usize, lane: &mut Engine| apply(&op, lane, [&scalar(1.0)]).map(|_| ());
+    for result in on_threads(&mut engine, 2, run).unwrap() {
+        result.unwrap().unwrap();
+    }
+    let stats = engine.plan_cache().stats();
+    assert_eq!((stats.cached, stats.misses, stats.hits), (1, 2, 0));
+}
+
 #[test]
 fn an_error_in_a_lane_breaks_nothing() {
     let mut engine = Engine::new(Host);

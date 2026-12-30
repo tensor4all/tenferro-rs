@@ -149,6 +149,19 @@ impl<V> Table<V> {
         None
     }
 
+    /// As [`find`](Self::find), but it is not counted as a lookup.
+    fn peek<K: PlanKey, R>(
+        &self,
+        hash: u64,
+        key: &K,
+        pick: impl FnMut(&Entry<V>) -> Option<R>,
+    ) -> Option<R> {
+        let bucket = self.entries.get(&hash).into_iter().flatten();
+        bucket
+            .filter(|entry| entry.key.downcast_ref::<K>() == Some(key))
+            .find_map(pick)
+    }
+
     /// Adds an entry and returns the evicted values, for the caller to drop.
     #[must_use = "drop evicted values after releasing the cache lock"]
     fn insert<K: PlanKey>(&mut self, hash: u64, key: K, value: V) -> Vec<V> {
@@ -427,10 +440,15 @@ impl Plans {
             return Ok(plan);
         }
         let plan = make()?;
-        let evicted = self
-            .cache
-            .lock()
-            .insert(hash, key, Shared::shared(plan.clone()));
+        let evicted = {
+            let mut table = self.cache.lock();
+            // Another engine, such as another lane, may have made the same plan
+            // meanwhile. The first one stays, so that a key has one plan.
+            if let Some(first) = table.peek(hash, &key, |entry| entry.value.downcast::<P>()) {
+                return Ok(first);
+            }
+            table.insert(hash, key, Shared::shared(plan.clone()))
+        };
         if !evicted.is_empty() {
             self.cache.removed();
         }

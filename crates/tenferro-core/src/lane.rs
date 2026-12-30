@@ -126,7 +126,7 @@ impl Engine {
     /// struct Host;
     /// impl Device for Host {}
     /// let mut engine = Engine::new(Host);
-    /// let hosts = engine.split(2, |_: &mut Host, lanes| {
+    /// let split = engine.split(2, |_: &mut Host, lanes| {
     ///     std::thread::scope(|scope| {
     ///         for lane in lanes {
     ///             scope.spawn(move || lane.run(Host, |engine| engine.usage()));
@@ -134,7 +134,7 @@ impl Engine {
     ///     });
     ///     Ok(())
     /// });
-    /// assert!(hosts.is_ok());
+    /// assert!(split.is_ok());
     /// # Ok::<(), Error>(())
     /// ```
     ///

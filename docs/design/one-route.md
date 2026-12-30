@@ -1,4 +1,4 @@
-# One route: Stage 1 implementation status
+# One route: implementation status of stages 1 and 2
 
 The contract is [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453); the scope and gates are in [#3454](https://github.com/tensor4all/tenferro-rs/issues/3454). The integration branch starts at `23b468cf9`. The host part is merged ([#3458](https://github.com/tensor4all/tenferro-rs/pull/3458)). The CUDA part has what the core needs for a device, an engine, and a first cuFFT kernel whose plans retire on the device, instead of a wait for the device in every call. CI only compiles the CUDA code. **The device tests are run by hand on an A100**; the table below says which clauses they cover. All other device behaviour is tested on a simulated device only, which is no evidence about a real one.
 
@@ -12,10 +12,12 @@ The contract is [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453); 
 | `target` | Destinations: write guards, submission tokens, `load`, extent publication |
 | `op` | The `Op` trait, operands, `Call`, symbolic shapes |
 | `engine` | `Engine`, `Execution`, `Workspace`, the `Device` trait, device scratch, plan cache, leases, recovery |
+| `lane` (private) | `Engine::split` and `Lane`: what one lane of a split engine is made of (E4) |
+| `scratch` (private) | The typed buffers and the byte buffer of an engine, and those of its lanes |
 | `transfer` (private) | `Tensor::to_device` and `Tensor::to_host` |
 | `entry` (private) | The one validated invocation behind `apply`, `apply_outputs`, `run_into`, `run_into_with_modes` |
 
-`tenferro_cpu::one_route` constructs CPU engines and `tenferro_gpu::cuda::one_route` CUDA engines. `tenferro-one-route-fft` (unpublished) holds the C2C FFT and the overhead harness.
+`tenferro_cpu::one_route` constructs CPU engines and splits them into lanes, and `tenferro_gpu::cuda::one_route` CUDA engines. `tenferro-one-route-fft` (unpublished) holds the C2C FFT and the overhead harness.
 
 ## One invocation
 
@@ -33,6 +35,29 @@ Before any call, device memory is checked once where it becomes a tensor or an o
 Outputs are completed where they stay: first the layout, then the storage, then the elements. A warm call allocates nothing.
 
 A kernel gets its plan and its scratch together from `Execution::plan_with_workspace`. The engine lends the plan it has at hand, so nothing is counted; `Execution::plan` returns an `Arc` for a kernel that keeps the plan. A scratch request that cannot be served is `TensorError::HostAllocation` and not a panic.
+
+## CPU threads, scratch and lanes
+
+**Threads (E1, E2).** `serial()` runs on the calling thread. `engine(pool)` takes the caller's pool and reserves its workers as a `threadteam::Team` for as long as it lives, under the threading contract of [`PERFORMANCE_TIPS.md`](../../PERFORMANCE_TIPS.md). If they stay busy for ten seconds it prints a warning and runs on the calling thread; `CpuEngineExt::threads` tells which. The pool itself is not lent, because a token made from it would compete with the reserved team. A kernel calls `CpuExt::with_exec` and gets the token for all threads of the engine together with its scratch.
+
+**Scratch.** `scratch` lends initialised elements of one type. `byte_scratch` lends uninitialised bytes, aligned to 64, for a provider that takes raw memory; they are `MaybeUninit` (S6) and separate from the typed buffers. Both keep the largest request.
+
+**Lanes (E4).** `engine.with_lanes(&shares, f)` runs `f(i, lane)` for all lanes at the same time and returns the results in order. A lane is a `&mut Engine` with `shares[i]` threads, so every op runs in it unchanged, and it can be split again.
+
+| Part of a lane | Whose it is |
+| --- | --- |
+| Threads | A share of the split engine's, forked by `threadteam`. tenferro creates none, and the shares may not exceed what there is |
+| Scratch | Its own. The split engine keeps it for the lane of the same index in the next split; `cache_usage`, `clear_caches` and `recover` include it |
+| Host pool, plan cache | Shared with the split engine, so one bound holds for all lanes. If two lanes make the same plan at once, the first is kept |
+| Leased plans | Its own; they end with the lane |
+| `usage` | Added to that of the split engine at the end |
+
+E4 is one sentence, and these are the conservative readings of it:
+
+- Only scratch is said to be a lane's own, so nothing else is duplicated.
+- Only a CPU engine is split, and only through `&mut Engine`, not from inside a kernel. A kernel splits its token.
+- Wrong shares are refused with `Error::Lanes` before any lane runs. They are never rounded or clamped.
+- A panic in a lane is a panic during a run (E5). All lanes finish, then the split engine is broken, with the cause of the first such lane. A lane that called `recover` itself does not break it. An ordinary error of an op breaks nothing and is a result of `f`.
 
 ## Device access and transfers
 
@@ -177,7 +202,7 @@ The owner chose the standard `Arc` over a count inside the payload allocation (t
 | E1, E2 engine | Host, test device | `device.rs`, `engine.rs`, `cpu_resources_and_pool_accessors` in `tenferro-cpu` |
 | E3 plans and leases | Host, test device | `an_engine_reports_and_clears_all_its_caches`, `plans_are_shared_bounded_and_evicted_least_recently_used_first`, `a_removed_plan_is_not_found_again_even_by_an_engine_that_just_used_it`; A100: `extents_that_differ_only_in_blocks_share_one_plan`, `a_chain_of_transforms_in_place_reuses_its_plans_and_allocates_nothing`, `a_hundred_dependent_calls_are_queued_on_one_plan`, `a_warm_transform_never_waits` |
 | E3a retirement | Test device | `leased_plans_are_exclusive_and_outlive_eviction_and_the_engine`; `gpu/retire/tests.rs` for destruction outside the locks; A100: `a_shutdown_with_queued_work_destroys_what_it_kept_and_returns_its_memory`, `a_full_cache_destroys_every_evicted_plan_once`, `an_engine_destroys_its_plans_when_it_goes_without_a_current_context`, `an_evicted_plan_lives_until_the_last_of_its_submissions_is_complete`, `a_thousand_queued_transforms_outlive_their_operands_and_their_evicted_plan`, `the_last_owner_of_a_plan_goes_*`; for imports `gpu/retire/tests.rs` and `two_imports_of_one_allocation_are_one_in_the_quarantine` |
-| E4 lanes | Out of scope of stage 1 | |
+| E4 lanes | Host | `lanes.rs`: `lanes_have_their_own_scratch_which_the_engine_keeps`, `lanes_share_plans_and_the_host_pool_and_their_tensors_outlive_them`, `a_panic_in_a_lane_breaks_the_engine_after_all_lanes_have_ended`, `an_engine_taken_out_of_its_lane_stays_valid`, `byte_scratch_is_aligned_uninitialised_and_reused`; the unit tests of `one_route` in `tenferro-cpu`, with `lanes_have_the_threads_of_their_shares_and_run_at_the_same_time` and `an_engine_kept_after_its_lane_has_no_threads_any_more`; `splitting_an_engine_creates_no_threads` in `one_route_lanes.rs` there; `fft/lanes.rs`; `compile_fail` examples of `with_lanes`, `with_exec`, `scratch` and `byte_scratch` |
 | E5, E5a broken engines | Host, test device | `panic_halfway_*`, `pool_worker_panic_*`, `unproven_completion_breaks_the_engine_until_the_device_recovers`, `a_device_failure_outside_a_kernel_breaks_the_engine_only_if_work_may_be_left`, `a_failed_transfer_leaves_the_engine_usable_unless_completion_is_unproven`, `an_unproven_transfer_breaks_both_engines_and_a_refused_one_neither`, `recovery_discards_private_caches_and_keeps_a_shared_one`; A100: `unproven_completion_quarantines_until_the_engine_recovers_in_place`, `results_of_unproven_work_are_refused_until_a_recovery_proves_them`, `a_terminal_failure_of_the_runtime_is_never_recovered`, `a_source_that_fails_for_good_never_gives_its_allocation_back`, `fft/cuda_fft_failures.rs`, and the module `failures` of `fft/cuda_retire.rs`; for staging `gpu/staging/tests.rs`, `a_recovery_gives_up_the_staging_of_uploads_and_downloads` and `uploads_reuse_their_staging_once_it_is_complete` |
 | E6 raw vendor access | A100 | `work_before_inside_and_after_a_raw_scope_runs_in_order`, `a_panic_inside_a_raw_scope_breaks_the_engine_until_it_recovers_in_place`, `an_error_after_the_first_enqueue_waits_once_and_leaves_the_engine_usable`, `memory_of_another_engine_is_refused_inside_a_raw_scope`; for warm calls `warm_calls_do_not_wait_for_a_stream_that_is_held`, see below |
 | O1 op trait | Host | every test op uses public items only; `a_device_supports_what_the_host_supports` in `fft/cuda_fft_matrix.rs` |
@@ -204,6 +229,9 @@ The import test failed on the A100 before that, with both allocators, for two re
 - **Transfers.** An upload hands the backend the bytes of a borrowed slice; the element types have no padding. The backend makes the device tensor itself through the unsafe `Tensor::from_device`, and the core checks it like a fresh output. A download fills `HostBytes`, which exposes the host memory as uninitialised. The tensor becomes readable only after the unsafe `finish`, by which the backend declares that all bytes have arrived.
 - **Pool slot.** The slot of `HostPool` holds one counted block as a raw pointer. A block is returned to it without a lock, but taken out or looked at only under the lock of the pool, or by an engine that borrows the only `HostPool` handle exclusively. So there is one taker at a time, and a returning thread only replaces null: a load and a store take the block out and adopt its count once, and `stats` can read the size of a block that stays where it is. After a block is stored, nothing reached through it is touched, because another thread may free it. Closing the pool leaves a marker in the slot, which refuses later blocks.
 - **Erased values.** The engine keeps its backend, plans, plan keys and scratch buffers behind `dyn` pointers together with their `TypeId`. One private module, `erased`, sets both from the typed value and never replaces them, and casts only after comparing the type.
+- **The token of a lane.** An engine holds only `'static` values, but the token of a lane borrows the team of the split engine. A lane is a `&mut Engine`, so safe code can take the engine out with `mem::replace` and keep it, for example in a thread-local. The lifetime of the token is therefore extended only inside a slot that is private to one module (`one_route/token.rs` in `tenferro-cpu`). The slot is emptied before the borrow ends, on return and on unwinding, by a guard that is a local variable of the scope. The token leaves the slot only as a reborrow for a callback, so no kernel can keep it. An engine that was kept finds the slot empty and gets `Error::Lanes`; its scratch and pool handle are its own and stay valid. The slot is an `Rc`, so the engine cannot leave the thread of its lane.
+- **Scratch between threads.** The scratch of a lane may be used by another thread in the next split. Its elements are therefore `Send`, which `scratch` demands since then, and the compiler checks the rest: the core has no `unsafe impl` for lanes.
+- **Byte scratch.** The bytes are lent as `MaybeUninit<u8>` for the time of an exclusive borrow. The buffer consists of aligned units of 64 bytes, and the slice covers no more than were allocated.
 - **Leases.** A plan is reached only through the one lease that holds its busy flag, set with acquire and cleared with release.
 
 ## Caches
@@ -213,7 +241,7 @@ The import test failed on the A100 before that, with both allocators, for two re
 | `HostPool` | Engine, or the caller through `with_host_pool` | 64 MiB of idle payload, 32 blocks in its list | `new(bytes)`, `clear`, `stats` (blocks, bytes, allocations) |
 | `PlanCache` | Engine, or shared through `with_plan_cache` | 64 plans, least recently used first | `set_limit`, `clear`, `stats` |
 | Leases | Engine | 16 plans | `with_lease_limit`, `lease_stats` |
-| Scratch | Engine | Largest request per element type | `cache_usage`, `clear_caches` |
+| Scratch | Engine | Largest request per element type and of bytes, for the engine and for each lane of its widest split | `cache_usage`, `clear_caches` |
 
 `Engine::cache_usage` reports what all of them keep, and `Engine::clear_caches` frees it. A shared plan cache is cleared only through its own handle.
 
