@@ -864,6 +864,29 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn('-path "${profile_dir}/build/*/*/out/*"', text)
         self.assertIn("strided_view strided_traits strided_perm", text)
 
+    def test_nightly_release_workflow_runs_cpu_suite_with_release_profile(self) -> None:
+        text = read(".github/workflows/nightly-release.yml")
+        self.assertIn("name: Nightly release tests\n", text)
+        self.assertIn("schedule:\n", text)
+        self.assertIn('    - cron: "43 19 * * *"\n', text)
+        self.assertIn("JST", text)
+        self.assertIn("workflow_dispatch:", text)
+        self.assertIn("timeout-minutes:", text)
+        self.assertIn("python3 scripts/ci/check_build_env.py --workflow nightly-release.yml --job release-tests", text)
+        self.assertIn("python3 scripts/ci/run_profile.py workspace-faer-release", text)
+        self.assertIn("bash scripts/ci/report_nightly_release.sh\n", text)
+        self.assertEqual(text.count("issues: write"), 1)
+        self.assertIn("issues: write", job_block(text, "notify-failure"))
+        self.assertNotIn("issues: write", job_block(text, "release-tests"))
+        self.assertIn("if: always() && github.ref == 'refs/heads/main'", text)
+        # The nightly start time is distinct from every other scheduled workflow.
+        crons = []
+        for workflow in (ROOT / ".github" / "workflows").glob("*.yml"):
+            if workflow.name == "nightly-release.yml":
+                continue
+            crons += re.findall(r'cron: ["\']([^"\']+)["\']', workflow.read_text())
+        self.assertNotIn("43 19 * * *", crons)
+
     def test_ci_config_installs_a_pinned_actionlint(self) -> None:
         text = read(".github/workflows/ci.yml")
         self.assertIn(

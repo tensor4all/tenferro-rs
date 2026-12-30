@@ -100,7 +100,9 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--report", type=Path, required=True)
     profiles = parser.add_mutually_exclusive_group()
-    profiles.add_argument("--profile", choices=("dev", "ci", "release"), default="release")
+    profiles.add_argument(
+        "--profile", choices=("dev", "ci", "release", "release-nightly"), default="release"
+    )
     profiles.add_argument(
         "--debug", dest="profile", action="store_const", const="dev",
         help="inspect the dev profile (alias for --profile dev)",
