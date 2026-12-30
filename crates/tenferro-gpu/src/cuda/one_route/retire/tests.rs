@@ -3,7 +3,7 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use super::{Retirement, Retiring, Uses};
+use super::{Import, Imported, Imports, Retirement, Retiring, Uses};
 
 /// Counts its drops.
 struct Counting(Arc<AtomicUsize>);
@@ -218,4 +218,66 @@ fn values_retired_after_the_engine_is_gone_are_still_destroyed() {
     drop(retirement);
     std::thread::spawn(move || drop(held)).join().unwrap();
     assert_eq!(count(&drops), 1);
+}
+
+/// An import into `allocation`, with its buffer.
+fn import(allocation: &Arc<Imported>) -> (Uses, Import) {
+    (
+        Uses::of_import(allocation),
+        Import::new(Arc::clone(allocation)),
+    )
+}
+
+#[test]
+fn an_imported_allocation_counts_once_while_any_import_of_it_lives() {
+    let all = Arc::<Imports>::default();
+    let [one, other] = [64, 100].map(|bytes| Imported::new(bytes, &all));
+    assert_ne!(one.id(), other.id());
+    assert_eq!(all.live(), (0, 0), "nobody holds an import");
+    let (_, first) = import(&one);
+    assert_eq!(all.live(), (1, 64));
+    let (_, second) = import(&one);
+    assert_eq!(all.live(), (1, 64));
+    let (_, third) = import(&other);
+    assert_eq!(all.live(), (2, 164));
+    drop(first);
+    assert_eq!(all.live(), (2, 164));
+    drop(second);
+    assert_eq!(all.live(), (1, 100));
+    // The identity is still known when the next import arrives.
+    let (_, again) = import(&one);
+    assert_eq!(all.live(), (2, 164));
+    std::thread::spawn(move || drop((again, third)))
+        .join()
+        .unwrap();
+    let (_, _empty) = import(&Imported::new(0, &all));
+    assert_eq!(all.live(), (0, 0));
+}
+
+#[test]
+fn the_quarantine_counts_an_imported_allocation_once() {
+    let all = Arc::<Imports>::default();
+    let retirement = Retirement::<Import>::new();
+    let [one, other] = [64, 100].map(|bytes| Imported::new(bytes, &all));
+    // The spans are smaller than the allocation.
+    let release = |(uses, buffer): (Uses, Import)| retirement.release(buffer, 8, &uses);
+    for round in 0..2 {
+        let read = [&one, &one, &other].map(import);
+        read.iter().for_each(|(uses, _)| retirement.read(uses));
+        let unread = import(&one);
+        retirement.lose("lost".into());
+        assert_eq!(retirement.quarantined(), (0, 0), "round {round}");
+        let [a, b, c] = read;
+        release(a);
+        assert_eq!(retirement.quarantined(), (1, 64));
+        release(unread);
+        release(b);
+        assert_eq!(retirement.quarantined(), (1, 64));
+        release(c);
+        assert_eq!(retirement.quarantined(), (2, 164));
+        assert_eq!(all.live(), (2, 164), "what is kept is not released");
+        retirement.prove();
+        assert_eq!(retirement.quarantined(), (0, 0));
+        assert_eq!(all.live(), (0, 0));
+    }
 }

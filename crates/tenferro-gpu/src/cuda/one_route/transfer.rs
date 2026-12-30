@@ -15,6 +15,7 @@ use tenferro_core::{
 
 use super::{
     raw::{describe, Keepalive},
+    staging::Lent,
     Cuda, Memory,
 };
 
@@ -31,17 +32,58 @@ impl Cuda {
         layout: Layout,
         dtype: DType,
     ) -> Result<Tensor, Error> {
-        self.prepare()?;
-        // The runtime copies `bytes` to pinned memory of its own first.
-        let buffer = match self.runtime.upload(bytes) {
-            Ok(buffer) => buffer,
-            Err(error) => return Err(self.refused(error)),
-        };
-        let memory = Box::new(self.filled(buffer));
+        let memory = Box::new(self.place(bytes)?);
         // SAFETY: the enqueued copy fills the memory with the elements of the
         // compact `layout`, before all later work of the stream.
         let tensor = unsafe { Tensor::from_device(layout, dtype, memory) };
         tensor.map_err(|(error, _)| error.into())
+    }
+
+    /// New memory with a copy of `bytes`, which are not read any more when this
+    /// returns. Each chunk is one submission, so that a large upload fits the
+    /// limits of unfinished work (S5).
+    pub(super) fn place(&mut self, bytes: &[u8]) -> Result<Memory, Error> {
+        let memory = self.memory(bytes.len())?;
+        let mut done = 0;
+        while done < bytes.len() {
+            let mut chunk = self.chunk(bytes.len() - done)?;
+            let capacity = chunk.len();
+            let len = capacity.min(bytes.len() - done);
+            let pinned = chunk.as_mut_slice();
+            pinned[..len].copy_from_slice(&bytes[done..done + len]);
+            let from = pinned.as_ptr();
+            let keep = vec![Keepalive::new(Lent::new(chunk, &self.uploads), capacity)];
+            // SAFETY: `memory` is new and holds `bytes.len()` bytes. The chunk
+            // holds `len` bytes and is neither written nor freed until the copy
+            // is complete.
+            unsafe {
+                self.submit(keep, |scope| {
+                    let to = scope.write(&memory)? + done as sys::CUdeviceptr;
+                    sys::cuMemcpyHtoDAsync_v2(to, from.cast(), len, scope.stream())
+                        .result()
+                        .map_err(|error| Error::Device(format!("cuMemcpyHtoDAsync: {error}")))
+                })
+            }?;
+            done += len;
+        }
+        Ok(memory)
+    }
+
+    /// Pinned memory for the next part of an upload that has `bytes` left. It is
+    /// never more than fits beside the loaded modules.
+    fn chunk(&mut self, bytes: usize) -> Result<rt::PinnedHostBuffer, Error> {
+        // What earlier work is done with can be used again.
+        self.prepare()?;
+        let config = self.runtime.config();
+        let (largest, limit) = (config.max_chunk_bytes, config.pending_host_budget);
+        let modules = self.runtime.stats().retirement.module_bytes;
+        let most = limit.saturating_sub(modules).max(1);
+        let least = bytes.min(largest).min(most);
+        if let Some(chunk) = self.uploads.take(least, most) {
+            return Ok(chunk);
+        }
+        let pinned = self.runtime.alloc_pinned(least);
+        pinned.map_err(|error| self.refused(error))
     }
 
     /// Copies in chunks through one pinned buffer and waits for each of them.

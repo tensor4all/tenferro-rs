@@ -37,6 +37,7 @@ mod import;
 mod memory;
 mod raw;
 mod retire;
+mod staging;
 mod stream_plan;
 mod transfer;
 
@@ -67,9 +68,10 @@ pub use t4a_cuda_runtime::{ForeignOwner, ReadyOn};
 use super::{runtime::open_configured, CudaDeviceError, CudaDeviceId};
 use combine::Kernels;
 use cudarc::driver::sys;
-use import::Imports;
+use import::Known;
 use memory::{Buffer, ALIGNMENT};
-use retire::Retirement;
+use retire::{Imports, Retirement};
+use staging::Idle;
 
 /// Opens an engine with its own stream on `device`.
 ///
@@ -92,6 +94,7 @@ use retire::Retirement;
 /// ```
 pub fn open(device: CudaDeviceId) -> Result<Engine, CudaDeviceError> {
     let (runtime, caching, capability) = open_configured(device)?;
+    let uploads = Idle::new(runtime.config().max_idle_pinned_bytes);
     Ok(Engine::new(Cuda {
         runtime,
         allocator: match caching {
@@ -101,8 +104,10 @@ pub fn open(device: CudaDeviceId) -> Result<Engine, CudaDeviceError> {
         arch: format!("sm_{}{}", capability.major, capability.minor),
         domain: Domain::new(),
         kernels: Kernels::default(),
-        imports: Imports::default(),
+        known: Known::default(),
+        imports: Arc::default(),
         retirement: Retirement::new(),
+        uploads,
         staging: None,
         barriers: 0,
         direct_copies: 0,
@@ -129,8 +134,11 @@ pub struct Cuda {
     arch: String,
     domain: Domain,
     kernels: Kernels,
-    imports: Imports,
+    known: Known,
+    imports: Arc<Imports>,
     retirement: Arc<Retirement<Buffer>>,
+    /// Pinned host memory of uploads that are complete, kept for the next ones.
+    uploads: Arc<Idle<rt::PinnedHostBuffer>>,
     /// Pinned host memory of the last download, kept for the next one. The
     /// lock is never contended: it only makes the share of a submission `Send`.
     staging: Option<Arc<Mutex<rt::PinnedHostBuffer>>>,
@@ -178,7 +186,11 @@ pub struct DeviceStats {
     pub live_bytes: usize,
     /// Imports whose memory is not dropped. The other counts leave them out.
     pub live_imports: usize,
-    /// Device bytes that those imports reach.
+    /// Allocations of other libraries that those imports reach into. Imports of
+    /// one allocation count it once.
+    pub imported_allocations: usize,
+    /// Device bytes of those allocations, as the driver reports them. This is
+    /// all of an allocation, also what no import reaches.
     pub imported_bytes: usize,
     /// Host bytes that unfinished work holds.
     pub pending_bytes: usize,
@@ -195,7 +207,8 @@ pub struct DeviceStats {
     pub cached_bytes: u64,
     /// Device bytes that the allocator took from the driver.
     pub reserved_bytes: u64,
-    /// Pinned host bytes kept for the next transfer.
+    /// Pinned host bytes kept for the next transfer. A recovery frees those of
+    /// the engine. Only copies between two GPUs leave some in the runtime.
     pub staging_bytes: usize,
     /// Allocations in quarantine, because the completion of some work is
     /// unknown: those that this work may have written, with an owner or without,
@@ -236,12 +249,14 @@ impl Cuda {
     pub fn stats(&self) -> DeviceStats {
         let stats = self.runtime.stats();
         let (quarantined_allocations, quarantined_bytes) = self.retirement.quarantined();
+        let (imported_allocations, imported_bytes) = self.imports.live();
         DeviceStats {
             allocator: self.allocator,
             live_allocations: stats.live_allocations,
             live_bytes: stats.live_bytes,
             live_imports: stats.foreign_live,
-            imported_bytes: stats.foreign_live_bytes,
+            imported_allocations,
+            imported_bytes,
             pending_bytes: stats.pending_bytes,
             module_bytes: stats.retirement.module_bytes,
             pending_bytes_limit: self.runtime.config().pending_host_budget,
@@ -251,7 +266,7 @@ impl Cuda {
                 .pool_reserved_bytes
                 .saturating_sub(stats.pool_used_bytes),
             reserved_bytes: stats.pool_reserved_bytes,
-            staging_bytes: stats.idle_pinned_bytes + self.staging_len(),
+            staging_bytes: stats.idle_pinned_bytes + self.uploads.bytes() + self.staging_len(),
             quarantined_allocations,
             quarantined_bytes,
             stream_plans: self.retirement.plans(),
@@ -364,9 +379,10 @@ impl Device for Cuda {
             // The stream is idle, and the driver reports no failed work.
             Ok(()) => {
                 self.retirement.prove();
-                // The core clears its own pools; this one is ours (E5a). No
-                // work reads or writes it any more.
+                // The core clears its own pools; these are ours (E5a). No work
+                // reads or writes them any more.
                 self.staging = None;
+                self.uploads.clear();
                 Ok(())
             }
             Err(error) => {

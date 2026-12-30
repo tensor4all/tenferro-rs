@@ -301,9 +301,7 @@ impl Kernels {
 
     fn load(&mut self, cuda: &mut Cuda, values: Coefficients) -> Result<(), Error> {
         if !matches!(&self.coefficients, Some((known, _)) if *known == values) {
-            let uploaded = cuda.runtime.upload(&values);
-            let buffer = uploaded.map_err(|error| cuda.refused(error))?;
-            self.coefficients = Some((values, cuda.filled(buffer)));
+            self.coefficients = Some((values, cuda.place(&values)?));
         }
         Ok(())
     }

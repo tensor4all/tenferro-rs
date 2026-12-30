@@ -6,9 +6,11 @@ use std::{
     mem,
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, PoisonError,
     },
 };
+
+use tenferro_core::storage::AllocationId;
 
 /// Retirement state that an engine shares with its memory and its unfinished
 /// submissions. It may outlive the engine. `B` is one device buffer.
@@ -33,10 +35,93 @@ pub(super) struct Retirement<B> {
 pub(super) struct Uses {
     written: AtomicU64,
     read: AtomicU64,
+    /// The allocation that an import reaches into. Others may share it.
+    imported: Option<Arc<Imported>>,
+}
+
+impl Uses {
+    pub(super) fn of_import(allocation: &Arc<Imported>) -> Self {
+        Self {
+            imported: Some(Arc::clone(allocation)),
+            ..Self::default()
+        }
+    }
 }
 
 /// Allocations and their bytes.
-type Count = (usize, usize);
+pub(super) type Count = (usize, usize);
+
+/// The allocations of other libraries that an engine holds imports of. Each of
+/// them counts once, however many imports reach into it.
+#[derive(Debug, Default)]
+pub(super) struct Imports(Mutex<Count>);
+
+impl Imports {
+    fn count(&self) -> MutexGuard<'_, Count> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn live(&self) -> Count {
+        *self.count()
+    }
+}
+
+/// One allocation of another library.
+#[derive(Debug)]
+pub(super) struct Imported {
+    id: AllocationId,
+    /// All of it, also what no import reaches.
+    bytes: usize,
+    /// Imports that are not released. It changes only under the lock of `all`.
+    live: AtomicUsize,
+    /// The epoch in which it was last counted in the quarantine, or zero.
+    kept: AtomicU64,
+    all: Arc<Imports>,
+}
+
+impl Imported {
+    pub(super) fn new(bytes: usize, all: &Arc<Imports>) -> Arc<Self> {
+        Arc::new(Self {
+            id: AllocationId::new(),
+            bytes,
+            live: AtomicUsize::new(0),
+            kept: AtomicU64::new(0),
+            all: Arc::clone(all),
+        })
+    }
+
+    pub(super) fn id(&self) -> AllocationId {
+        self.id.clone()
+    }
+}
+
+/// One import. It goes together with its buffer, also into the quarantine.
+#[derive(Debug)]
+pub(super) struct Import(Arc<Imported>);
+
+impl Import {
+    pub(super) fn new(allocation: Arc<Imported>) -> Self {
+        {
+            let mut all = allocation.all.count();
+            // An empty import reaches into no allocation.
+            if allocation.live.fetch_add(1, Ordering::Relaxed) == 0 && allocation.bytes != 0 {
+                all.0 += 1;
+                all.1 += allocation.bytes;
+            }
+        }
+        Self(allocation)
+    }
+}
+
+impl Drop for Import {
+    fn drop(&mut self) {
+        let mut all = self.0.all.count();
+        if self.0.live.fetch_sub(1, Ordering::Relaxed) == 1 && self.0.bytes != 0 {
+            all.0 -= 1;
+            all.1 -= self.0.bytes;
+        }
+    }
+}
 
 struct State<B> {
     /// Why the completion of earlier work is unknown: the first cause.
@@ -179,7 +264,15 @@ impl<B> Retirement<B> {
                     state.unproven.1 -= bytes;
                 }
             } else if written || read {
-                if !written {
+                // Another import of the same allocation may be kept already.
+                let (known, bytes) = match &uses.imported {
+                    Some(shared) => {
+                        let last = shared.kept.swap(epoch, Ordering::Relaxed);
+                        (last == epoch, shared.bytes)
+                    }
+                    None => (written, bytes),
+                };
+                if !known {
                     state.unproven.0 += 1;
                     state.unproven.1 += bytes;
                 }

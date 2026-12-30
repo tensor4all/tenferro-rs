@@ -112,7 +112,7 @@ impl Scope<'_> {
         let address = memory
             .with(|buffer| match buffer {
                 Buffer::Fresh(buffer) => self.raw.register_uninit(buffer),
-                Buffer::Filled(buffer) => self.raw.register(buffer),
+                Buffer::Filled(buffer) | Buffer::Imported(buffer, _) => self.raw.register(buffer),
             })?
             .map_err(describe)?;
         memory.read();
@@ -136,7 +136,9 @@ impl Scope<'_> {
         let address = memory
             .with(|buffer| match buffer {
                 Buffer::Fresh(buffer) => self.raw.register_uninit(buffer),
-                Buffer::Filled(buffer) => self.raw.register_write(buffer),
+                Buffer::Filled(buffer) | Buffer::Imported(buffer, _) => {
+                    self.raw.register_write(buffer)
+                }
             })?
             .map_err(describe)?;
         memory.wrote();

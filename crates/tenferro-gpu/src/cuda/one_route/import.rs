@@ -1,22 +1,25 @@
 //! Memory of another library, borrowed read-only (S1).
 
+use std::sync::Arc;
+
 use cudarc::driver::sys;
 use t4a_cuda_runtime as rt;
-use tenferro_core::{op::Error, storage::AllocationId};
+use tenferro_core::op::Error;
 
 use super::{
     memory::{Buffer, Place, ALIGNMENT},
+    retire::{Import, Imported, Uses},
     Cuda, Memory,
 };
 use crate::cuda::dlpack::{foreign_identity, ForeignIdentities};
 
-/// The identities of the allocations that live imports reach into, by the base
-/// address that the driver reports.
+/// The allocations that live imports reach into, by the base address that the
+/// driver reports. Imports of one allocation share its identity and its count.
 ///
 /// The runtime tracks when the last import of an allocation is released. After
 /// that the same address starts a new identity. Dead entries are swept, so that
 /// there are at most twice as many as live ones, or 64.
-pub(super) type Imports = ForeignIdentities<rt::ForeignBorrowRecord, AllocationId>;
+pub(super) type Known = ForeignIdentities<rt::ForeignBorrowRecord, Arc<Imported>>;
 
 impl Cuda {
     /// # Safety
@@ -53,8 +56,11 @@ impl Cuda {
                 return Err((error, owner));
             }
         };
+        let imported = foreign_identity(&mut self.known, &allocation, || {
+            Imported::new(allocation.range_bytes(), &self.imports)
+        });
         let place = Place {
-            allocation: foreign_identity(&mut self.imports, &allocation, AllocationId::new),
+            allocation: imported.id(),
             // INVARIANT: the runtime accepts only addresses at or after the
             // base, and an empty import has no base.
             offset: match bytes {
@@ -65,8 +71,10 @@ impl Cuda {
             alignment,
             writable: false,
         };
-        let buffer = Buffer::Filled(buffer);
-        Ok(Memory::at(place, buffer, self.domain, &self.retirement))
+        let uses = Uses::of_import(&imported);
+        let buffer = Buffer::Imported(buffer, Import::new(imported));
+        let retirement = &self.retirement;
+        Ok(Memory::at(place, buffer, self.domain, uses, retirement))
     }
 }
 

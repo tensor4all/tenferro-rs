@@ -11,7 +11,7 @@ use tenferro_core::{
     storage::{AllocationId, DeviceMemory, Domain},
 };
 
-use super::retire::{Retirement, Uses};
+use super::retire::{Import, Retirement, Uses};
 
 /// Every allocation of an engine starts at a multiple of this many bytes.
 pub(super) const ALIGNMENT: usize = 256;
@@ -54,15 +54,20 @@ pub(super) struct Place {
 /// initialised, so the difference matters only to the runtime.
 pub(super) enum Buffer {
     Fresh(rt::UninitBuffer),
-    /// Written completely, or imported.
+    /// Written completely.
     Filled(rt::Buffer),
+    /// Of another library. Its import counts until the buffer is released.
+    Imported(
+        rt::Buffer,
+        #[expect(dead_code, reason = "only its drop matters")] Import,
+    ),
 }
 
 impl Buffer {
     fn len(&self) -> usize {
         match self {
             Self::Fresh(buffer) => buffer.len(),
-            Self::Filled(buffer) => buffer.len(),
+            Self::Filled(buffer) | Self::Imported(buffer, _) => buffer.len(),
         }
     }
 }
@@ -81,20 +86,21 @@ impl Memory {
             alignment: ALIGNMENT,
             writable: true,
         };
-        Self::at(place, buffer, domain, retirement)
+        Self::at(place, buffer, domain, Uses::default(), retirement)
     }
 
     pub(super) fn at(
         place: Place,
         buffer: Buffer,
         domain: Domain,
+        uses: Uses,
         retirement: &Arc<Retirement<Buffer>>,
     ) -> Self {
         Self {
             buffer: Mutex::new(Some(buffer)),
             place,
             domain,
-            uses: Uses::default(),
+            uses,
             retirement: Arc::clone(retirement),
         }
     }
@@ -131,11 +137,11 @@ impl Memory {
         let mut slot = self.lock();
         let filled = match slot.take().ok_or_else(gone)? {
             // SAFETY: forwarded to the caller.
-            Buffer::Fresh(buffer) => unsafe { buffer.assume_init() },
-            Buffer::Filled(buffer) => buffer,
+            Buffer::Fresh(buffer) => Buffer::Filled(unsafe { buffer.assume_init() }),
+            filled => filled,
         };
-        match slot.insert(Buffer::Filled(filled)) {
-            Buffer::Filled(buffer) => Ok(call(buffer)),
+        match slot.insert(filled) {
+            Buffer::Filled(buffer) | Buffer::Imported(buffer, _) => Ok(call(buffer)),
             Buffer::Fresh(_) => Err(gone()),
         }
     }
