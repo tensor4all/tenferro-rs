@@ -1,9 +1,16 @@
 //! Measurement M1 of #3454: does the cuFFT kernel wait, or retire its plans?
 //!
 //! ```text
-//! TENFERRO_CUDA_ALLOCATOR=<vmm|pool> taskset -c <core> cargo run --locked --release \
-//!   -p tenferro-one-route-fft --features cuda --example cuda_wait_or_retire
+//! cargo build --locked -j4 --release -p tenferro-one-route-fft --features cuda \
+//!   --example cuda_wait_or_retire
+//! TENFERRO_CUDA_ALLOCATOR=<vmm|pool> taskset -c <core> \
+//!   target/release/examples/cuda_wait_or_retire > <raw data>
 //! ```
+//!
+//! It runs inside a job of Slurm with `--gres=gpu:1`, whose `--deadline` is the
+//! end of the window that the owner of the machine gave. Before that, the head
+//! needs its audit and all device tests. The decision goes to the owner before
+//! one of the forms is deleted.
 //!
 //! Predeclared rules:
 //! - Six cases: C64 with n = 1024 batch 1, n = 1024 batch 1024 and n = 2^20
@@ -17,11 +24,16 @@
 //! - The values of every chain are compared with the CPU off the clock.
 //! - A block is one A/B pair and one A/A pair of the form that waits. Order
 //!   within and between the pairs alternates over four blocks.
-//! - The state of the machine is read before and after every block. A block with
-//!   another process on the GPU is rejected, printed all the same, and repeated.
+//! - The machine is quiet if no other process is on the GPU, the 1-minute load
+//!   is at most 2, and no job of another user runs on the node. Every block
+//!   waits for that, up to an hour. If the machine is not quiet right after a
+//!   block, the block is rejected, printed all the same, and repeated.
+//! - Others go first: if a job of another user waits for the resources of this
+//!   one, this one ends without a decision.
+//! - Clocks, throttling, governor and boost are logged. They reject nothing, and
+//!   nothing changes them.
 //! - A case needs 30 valid blocks. `decision.rs` holds the rule.
-//! - It refuses to start if the 1-minute load exceeds 2 or if it is not pinned
-//!   to one core.
+//! - It refuses to run if it is not pinned to one core.
 //!
 //! `--smoke` runs two blocks of each case on any host and decides nothing.
 
@@ -30,7 +42,8 @@ mod host;
 
 use std::{
     sync::{Arc, Mutex},
-    time::Instant,
+    thread,
+    time::{Duration, Instant},
 };
 
 use decision::{decide, median, Decision, Samples, PAIRS};
@@ -67,6 +80,10 @@ const WAITING: C2c = C2c {
 /// `y = ALPHA * reference + BETA * y` keeps the values bounded.
 const ALPHA: f64 = 0.5;
 const BETA: f64 = 0.5;
+
+/// How often a machine that is not quiet is looked at, and for how long.
+const LOOK: Duration = Duration::from_secs(30);
+const PATIENCE: Duration = Duration::from_secs(3600);
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -277,6 +294,29 @@ fn state(smoke: bool) -> Result<State, Failure> {
     }
 }
 
+/// Waits until the machine is quiet.
+fn quiet(smoke: bool) -> Result<State, Failure> {
+    let start = Instant::now();
+    loop {
+        let state = state(smoke)?;
+        if let Some(job) = state.needed_by() {
+            return Err(format!("STOPPED: others go first: {job:?}").into());
+        }
+        let Some(reason) = state.violation() else {
+            return Ok(state);
+        };
+        if smoke {
+            println!("SMOKE the machine is not quiet: {reason}");
+            return Ok(state);
+        }
+        if start.elapsed() >= PATIENCE {
+            return Err(format!("STOPPED: the machine is not quiet: {reason}").into());
+        }
+        println!("WAIT {reason}; {state:?}");
+        thread::sleep(LOOK);
+    }
+}
+
 /// The samples of the valid blocks of one case. The host time is reported and
 /// decides nothing.
 fn measure(gpu: &mut Engine, name: &str, setup: &Setup, run: &Options) -> Result<Samples, Failure> {
@@ -297,7 +337,7 @@ fn measure(gpu: &mut Engine, name: &str, setup: &Setup, run: &Options) -> Result
             2 => ([Wait, Retire], true),
             _ => ([Retire, Wait], false),
         };
-        let before = state(run.smoke)?;
+        let before = quiet(run.smoke)?;
         let mut pair = |arms: [Arm; 2]| -> Result<[Sample; 2], Failure> {
             let first = setup.sample(gpu, arms[0], run.chains)?;
             Ok([first, setup.sample(gpu, arms[1], run.chains)?])
@@ -314,7 +354,7 @@ fn measure(gpu: &mut Engine, name: &str, setup: &Setup, run: &Options) -> Result
         } else {
             (two, one)
         };
-        let rejected = before.violation().or(after.violation());
+        let rejected = after.violation();
         println!(
             "RAW case={name} attempt={attempts} order={order:?} control_first={control_first} \
              rejected={rejected:?} wait={wait:?} retire={retire:?} control={control:?} \
@@ -337,13 +377,10 @@ fn measure(gpu: &mut Engine, name: &str, setup: &Setup, run: &Options) -> Result
 fn main() -> Result<(), Failure> {
     let run = options()?;
     let cores = host::cores()?;
-    let start = state(run.smoke)?;
-    if let Some(reason) = start.refusal(&cores) {
-        if !run.smoke {
-            return Err(format!("the host does not qualify: {reason}").into());
-        }
-        println!("SMOKE the host does not qualify: {reason}");
+    if !run.smoke && !host::is_pinned(&cores) {
+        return Err(format!("this process is not pinned to one core: {cores}").into());
     }
+    let start = quiet(run.smoke)?;
     let mut gpu = one_route::open(CudaDeviceId::from_ordinal(0))?;
     let git = |arguments: &[&str]| host::output("git", arguments).unwrap_or_else(|error| error);
     println!("CHECKOUT {}", git(&["rev-parse", "HEAD"]));
@@ -358,10 +395,11 @@ fn main() -> Result<(), Failure> {
     println!("ENGINE {:?}", probe(&mut gpu, true)?);
     println!("HOST core={cores} {start:?}");
     println!(
-        "RULES calls={CALLS} chains={} pairs={PAIRS} alpha={ALPHA} beta={BETA} gain={} noise={}",
+        "RULES calls={CALLS} chains={} pairs={PAIRS} alpha={ALPHA} beta={BETA} gain={} noise={} load={}",
         run.chains,
         decision::GAIN,
-        decision::NOISE
+        decision::NOISE,
+        host::LOAD
     );
 
     let mut cases = Vec::new();

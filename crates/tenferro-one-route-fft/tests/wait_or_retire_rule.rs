@@ -8,7 +8,7 @@ mod decision;
 mod host;
 
 use decision::{decide, Case, Decision, Outcome, Samples, PAIRS};
-use host::{load, others, State};
+use host::{is_pinned, jobs_of_others, load, others, Job, State};
 
 fn case(speedup: f64, band: f64) -> Case {
     Case { speedup, band }
@@ -97,30 +97,69 @@ fn retirement_needs_one_gain_and_no_regression() {
     assert_eq!(decide(&[], 0), Decision::Wait);
 }
 
+fn job(id: &str, waits_for: Option<&str>) -> Job {
+    Job {
+        id: id.into(),
+        user: "somebody".into(),
+        waits_for: waits_for.map(str::to_owned),
+    }
+}
+
 #[test]
-fn a_host_qualifies_if_it_is_quiet_and_the_process_is_pinned() {
+fn the_state_of_a_host_is_read_from_what_its_tools_print() {
     assert_eq!(others("12\n 7 \n\n", 7), Ok(vec![12]));
     assert_eq!(others("", 7), Ok(vec![]));
     assert!(others("[N/A]", 7).is_err());
     assert_eq!(load("1.98 2.40 3.00 1/999 1234\n"), Ok(1.98));
     assert!(load("").is_err());
+    assert!(is_pinned("3"));
+    for cores in ["", "0-7", "3,5"] {
+        assert!(!is_pinned(cores), "{cores}");
+    }
 
+    let list = "1|me|RUNNING|None\n2|somebody|RUNNING|None\n\n\
+                3|me|PENDING|Priority\n4|somebody|PENDING|Resources\n\
+                4|somebody|PENDING|Resources\n";
+    let expected = vec![job("2", None), job("4", Some("Resources"))];
+    assert_eq!(jobs_of_others(list, "me"), Ok(expected));
+    assert_eq!(jobs_of_others("\n", "me"), Ok(vec![]));
+    assert!(jobs_of_others("error", "me").is_err());
+}
+
+#[test]
+fn a_block_needs_a_quiet_machine() {
+    // The limit itself is quiet.
     let quiet = State {
         load: 2.0,
         ..State::default()
     };
-    assert_eq!((quiet.violation(), quiet.refusal("3")), (None, None));
-    assert!(quiet.refusal("0-7").is_some());
-    assert!(quiet.refusal("3,5").is_some());
+    assert_eq!((quiet.violation(), quiet.needed_by()), (None, None));
     let busy = State {
         load: 2.01,
         ..quiet.clone()
     };
-    assert!(busy.refusal("3").is_some());
-    assert_eq!(busy.violation(), None, "the load counts at the start only");
+    assert!(busy.violation().is_some());
     let shared = State {
         others: vec![12],
-        ..quiet
+        ..quiet.clone()
     };
-    assert!(shared.violation().is_some() && shared.refusal("3").is_some());
+    assert!(shared.violation().is_some());
+    let with = |job| State {
+        jobs: vec![job],
+        ..quiet.clone()
+    };
+    // Others that work here are waited for. This job ends for those that wait
+    // for it, but not for those that wait for something else.
+    let running = with(job("1", None));
+    assert!(running.violation().is_some() && running.needed_by().is_none());
+    for (reason, ends) in [
+        ("Resources", true),
+        ("Priority", true),
+        ("Dependency", false),
+        ("BeginTime", false),
+    ] {
+        let waiting = with(job("2", Some(reason)));
+        assert_eq!(waiting.violation(), None);
+        assert_eq!(waiting.needed_by().is_some(), ends, "{reason}");
+    }
 }
