@@ -22,6 +22,9 @@
 //!   - `log == false`: `dx = y * (dy - sum_axis(y * dy))`
 //!   - `log == true`: `dx = dy - exp(y) * sum_axis(dy)` (recomputing `exp(y)` via
 //!     `elem-simd-math` in cache-sized chunks; no extra forward residuals).
+//!   - Short contiguous and all tiled VJPs use `strided_nn::row::softmax_row_vjp`.
+//!     For `f32` log-softmax it widens the exponential for the multiply and
+//!     subtraction and narrows only the final gradient.
 //!
 //! # Long-row policy
 //!
@@ -64,7 +67,9 @@
 use std::mem::MaybeUninit;
 
 use strided_basic::execution::{parallel_map_reduce, tree_width, KernelClass, SendPtr};
-use strided_nn::row::{softmax_row_forward, softmax_row_scratch_len, SoftmaxEntry, SoftmaxRow};
+use strided_nn::row::{
+    self, softmax_row_forward, softmax_row_scratch_len, SoftmaxEntry, SoftmaxRow,
+};
 use strided_nn::{softmax_axis_f32, softmax_axis_scratch_len, AxisShape};
 use tenferro_tensor::{DType, Error, Tensor, TensorRead, TensorScalar};
 use threadteam::Exec;
@@ -101,9 +106,6 @@ const SOFTMAX_ROW_BYTES: usize = 8 * 1024;
 /// Minimum bytes of a row slice per parallel tiled task (avoids over-splitting small `inner`).
 const PAR_BLOCK_BYTES: usize = 512;
 
-/// Minimum contiguous VJP elements per parallel task (avoids dispatch overhead on tiny tensors).
-const VJP_TASK_ELEMS: usize = 16_384;
-
 /// Index map for the `inner` or `outer` dimension group of a broadcast mask.
 #[derive(Clone, Debug)]
 enum MaskMap {
@@ -114,6 +116,13 @@ enum MaskMap {
 }
 
 impl MaskMap {
+    fn as_row_map(&self) -> row::Map<'_> {
+        match self {
+            Self::Linear(stride) => row::Map::Linear(*stride),
+            Self::Table(table) => row::Map::Table(table),
+        }
+    }
+
     #[inline(always)]
     fn offset(&self, idx: usize) -> usize {
         match self {
@@ -133,6 +142,20 @@ struct MaskRef<'a> {
 }
 
 impl<'a> MaskRef<'a> {
+    fn as_row_mask(&self) -> row::MaskRef<'_> {
+        // SAFETY: bool and u8 both have size and alignment 1. Every bool in
+        // this slice is initialized to 0 or 1, and the shared byte slice
+        // borrows the same storage for no longer than the borrow of self.
+        let data =
+            unsafe { std::slice::from_raw_parts(self.data.as_ptr().cast::<u8>(), self.data.len()) };
+        row::MaskRef {
+            data,
+            inner: self.inner.as_row_map(),
+            axis_stride: self.axis_stride,
+            outer: self.outer.as_row_map(),
+        }
+    }
+
     /// Build a right-aligned broadcast mask map for `x_shape` reduced along `axis`.
     fn build(x_shape: &[usize], axis: usize, mask_shape: &[usize], data: &'a [bool]) -> Self {
         let rank = x_shape.len();
@@ -1940,7 +1963,7 @@ pub(crate) fn softmax_row_vjp_read_with_pool(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn softmax_row_vjp_typed<T: SoftmaxFloat>(
+fn softmax_row_vjp_typed<T: SoftmaxFloat + row::RowFloat>(
     buffers: &mut BufferPool,
     shape: &[usize],
     axis: usize,
@@ -1955,188 +1978,22 @@ fn softmax_row_vjp_typed<T: SoftmaxFloat>(
         return empty_tensor::<T>(buffers, shape);
     }
 
-    if axis_shape.inner == 1 {
-        if is_long_contiguous_row::<T>(axis_shape.axis_len) {
-            softmax_vjp_contiguous_long(buffers, shape, axis_shape, y, dy, mask, log, exec)
-        } else {
-            softmax_vjp_contiguous_short(buffers, shape, axis_shape, y, dy, mask, log, exec)
-        }
-    } else {
-        softmax_vjp_tiled(buffers, shape, axis_shape, y, dy, mask, log, exec)
+    if axis_shape.inner == 1 && is_long_contiguous_row::<T>(axis_shape.axis_len) {
+        return softmax_vjp_contiguous_long(buffers, shape, axis_shape, y, dy, mask, log, exec);
     }
-}
 
-/// Contiguous short-row VJP (`inner == 1`, `axis_len * size <= SHORT_ROW_BYTES`).
-#[allow(clippy::too_many_arguments)]
-fn softmax_vjp_contiguous_short<T: SoftmaxFloat>(
-    buffers: &mut BufferPool,
-    shape: &[usize],
-    axis_shape: AxisShape,
-    y: &[T],
-    dy: &[T],
-    mask: Option<&MaskRef<'_>>,
-    log: bool,
-    exec: Exec<'_>,
-) -> crate::Result<Tensor> {
-    let axis_len = axis_shape.axis_len;
-    let outer = axis_shape.outer;
-    let class = if log {
-        KernelClass::Transcendental
-    } else {
-        KernelClass::Map
-    };
-    let width = tree_width(&exec, class, y.len());
-    let max_tasks = (y.len() / VJP_TASK_ELEMS).max(1);
-    let tasks = outer.min(width.get()).min(max_tasks).max(1);
-    let rows_per_task = outer.div_ceil(tasks);
-    let tasks = outer.div_ceil(rows_per_task);
-    let exec = exec.limit(width);
-
-    let scratch_per_task = if log { axis_len } else { 0 };
-    let mut scratch = PooledScratch::<T>::acquire_zeroed(buffers, tasks * scratch_per_task);
-    let scratch_ptr = SendPtr(scratch.as_mut_slice().as_mut_ptr());
-
-    fill_pooled(scratch.pool, shape, |dx| {
-        let dx_ptr = SendPtr(dx.as_mut_ptr());
-        fan_out(tasks, exec, |task| {
-            let r_start = task * rows_per_task;
-            let r_end = (r_start + rows_per_task).min(outer);
-            let mut exp_buf = if log {
-                // SAFETY: `task < tasks` and scratch has `tasks * axis_len` elements.
-                Some(unsafe {
-                    core::slice::from_raw_parts_mut(
-                        scratch_ptr
-                            .as_ptr()
-                            .add(task * axis_len)
-                            .cast::<MaybeUninit<T>>(),
-                        axis_len,
-                    )
-                })
-            } else {
-                None
-            };
-
-            for o in r_start..r_end {
-                let start = o * axis_len;
-                let row_y = &y[start..start + axis_len];
-                let row_dy = &dy[start..start + axis_len];
-                // SAFETY: `o` ranges are disjoint across tasks and lie within `0..dx.len()`.
-                let row_dx = unsafe {
-                    core::slice::from_raw_parts_mut(dx_ptr.as_ptr().add(start), axis_len)
-                };
-
-                if let Some(m) = mask {
-                    let base_m = m.inner.offset(0) + m.outer.offset(o);
-                    if m.axis_stride == 0 {
-                        if m.data[base_m] {
-                            vjp_unmasked_row(row_y, row_dy, row_dx, log, exp_buf.as_deref_mut());
-                        } else {
-                            for slot in row_dx.iter_mut() {
-                                slot.write(T::ZERO);
-                            }
-                        }
-                        continue;
-                    }
-                    if m.axis_stride == 1 {
-                        let row_m = &m.data[base_m..base_m + axis_len];
-                        if log {
-                            let sum_dy = T::from_f64(masked_sum_slice_lanes(row_dy, row_m));
-                            let ebuf = exp_buf.as_deref_mut().expect("log VJP scratch");
-                            T::exp_slice(row_y, ebuf);
-                            // SAFETY: `exp_slice` initialized every slot in `ebuf`.
-                            let ebuf = unsafe { assume_init_slice_mut(ebuf) };
-                            for (((dst, &g), &ey), &kept) in row_dx
-                                .iter_mut()
-                                .zip(row_dy)
-                                .zip(ebuf.iter())
-                                .zip(row_m.iter())
-                            {
-                                let val = if kept { g.sub(ey.mul(sum_dy)) } else { T::ZERO };
-                                dst.write(val);
-                            }
-                        } else {
-                            let dot = T::from_f64(masked_dot_slice_lanes(row_y, row_dy, row_m));
-                            for (((dst, &yv), &g), &kept) in
-                                row_dx.iter_mut().zip(row_y).zip(row_dy).zip(row_m.iter())
-                            {
-                                let val = if kept { yv.mul(g.sub(dot)) } else { T::ZERO };
-                                dst.write(val);
-                            }
-                        }
-                        continue;
-                    }
-                    if log {
-                        let mut sum_dy = 0.0_f64;
-                        for (j, &g) in row_dy.iter().enumerate() {
-                            if m.data[base_m + j * m.axis_stride] {
-                                sum_dy += <T as Into<f64>>::into(g);
-                            }
-                        }
-                        let sum_dy = T::from_f64(sum_dy);
-                        let ebuf = exp_buf.as_deref_mut().expect("log VJP scratch");
-                        T::exp_slice(row_y, ebuf);
-                        // SAFETY: `exp_slice` initialized every slot in `ebuf`.
-                        let ebuf = unsafe { assume_init_slice_mut(ebuf) };
-                        for (j, ((dst, &g), &ey)) in
-                            row_dx.iter_mut().zip(row_dy).zip(ebuf.iter()).enumerate()
-                        {
-                            let val = if m.data[base_m + j * m.axis_stride] {
-                                g.sub(ey.mul(sum_dy))
-                            } else {
-                                T::ZERO
-                            };
-                            dst.write(val);
-                        }
-                    } else {
-                        let mut dot = 0.0_f64;
-                        for (j, (&yv, &g)) in row_y.iter().zip(row_dy).enumerate() {
-                            if m.data[base_m + j * m.axis_stride] {
-                                dot += <T as Into<f64>>::into(yv) * <T as Into<f64>>::into(g);
-                            }
-                        }
-                        let dot = T::from_f64(dot);
-                        for (j, ((dst, &yv), &g)) in
-                            row_dx.iter_mut().zip(row_y).zip(row_dy).enumerate()
-                        {
-                            let val = if m.data[base_m + j * m.axis_stride] {
-                                yv.mul(g.sub(dot))
-                            } else {
-                                T::ZERO
-                            };
-                            dst.write(val);
-                        }
-                    }
-                } else {
-                    vjp_unmasked_row(row_y, row_dy, row_dx, log, exp_buf.as_deref_mut());
-                }
-            }
-        });
+    let spec = SoftmaxRow { log };
+    let scratch_len =
+        softmax_row_scratch_len::<T>(spec, axis_shape, SoftmaxEntry::Vjp, exec.budget().get());
+    // INVARIANT: softmax_row_vjp initializes scratch before reading it and
+    // fully writes dx on success, including masked positions.
+    let mut scratch = PooledScratch::<T>::acquire_with_capacity(buffers, scratch_len);
+    let scratch_buf = &mut scratch.buf.spare_capacity_mut()[..scratch_len];
+    let mask = mask.map(MaskRef::as_row_mask);
+    try_fill_pooled(scratch.pool, shape, |dx| {
+        row::softmax_row_vjp(spec, axis_shape, y, mask, dy, dx, scratch_buf, exec)
+            .map_err(|err| Error::backend_source("softmax_row_vjp", err))
     })
-}
-
-#[inline]
-fn vjp_unmasked_row<T: SoftmaxFloat>(
-    row_y: &[T],
-    row_dy: &[T],
-    row_dx: &mut [MaybeUninit<T>],
-    log: bool,
-    exp_buf: Option<&mut [MaybeUninit<T>]>,
-) {
-    if log {
-        let sum_dy = T::from_f64(sum_slice_lanes(row_dy));
-        let ebuf = exp_buf.expect("log VJP scratch");
-        T::exp_slice(row_y, ebuf);
-        // SAFETY: `exp_slice` initialized every slot in `ebuf`.
-        let ebuf = unsafe { assume_init_slice_mut(ebuf) };
-        for ((dst, &g), &ey) in row_dx.iter_mut().zip(row_dy).zip(ebuf.iter()) {
-            dst.write(g.sub(ey.mul(sum_dy)));
-        }
-    } else {
-        let dot = T::from_f64(dot_slice_lanes(row_y, row_dy));
-        for ((dst, &yv), &g) in row_dx.iter_mut().zip(row_y).zip(row_dy) {
-            dst.write(yv.mul(g.sub(dot)));
-        }
-    }
 }
 
 /// Contiguous long-row VJP (`inner == 1`, `axis_len * size > SHORT_ROW_BYTES`):
@@ -2394,352 +2251,5 @@ fn chunk_vjp_apply<T: SoftmaxFloat>(
     }
 }
 
-/// Tiled VJP (`inner > 1`) for any non-axis-0 (including trailing axis), `log`, and `masked`.
-#[allow(clippy::too_many_arguments)]
-fn softmax_vjp_tiled<T: SoftmaxFloat>(
-    buffers: &mut BufferPool,
-    shape: &[usize],
-    axis_shape: AxisShape,
-    y: &[T],
-    dy: &[T],
-    mask: Option<&MaskRef<'_>>,
-    log: bool,
-    exec: Exec<'_>,
-) -> crate::Result<Tensor> {
-    let AxisShape {
-        inner,
-        axis_len,
-        outer: _,
-    } = axis_shape;
-    let class = if log {
-        KernelClass::Transcendental
-    } else {
-        KernelClass::Map
-    };
-    let width = tree_width(&exec, class, y.len());
-    let plan = plan_tiled_split(
-        axis_shape,
-        size_of::<T>(),
-        width.get(),
-        exec.budget().get(),
-        SOFTMAX_ROW_BYTES / size_of::<T>(),
-    );
-    let exec = exec.limit(width);
-
-    let scratch_len = if log { plan.tasks * plan.block } else { 0 };
-    let mut scratch = PooledScratch::<T>::acquire_zeroed(buffers, scratch_len);
-    let scratch_ptr = SendPtr(scratch.as_mut_slice().as_mut_ptr());
-    let mut wide = PooledScratch::<f64>::acquire_zeroed(scratch.pool, plan.tasks * plan.block);
-    let wide_ptr = SendPtr(wide.as_mut_slice().as_mut_ptr());
-
-    fill_pooled(wide.pool, shape, |dx| {
-        let dx_ptr = SendPtr(dx.as_mut_ptr());
-        fan_out(plan.tasks, exec, |task| {
-            // SAFETY: `task < plan.tasks`; each task owns a disjoint `plan.block` slice of the
-            // f64 accumulator and (when `log`) the T exp scratch.
-            let stat_buf = unsafe {
-                core::slice::from_raw_parts_mut(
-                    wide_ptr.as_ptr().add(task * plan.block),
-                    plan.block,
-                )
-            };
-            let exp_raw: &mut [T] = if log {
-                unsafe {
-                    core::slice::from_raw_parts_mut(
-                        scratch_ptr.as_ptr().add(task * plan.block),
-                        plan.block,
-                    )
-                }
-            } else {
-                &mut []
-            };
-
-            let first = task * plan.per_task;
-            let last = (first + plan.per_task).min(plan.units);
-            for unit in first..last {
-                let slab = unit / plan.blocks;
-                let block_idx = unit % plan.blocks;
-                let col = block_idx * plan.block;
-                let w = plan.block.min(inner - col);
-                let base = slab * inner * axis_len + col;
-                let stat = &mut stat_buf[..w];
-                let outer_off = mask.map_or(0, |m| m.outer.offset(slab));
-
-                // Pass 1: accumulate `dot = sum(y * dy)` (`log = false`) or `sum(dy)` (`log = true`).
-                stat.fill(0.0);
-                for j in 0..axis_len {
-                    let at = base + j * inner;
-                    let row_y = &y[at..at + w];
-                    let row_dy = &dy[at..at + w];
-                    if let Some(m) = mask {
-                        let axis_off = j * m.axis_stride + outer_off;
-                        match &m.inner {
-                            MaskMap::Linear(1) => {
-                                let row_m = &m.data[col + axis_off..col + axis_off + w];
-                                if log {
-                                    for ((sv, &g), &kept) in
-                                        stat.iter_mut().zip(row_dy).zip(row_m.iter())
-                                    {
-                                        if kept {
-                                            *sv += <T as Into<f64>>::into(g);
-                                        }
-                                    }
-                                } else {
-                                    for (((sv, &yv), &g), &kept) in
-                                        stat.iter_mut().zip(row_y).zip(row_dy).zip(row_m.iter())
-                                    {
-                                        if kept {
-                                            *sv += <T as Into<f64>>::into(yv)
-                                                * <T as Into<f64>>::into(g);
-                                        }
-                                    }
-                                }
-                            }
-                            MaskMap::Linear(0) => {
-                                if m.data[axis_off] {
-                                    if log {
-                                        for (sv, &g) in stat.iter_mut().zip(row_dy) {
-                                            *sv += <T as Into<f64>>::into(g);
-                                        }
-                                    } else {
-                                        for ((sv, &yv), &g) in
-                                            stat.iter_mut().zip(row_y).zip(row_dy)
-                                        {
-                                            *sv += <T as Into<f64>>::into(yv)
-                                                * <T as Into<f64>>::into(g);
-                                        }
-                                    }
-                                }
-                            }
-                            MaskMap::Linear(s) => {
-                                if log {
-                                    for (k, (sv, &g)) in stat.iter_mut().zip(row_dy).enumerate() {
-                                        if m.data[(col + k) * s + axis_off] {
-                                            *sv += <T as Into<f64>>::into(g);
-                                        }
-                                    }
-                                } else {
-                                    for (k, ((sv, &yv), &g)) in
-                                        stat.iter_mut().zip(row_y).zip(row_dy).enumerate()
-                                    {
-                                        if m.data[(col + k) * s + axis_off] {
-                                            *sv += <T as Into<f64>>::into(yv)
-                                                * <T as Into<f64>>::into(g);
-                                        }
-                                    }
-                                }
-                            }
-                            MaskMap::Table(table) => {
-                                let t_slice = &table[col..col + w];
-                                if log {
-                                    for ((sv, &g), &ti) in
-                                        stat.iter_mut().zip(row_dy).zip(t_slice.iter())
-                                    {
-                                        if m.data[ti + axis_off] {
-                                            *sv += <T as Into<f64>>::into(g);
-                                        }
-                                    }
-                                } else {
-                                    for (((sv, &yv), &g), &ti) in
-                                        stat.iter_mut().zip(row_y).zip(row_dy).zip(t_slice.iter())
-                                    {
-                                        if m.data[ti + axis_off] {
-                                            *sv += <T as Into<f64>>::into(yv)
-                                                * <T as Into<f64>>::into(g);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else if log {
-                        for (sv, &g) in stat.iter_mut().zip(row_dy) {
-                            *sv += <T as Into<f64>>::into(g);
-                        }
-                    } else {
-                        for ((sv, &yv), &g) in stat.iter_mut().zip(row_y).zip(row_dy) {
-                            *sv += <T as Into<f64>>::into(yv) * <T as Into<f64>>::into(g);
-                        }
-                    }
-                }
-
-                // Pass 2: compute `dx` row by row, selecting exact `0.0` at masked positions.
-                for j in 0..axis_len {
-                    let at = base + j * inner;
-                    let row_y = &y[at..at + w];
-                    let row_dy = &dy[at..at + w];
-                    // SAFETY: `(slab, col..col+w, j)` lies inside `dx` and units are disjoint.
-                    let row_dx =
-                        unsafe { core::slice::from_raw_parts_mut(dx_ptr.as_ptr().add(at), w) };
-
-                    if log {
-                        // SAFETY: `exp_raw` has length `plan.block >= w` and is valid for writes.
-                        let ebuf = unsafe {
-                            core::slice::from_raw_parts_mut(
-                                exp_raw.as_mut_ptr().cast::<MaybeUninit<T>>(),
-                                w,
-                            )
-                        };
-                        T::exp_slice(row_y, ebuf);
-                        // SAFETY: `exp_slice` initialized every slot in `ebuf`.
-                        let ebuf = unsafe { assume_init_slice_mut(ebuf) };
-                        if let Some(m) = mask {
-                            let axis_off = j * m.axis_stride + outer_off;
-                            match &m.inner {
-                                MaskMap::Linear(1) => {
-                                    let row_m = &m.data[col + axis_off..col + axis_off + w];
-                                    for ((((dst, &g), &ey), &sv), &kept) in row_dx
-                                        .iter_mut()
-                                        .zip(row_dy)
-                                        .zip(ebuf.iter())
-                                        .zip(stat.iter())
-                                        .zip(row_m.iter())
-                                    {
-                                        let val = if kept {
-                                            g.sub(ey.mul(T::from_f64(sv)))
-                                        } else {
-                                            T::ZERO
-                                        };
-                                        dst.write(val);
-                                    }
-                                }
-                                MaskMap::Linear(0) => {
-                                    if m.data[axis_off] {
-                                        for (((dst, &g), &ey), &sv) in row_dx
-                                            .iter_mut()
-                                            .zip(row_dy)
-                                            .zip(ebuf.iter())
-                                            .zip(stat.iter())
-                                        {
-                                            dst.write(g.sub(ey.mul(T::from_f64(sv))));
-                                        }
-                                    } else {
-                                        for dst in row_dx.iter_mut() {
-                                            dst.write(T::ZERO);
-                                        }
-                                    }
-                                }
-                                MaskMap::Linear(s) => {
-                                    for (k, (((dst, &g), &ey), &sv)) in row_dx
-                                        .iter_mut()
-                                        .zip(row_dy)
-                                        .zip(ebuf.iter())
-                                        .zip(stat.iter())
-                                        .enumerate()
-                                    {
-                                        let val = if m.data[(col + k) * s + axis_off] {
-                                            g.sub(ey.mul(T::from_f64(sv)))
-                                        } else {
-                                            T::ZERO
-                                        };
-                                        dst.write(val);
-                                    }
-                                }
-                                MaskMap::Table(table) => {
-                                    let t_slice = &table[col..col + w];
-                                    for ((((dst, &g), &ey), &sv), &ti) in row_dx
-                                        .iter_mut()
-                                        .zip(row_dy)
-                                        .zip(ebuf.iter())
-                                        .zip(stat.iter())
-                                        .zip(t_slice.iter())
-                                    {
-                                        let val = if m.data[ti + axis_off] {
-                                            g.sub(ey.mul(T::from_f64(sv)))
-                                        } else {
-                                            T::ZERO
-                                        };
-                                        dst.write(val);
-                                    }
-                                }
-                            }
-                        } else {
-                            for (((dst, &g), &ey), &sv) in row_dx
-                                .iter_mut()
-                                .zip(row_dy)
-                                .zip(ebuf.iter())
-                                .zip(stat.iter())
-                            {
-                                dst.write(g.sub(ey.mul(T::from_f64(sv))));
-                            }
-                        }
-                    } else if let Some(m) = mask {
-                        let axis_off = j * m.axis_stride + outer_off;
-                        match &m.inner {
-                            MaskMap::Linear(1) => {
-                                let row_m = &m.data[col + axis_off..col + axis_off + w];
-                                for ((((dst, &yv), &g), &sv), &kept) in row_dx
-                                    .iter_mut()
-                                    .zip(row_y)
-                                    .zip(row_dy)
-                                    .zip(stat.iter())
-                                    .zip(row_m.iter())
-                                {
-                                    let val = if kept {
-                                        yv.mul(g.sub(T::from_f64(sv)))
-                                    } else {
-                                        T::ZERO
-                                    };
-                                    dst.write(val);
-                                }
-                            }
-                            MaskMap::Linear(0) => {
-                                if m.data[axis_off] {
-                                    for (((dst, &yv), &g), &sv) in
-                                        row_dx.iter_mut().zip(row_y).zip(row_dy).zip(stat.iter())
-                                    {
-                                        dst.write(yv.mul(g.sub(T::from_f64(sv))));
-                                    }
-                                } else {
-                                    for dst in row_dx.iter_mut() {
-                                        dst.write(T::ZERO);
-                                    }
-                                }
-                            }
-                            MaskMap::Linear(s) => {
-                                for (k, (((dst, &yv), &g), &sv)) in row_dx
-                                    .iter_mut()
-                                    .zip(row_y)
-                                    .zip(row_dy)
-                                    .zip(stat.iter())
-                                    .enumerate()
-                                {
-                                    let val = if m.data[(col + k) * s + axis_off] {
-                                        yv.mul(g.sub(T::from_f64(sv)))
-                                    } else {
-                                        T::ZERO
-                                    };
-                                    dst.write(val);
-                                }
-                            }
-                            MaskMap::Table(table) => {
-                                let t_slice = &table[col..col + w];
-                                for ((((dst, &yv), &g), &sv), &ti) in row_dx
-                                    .iter_mut()
-                                    .zip(row_y)
-                                    .zip(row_dy)
-                                    .zip(stat.iter())
-                                    .zip(t_slice.iter())
-                                {
-                                    let val = if m.data[ti + axis_off] {
-                                        yv.mul(g.sub(T::from_f64(sv)))
-                                    } else {
-                                        T::ZERO
-                                    };
-                                    dst.write(val);
-                                }
-                            }
-                        }
-                    } else {
-                        for (((dst, &yv), &g), &sv) in
-                            row_dx.iter_mut().zip(row_y).zip(row_dy).zip(stat.iter())
-                        {
-                            dst.write(yv.mul(g.sub(T::from_f64(sv))));
-                        }
-                    }
-                }
-            }
-        });
-    })
-}
 #[cfg(test)]
 mod tests;

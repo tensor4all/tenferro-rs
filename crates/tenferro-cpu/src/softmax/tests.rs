@@ -1027,6 +1027,57 @@ fn softmax_row_tiled_f32_vjp_widens_cancelling_sums() {
 }
 
 #[test]
+fn softmax_row_log_vjp_f32_narrows_only_after_subtraction() {
+    // The row sum 2^24 + 1 would round down in f32, erasing the 1/4
+    // correction from every gradient. Exercise both delegated layouts.
+    let mut pool = BufferPool::new();
+    for inner in [1, 2] {
+        let shape = [inner, 4];
+        let y = vec![0.25_f32.ln(); 4 * inner];
+        let mut dy = vec![4_194_304.0_f32; 4 * inner];
+        dy[..inner].fill(4_194_305.0);
+        let dx =
+            super::softmax_row_vjp_typed(&mut pool, &shape, 1, &y, &dy, None, true, Exec::serial())
+                .unwrap();
+        let dx = dx.as_slice::<f32>().unwrap();
+        assert_eq!(&dx[..inner], &[0.75; 2][..inner]);
+        assert_eq!(&dx[inner..], &[-0.25; 6][..3 * inner]);
+    }
+}
+
+#[test]
+fn softmax_row_vjp_preserves_provider_error_and_recycles_buffers() {
+    let mut pool = BufferPool::new();
+    let err = super::softmax_row_vjp_typed(
+        &mut pool,
+        &[2, 4],
+        1,
+        &[0.25_f64; 8],
+        &[1.0; 7],
+        None,
+        false,
+        Exec::serial(),
+    )
+    .expect_err("short cotangent must reach the tiled VJP length check");
+    let Error::BackendSource { op, source } = err else {
+        panic!("expected a VJP backend source, got {err:?}");
+    };
+    assert_eq!(op, "softmax_row_vjp");
+    assert_eq!(
+        source.downcast_ref::<SoftmaxError>(),
+        Some(&SoftmaxError::ShapeMismatch {
+            expected: 8,
+            got: 7
+        })
+    );
+    assert_eq!(
+        pool.len(),
+        2,
+        "scratch and uninitialized output must return to the pool"
+    );
+}
+
+#[test]
 fn softmax_row_contiguous_short_f32_vjp_widens_cancelling_sums() {
     // Axis 0 with shape [4, 2] routes to the contiguous short-row VJP. Cotangents cancel
     // when summed sequentially in f32 (2^24 + 1 - 2^24 loses the 1); the f64 reduction keeps it.
