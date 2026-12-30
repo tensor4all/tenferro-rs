@@ -995,6 +995,10 @@
       "verdict": "private",
       "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
     },
+    "cuda::structural::CudaEngine::preflight_dot_destination": {
+      "verdict": "workspace-internal",
+      "reason": "called by `tenferro-linalg/src/tensor_ext.rs` before a composite contraction to reject an inadmissible destination before numerical work"
+    },
     "cuda::structural::CudaEngine::alloc_output": {
       "verdict": "workspace-internal",
       "reason": "declared in `cuda::structural::CudaEngine::alloc_output`; a sibling crate calls it today",
@@ -1198,31 +1202,23 @@
     },
     "cuda::vendor": {
       "verdict": "private",
-      "reason": "`pub(crate)` module: `Cublas`/`GemmRequest` reach users through the `cuda::` re-export, and this path is crate-private"
-    },
-    "cuda::vendor::ComplexCoefficient": {
-      "verdict": "private",
-      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+      "reason": "`pub(crate)` module: `Cublas` reaches users through the `cuda::` re-export, and this path is crate-private"
     },
     "cuda::vendor::Cublas": {
       "verdict": "private",
-      "reason": "only this crate's own `examples/`/`tests/` name it, so removing `pub` means porting that suite first (docs/design/cuda-surface.md section 6)"
-    },
-    "cuda::vendor::Cublas::gemm": {
-      "verdict": "private",
-      "reason": "the count is `.gemm(` on `tenferro-linalg`'s own cuBLAS helper types, which share the name; only this crate's `tests/seam_vendor.rs` calls this `gemm`, so removing `pub` means porting that suite first"
+      "reason": "the cuBLAS handle is owned by `cuda/engine.rs`; it stays re-exported only because the handle type appears in no external API, and `dot` is `pub(crate)`"
     },
     "cuda::vendor::Cublas::new": {
       "verdict": "private",
-      "reason": "only this crate's own `examples/`/`tests/` name it, so removing `pub` means porting that suite first (docs/design/cuda-surface.md section 6)"
-    },
-    "cuda::vendor::GemmRequest": {
-      "verdict": "private",
-      "reason": "only this crate's own `examples/`/`tests/` name it, so removing `pub` means porting that suite first (docs/design/cuda-surface.md section 6)"
+      "reason": "crate-internal constructor called by `cuda/engine.rs` when the first cuBLAS-backed operation needs the handle"
     },
     "cuda::vendor::narrow_i32": {
       "verdict": "private",
       "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::cutensor::fail_next_contraction_seal_after_enqueue": {
+      "verdict": "workspace-internal",
+      "reason": "one-shot test hook behind the `test-hooks` feature, called by `tenferro-linalg`'s GPU solution_into test and named in its doctest"
     },
     "cuda::cutensor::AllocatingContraction": {
       "verdict": "private",
