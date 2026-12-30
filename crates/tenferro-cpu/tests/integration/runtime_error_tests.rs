@@ -204,7 +204,7 @@ fn cpu_reductions_use_common_empty_axes_validation_helpers() {
         ),
         (
             "fn reduction_read_empty_axes_noop",
-            "fn kernel_dtype",
+            "fn reduction_output_shape",
             "if !axes.is_empty()",
         ),
     ] {
