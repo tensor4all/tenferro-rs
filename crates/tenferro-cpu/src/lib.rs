@@ -99,7 +99,6 @@ pub(crate) mod buffer_pool {
 mod capability;
 mod dot_runtime;
 pub(crate) use tenferro_cpu_basic::PooledUninitOutput;
-pub(crate) use tenferro_cpu_basic::{erased_raw_strided_ref, erased_raw_strided_uninit_mut};
 pub(crate) use tenferro_internal_cpu_kernels::elementwise;
 mod contraction;
 mod engine;

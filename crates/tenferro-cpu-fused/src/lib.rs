@@ -28,13 +28,12 @@
 pub type Result<T> = tenferro_tensor::Result<T>;
 pub use tenferro_tensor::{DType, Error, Tensor, TypedTensor};
 
-use std::mem::size_of_val;
-use strided_basic::{ErasedRawStridedPtr, ErasedRawStridedRef, Exec, KernelDType};
-use strided_fused::{ErasedFusedPlan, FusedInst, FusedOp, FusedPlan};
-use tenferro_cpu_basic::{
-    erased_raw_strided_ref, erased_raw_strided_uninit_mut, typed_host_data, BufferPool, PoolScalar,
-    PooledUninitOutput,
+use strided_basic::{
+    ErasedRawStridedPtr, ErasedRawStridedRef, ErasedRawStridedUninitMut, Exec, KernelDType,
+    KernelStorageElement,
 };
+use strided_fused::{ErasedFusedPlan, FusedInst, FusedOp, FusedPlan};
+use tenferro_cpu_basic::{typed_host_data, BufferPool, PoolScalar, PooledUninitOutput};
 use tenferro_tensor::backend::{
     ElementwiseFusionInputView, ElementwiseFusionOp, ElementwiseFusionPlan,
 };
@@ -214,32 +213,50 @@ fn select_fused_dtype(plan: &ElementwiseFusionPlan) -> Option<FusedDType> {
     }
 }
 
-fn typed_bytes<T>(data: &[T]) -> &[u8] {
-    // SAFETY: `data` is an aligned typed slice. The returned byte slice has
-    // the same lifetime and exact byte length, and is read-only.
-    unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), size_of_val(data)) }
+#[derive(Clone, Copy)]
+enum FusedInputData<'a> {
+    #[cfg(feature = "dtype-f32")]
+    F32(&'a [f32]),
+    #[cfg(feature = "dtype-f64")]
+    F64(&'a [f64]),
 }
 
 struct ErasedFusionInput<'a> {
-    data: &'a [u8],
+    data: FusedInputData<'a>,
     dims: ShapeVec,
     strides: StrideVec,
 }
 
-fn tensor_host_bytes(dtype: FusedDType, input: &Tensor) -> crate::Result<&[u8]> {
+fn tensor_host_data(dtype: FusedDType, input: &Tensor) -> crate::Result<FusedInputData<'_>> {
     let op = ELEMENTWISE_FUSION_OP;
-    macro_rules! bytes {
-        ($tensor:expr) => {
-            typed_host_data(op, $tensor).map(typed_bytes)
-        };
-    }
-
     match dtype {
         #[cfg(feature = "dtype-f32")]
-        FusedDType::F32 => bytes!(fused_host::<f32>(op, input)?),
+        FusedDType::F32 => Ok(FusedInputData::F32(typed_host_data(
+            op,
+            fused_host::<f32>(op, input)?,
+        )?)),
         #[cfg(feature = "dtype-f64")]
-        FusedDType::F64 => bytes!(fused_host::<f64>(op, input)?),
+        FusedDType::F64 => Ok(FusedInputData::F64(typed_host_data(
+            op,
+            fused_host::<f64>(op, input)?,
+        )?)),
     }
+}
+
+fn erased_fusion_ref<'a>(
+    input: &'a ErasedFusionInput<'a>,
+) -> crate::Result<ErasedRawStridedRef<'a>> {
+    let result = match &input.data {
+        #[cfg(feature = "dtype-f32")]
+        FusedInputData::F32(data) => {
+            ErasedRawStridedRef::from_slice(data, &input.dims, &input.strides, 0)
+        }
+        #[cfg(feature = "dtype-f64")]
+        FusedInputData::F64(data) => {
+            ErasedRawStridedRef::from_slice(data, &input.dims, &input.strides, 0)
+        }
+    };
+    result.map_err(|err| crate::Error::backend_source(ELEMENTWISE_FUSION_OP, err))
 }
 /// The typed tensor behind `input`, or the refusal this path produces for one.
 ///
@@ -263,7 +280,7 @@ fn erased_fusion_input<'a>(
     input: &'a Tensor,
     view: &ElementwiseFusionInputView,
 ) -> crate::Result<ErasedFusionInput<'a>> {
-    let data = tensor_host_bytes(dtype, input)?;
+    let data = tensor_host_data(dtype, input)?;
     let base_shape = input.shape();
     let base_strides = col_major_strides(base_shape)?;
     let ElementwiseFusionInputView::BroadcastInDim { shape, dims } = view else {
@@ -369,15 +386,7 @@ pub fn elementwise_fusion_with_pool(
 
     let input_refs = input_layouts
         .iter()
-        .map(|input| {
-            // SAFETY: fusion inputs are initialized typed storage with matching
-            // dtype and alignment; validated layouts bound every reachable read
-            // for the retained input borrow.
-            unsafe {
-                erased_raw_strided_ref(dtype.kernel(), input.data, &input.dims, &input.strides, 0)
-            }
-            .map_err(|err| crate::Error::backend_source(ELEMENTWISE_FUSION_OP, err))
-        })
+        .map(erased_fusion_ref)
         .collect::<crate::Result<Vec<_>>>()?;
 
     execute_erased_fused_outputs(buffers, dtype, &input_refs, &shape, plan, exec).map(Some)
@@ -423,7 +432,7 @@ fn execute_erased_fused_plan<T>(
     exec: Exec<'_>,
 ) -> crate::Result<Vec<Tensor>>
 where
-    T: Clone + PoolScalar,
+    T: Clone + PoolScalar + KernelStorageElement,
 {
     let erased_plan = ErasedFusedPlan::compile(dtype, strided_fused_plan(plan))
         .map_err(|err| crate::Error::backend_source(ELEMENTWISE_FUSION_OP, err))?;
@@ -433,24 +442,18 @@ where
         .iter()
         .map(|_| PooledUninitOutput::<T>::new(buffers, shape))
         .collect::<crate::Result<Vec<_>>>()?;
-    // SAFETY: every pooled output exclusively owns its allocation with matching
-    // dtype/alignment, the destination descriptors borrow each output mutably
-    // for the exclusive lifetime of `dests`, and the fused plan overwrites
-    // every reachable element before `assume_init_recycled` exposes typed
-    // storage.
+    // Each destination descriptor borrows its pooled output mutably for the
+    // exclusive lifetime of `dests`; the fused plan overwrites every reachable
+    // element before `assume_init_recycled` exposes typed storage.
     let mut dests = outputs
         .iter_mut()
         .map(|output| {
-            // SAFETY: as above.
-            unsafe {
-                erased_raw_strided_uninit_mut(
-                    dtype,
-                    output.as_uninit_bytes_mut(),
-                    shape,
-                    &output_strides,
-                    0,
-                )
-            }
+            ErasedRawStridedUninitMut::from_uninit_slice(
+                output.as_uninit_slice_mut(),
+                shape,
+                &output_strides,
+                0,
+            )
             .map_err(|err| crate::Error::backend_source(ELEMENTWISE_FUSION_OP, err))
         })
         .collect::<crate::Result<Vec<_>>>()?;
