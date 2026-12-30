@@ -19,7 +19,7 @@ The contract is [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453). 
 - **The engine takes a pool block without the lock while it holds the only pool handle.** A shared pool takes blocks under its lock, so `stats` can count the block in the slot without removing it. Returning a block stays lock-free.
 - **Cached values carry their type.** The backend, plans, plan keys and scratch buffers are tested by comparing a stored `TypeId`. `dyn Any` makes a call through the vtable for each test, four per warm call.
 - **`Arc::get_mut` is not used for the uniqueness test**, although S2 names it. The type `Counted` rules out a `Weak` instead. The reasons are in the design document, the cost is measured below.
-- **A cold block keeps two allocations**, because the `Arc` variant meets the 5 ns condition of #3453 on the development host. evo2 has to confirm it.
+- **A cold block keeps two allocations**, because the `Arc` variant meets the 5 ns condition of #3453: on the development host as measured below, and on evo2 with -3.5 ns at n = 4 (`61cf4202`). The owner chose it.
 - **Actual shapes are decided on like exact ones.** Guards and support are asked again after a kernel that chose extents, before the first caller write.
 - **Device memory is checked at the import**, once, instead of trusting the backend: `DeviceMemory` must now state its alignment and whether it may be written.
 - **Exclusive device storage is decided per allocation.** The descriptors of one allocation share the list of live byte ranges in its `AllocationId`, which is therefore no longer `Copy`. A process-wide registry was the alternative. Refusing overlapping imports was rejected, because a tensor that is exported and imported again would be refused while the original lives.

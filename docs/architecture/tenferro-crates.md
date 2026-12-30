@@ -148,8 +148,9 @@ The dependency direction is deliberately one-way. Arrows below mean
 registration adapters: Phase 4 preparation metadata and the Phase 5
 runtime-owned execution bridge. It is not a runtime-to-CPU dependency.
 `tenferro-cpu` also has an optional dependency on `tenferro-cpu-fused`, enabled by
-its `fused` feature (default `full`); the diagram lists production dependencies
-that are always linked:
+its `fused` feature (default `full`), and `tenferro-gpu` one on `tenferro-core`,
+enabled by its `cuda` feature. The diagram lists production dependencies that are
+always linked:
 
 ```text
 tenferro-tensor           -> tenferro-tensor-core, tenferro-core-ops
@@ -182,7 +183,8 @@ tenferro-mpi              -> tenferro-tensor
 ```
 
 That list covers the published crates. The unpublished crate of the one-route
-redesign has these dependencies:
+redesign has these dependencies, and an optional one on `tenferro-gpu`, enabled by
+its `cuda` feature:
 
 ```text
 tenferro-one-route-fft    -> tenferro-core, tenferro-cpu

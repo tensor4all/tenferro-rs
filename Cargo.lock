@@ -2040,6 +2040,7 @@ version = "0.19.0"
 dependencies = [
  "criterion",
  "cudarc",
+ "hostbuf",
  "libloading 0.8.9",
  "libm",
  "num-complex",
@@ -2049,6 +2050,7 @@ dependencies = [
  "t4a-cuda-runtime",
  "t4a-hip-runtime",
  "t4a-metal-runtime",
+ "tenferro-core",
  "tenferro-core-ops",
  "tenferro-cpu",
  "tenferro-runtime",
@@ -2153,10 +2155,12 @@ name = "tenferro-one-route-fft"
 version = "0.19.0"
 dependencies = [
  "hostbuf",
+ "libloading 0.8.9",
  "num-complex",
  "rustfft",
  "tenferro-core",
  "tenferro-cpu",
+ "tenferro-gpu",
 ]
 
 [[package]]

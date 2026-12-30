@@ -116,10 +116,10 @@
 <path fill="none" stroke="#546e7a" d="M1217.5,-219.78C1217.5,-219.78 1217.5,-196.27 1217.5,-196.27"/>
 <polygon fill="#546e7a" stroke="#546e7a" points="1220.3,-196.27 1217.5,-188.27 1214.7,-196.27 1220.3,-196.27"/>
 </g>
-<!-- tenferro&#45;cpu&#45;&gt;tenferro&#45;one&#45;route&#45;fft -->
+<!-- tenferro&#45;gpu&#45;&gt;tenferro&#45;one&#45;route&#45;fft -->
 <g id="edge10" class="edge">
-<title>tenferro&#45;cpu&#45;&gt;tenferro&#45;one&#45;route&#45;fft</title>
-<path fill="none" stroke="#546e7a" d="M1203,-219.81C1203,-211.72 1203,-204 1203,-204 1203,-204 795,-204 795,-204 795,-204 795,-128.24 795,-128.24"/>
+<title>tenferro&#45;gpu&#45;&gt;tenferro&#45;one&#45;route&#45;fft</title>
+<path fill="none" stroke="#546e7a" d="M1187,-151.75C1187,-143.5 1187,-136 1187,-136 1187,-136 795,-136 795,-136 795,-136 795,-128.24 795,-128.24"/>
 <polygon fill="#546e7a" stroke="#546e7a" points="797.8,-128.24 795,-120.24 792.2,-128.24 797.8,-128.24"/>
 </g>
 <!-- tenferro&#45;cpu&#45;&gt;tenferro&#45;bf16&#45;proof -->

@@ -1,14 +1,13 @@
 //! The one validated invocation (K1) and the public calls that build it.
 
 use std::{
-    any::Any,
     fmt, mem,
     panic::{catch_unwind, AssertUnwindSafe},
 };
 
 use crate::{
     engine::Engine,
-    error::Error,
+    error::{panic_cause, Error},
     inline::{InlineVec, Slots},
     layout::Layout,
     op::{Alias, Call, Combine, Extent, Meta, Metas, Op, Operand, Shapes, Support},
@@ -745,14 +744,4 @@ fn commit_staged(
         }
     }
     Ok(())
-}
-
-#[cold]
-fn panic_cause(payload: &(dyn Any + Send)) -> String {
-    payload
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| payload.downcast_ref::<&str>().copied())
-        .unwrap_or("non-string kernel panic")
-        .to_owned()
 }

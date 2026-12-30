@@ -1,6 +1,8 @@
 {
   "CUDA engine open": {},
   "CUDA raw scope": {
+    "crates/tenferro-gpu/src/cuda/one_route/faults.rs::Cuda::break_runtime": "test hook (feature test-hooks, off in production): a panic through the runtime's own closure is the only way to cause its terminal failure on a healthy device (#3454 test 5); it enqueues nothing",
+    "crates/tenferro-gpu/src/cuda/one_route/raw.rs::Cuda::submit": "the raw scope of the validated route (#3453 E6): every submission of its engine reserves its resources and closes the scope here, also after an error or a panic",
     "crates/tenferro-gpu/src/cuda/runtime.rs::CudaRuntime::with_raw_locked": "the new CUDA path's one raw-scope entry (#2208 U1/U4): it holds the runtime's submission lock and hands the caller the runtime's own stream and registered addresses, so vendor libraries and future kernels run ordered on it",
     "crates/tenferro-gpu/src/cuda/transfer.rs::submit_download": "explicit device-to-host transfer into a pinned buffer (#2208 U1): the raw scope carries the runtime's own stream and orders the copy, and the pinned destination stays alive in the pending package until its completion is observed",
     "crates/tenferro-gpu/src/cuda/transfer.rs::upload_pending": "explicit host-to-device transfer into an existing allocation (#2208 U1): the raw scope carries the runtime's own stream and orders the copy, and the pinned source stays alive in the pending package until its completion is observed",
@@ -20,7 +22,8 @@
     "crates/tenferro-linalg/src/gpu/linalg/householder_qr.rs::concatenate_compact_typed": "CUDA linalg provider call (cuSOLVER/cuBLAS) on the engine stream: the raw scope pins the caller-held engine context for the vendor call and restores it on exit (#2206)",
     "crates/tenferro-linalg/src/gpu/linalg/householder_qr.rs::gemm_nn_typed": "CUDA linalg provider call (cuSOLVER/cuBLAS) on the engine stream: the raw scope pins the caller-held engine context for the vendor call and restores it on exit (#2206)",
     "crates/tenferro-linalg/src/gpu/linalg/householder_qr.rs::geqrf_trailing_typed": "CUDA linalg provider call (cuSOLVER/cuBLAS) on the engine stream: the raw scope pins the caller-held engine context for the vendor call and restores it on exit (#2206)",
-    "crates/tenferro-linalg/src/gpu/linalg/svd_polar.rs::svd_polar_typed": "CUDA linalg provider call (cuSOLVER/cuBLAS) on the engine stream: the raw scope pins the caller-held engine context for the vendor call and restores it on exit (#2206)"
+    "crates/tenferro-linalg/src/gpu/linalg/svd_polar.rs::svd_polar_typed": "CUDA linalg provider call (cuSOLVER/cuBLAS) on the engine stream: the raw scope pins the caller-held engine context for the vendor call and restores it on exit (#2206)",
+    "crates/tenferro-one-route-fft/src/cuda.rs::run": "cuFFT launches on the validated route (#3453 E3, E6): the submission keeps its own shares of plans that the engine bound to its stream for good, and the kernel does not wait"
   },
   "Engine implementation": {
     "crates/tenferro-cpu/src/borrowed_engine.rs::BorrowedCpuEngine": "lane carrier for CpuEngine::with_lanes (#2552 S2b); answers Unsupported for every non-linalg operation",

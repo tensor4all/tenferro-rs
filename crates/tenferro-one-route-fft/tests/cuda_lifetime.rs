@@ -1,0 +1,206 @@
+//! cuFFT plans on a real device: values, reuse and eviction (E3, E3a). That a
+//! plan is used again behind its queued work is in `cuda_retire.rs`.
+//!
+//! Run each allocator once:
+//!
+//! ```text
+//! TENFERRO_CUDA_ALLOCATOR=<vmm|pool> cargo test --locked -j4 -p tenferro-one-route-fft \
+//!   --features cuda --test cuda_lifetime -- --ignored --nocapture --test-threads=1
+//! ```
+//!
+//! The counters of plans belong to the process, so the tests need one thread. A
+//! test fails without a device; it never skips itself.
+
+#![cfg(feature = "cuda")]
+
+mod device;
+
+use device::{close, compact, on_device, plans, stats, tensor, values};
+use num_complex::{Complex, Complex32, Complex64};
+use tenferro_core::op::{apply, Input};
+use tenferro_cpu::one_route::serial;
+use tenferro_gpu::cuda::cudarc::driver::sys;
+use tenferro_one_route_fft::{cuda::plan_stats, C2c, Direction, Normalisation};
+
+/// An unscaled transform.
+fn fft(axis: isize, direction: Direction) -> C2c {
+    let normalisation = match direction {
+        Direction::Forward => Normalisation::Backward,
+        Direction::Inverse => Normalisation::Forward,
+    };
+    C2c {
+        axis,
+        direction,
+        normalisation,
+    }
+}
+
+const BOTH: [Direction; 2] = [Direction::Forward, Direction::Inverse];
+
+#[test]
+#[ignore = "requires CUDA"]
+fn transforms_agree_with_the_cpu_on_every_axis() {
+    on_device(|mut gpu| {
+        let shapes: [&[usize]; 8] = [
+            &[8],
+            &[12],
+            &[31],
+            &[3, 5, 1],
+            &[3, 5, 2],
+            &[3, 5, 4],
+            &[1, 5, 1],
+            &[2, 3, 4, 5],
+        ];
+        for dims in shapes {
+            let x = tensor(dims);
+            let single: Vec<Complex32> = values::<Complex64>(&x)
+                .iter()
+                .map(|v| Complex::new(v.re as f32, v.im as f32))
+                .collect();
+            let single = compact(dims, &single);
+            for axis in 0..dims.len() as isize {
+                for op in BOTH.map(|direction| fft(axis, direction)) {
+                    let there = x.to_device(&mut gpu).unwrap();
+                    let cpu = apply(&op, &mut serial(), [&x]).unwrap();
+                    let y = apply(&op, &mut gpu, [&there]).unwrap();
+                    close(&y.to_host(&mut gpu).unwrap(), &cpu);
+                    // The operand is unchanged, and then transformed in place.
+                    close(&there.to_host(&mut gpu).unwrap(), &x);
+                    let y = apply(&op, &mut gpu, [Input::from(there)]).unwrap();
+                    close(&y.to_host(&mut gpu).unwrap(), &cpu);
+
+                    let cpu = apply(&op, &mut serial(), [&single]).unwrap();
+                    let there = single.to_device(&mut gpu).unwrap();
+                    let y = apply(&op, &mut gpu, [&there]).unwrap();
+                    close(&y.to_host(&mut gpu).unwrap(), &cpu);
+                }
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn an_operand_may_start_inside_its_memory_or_be_empty() {
+    on_device(|mut gpu| {
+        let op = fft(0, Direction::Forward);
+        let x = tensor(&[6, 5]);
+        let there = x.to_device(&mut gpu).unwrap();
+        let part = apply(&op, &mut gpu, [&there.slice(1, 2..4, 1).unwrap()]).unwrap();
+        let cpu = apply(&op, &mut serial(), [&x.slice(1, 2..4, 1).unwrap()]).unwrap();
+        close(&part.to_host(&mut gpu).unwrap(), &cpu);
+
+        let (plans_before, before) = (plan_stats(), stats(&mut gpu).barriers);
+        let empty = compact(&[6, 0], &[] as &[Complex64]);
+        let empty = empty.to_device(&mut gpu).unwrap();
+        let y = apply(&op, &mut gpu, [&empty]).unwrap();
+        assert_eq!(y.layout().dims(), [6, 0]);
+        assert_eq!(plans(plans_before), [0, 0, 0]);
+        assert_eq!(stats(&mut gpu).barriers, before);
+    });
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn extents_that_differ_only_in_blocks_share_one_plan() {
+    on_device(|mut gpu| {
+        let op = fft(1, Direction::Forward);
+        let before = plan_stats();
+        for _ in 0..10 {
+            for dims in [[3, 5, 1], [3, 5, 2]] {
+                let x = tensor(&dims);
+                let cpu = apply(&op, &mut serial(), [&x]).unwrap();
+                let there = x.to_device(&mut gpu).unwrap();
+                let y = apply(&op, &mut gpu, [&there]).unwrap();
+                close(&y.to_host(&mut gpu).unwrap(), &cpu);
+            }
+        }
+        let leases = gpu.lease_stats();
+        println!("plans {:?}, reused {}", plans(before), leases.hits);
+        assert_eq!((plans(before), leases.hits), ([1, 0, 0], 19));
+    });
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn a_full_cache_destroys_every_evicted_plan_once() {
+    on_device(|gpu| {
+        let mut gpu = gpu.with_lease_limit(1);
+        let op = fft(0, Direction::Forward);
+        let cases = [8, 12].map(|len| {
+            let x = tensor(&[len, 3]);
+            let cpu = apply(&op, &mut serial(), [&x]).unwrap();
+            (x.to_device(&mut gpu).unwrap(), cpu)
+        });
+        let (before, idle) = (plan_stats(), stats(&mut gpu));
+        for call in 0..100 {
+            let (x, cpu) = &cases[call % 2];
+            let y = apply(&op, &mut gpu, [x]).unwrap();
+            close(&y.to_host(&mut gpu).unwrap(), cpu);
+        }
+        println!("plans {:?}, {:?}", plans(before), gpu.lease_stats());
+        assert_eq!(plans(before), [100, 99, 0]);
+        gpu.clear_caches();
+        assert_eq!(plans(before), [100, 100, 0]);
+        // Their work areas are gone too.
+        let after = stats(&mut gpu);
+        assert_eq!(after.live_allocations, idle.live_allocations);
+        assert_eq!(after.live_bytes, idle.live_bytes);
+    });
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn a_chain_of_transforms_in_place_reuses_its_plans_and_allocates_nothing() {
+    on_device(|mut gpu| {
+        let len = 16;
+        let x = tensor(&[len, 8]);
+        let mut y = x.to_device(&mut gpu).unwrap();
+        let before = plan_stats();
+        let mut warm = None;
+        for round in 0..10 {
+            for direction in BOTH {
+                y = apply(&fft(0, direction), &mut gpu, [Input::from(y)]).unwrap();
+            }
+            let now = stats(&mut gpu);
+            let warm = warm.get_or_insert(now);
+            assert_eq!(now.live_bytes, warm.live_bytes, "round {round}");
+            assert_eq!(now.barriers, warm.barriers);
+        }
+        // Each round multiplied the values by the length, because these
+        // transforms do not scale.
+        let factor = (len as f64).powi(-10);
+        let host = values::<Complex64>(&y.to_host(&mut gpu).unwrap());
+        let host: Vec<Complex64> = host.iter().map(|v| v * factor).collect();
+        close(&compact(&[len, 8], &host), &x);
+        println!("plans {:?}, {:?}", plans(before), gpu.lease_stats());
+        assert_eq!(plans(before), [2, 0, 0]);
+        assert_eq!(gpu.lease_stats().hits, 18);
+    });
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn an_engine_destroys_its_plans_when_it_goes_without_a_current_context() {
+    on_device(|mut gpu| {
+        let before = plan_stats();
+        let x = tensor(&[8]).to_device(&mut gpu).unwrap();
+        let y = BOTH.map(|direction| apply(&fft(0, direction), &mut gpu, [&x]).unwrap());
+        assert_eq!(plans(before), [2, 0, 0]);
+        assert_eq!(current_context(), 0);
+        drop(gpu);
+        assert_eq!(plans(before), [2, 2, 0]);
+        assert_eq!(current_context(), 0);
+        // The tensors outlive the engine and its plans.
+        drop((x, y));
+    });
+}
+
+fn current_context() -> usize {
+    let mut context = std::ptr::null_mut();
+    // SAFETY: the driver writes one address.
+    unsafe { sys::cuCtxGetCurrent(&mut context) }
+        .result()
+        .unwrap();
+    context as usize
+}

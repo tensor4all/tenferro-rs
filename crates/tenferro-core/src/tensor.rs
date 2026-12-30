@@ -78,8 +78,16 @@ pub enum DType {
 
 impl DType {
     /// Size of one element in bytes; external elements have none.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::tensor::{DType, ExternalType};
+    /// assert_eq!(DType::C64.size(), Some(16));
+    /// assert_eq!(DType::External(ExternalType::of::<String>()).size(), None);
+    /// ```
     #[inline]
-    pub(crate) const fn size(self) -> Option<usize> {
+    pub const fn size(self) -> Option<usize> {
         Some(match self {
             Self::Bool => 1,
             Self::F32 | Self::I32 => 4,
@@ -966,10 +974,7 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
     /// ```
     #[inline]
     pub fn device<M: DeviceMemory>(&self) -> Option<&M> {
-        let Storage::Device(block) = &self.storage else {
-            return None;
-        };
-        (block.memory() as &dyn std::any::Any).downcast_ref()
+        self.storage.device()
     }
 
     /// The external payload, if it is a `T`.

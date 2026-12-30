@@ -13,8 +13,9 @@ are:
                                         prepared-program target
   * `CUDA engine open`                - `CudaEngine::open`: opens a device and
                                         creates the engine's stream and memory
-  * `CUDA raw scope`                  - `with_raw`: enters the raw CubeCL/CUDA
-                                        context through the engine's stream
+  * `CUDA raw scope`                  - `with_raw`, `with_plans`: enters the raw
+                                        CubeCL/CUDA context through the engine's
+                                        stream
 
 The definition of each mechanism may live in library code; every *call* in
 library code must sit inside an allowlisted function or impl. The allowlist maps
@@ -50,7 +51,7 @@ MECHANISMS: dict[str, tuple[str, tuple[str, ...]]] = {
     "Engine implementation": (IMPL_ENGINE, ("Engine",)),
     "ExecutionEngine implementation": (IMPL_EXECUTION_ENGINE, ("ExecutionEngine",)),
     "CUDA engine open": (r"\bCudaEngine\s*::\s*open\b", ()),
-    "CUDA raw scope": (r"\bwith_raw\b", ()),
+    "CUDA raw scope": (r"\bwith_(?:raw|plans)\b", ()),
 }
 
 # mechanism -> definition pattern. A mechanism with no call site in the tree is
@@ -452,6 +453,10 @@ fn launch(engine: &mut CudaEngine) -> Result<()> {
     })
 }
 
+fn launch_plans(e: &mut Execution<'_>) -> Result<()> {
+    e.with_plans(&mut plans, |_, plans| plans[0].launch())
+}
+
 impl CudaEngine {
     fn with_raw_on_stream(&mut self) {}
 }
@@ -509,7 +514,10 @@ def self_test() -> int:
     raw = sites(SELF_TEST_RAW_SCOPE)
     if ("CUDA raw scope", "launch") not in raw:
         failures.append("a `with_raw` call must be reported with its function")
-    if any(mechanism == "CUDA raw scope" and site != "launch" for mechanism, site in raw):
+    if ("CUDA raw scope", "launch_plans") not in raw:
+        failures.append("a `with_plans` call must be reported with its function")
+    launches = ("launch", "launch_plans")
+    if any(mechanism == "CUDA raw scope" and site not in launches for mechanism, site in raw):
         failures.append("`with_raw_on_stream` must not be reported as the raw entry")
 
     cfg_test = sites(SELF_TEST_CFG_TEST)

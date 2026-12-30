@@ -1,4 +1,5 @@
-//! Stage 1 complex FFT for the validated host route.
+//! Stage 1 complex FFT for the validated route: on the host, and with the
+//! feature `cuda` on a CUDA engine.
 //!
 //! ```
 //! use num_complex::Complex64;
@@ -17,14 +18,17 @@
 //! # Ok::<(), tenferro_core::op::Error>(())
 //! ```
 
+#[cfg(feature = "cuda")]
+pub mod cuda;
+
 use num_complex::Complex;
 use rustfft::{Fft, FftDirection, FftNum, FftPlanner};
 use std::sync::Arc;
 use tenferro_core::{
-    engine::Execution,
-    op::{Alias, AliasKind, Call, Dim, Error, Meta, Metas, Op, Operand, Shapes},
-    target::Target,
-    tensor::{DType, Element},
+    engine::{EngineTarget, Execution, Workspace},
+    op::{Alias, AliasKind, Call, Dim, Error, Meta, Metas, Op, Operand, Shapes, Support},
+    target::{Target, TargetMeta},
+    tensor::{DType, Element, View},
 };
 use tenferro_cpu::one_route::CpuExt;
 
@@ -100,7 +104,13 @@ pub struct C2c {
 struct Plan<T> {
     fft: Arc<dyn Fft<T>>,
     scratch_len: usize,
+    /// For the transform that reads its input from another buffer.
+    direct_scratch_len: usize,
 }
+
+/// Shortest transform that reads the operand of a caller destination directly.
+/// At 64 elements the gain was within the noise on one of two cores.
+const DIRECT_LEN: usize = 256;
 
 impl C2c {
     #[inline]
@@ -125,6 +135,20 @@ impl C2c {
         }
     }
 
+    #[inline]
+    fn on_host(
+        &self,
+        e: &mut Execution<'_>,
+        x: Operand<'_>,
+        y: &mut Target<'_>,
+    ) -> Result<(), Error> {
+        match y.dtype() {
+            DType::C32 => self.host::<f32>(e, x, y),
+            DType::C64 => self.host::<f64>(e, x, y),
+            _ => Err(Error::Unsupported),
+        }
+    }
+
     fn host<T: FftNum>(
         &self,
         e: &mut Execution<'_>,
@@ -145,12 +169,24 @@ impl C2c {
             };
             let fft = FftPlanner::<T>::new().plan_fft(n, direction);
             let scratch_len = fft.get_inplace_scratch_len();
-            Ok(Arc::new(Plan { fft, scratch_len }))
+            let direct_scratch_len = fft.get_immutable_scratch_len();
+            Ok(Arc::new(Plan {
+                fft,
+                scratch_len,
+                direct_scratch_len,
+            }))
         })?;
         let scale = match self.scale(n) {
             Some(scale) => Some(T::from_f64(scale).ok_or(Error::Unsupported)?),
             None => None,
         };
+        if n >= DIRECT_LEN && inner == 1 && !y.is_fresh() && !y.is_donated() {
+            if let Operand::Read { view, conj: false } = x {
+                if view.layout().is_contiguous() && y.layout().is_compact() {
+                    return transform_into(&plan, &mut work, view, y, scale);
+                }
+            }
+        }
         if let Operand::Read { view, .. } = x {
             if !view.layout().is_contiguous() {
                 work.count_packed(y.layout().dims().iter().product());
@@ -187,6 +223,44 @@ impl C2c {
     }
 }
 
+/// Transforms contiguous lanes from the operand into a compact destination of
+/// the caller, without the copy that a transform in place needs.
+///
+/// A fresh output does not take this way: its elements are uninitialised, and
+/// the provider accepts only initialised ones.
+#[inline(never)]
+fn transform_into<T: FftNum>(
+    plan: &Plan<T>,
+    work: &mut Workspace<'_>,
+    x: View<'_>,
+    y: &mut Target<'_>,
+    scale: Option<T>,
+) -> Result<(), Error>
+where
+    Complex<T>: Element,
+{
+    let x = x.map()?;
+    let x = x.host::<Complex<T>>()?;
+    let mut target = y.acquire_mut::<Complex<T>>()?;
+    let values = target.as_mut_slice();
+    if x.data().len() != values.len() {
+        return Err(Error::Shape);
+    }
+    if !values.is_empty() {
+        let zero = Complex::new(T::zero(), T::zero());
+        let scratch = work.scratch(plan.direct_scratch_len, zero)?;
+        plan.fft
+            .process_immutable_with_scratch(x.data(), values, scratch);
+        if let Some(scale) = scale {
+            values.iter_mut().for_each(|value| *value = *value * scale);
+        }
+    }
+    // SAFETY (K2): the target is compact, so its elements are exactly
+    // `values`, and the provider wrote the transform of every lane to them.
+    unsafe { target.finish() };
+    Ok(())
+}
+
 impl Op for C2c {
     #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
@@ -210,18 +284,31 @@ impl Op for C2c {
         }]
     }
 
+    /// The same on the host and on CUDA. A device of another backend refuses
+    /// the call in `run`.
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        if !target.is_host() && !cfg!(feature = "cuda") {
+            Support::Unsupported
+        } else if y.iter().all(TargetMeta::is_compact_overwrite) {
+            Support::Native
+        } else {
+            Support::WithTemporary
+        }
+    }
+
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         let (mut e, x, y) = call.open(self)?;
-        if e.cpu().is_none() {
-            return Err(Error::Unsupported);
-        }
         let ([x], [y]) = (x, y) else {
             return Err(Error::Shape);
         };
-        match y.dtype() {
-            DType::C32 => self.host::<f32>(&mut e, *x, y),
-            DType::C64 => self.host::<f64>(&mut e, *x, y),
-            _ => Err(Error::Unsupported),
+        if e.cpu().is_none() {
+            #[cfg(feature = "cuda")]
+            {
+                return cuda::transform(&mut e, self, *x, y);
+            }
+            #[cfg(not(feature = "cuda"))]
+            return Err(Error::Unsupported);
         }
+        self.on_host(&mut e, *x, y)
     }
 }

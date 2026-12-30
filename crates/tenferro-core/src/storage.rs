@@ -44,6 +44,15 @@ impl Storage {
         matches!(self, Self::Vacant)
     }
 
+    /// The device memory, if it is a backend's `M`.
+    #[inline]
+    pub(crate) fn device<M: DeviceMemory>(&self) -> Option<&M> {
+        let Self::Device(block) = self else {
+            return None;
+        };
+        (block.memory() as &dyn Any).downcast_ref()
+    }
+
     /// K3b: storage that may be written through this handle alone. The answer
     /// lasts for a caller that owns the tensor or borrows it exclusively, as
     /// the entry does with destinations and consumed operands.

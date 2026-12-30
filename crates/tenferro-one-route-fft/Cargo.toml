@@ -6,11 +6,19 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# The CUDA kernel of the FFT and its tests.
+cuda = ["dep:libloading", "dep:tenferro-gpu"]
+# Failures of cuFFT and of the engine that a test can cause.
+test-hooks = ["tenferro-gpu?/test-hooks"]
+
 [dependencies]
+libloading = { workspace = true, optional = true }
 num-complex.workspace = true
 rustfft = "6.4.1"
 tenferro-core = { path = "../tenferro-core" }
 tenferro-cpu = { path = "../tenferro-cpu" }
+tenferro-gpu = { path = "../tenferro-gpu", optional = true, features = ["cuda"] }
 
 [dev-dependencies]
 hostbuf.workspace = true
