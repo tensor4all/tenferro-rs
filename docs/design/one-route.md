@@ -230,6 +230,6 @@ The limit is 60 ns above a bare `rustfft` call with its output allocation, at n 
 ## Open: CUDA
 
 - The upstream test in which the source of a copy recovers while the destination still reads (#3454, fault 6).
-- The measurement that decides between waiting and retiring for cuFFT (E3).
+- The FFT device tests at a commit in which `C2c` retires its plans (E3).
 
 These run on the project's A100 host.
