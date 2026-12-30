@@ -135,6 +135,20 @@ impl C2c {
         }
     }
 
+    #[inline]
+    fn on_host(
+        &self,
+        e: &mut Execution<'_>,
+        x: Operand<'_>,
+        y: &mut Target<'_>,
+    ) -> Result<(), Error> {
+        match y.dtype() {
+            DType::C32 => self.host::<f32>(e, x, y),
+            DType::C64 => self.host::<f64>(e, x, y),
+            _ => Err(Error::Unsupported),
+        }
+    }
+
     fn host<T: FftNum>(
         &self,
         e: &mut Execution<'_>,
@@ -290,18 +304,11 @@ impl Op for C2c {
         if e.cpu().is_none() {
             #[cfg(feature = "cuda")]
             {
-                let dims = y.layout().dims();
-                let axis = self.axis(dims.len())?;
-                let scale = self.scale(dims[axis]);
-                return cuda::transform(&mut e, axis, self.direction, scale, *x, y);
+                return cuda::transform(&mut e, self, cuda::Form::Wait, *x, y);
             }
             #[cfg(not(feature = "cuda"))]
             return Err(Error::Unsupported);
         }
-        match y.dtype() {
-            DType::C32 => self.host::<f32>(&mut e, *x, y),
-            DType::C64 => self.host::<f64>(&mut e, *x, y),
-            _ => Err(Error::Unsupported),
-        }
+        self.on_host(&mut e, *x, y)
     }
 }

@@ -14,7 +14,7 @@ use std::{
 use tenferro_core::op::Error;
 use tenferro_gpu::cuda::{
     cudarc::driver::sys::{CUdeviceptr, CUstream},
-    one_route::{Context, Cuda, Memory, Scope},
+    one_route::{self, Context, Cuda, Memory, Scope},
 };
 
 use super::ffi::{self, check, Cufft, Handle};
@@ -40,7 +40,8 @@ pub(super) struct Key {
     pub(super) work_area_limit: Option<usize>,
 }
 
-/// A cuFFT plan, its work area and the context of both.
+/// The plan of the form that waits: a cuFFT plan, its work area and the context
+/// of both.
 ///
 /// Whoever drops it has proven that the device does not use it any more.
 pub(super) struct Plan {
@@ -52,17 +53,9 @@ pub(super) struct Plan {
 impl Plan {
     /// Makes a plan for at most `key.batch` lines.
     pub(super) fn new(cuda: &mut Cuda, key: &Key) -> Result<Self, Error> {
-        let cufft = Cufft::load()?;
-        let context = cuda.context()?;
-        let vendor = context.enter(|| Vendor::new(cufft, key))??;
-        let bytes = vendor.work_area;
-        CREATED.fetch_add(1, Ordering::Relaxed);
-        let vendor = Retained {
-            vendor: ManuallyDrop::new(vendor),
-            context,
-        };
+        let vendor = Retained::new(cuda, key)?;
         // Some plans need no work area, but cuFFT still wants a valid address.
-        let area = cuda.memory(bytes.max(1))?;
+        let area = cuda.memory(vendor.vendor.work_area.max(1))?;
         Ok(Self { vendor, area })
     }
 
@@ -85,14 +78,63 @@ impl Plan {
     /// addresses are equal exactly if the key says `in_place`.
     pub(super) unsafe fn launch(&self, from: CUdeviceptr, to: CUdeviceptr) -> Result<(), Error> {
         // SAFETY: forwarded to the caller.
-        unsafe { self.vendor.vendor.launch(from, to) }
+        unsafe { self.vendor.launch(from, to) }
+    }
+}
+
+/// The plan of the form that does not wait. The engine bound it for good, and
+/// destroys it after its last submission.
+pub(super) struct StreamPlan {
+    bound: one_route::StreamPlan<Retained>,
+    lines: usize,
+}
+
+impl StreamPlan {
+    /// Makes a plan for at most `key.batch` lines.
+    pub(super) fn new(cuda: &mut Cuda, key: &Key) -> Result<Self, Error> {
+        let vendor = Retained::new(cuda, key)?;
+        let (lines, bytes) = (vendor.vendor.lines, vendor.vendor.work_area);
+        let bind = |plan: &Retained, stream, area| plan.vendor.bind(stream, area);
+        let bound = cuda.stream_plan(vendor, bytes, bind)?;
+        Ok(Self { bound, lines })
+    }
+
+    /// The lines that one launch transforms.
+    pub(super) fn lines(&self) -> usize {
+        self.lines
+    }
+
+    pub(super) fn bound(&mut self) -> &mut one_route::StreamPlan<Retained> {
+        &mut self.bound
     }
 }
 
 /// A plan that enters its context to be destroyed.
-struct Retained {
+pub(super) struct Retained {
     vendor: ManuallyDrop<Vendor>,
     context: Context,
+}
+
+impl Retained {
+    fn new(cuda: &mut Cuda, key: &Key) -> Result<Self, Error> {
+        let cufft = Cufft::load()?;
+        let context = cuda.context()?;
+        let vendor = context.enter(|| Vendor::new(cufft, key))??;
+        CREATED.fetch_add(1, Ordering::Relaxed);
+        Ok(Self {
+            vendor: ManuallyDrop::new(vendor),
+            context,
+        })
+    }
+
+    /// Enqueues one launch.
+    ///
+    /// # Safety
+    /// As for [`Plan::launch`].
+    pub(super) unsafe fn launch(&self, from: CUdeviceptr, to: CUdeviceptr) -> Result<(), Error> {
+        // SAFETY: forwarded to the caller.
+        unsafe { self.vendor.launch(from, to) }
+    }
 }
 
 impl Drop for Retained {
