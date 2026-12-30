@@ -2161,6 +2161,7 @@ dependencies = [
  "tenferro-core",
  "tenferro-cpu",
  "tenferro-gpu",
+ "threadteam",
 ]
 
 [[package]]

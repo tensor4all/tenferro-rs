@@ -3,6 +3,7 @@
 use std::{
     any::Any,
     fmt,
+    mem::MaybeUninit,
     panic::{catch_unwind, AssertUnwindSafe},
     sync::Arc,
 };
@@ -14,12 +15,14 @@ use crate::{
     layout::Layout,
     op::{self, Input, Op},
     plan::{Leases, Plans},
+    scratch::Scratch,
     storage::{DeviceBlock, DeviceMemory, Domain, HostPool, Native, Storage},
     target::{SubmissionToken, Target, TargetMode},
-    tensor::{DType, Tensor, TensorError, View},
+    tensor::{DType, Tensor, View},
 };
 
 pub use crate::{
+    lane::Lane,
     plan::{CacheStats, Lease, PlanCache, PlanKey, PlanRef},
     transfer::HostBytes,
 };
@@ -440,6 +443,17 @@ pub struct Usage {
     pub scratch_bytes: usize,
 }
 
+impl Usage {
+    /// This together with what a lane did.
+    pub(crate) fn and(self, lane: Self) -> Self {
+        Self {
+            packed: self.packed + lane.packed,
+            staged: self.staged + lane.staged,
+            scratch_bytes: self.scratch_bytes.max(lane.scratch_bytes),
+        }
+    }
+}
+
 /// What the caches of an engine keep for reuse now.
 ///
 /// # Examples
@@ -456,7 +470,7 @@ pub struct CacheUsage {
     pub pool_blocks: usize,
     /// Payload bytes of those blocks.
     pub pool_bytes: usize,
-    /// Payload bytes of the scratch buffers.
+    /// Payload bytes of the scratch buffers, with those kept for lanes (E4).
     pub scratch_bytes: usize,
     /// Immutable plans. The cache cannot know the size of a plan.
     pub plans: usize,
@@ -484,15 +498,18 @@ pub struct Engine {
     plans: Plans,
     shared_plans: bool,
     leases: Leases,
-    scratch: Vec<Scratch>,
+    scratch: Scratch,
     usage: Usage,
 }
 
-/// One scratch buffer, a `Vec` of its element type.
-#[derive(Debug)]
-struct Scratch {
-    bytes: usize,
-    buffer: Erased<Box<dyn Any>>,
+/// The parts of a host engine that a split borrows side by side (E4).
+pub(crate) struct LaneParts<'a> {
+    pub(crate) device: &'a mut Erased<Box<dyn Device>>,
+    pub(crate) pool: &'a HostPool,
+    pub(crate) plans: &'a Plans,
+    pub(crate) leases: &'a Leases,
+    pub(crate) scratch: &'a mut Scratch,
+    pub(crate) usage: &'a mut Usage,
 }
 
 impl Engine {
@@ -515,8 +532,46 @@ impl Engine {
             plans: Plans::new(PlanCache::new(DEFAULT_PLANS)),
             shared_plans: false,
             leases: Leases::new(DEFAULT_LEASES),
-            scratch: Vec::new(),
+            scratch: Scratch::default(),
             usage: Usage::default(),
+        }
+    }
+
+    /// The engine of one lane (E4). Its plan cache belongs to the split
+    /// engine, so a recovery of the lane keeps it.
+    pub(crate) fn for_lane(
+        device: impl Device,
+        pool: HostPool,
+        plans: Plans,
+        leases: Leases,
+        scratch: Scratch,
+    ) -> Self {
+        Self {
+            target: device.target(),
+            device: Erased::device(device),
+            pool,
+            broken: None,
+            plans,
+            shared_plans: true,
+            leases,
+            scratch,
+            usage: Usage::default(),
+        }
+    }
+
+    /// What a lane leaves behind.
+    pub(crate) fn into_lane(self) -> (Scratch, Usage, Option<String>) {
+        (self.scratch, self.usage, self.broken)
+    }
+
+    pub(crate) fn lane_parts(&mut self) -> LaneParts<'_> {
+        LaneParts {
+            device: &mut self.device,
+            pool: &self.pool,
+            plans: &self.plans,
+            leases: &self.leases,
+            scratch: &mut self.scratch,
+            usage: &mut self.usage,
         }
     }
 
@@ -583,6 +638,21 @@ impl Engine {
     #[inline]
     pub fn target(&self) -> &EngineTarget {
         &self.target
+    }
+
+    /// The backend of a host engine, if it is a `D`. That of a device is lent
+    /// only to a running call, by [`Execution::device`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::engine::{Device, Engine};
+    /// struct Host;
+    /// impl Device for Host {}
+    /// assert!(Engine::new(Host).host_device::<Host>().is_some());
+    /// ```
+    pub fn host_device<D: Device>(&self) -> Option<&D> {
+        self.device.downcast_ref().filter(|_| self.target.is_host())
     }
 
     /// The host pool of this engine.
@@ -656,7 +726,7 @@ impl Engine {
         CacheUsage {
             pool_blocks: pool.idle_blocks,
             pool_bytes: pool.idle_bytes,
-            scratch_bytes: self.scratch.iter().map(|scratch| scratch.bytes).sum(),
+            scratch_bytes: self.scratch.kept(),
             plans: self.plans.cache.stats().cached,
             leases: self.leases.stats().cached,
         }
@@ -678,7 +748,7 @@ impl Engine {
     /// ```
     pub fn clear_caches(&mut self) {
         self.pool.clear();
-        self.scratch.clear();
+        self.scratch = Scratch::default();
         self.leases.clear();
         self.plans.forget();
         if !self.shared_plans {
@@ -935,6 +1005,32 @@ impl Execution<'_> {
         Some((engine.device.downcast_mut()?, plans))
     }
 
+    /// The backend for exclusive use together with the scratch of the engine,
+    /// so that a kernel can use both at once.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::{engine::{Device, Execution}, op::Error};
+    /// struct Host { calls: usize }
+    /// impl Device for Host {}
+    /// fn kernel(e: &mut Execution<'_>) -> Result<(), Error> {
+    ///     let (host, mut work) = e.device_and_workspace::<Host>().ok_or(Error::Unsupported)?;
+    ///     work.scratch(4, 0.0_f64)?.fill(1.0);
+    ///     host.calls += 1;
+    ///     Ok(())
+    /// }
+    /// ```
+    #[inline]
+    pub fn device_and_workspace<D: Device>(&mut self) -> Option<(&mut D, Workspace<'_>)> {
+        let engine = &mut *self.0;
+        let workspace = Workspace {
+            scratch: &mut engine.scratch,
+            usage: &mut engine.usage,
+        };
+        Some((engine.device.downcast_mut()?, workspace))
+    }
+
     /// Allocates uninitialised device memory for the kernel's own use, such as
     /// a packed operand.
     ///
@@ -1146,7 +1242,8 @@ impl Execution<'_> {
     /// keep what the last user left.
     ///
     /// # Errors
-    /// Returns [`TensorError::HostAllocation`] if the request is larger than
+    /// Returns [`TensorError::HostAllocation`](crate::tensor::TensorError::HostAllocation)
+    /// if the request is larger than
     /// the address space or memory is exhausted. The engine stays usable and
     /// keeps the scratch it has.
     ///
@@ -1159,9 +1256,49 @@ impl Execution<'_> {
     /// }
     /// ```
     #[inline]
-    pub fn scratch<T: Copy + 'static>(&mut self, len: usize, value: T) -> Result<&mut [T], Error> {
+    pub fn scratch<T: Copy + Send + 'static>(
+        &mut self,
+        len: usize,
+        value: T,
+    ) -> Result<&mut [T], Error> {
         let engine = &mut *self.0;
-        scratch(&mut engine.scratch, &mut engine.usage, len, value)
+        engine.scratch.typed(&mut engine.usage, len, value)
+    }
+
+    /// Borrows reusable scratch of `len` bytes, aligned to 64 bytes, for a
+    /// provider that takes raw memory. It holds no values: whoever uses it
+    /// writes a byte before reading it (S6). It is separate from the buffers of
+    /// [`scratch`](Self::scratch).
+    ///
+    /// # Errors
+    /// Returns [`TensorError::HostAllocation`](crate::tensor::TensorError::HostAllocation)
+    /// as [`scratch`](Self::scratch) does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::{engine::Execution, op::Error};
+    /// fn sum(e: &mut Execution<'_>) -> Result<u8, Error> {
+    ///     let bytes = e.byte_scratch(3)?;
+    ///     Ok(bytes.iter_mut().map(|byte| *byte.write(2)).sum())
+    /// }
+    /// ```
+    ///
+    /// The borrow ends before the next use of the engine:
+    ///
+    /// ```compile_fail,E0499
+    /// use tenferro_core::{engine::Execution, op::Error};
+    /// fn two(e: &mut Execution<'_>) -> Result<(), Error> {
+    ///     let first = e.byte_scratch(8)?;
+    ///     let second = e.byte_scratch(8)?;
+    ///     first[0] = second[0];
+    ///     Ok(())
+    /// }
+    /// ```
+    #[inline]
+    pub fn byte_scratch(&mut self, len: usize) -> Result<&mut [MaybeUninit<u8>], Error> {
+        let engine = &mut *self.0;
+        engine.scratch.bytes(&mut engine.usage, len)
     }
 }
 
@@ -1292,7 +1429,8 @@ impl fmt::Debug for DeviceScratch {
 }
 
 /// The scratch of an engine while one of its plans is lent; see
-/// [`Execution::plan_with_workspace`].
+/// [`Execution::plan_with_workspace`] and
+/// [`Execution::device_and_workspace`].
 ///
 /// # Examples
 ///
@@ -1302,9 +1440,8 @@ impl fmt::Debug for DeviceScratch {
 ///     work.scratch(8, 0.0)
 /// }
 /// ```
-#[derive(Debug)]
 pub struct Workspace<'a> {
-    scratch: &'a mut Vec<Scratch>,
+    scratch: &'a mut Scratch,
     usage: &'a mut Usage,
 }
 
@@ -1312,8 +1449,8 @@ impl Workspace<'_> {
     /// As [`Execution::scratch`].
     ///
     /// # Errors
-    /// Returns [`TensorError::HostAllocation`] if the request cannot be
-    /// served.
+    /// Returns [`TensorError::HostAllocation`](crate::tensor::TensorError::HostAllocation)
+    /// if the request cannot be served.
     ///
     /// # Examples
     ///
@@ -1324,8 +1461,31 @@ impl Workspace<'_> {
     /// }
     /// ```
     #[inline]
-    pub fn scratch<T: Copy + 'static>(&mut self, len: usize, value: T) -> Result<&mut [T], Error> {
-        scratch(self.scratch, self.usage, len, value)
+    pub fn scratch<T: Copy + Send + 'static>(
+        &mut self,
+        len: usize,
+        value: T,
+    ) -> Result<&mut [T], Error> {
+        self.scratch.typed(self.usage, len, value)
+    }
+
+    /// As [`Execution::byte_scratch`].
+    ///
+    /// # Errors
+    /// Returns [`TensorError::HostAllocation`](crate::tensor::TensorError::HostAllocation)
+    /// if the request cannot be served.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::{engine::Workspace, op::Error};
+    /// fn length(work: &mut Workspace<'_>) -> Result<usize, Error> {
+    ///     Ok(work.byte_scratch(100)?.len())
+    /// }
+    /// ```
+    #[inline]
+    pub fn byte_scratch(&mut self, len: usize) -> Result<&mut [MaybeUninit<u8>], Error> {
+        self.scratch.bytes(self.usage, len)
     }
 
     /// As [`Execution::count_packed`].
@@ -1341,38 +1501,11 @@ impl Workspace<'_> {
     }
 }
 
-#[inline]
-fn scratch<'a, T: Copy + 'static>(
-    buffers: &'a mut Vec<Scratch>,
-    usage: &mut Usage,
-    len: usize,
-    value: T,
-) -> Result<&'a mut [T], Error> {
-    let of_type = |scratch: &Scratch| scratch.buffer.is::<Vec<T>>();
-    let index = match buffers.iter().position(of_type) {
-        Some(index) => index,
-        None => {
-            buffers.push(Scratch {
-                bytes: 0,
-                buffer: Erased::empty_vec::<T>(),
-            });
-            buffers.len() - 1
-        }
-    };
-    let scratch = &mut buffers[index];
-    match scratch.buffer.downcast_mut::<Vec<T>>() {
-        Some(buffer) => {
-            if buffer.len() < len {
-                buffer
-                    .try_reserve_exact(len - buffer.len())
-                    .map_err(|_| TensorError::HostAllocation)?;
-                buffer.resize(len, value);
-                scratch.bytes = len * size_of::<T>();
-            }
-            let scratch = &mut buffer[..len];
-            usage.scratch_bytes = size_of_val(scratch).max(usage.scratch_bytes);
-            Ok(scratch)
-        }
-        None => unreachable!("scratch is stored under its own type"),
+impl fmt::Debug for Workspace<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Workspace")
+            .field("scratch_bytes", &self.scratch.kept())
+            .field("usage", &self.usage)
+            .finish()
     }
 }

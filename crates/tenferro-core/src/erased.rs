@@ -51,9 +51,9 @@ impl Shared {
     }
 }
 
-impl Erased<Box<dyn Any>> {
+impl Erased<Box<dyn Any + Send>> {
     /// A `Vec<T>` without elements.
-    pub(crate) fn empty_vec<T: 'static>() -> Self {
+    pub(crate) fn empty_vec<T: Send + 'static>() -> Self {
         Self::pointing_to::<Vec<T>>(Box::new(Vec::<T>::new()))
     }
 }

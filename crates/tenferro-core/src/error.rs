@@ -76,6 +76,9 @@ pub enum Error {
     /// left whose completion is unknown. The engine stays usable (E5).
     #[error("device error: {0}")]
     Device(String),
+    /// An engine cannot be split into the requested lanes (E4). Nothing ran.
+    #[error("invalid lanes: {0}")]
+    Lanes(String),
     /// The tensor cannot be constructed or mapped.
     #[error(transparent)]
     Tensor(#[from] TensorError),

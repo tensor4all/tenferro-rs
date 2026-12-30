@@ -27,7 +27,7 @@ fn clones_share_the_value_and_keep_its_type() {
 
 #[test]
 fn a_vector_can_change_in_place() {
-    let mut erased = Erased::<Box<dyn Any>>::empty_vec::<u32>();
+    let mut erased = Erased::<Box<dyn Any + Send>>::empty_vec::<u32>();
     assert!(erased.downcast_mut::<Vec<i32>>().is_none());
     erased.downcast_mut::<Vec<u32>>().unwrap().extend([1, 2]);
     assert_eq!(erased.downcast_ref::<Vec<u32>>().unwrap(), &[1, 2]);

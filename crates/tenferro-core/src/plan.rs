@@ -559,6 +559,10 @@ impl Leases {
         Self(Table::new(limit))
     }
 
+    pub(crate) fn limit(&self) -> usize {
+        self.0.limit
+    }
+
     /// Forgets every plan. A plan in use lives until its lease ends.
     pub(crate) fn clear(&mut self) {
         drop(self.0.take_all());
