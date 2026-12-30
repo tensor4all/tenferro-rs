@@ -18,10 +18,13 @@
 //! Predeclared rules:
 //! - Six cases: C64 with n = 1024 batch 1, n = 1024 batch 1024 and n = 2^20
 //!   batch 1, each alone and with one `Combine` after every FFT.
-//! - A chain is 100 dependent forward transforms in place, with orthonormal
-//!   scaling. The arms differ only in the op: `C2c` waits, `Retiring` does not.
-//!   They share engine, stream, plans, input and coefficients, and in both a
-//!   submission keeps shares of its plans.
+//! - A chain is 101 dependent forward transforms in place, with orthonormal
+//!   scaling. Four of them are the identity, so 100 would return the input, and
+//!   an arm that does nothing would pass the comparison of a case alone. 101
+//!   equal one transform.
+//! - The arms differ only in the op: `C2c` waits, `Retiring` does not. They share
+//!   engine, stream, plans, input and coefficients, and in both a submission
+//!   keeps shares of its plans.
 //! - A sample is the wall time of `--chains` chains (default 1), each with its
 //!   final synchronisation. The host time per call excludes that.
 //! - The values of every chain are compared with the CPU off the clock.
@@ -81,7 +84,9 @@ use tenferro_one_route_fft::{
 };
 
 const GEOMETRIES: [[usize; 2]; 3] = [[1024, 1], [1024, 1024], [1 << 20, 1]];
-const CALLS: usize = 100;
+/// One more than a multiple of four, which would be the identity.
+const CALLS: usize = 101;
+const _: () = assert!(CALLS % 4 == 1);
 const WAITING: C2c = C2c {
     axis: 0,
     direction: Direction::Forward,
