@@ -6,6 +6,22 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **CPU positive-diagonal QR through `tlinalg::qr::qr_positive_into`** (#3480,
+  #3491): `tenferro-linalg`'s CPU `qr_with_options`, `qr_with_options_read`,
+  and `qr_read_into` routes now use `tlinalg::qr::qr_positive_into` instead of
+  a second host gauge pass. Results change in the edge rows of `tlinalg`'s
+  `positive_gauge` rule (overflow keeps the unit phase and sets `R_jj = +inf`
+  instead of zeroing `Q` and `R`; non-finite complex diagonals keep the
+  real-axis phase and leave off-diagonal entries finite instead of spreading
+  `NaN`; `-0.0` canonicalizes to `+0.0`) and in the last bit of ordinary
+  complex values. CPU and CUDA differ in those edge rows until
+  `tensor4all/t4a-cuda-kernels#92` lands. `qr_read_into` / `qr_into` with
+  compact destinations also now accept negative-stride inputs via the
+  allocating fallback for both `QrGauge::Raw` and `QrGauge::PositiveDiagonal`,
+  matching the API registry contract.
+
 ## [0.19.1]
 
 ### Added
