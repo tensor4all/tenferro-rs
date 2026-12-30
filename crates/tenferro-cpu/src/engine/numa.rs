@@ -555,6 +555,7 @@ fn read_thread_affinity_cpus() -> Option<Vec<CoreId>> {
 }
 
 /// Extract and parse `Cpus_allowed_list:` from a Linux `/proc/*/status` file.
+#[cfg(any(target_os = "linux", test))]
 fn parse_status_cpus_allowed_list(status: &str) -> Option<Vec<CoreId>> {
     let line = status
         .lines()
@@ -564,6 +565,7 @@ fn parse_status_cpus_allowed_list(status: &str) -> Option<Vec<CoreId>> {
 
 /// Parse a Linux kernel CPU list (e.g. `"0-3,8,10-11"`) into sorted,
 /// deduplicated [`CoreId`]s. Returns `None` on empty or malformed input.
+#[cfg(any(target_os = "linux", test))]
 fn parse_cpulist(list: &str) -> Option<Vec<CoreId>> {
     let trimmed = list.trim();
     if trimmed.is_empty() {
