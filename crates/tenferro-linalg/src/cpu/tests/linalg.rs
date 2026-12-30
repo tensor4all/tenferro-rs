@@ -2659,3 +2659,438 @@ fn empty_slogdet_on_a_cpu_session_narrows_its_input_to_host() {
     assert_eq!(sign.as_slice::<f64>().unwrap(), &[1.0]);
     assert_eq!(logabsdet.as_slice::<f64>().unwrap(), &[0.0]);
 }
+
+#[test]
+fn cpu_qr_positive_diagonal_matches_old_gauge_on_finite_real_and_complex_fixed_inputs() {
+    use crate::options::{apply_qr_gauge, QrGauge, QrOptions};
+    use crate::Qr;
+    use tenferro_tensor::StridedSliceSpec;
+
+    let pos = QrOptions::default().gauge(QrGauge::PositiveDiagonal);
+    let mut backend = tenferro_cpu::CpuEngine::serial();
+
+    // Fixed f64 3x2 matrix (triggers negative raw diagonal entries).
+    let a_f64_data = vec![1.0_f64, -2.0, 3.0, -4.0, 5.0, -6.0];
+    let a_f64 = Tensor::from_vec_col_major(vec![3, 2], a_f64_data.clone()).unwrap();
+    let (new_owned, new_read, old_gauged, into_q, into_r) = with_cpu_linalg(&mut backend, |b| {
+        let new_owned = b.qr_with_options(&a_f64, pos).unwrap();
+        let new_read = b
+            .qr_with_options_read(TensorRead::from_tensor(&a_f64), pos)
+            .unwrap();
+        let raw = b.qr(&a_f64).unwrap();
+        let mut old_outputs = [raw.q, raw.r];
+        apply_qr_gauge(QrGauge::PositiveDiagonal, &mut old_outputs).unwrap();
+        let mut q_dest = Tensor::from_vec_col_major(vec![3, 2], vec![f64::NAN; 6]).unwrap();
+        let mut r_dest = Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4]).unwrap();
+        b.qr_read_into(
+            TensorRead::from_tensor(&a_f64),
+            pos,
+            Qr {
+                q: (&mut q_dest).into(),
+                r: (&mut r_dest).into(),
+            },
+        )
+        .unwrap();
+        (new_owned, new_read, old_outputs, q_dest, r_dest)
+    });
+
+    assert_eq!(
+        new_owned.q.as_slice::<f64>().unwrap(),
+        new_read.q.as_slice::<f64>().unwrap()
+    );
+    assert_eq!(
+        new_owned.r.as_slice::<f64>().unwrap(),
+        new_read.r.as_slice::<f64>().unwrap()
+    );
+    assert_eq!(
+        new_owned.q.as_slice::<f64>().unwrap(),
+        into_q.as_slice::<f64>().unwrap()
+    );
+    assert_eq!(
+        new_owned.r.as_slice::<f64>().unwrap(),
+        into_r.as_slice::<f64>().unwrap()
+    );
+    let r_new = new_owned.r.as_slice::<f64>().unwrap();
+    for d in 0..2 {
+        assert!(r_new[d + 2 * d] >= 0.0 && !r_new[d + 2 * d].is_sign_negative());
+    }
+    // Strictly lower entry is exact +0.0 (never -0.0).
+    assert_eq!(r_new[1].to_bits(), 0.0_f64.to_bits());
+    for (&got, &old) in new_owned
+        .q
+        .as_slice::<f64>()
+        .unwrap()
+        .iter()
+        .zip(old_gauged[0].as_slice::<f64>().unwrap())
+    {
+        assert!((got - old).abs() <= 1.0e-12);
+    }
+    for (&got, &old) in r_new.iter().zip(old_gauged[1].as_slice::<f64>().unwrap()) {
+        assert!((got - old).abs() <= 1.0e-12);
+    }
+
+    // Negative-stride view and transposed view through qr_with_options_read and qr_read_into.
+    let typed_f64 = TypedTensor::<f64>::from_vec_col_major(vec![3, 2], a_f64_data).unwrap();
+    let rev_view = typed_f64
+        .as_view()
+        .slice_view(&[StridedSliceSpec::reverse(), StridedSliceSpec::reverse()])
+        .unwrap();
+    let rev_owned =
+        Tensor::from_vec_col_major(vec![3, 2], vec![-6.0_f64, 5.0, -4.0, 3.0, -2.0, 1.0]).unwrap();
+    with_cpu_linalg(&mut backend, |b| {
+        let from_rev = b
+            .qr_with_options_read(
+                TensorRead::from_view(TensorView::F64(rev_view.clone())),
+                pos,
+            )
+            .unwrap();
+        let from_owned = b.qr_with_options(&rev_owned, pos).unwrap();
+        assert_eq!(
+            from_rev.q.as_slice::<f64>().unwrap(),
+            from_owned.q.as_slice::<f64>().unwrap()
+        );
+        assert_eq!(
+            from_rev.r.as_slice::<f64>().unwrap(),
+            from_owned.r.as_slice::<f64>().unwrap()
+        );
+        let mut q_dest = Tensor::from_vec_col_major(vec![3, 2], vec![f64::NAN; 6]).unwrap();
+        let mut r_dest = Tensor::from_vec_col_major(vec![2, 2], vec![f64::NAN; 4]).unwrap();
+        b.qr_read_into(
+            TensorRead::from_view(TensorView::F64(rev_view)),
+            pos,
+            Qr {
+                q: (&mut q_dest).into(),
+                r: (&mut r_dest).into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            q_dest.as_slice::<f64>().unwrap(),
+            from_owned.q.as_slice::<f64>().unwrap()
+        );
+        assert_eq!(
+            r_dest.as_slice::<f64>().unwrap(),
+            from_owned.r.as_slice::<f64>().unwrap()
+        );
+    });
+
+    // Fixed f32 2x2 matrix.
+    let a_f32 = Tensor::from_vec_col_major(vec![2, 2], vec![-3.0_f32, 4.0, 1.0, -2.0]).unwrap();
+    with_cpu_linalg(&mut backend, |b| {
+        let new_f32 = b.qr_with_options(&a_f32, pos).unwrap();
+        let raw_f32 = b.qr(&a_f32).unwrap();
+        let mut old_f32 = [raw_f32.q, raw_f32.r];
+        apply_qr_gauge(QrGauge::PositiveDiagonal, &mut old_f32).unwrap();
+        let r_f32 = new_f32.r.as_slice::<f32>().unwrap();
+        assert!(r_f32[0] > 0.0 && r_f32[3] > 0.0);
+        assert_eq!(r_f32[1].to_bits(), 0.0_f32.to_bits());
+        for (&got, &old) in new_f32
+            .q
+            .as_slice::<f32>()
+            .unwrap()
+            .iter()
+            .zip(old_f32[0].as_slice::<f32>().unwrap())
+        {
+            assert!((got - old).abs() <= 1.0e-5);
+        }
+        for (&got, &old) in r_f32.iter().zip(old_f32[1].as_slice::<f32>().unwrap()) {
+            assert!((got - old).abs() <= 1.0e-5);
+        }
+    });
+
+    // Fixed c64 batched [3, 2, 2] matrix: diagonal must be exact real non-negative (im == +0.0).
+    let a_c64_data = vec![
+        Complex64::new(-1.0, 2.0),
+        Complex64::new(0.5, -1.5),
+        Complex64::new(2.0, 1.0),
+        Complex64::new(-0.75, 0.25),
+        Complex64::new(1.5, -0.5),
+        Complex64::new(-2.0, 3.0),
+        Complex64::new(3.0, -4.0),
+        Complex64::new(-1.0, -2.0),
+        Complex64::new(0.25, 1.75),
+        Complex64::new(2.5, 0.5),
+        Complex64::new(-1.25, 2.25),
+        Complex64::new(0.5, -3.5),
+    ];
+    let a_c64 = Tensor::from_typed::<Complex64>(
+        TypedTensor::from_vec_col_major(vec![3, 2, 2], a_c64_data).unwrap(),
+    );
+    with_cpu_linalg(&mut backend, |b| {
+        let new_c64 = b.qr_with_options(&a_c64, pos).unwrap();
+        let new_c64_read = b
+            .qr_with_options_read(TensorRead::from_tensor(&a_c64), pos)
+            .unwrap();
+        let raw_c64 = b.qr(&a_c64).unwrap();
+        let mut old_c64 = [raw_c64.q, raw_c64.r];
+        apply_qr_gauge(QrGauge::PositiveDiagonal, &mut old_c64).unwrap();
+        let mut q_dest = Tensor::from_typed::<Complex64>(
+            TypedTensor::from_vec_col_major(
+                vec![3, 2, 2],
+                vec![Complex64::new(f64::NAN, f64::NAN); 12],
+            )
+            .unwrap(),
+        );
+        let mut r_dest = Tensor::from_typed::<Complex64>(
+            TypedTensor::from_vec_col_major(
+                vec![2, 2, 2],
+                vec![Complex64::new(f64::NAN, f64::NAN); 8],
+            )
+            .unwrap(),
+        );
+        b.qr_read_into(
+            TensorRead::from_tensor(&a_c64),
+            pos,
+            Qr {
+                q: (&mut q_dest).into(),
+                r: (&mut r_dest).into(),
+            },
+        )
+        .unwrap();
+
+        let q_new = new_c64.q.as_slice::<Complex64>().unwrap();
+        let r_new = new_c64.r.as_slice::<Complex64>().unwrap();
+        assert_eq!(q_new, new_c64_read.q.as_slice::<Complex64>().unwrap());
+        assert_eq!(r_new, new_c64_read.r.as_slice::<Complex64>().unwrap());
+        assert_eq!(q_new, q_dest.as_slice::<Complex64>().unwrap());
+        assert_eq!(r_new, r_dest.as_slice::<Complex64>().unwrap());
+        for batch in 0..2 {
+            let base = batch * 4;
+            for d in 0..2 {
+                let diag = r_new[base + d + 2 * d];
+                assert!(diag.re >= 0.0 && !diag.re.is_sign_negative());
+                assert_eq!(diag.im.to_bits(), 0.0_f64.to_bits());
+            }
+            let lower = r_new[base + 1];
+            assert_eq!(lower.re.to_bits(), 0.0_f64.to_bits());
+            assert_eq!(lower.im.to_bits(), 0.0_f64.to_bits());
+        }
+        for (&got, &old) in q_new
+            .iter()
+            .zip(old_c64[0].as_slice::<Complex64>().unwrap())
+        {
+            assert!((got - old).norm() <= 1.0e-12);
+        }
+        for (&got, &old) in r_new
+            .iter()
+            .zip(old_c64[1].as_slice::<Complex64>().unwrap())
+        {
+            assert!((got - old).norm() <= 1.0e-12);
+        }
+    });
+
+    // Fixed c32 2x2 matrix.
+    let a_c32 = Tensor::from_typed::<Complex32>(
+        TypedTensor::from_vec_col_major(
+            vec![2, 2],
+            vec![
+                Complex32::new(-3.0, 4.0),
+                Complex32::new(1.0, -2.0),
+                Complex32::new(2.0, 1.0),
+                Complex32::new(-1.0, 3.0),
+            ],
+        )
+        .unwrap(),
+    );
+    with_cpu_linalg(&mut backend, |b| {
+        let new_c32 = b.qr_with_options(&a_c32, pos).unwrap();
+        let raw_c32 = b.qr(&a_c32).unwrap();
+        let mut old_c32 = [raw_c32.q, raw_c32.r];
+        apply_qr_gauge(QrGauge::PositiveDiagonal, &mut old_c32).unwrap();
+        let r_c32 = new_c32.r.as_slice::<Complex32>().unwrap();
+        for d in 0..2 {
+            let diag = r_c32[d + 2 * d];
+            assert!(diag.re >= 0.0 && !diag.re.is_sign_negative());
+            assert_eq!(diag.im.to_bits(), 0.0_f32.to_bits());
+        }
+        for (&got, &old) in new_c32
+            .q
+            .as_slice::<Complex32>()
+            .unwrap()
+            .iter()
+            .zip(old_c32[0].as_slice::<Complex32>().unwrap())
+        {
+            assert!((got - old).norm() <= 1.0e-5);
+        }
+        for (&got, &old) in r_c32
+            .iter()
+            .zip(old_c32[1].as_slice::<Complex32>().unwrap())
+        {
+            assert!((got - old).norm() <= 1.0e-5);
+        }
+    });
+}
+
+#[test]
+fn cpu_qr_positive_diagonal_zero_diagonal_keeps_phase_one() {
+    use crate::options::{QrGauge, QrOptions};
+
+    let pos = QrOptions::default().gauge(QrGauge::PositiveDiagonal);
+    let mut backend = tenferro_cpu::CpuEngine::serial();
+
+    // Real zero diagonal (-0.0 canonicalized to +0.0, phase(0) = 1).
+    let a_f64 = Tensor::from_vec_col_major(vec![2, 2], vec![-0.0_f64, 0.0, 2.0, 0.0]).unwrap();
+    with_cpu_linalg(&mut backend, |b| {
+        let raw = b.qr(&a_f64).unwrap();
+        let out = b.qr_with_options(&a_f64, pos).unwrap();
+        assert_eq!(
+            out.q.as_slice::<f64>().unwrap(),
+            raw.q.as_slice::<f64>().unwrap()
+        );
+        let r = out.r.as_slice::<f64>().unwrap();
+        assert_eq!(r[0].to_bits(), 0.0_f64.to_bits());
+        assert_eq!(r[3].to_bits(), 0.0_f64.to_bits());
+    });
+
+    // Complex zero diagonal (phase(0) = 1, exact +0.0 + 0.0i).
+    let a_c64 = Tensor::from_typed::<Complex64>(
+        TypedTensor::from_vec_col_major(
+            vec![2, 2],
+            vec![
+                Complex64::new(-0.0, -0.0),
+                Complex64::new(0.0, 0.0),
+                Complex64::new(1.0, 2.0),
+                Complex64::new(0.0, 0.0),
+            ],
+        )
+        .unwrap(),
+    );
+    with_cpu_linalg(&mut backend, |b| {
+        let raw = b.qr(&a_c64).unwrap();
+        let out = b.qr_with_options(&a_c64, pos).unwrap();
+        assert_eq!(
+            out.q.as_slice::<Complex64>().unwrap(),
+            raw.q.as_slice::<Complex64>().unwrap()
+        );
+        let r = out.r.as_slice::<Complex64>().unwrap();
+        for d in 0..2 {
+            let diag = r[d + 2 * d];
+            assert_eq!(diag.re.to_bits(), 0.0_f64.to_bits());
+            assert_eq!(diag.im.to_bits(), 0.0_f64.to_bits());
+        }
+    });
+}
+
+#[test]
+fn cpu_qr_positive_diagonal_non_finite_complex_diagonal_keeps_phase_one() {
+    use crate::options::{apply_qr_gauge, QrGauge, QrOptions};
+
+    let pos = QrOptions::default().gauge(QrGauge::PositiveDiagonal);
+    let mut backend = tenferro_cpu::CpuEngine::serial();
+
+    // 1x2 complex inputs have no Householder reflections, so raw QR yields Q=[1], R=[diag, off].
+    // tlinalg's qr_positive_into keeps phase 1 on non-finite complex diagonals, leaving Q and the
+    // finite off-diagonal entry intact, whereas the host gauge spreads NaN across Q and R.
+    for diag in [
+        Complex64::new(f64::NAN, 1.0),
+        Complex64::new(f64::INFINITY, 1.0),
+    ] {
+        let off = Complex64::new(3.0, -4.0);
+        let input = Tensor::from_typed::<Complex64>(
+            TypedTensor::from_vec_col_major(vec![1, 2], vec![diag, off]).unwrap(),
+        );
+        with_cpu_linalg(&mut backend, |b| {
+            let new_out = b.qr_with_options(&input, pos).unwrap();
+            let q = new_out.q.as_slice::<Complex64>().unwrap();
+            let r = new_out.r.as_slice::<Complex64>().unwrap();
+            assert_eq!(q[0], Complex64::new(1.0, 0.0));
+            assert_eq!(r[1], off);
+
+            // Contrast with the legacy host gauge pass: it spreads NaN to both Q[0] and R[0, 1].
+            let raw = b.qr(&input).unwrap();
+            let mut old = [raw.q, raw.r];
+            apply_qr_gauge(QrGauge::PositiveDiagonal, &mut old).unwrap();
+            let old_q = old[0].as_slice::<Complex64>().unwrap();
+            let old_r = old[1].as_slice::<Complex64>().unwrap();
+            assert!(old_q[0].re.is_nan() || old_q[0].im.is_nan());
+            assert!(old_r[1].re.is_nan() || old_r[1].im.is_nan());
+        });
+    }
+
+    let input_c32 = Tensor::from_typed::<Complex32>(
+        TypedTensor::from_vec_col_major(
+            vec![1, 2],
+            vec![Complex32::new(f32::INFINITY, 1.0), Complex32::new(2.0, 5.0)],
+        )
+        .unwrap(),
+    );
+    with_cpu_linalg(&mut backend, |b| {
+        let new_out = b.qr_with_options(&input_c32, pos).unwrap();
+        assert_eq!(
+            new_out.q.as_slice::<Complex32>().unwrap()[0],
+            Complex32::new(1.0, 0.0)
+        );
+        assert_eq!(
+            new_out.r.as_slice::<Complex32>().unwrap()[1],
+            Complex32::new(2.0, 5.0)
+        );
+    });
+}
+
+#[test]
+fn cpu_qr_positive_diagonal_survives_complex_diagonal_norm_overflow() {
+    use crate::options::{apply_qr_gauge, QrGauge, QrOptions};
+
+    let pos = QrOptions::default().gauge(QrGauge::PositiveDiagonal);
+    let mut backend = tenferro_cpu::CpuEngine::serial();
+
+    // |1.5e308 + 1.5e308 i| overflows f64::MAX in hypot; tlinalg rescales by 0.5 to recover the
+    // unit phase (1/sqrt(2), 1/sqrt(2)), whereas the legacy host gauge divides by +inf and zeroes
+    // Q/R.
+    let big_c64 = Complex64::new(1.5e308, 1.5e308);
+    assert!(big_c64.norm().is_infinite());
+    let off_c64 = Complex64::new(1.0, 0.0);
+    let input_c64 = Tensor::from_typed::<Complex64>(
+        TypedTensor::from_vec_col_major(vec![1, 2], vec![big_c64, off_c64]).unwrap(),
+    );
+    let inv_sqrt2 = std::f64::consts::FRAC_1_SQRT_2;
+    with_cpu_linalg(&mut backend, |b| {
+        let new_out = b.qr_with_options(&input_c64, pos).unwrap();
+        let q = new_out.q.as_slice::<Complex64>().unwrap();
+        let r = new_out.r.as_slice::<Complex64>().unwrap();
+        assert!((q[0] - Complex64::new(inv_sqrt2, inv_sqrt2)).norm() <= 1.0e-15);
+        assert!((r[1] - Complex64::new(inv_sqrt2, -inv_sqrt2)).norm() <= 1.0e-15);
+        assert_eq!(r[0].im.to_bits(), 0.0_f64.to_bits());
+
+        let raw = b.qr(&input_c64).unwrap();
+        let mut old = [raw.q, raw.r];
+        apply_qr_gauge(QrGauge::PositiveDiagonal, &mut old).unwrap();
+        assert_eq!(
+            old[0].as_slice::<Complex64>().unwrap()[0],
+            Complex64::new(0.0, 0.0)
+        );
+        assert_eq!(
+            old[1].as_slice::<Complex64>().unwrap()[1],
+            Complex64::new(0.0, 0.0)
+        );
+    });
+
+    // Same norm-overflow check in Complex32 (|3e38 + 3e38 i| > f32::MAX).
+    let big_c32 = Complex32::new(3.0e38, 3.0e38);
+    assert!(big_c32.norm().is_infinite());
+    let off_c32 = Complex32::new(1.0, 0.0);
+    let input_c32 = Tensor::from_typed::<Complex32>(
+        TypedTensor::from_vec_col_major(vec![1, 2], vec![big_c32, off_c32]).unwrap(),
+    );
+    let inv_sqrt2_f32 = std::f32::consts::FRAC_1_SQRT_2;
+    with_cpu_linalg(&mut backend, |b| {
+        let new_out = b.qr_with_options(&input_c32, pos).unwrap();
+        let q = new_out.q.as_slice::<Complex32>().unwrap();
+        let r = new_out.r.as_slice::<Complex32>().unwrap();
+        assert!((q[0] - Complex32::new(inv_sqrt2_f32, inv_sqrt2_f32)).norm() <= 1.0e-6);
+        assert!((r[1] - Complex32::new(inv_sqrt2_f32, -inv_sqrt2_f32)).norm() <= 1.0e-6);
+        assert_eq!(r[0].im.to_bits(), 0.0_f32.to_bits());
+
+        let raw = b.qr(&input_c32).unwrap();
+        let mut old = [raw.q, raw.r];
+        apply_qr_gauge(QrGauge::PositiveDiagonal, &mut old).unwrap();
+        assert_eq!(
+            old[0].as_slice::<Complex32>().unwrap()[0],
+            Complex32::new(0.0, 0.0)
+        );
+        assert_eq!(
+            old[1].as_slice::<Complex32>().unwrap()[1],
+            Complex32::new(0.0, 0.0)
+        );
+    });
+}

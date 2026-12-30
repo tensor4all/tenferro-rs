@@ -143,6 +143,7 @@ pub(crate) fn qr_typed<T: FaerLinalg>(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     view: &TypedTensorView<'_, T>,
+    positive: bool,
 ) -> tenferro_tensor::Result<(TypedTensor<T>, TypedTensor<T>)> {
     const OP: &str = "qr";
     let (m, n, batch_shape) = matrix_core_and_batch(view.shape(), OP)?;
@@ -165,14 +166,25 @@ pub(crate) fn qr_typed<T: FaerLinalg>(
         buffers,
         tlinalg::qr::qr_workspace::<T>(m, n, batch, exec).map_err(provider(Op::Qr)),
     )?;
-    tlinalg::qr::qr_into(
-        Op::Qr,
-        raw_view(OP, view)?,
-        q.as_uninit_slice_mut(),
-        r.as_uninit_slice_mut(),
-        workspace.bytes_mut(),
-        exec,
-    )
+    if positive {
+        tlinalg::qr::qr_positive_into(
+            Op::Qr,
+            raw_view(OP, view)?,
+            q.as_uninit_slice_mut(),
+            r.as_uninit_slice_mut(),
+            workspace.bytes_mut(),
+            exec,
+        )
+    } else {
+        tlinalg::qr::qr_into(
+            Op::Qr,
+            raw_view(OP, view)?,
+            q.as_uninit_slice_mut(),
+            r.as_uninit_slice_mut(),
+            workspace.bytes_mut(),
+            exec,
+        )
+    }
     .map_err(provider(Op::Qr))?;
     Ok((
         tensor_from_lease(q, placement)?,
