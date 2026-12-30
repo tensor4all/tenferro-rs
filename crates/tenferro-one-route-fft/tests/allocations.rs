@@ -1,33 +1,42 @@
-//! A warm transform allocates no element storage besides pooled outputs.
+//! A warm transform allocates nothing: its output comes from the pool, and the
+//! entry keeps its records inline.
 
 use num_complex::Complex64;
 use std::{
     alloc::{GlobalAlloc, Layout as AllocLayout, System},
     cell::Cell,
 };
-use tenferro_core::{layout::Layout, op::apply, tensor::Tensor};
+use tenferro_core::{
+    layout::Layout,
+    op::{apply, run_into},
+    tensor::Tensor,
+};
 use tenferro_cpu::one_route::serial;
 use tenferro_one_route_fft::{C2c, Direction, Normalisation};
 
 const N: usize = 1024;
-/// Far below one transform (16 KiB) and above every bookkeeping allocation.
-const LARGE: usize = 4096;
 
-thread_local! { static LARGE_ALLOCATIONS: Cell<usize> = const { Cell::new(0) }; }
+thread_local! { static ALLOCATIONS: Cell<usize> = const { Cell::new(0) }; }
 
 struct Counting;
 
-fn count(size: usize) {
-    if size >= LARGE {
-        LARGE_ALLOCATIONS.with(|n| n.set(n.get() + 1));
-    }
+fn count() {
+    ALLOCATIONS.with(|n| n.set(n.get() + 1));
 }
 
 // SAFETY: every request is forwarded unchanged to the system allocator.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: AllocLayout) -> *mut u8 {
-        count(layout.size());
+        count();
         unsafe { System.alloc(layout) }
+    }
+    unsafe fn alloc_zeroed(&self, layout: AllocLayout) -> *mut u8 {
+        count();
+        unsafe { System.alloc_zeroed(layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: AllocLayout, new_size: usize) -> *mut u8 {
+        count();
+        unsafe { System.realloc(ptr, layout, new_size) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: AllocLayout) {
         unsafe { System.dealloc(ptr, layout) }
@@ -37,10 +46,10 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static GLOBAL: Counting = Counting;
 
-fn large_allocations(f: impl FnOnce()) -> usize {
-    let before = LARGE_ALLOCATIONS.with(Cell::get);
+fn allocations(f: impl FnOnce()) -> usize {
+    let before = ALLOCATIONS.with(Cell::get);
     f();
-    LARGE_ALLOCATIONS.with(Cell::get) - before
+    ALLOCATIONS.with(Cell::get) - before
 }
 
 fn op() -> C2c {
@@ -58,6 +67,34 @@ fn values(len: usize) -> Vec<Complex64> {
 }
 
 #[test]
+fn the_counter_sees_a_small_allocation() {
+    assert_eq!(
+        allocations(|| drop(std::hint::black_box(Box::new(1_u8)))),
+        1
+    );
+}
+
+#[test]
+fn a_warm_call_allocates_nothing_for_any_ownership_of_its_operand() {
+    for n in [4, 64, N] {
+        let mut engine = serial();
+        let tensor = || -> Tensor { Tensor::new([n], &values(n)).unwrap().cast().unwrap() };
+        let input = tensor();
+        let mut destination = [tensor()];
+        // The plan, its scratch and one pooled block exist after two calls.
+        for _ in 0..2 {
+            drop(apply(&op(), &mut engine, [&input]).unwrap());
+        }
+        let borrowed = allocations(|| drop(apply(&op(), &mut engine, [&input]).unwrap()));
+        let into = allocations(|| {
+            run_into(&op(), &mut engine, [&input], &mut destination).unwrap();
+        });
+        let donated = allocations(|| drop(apply(&op(), &mut engine, [input]).unwrap()));
+        assert_eq!((borrowed, into, donated), (0, 0, 0), "n = {n}");
+    }
+}
+
+#[test]
 fn a_strided_input_is_gathered_once_without_a_temporary() {
     let mut engine = serial();
     let buffer = hostbuf::Buffer::from(values(2 * N));
@@ -68,7 +105,7 @@ fn a_strided_input_is_gathered_once_without_a_temporary() {
         .unwrap();
     drop(apply(&op(), &mut engine, [&input]).unwrap());
     let before = engine.usage();
-    let count = large_allocations(|| drop(apply(&op(), &mut engine, [&input]).unwrap()));
+    let count = allocations(|| drop(apply(&op(), &mut engine, [&input]).unwrap()));
     assert_eq!(count, 0);
     // One element movement per element: gathered into the output, not staged.
     let after = engine.usage();
@@ -83,7 +120,7 @@ fn a_donated_input_is_transformed_in_place() {
     drop(apply(&op(), &mut engine, [&input]).unwrap());
     let ptr = input.map().unwrap().host::<Complex64>().unwrap().ptr();
     let mut output = None;
-    let count = large_allocations(|| {
+    let count = allocations(|| {
         output = Some(apply(&op(), &mut engine, [input]).unwrap());
     });
     assert_eq!(count, 0);
