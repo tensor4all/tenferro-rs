@@ -6,13 +6,14 @@
 //! There are two forms of it, and a measurement decides which one stays. That of
 //! [`C2c`](crate::C2c) waits once, at the end: it returns a plan to the engine
 //! only after the stream is proven idle (E3). That of [`Retiring`] never waits:
-//! the plan is used again behind its earlier work, on the same stream.
+//! the plan is used again behind its earlier work, on the same stream. Nothing
+//! else differs; both use the same plans.
 
 mod ffi;
 mod lines;
 mod plan;
 
-use std::{mem::ManuallyDrop, sync::atomic::Ordering};
+use std::sync::atomic::Ordering;
 
 use tenferro_core::{
     engine::{EngineTarget, Execution, Lease},
@@ -27,7 +28,7 @@ use tenferro_gpu::cuda::one_route::{Cuda, CudaExt, Memory, Scope};
 use crate::{C2c, Direction};
 use ffi::Cufft;
 use lines::{Lines, Run};
-use plan::{Key, Plan, StreamPlan};
+use plan::{Key, Plan};
 
 /// The most work area in bytes that a batch may use before it is split.
 const WORK_AREA_LIMIT: usize = 256 << 20;
@@ -51,9 +52,10 @@ pub struct PlanStats {
     pub created: u64,
     /// Plans destroyed.
     pub destroyed: u64,
-    /// Plans kept for ever, because the device may still use them or because
-    /// cuFFT did not destroy them. A plan of [`Retiring`] that unfinished work
-    /// keeps is not counted here, because a recovery may still destroy it.
+    /// Plans that cuFFT did not destroy. A plan that unproven work may still use
+    /// is in no count but the first until a recovery destroys it;
+    /// [`DeviceStats::stream_plans`](tenferro_gpu::cuda::one_route::DeviceStats::stream_plans)
+    /// has the plans that are left.
     pub quarantined: u64,
 }
 
@@ -88,6 +90,19 @@ pub fn plan_stats() -> PlanStats {
 #[cfg(feature = "test-hooks")]
 pub fn fail_launch(nth: u32) {
     ffi::faults::arm(nth);
+}
+
+/// Panics in place of the `nth` launch of cuFFT on this thread, counted from one
+/// (feature `test-hooks`).
+///
+/// # Examples
+///
+/// ```
+/// tenferro_one_route_fft::cuda::panic_at_launch(2);
+/// ```
+#[cfg(feature = "test-hooks")]
+pub fn panic_at_launch(nth: u32) {
+    ffi::faults::arm_panic(nth);
 }
 
 /// The version of cuFFT, which this loads if necessary.
@@ -254,47 +269,26 @@ pub(crate) fn transform(
             // The copy or the caller of the donated operand wrote every element.
             return y.finish_enqueued(token);
         }
-        match form {
-            Form::Wait => wait(e, &work, y),
-            Form::Retire => retire(e, &work, y),
-        }
+        run(e, &work, form, y)
     }
 }
 
-/// The form of [`C2c`]: it keeps its plans until the stream is idle.
+/// Enqueues `work`, and waits for it in the form that waits.
+///
+/// In both forms the submission keeps shares of the plans, and the runtime gives
+/// them up only for a proven completion. So the plans may go back to the engine
+/// at any time, also with an error or a panic. If completion is lost, nobody
+/// uses them again, and the proof of a recovery destroys them (E3a, E5a).
 ///
 /// # Safety
 /// `work` was made for the compact target `y`, and has lines to transform.
-unsafe fn wait(e: &mut Execution<'_>, work: &Work<'_>, y: &mut Target<'_>) -> Result<(), Error> {
-    let runs = work.plans(e, Plan::new, Plan::lines)?;
-    let token = e.submission_token(y)?;
-    let target = y.device::<Memory>().ok_or(Error::Placement)?;
-    // From here on the plans are kept for ever unless the stream is proven
-    // idle, also if a panic passes.
-    let runs = ManuallyDrop::new(runs);
-    let mut launched = false;
-    // SAFETY: forwarded to the caller. The code below keeps the plans until the
-    // stream is idle.
-    let enqueued = unsafe { enqueue(e, work, &runs, target, &mut launched) };
-    // Launches may be queued after an error too.
-    let idle = if launched { e.wait() } else { Ok(()) };
-    if idle.is_err() {
-        plan::QUARANTINED.fetch_add(runs.plans.len() as u64, Ordering::Relaxed);
-    } else {
-        drop(ManuallyDrop::into_inner(runs));
-    }
-    enqueued.and(idle)?;
-    // SAFETY: the launches wrote every element.
-    unsafe { y.finish_enqueued(token) }
-}
-
-/// The form of [`Retiring`]: the submission keeps shares of the plans, so that
-/// the plans themselves go back to the engine when this returns.
-///
-/// # Safety
-/// As for [`wait`].
-unsafe fn retire(e: &mut Execution<'_>, work: &Work<'_>, y: &mut Target<'_>) -> Result<(), Error> {
-    let mut runs = work.plans(e, StreamPlan::new, StreamPlan::lines)?;
+unsafe fn run(
+    e: &mut Execution<'_>,
+    work: &Work<'_>,
+    form: Form,
+    y: &mut Target<'_>,
+) -> Result<(), Error> {
+    let mut runs = work.plans(e)?;
     let token = e.submission_token(y)?;
     let target = y.device::<Memory>().ok_or(Error::Placement)?;
     let mut plans: Vec<_> = runs.plans.iter_mut().map(|plan| plan.bound()).collect();
@@ -303,12 +297,20 @@ unsafe fn retire(e: &mut Execution<'_>, work: &Work<'_>, y: &mut Target<'_>) -> 
     // the launches, which wrote every element.
     unsafe {
         work.prepare(e, target)?;
+        // After an ordinary error the engine has waited until the stream was
+        // idle, or it has enqueued nothing.
         e.with_plans(&mut plans, |scope, plans| {
             work.launch(scope, target, &runs.runs, |plan, from, to| {
                 plans[plan].launch(from, to)
             })
         })?;
-        work.finish(e, target)?;
+        let scaled = work.finish(e, target);
+        // The launches are queued also if the scaling is not.
+        let idle = match form {
+            Form::Wait => e.wait(),
+            Form::Retire => Ok(()),
+        };
+        scaled.and(idle)?;
         y.finish_enqueued(token)
     }
 }
@@ -328,25 +330,20 @@ struct Work<'a> {
 }
 
 /// Plans, and the runs of launches that name them by their index.
-struct Runs<P> {
-    plans: Vec<Lease<P>>,
+struct Runs {
+    plans: Vec<Lease<Plan>>,
     runs: Vec<Run<usize>>,
 }
 
 impl Work<'_> {
     /// Takes the plans from the engine, or makes them.
-    fn plans<P: Send + 'static>(
-        &self,
-        e: &mut Execution<'_>,
-        make: impl Fn(&mut Cuda, &Key) -> Result<P, Error>,
-        lines: impl Fn(&P) -> usize,
-    ) -> Result<Runs<P>, Error> {
+    fn plans(&self, e: &mut Execution<'_>) -> Result<Runs, Error> {
         let (cuda, mut cache) = e.device_and_plans::<Cuda>().ok_or(Error::Unsupported)?;
         let mut plans = Vec::new();
         let runs = self.lines.split(|batch| {
             let key = Key { batch, ..self.key };
-            let plan: Lease<P> = cache.lease(key, || make(cuda, &key))?;
-            let taken = lines(&plan);
+            let plan: Lease<Plan> = cache.lease(key, || Plan::new(cuda, &key))?;
+            let taken = plan.lines();
             plans.push(plan);
             Ok((plans.len() - 1, taken))
         });
@@ -429,39 +426,4 @@ enum Source<'a> {
     Direct(&'a Memory, u64),
     /// In an operand that has to be copied into the target.
     Copied(&'a Memory, &'a Layout, bool),
-}
-
-/// Enqueues everything of the form that waits. `launched` tells whether a
-/// launch may still be running.
-///
-/// # Safety
-/// As for [`wait`]. The caller keeps `runs` until the work is complete.
-unsafe fn enqueue(
-    e: &mut Execution<'_>,
-    work: &Work<'_>,
-    runs: &Runs<Plan>,
-    y: &Memory,
-    launched: &mut bool,
-) -> Result<(), Error> {
-    // SAFETY: forwarded to the caller.
-    unsafe { work.prepare(e, y) }?;
-    // SAFETY: the lines of all launches are the elements of a compact tensor,
-    // which both operands hold. The plans and their work areas are the only
-    // other resources, and the caller keeps them.
-    let submitted = unsafe {
-        e.with_raw(Vec::new(), |scope| {
-            for plan in &runs.plans {
-                plan.bind(scope)?;
-            }
-            work.launch(scope, y, &runs.runs, |plan, from, to| {
-                runs.plans[plan].launch(from, to)
-            })
-        })
-    };
-    // After an ordinary error the engine has waited until the stream was idle,
-    // or it has enqueued nothing.
-    *launched = matches!(submitted, Ok(()) | Err(Error::EngineBroken(_)));
-    submitted?;
-    // SAFETY: the launches wrote every element of the target.
-    unsafe { work.finish(e, y) }
 }

@@ -15,11 +15,14 @@
 mod device;
 
 use device::{close, inspect, on_device, plans, stats, tensor};
-use tenferro_core::op::{apply, Error};
+use tenferro_core::{
+    engine::Engine,
+    op::{apply, Error, Op},
+};
 use tenferro_cpu::one_route::serial;
-use tenferro_gpu::cuda::one_route::Cuda;
+use tenferro_gpu::cuda::one_route::{Cuda, CudaExt};
 use tenferro_one_route_fft::{
-    cuda::{fail_launch, plan_stats},
+    cuda::{fail_launch, panic_at_launch, plan_stats, Retiring},
     C2c, Direction, Normalisation,
 };
 
@@ -61,33 +64,78 @@ fn a_launch_that_fails_after_another_one_waits_once_and_returns_the_plan() {
     });
 }
 
-#[test]
-#[ignore = "requires CUDA"]
-fn a_plan_whose_work_is_not_proven_complete_is_never_used_or_destroyed() {
+/// A launch whose completion is lost: the plan stays until a recovery proves the
+/// work complete, and is then destroyed once, with its work area. `fail` arms
+/// the failure of the next call of `op`.
+fn is_reclaimed_after_the_proof<O: Op>(op: &O, fail: fn(&mut Engine), failed_proofs: usize) {
     on_device(|mut gpu| {
         let x = tensor(&[3, 5, 2]);
-        let cpu = apply(&OP, &mut serial(), [&x]).unwrap();
+        let cpu = apply(op, &mut serial(), [&x]).unwrap();
         let there = x.to_device(&mut gpu).unwrap();
-        let before = plan_stats();
-        drop(apply(&OP, &mut gpu, [&there]).unwrap());
+        // Loads the kernel, whose memory then counts as idle.
+        drop(apply(op, &mut gpu, [&there]).unwrap());
+        inspect(&mut gpu, |e| e.wait().unwrap());
+        gpu.clear_caches();
+        let watch = inspect(&mut gpu, |e| {
+            e.device_mut::<Cuda>().unwrap().quarantine_watch()
+        });
+        let (before, idle) = (plan_stats(), stats(&mut gpu));
+        assert_eq!(watch.plans(), 0);
+
+        drop(apply(op, &mut gpu, [&there]).unwrap());
+        inspect(&mut gpu, |e| e.wait().unwrap());
+        let warm = stats(&mut gpu);
+        assert_eq!(warm.live_allocations, idle.live_allocations + 1);
+        assert!(warm.live_bytes > idle.live_bytes, "no work area");
+
+        fail(&mut gpu);
+        let failed = apply(op, &mut gpu, [&there]).unwrap_err();
+        println!("{failed}");
+        assert!(matches!(&failed, Error::EngineBroken(_)));
+        for _ in 0..failed_proofs {
+            let refused = gpu.recover().unwrap_err();
+            assert!(matches!(&refused, Error::RecoveryFailed { .. }));
+            assert_eq!(plans(before), [1, 0, 0], "nothing is proven");
+            assert_eq!(watch.plans(), 1);
+        }
         assert_eq!(plans(before), [1, 0, 0]);
 
-        inspect(&mut gpu, |e| {
-            let cuda = e.device_mut::<Cuda>().unwrap();
-            cuda.fail_next_proofs(1, "event is lost");
-        });
-        let failed = apply(&OP, &mut gpu, [&there]).unwrap_err();
-        println!("{failed}");
-        assert!(matches!(&failed, Error::EngineBroken(cause) if cause.ends_with("event is lost")));
-        assert_eq!(plans(before), [1, 0, 1]);
-
         gpu.recover().unwrap();
-        let y = apply(&OP, &mut gpu, [&there]).unwrap();
+        assert_eq!(plans(before), [1, 1, 0], "destroyed by the recovery");
+        assert_eq!((watch.plans(), watch.read()), (0, (0, 0)));
+        let after = stats(&mut gpu);
+        println!("{idle:?}\n{warm:?}\n{after:?}");
+        assert_eq!(after.live_allocations, idle.live_allocations);
+        assert_eq!(after.live_bytes, idle.live_bytes);
+        assert_eq!((after.pending_bytes, after.pending_records), (0, 0));
+
+        let y = apply(op, &mut gpu, [&there]).unwrap();
         close(&y.to_host(&mut gpu).unwrap(), &cpu);
-        assert_eq!(plans(before), [2, 0, 1], "the lost plan is not found");
+        assert_eq!(plans(before), [2, 1, 0], "the old plan is not found");
         drop(gpu);
-        assert_eq!(plans(before), [2, 1, 1], "nor is it destroyed");
+        assert_eq!(plans(before), [2, 2, 0], "each is destroyed once");
     });
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn a_plan_whose_final_proof_fails_is_reclaimed_by_a_recovery() {
+    // The wait of the call fails, and then that of the first recovery.
+    let fail = |gpu: &mut Engine| {
+        inspect(gpu, |e| {
+            let cuda = e.device_mut::<Cuda>().unwrap();
+            cuda.fail_next_proofs(2, "event is lost");
+        })
+    };
+    is_reclaimed_after_the_proof(&OP, fail, 1);
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn a_plan_is_reclaimed_after_a_panic_between_two_launches() {
+    let fail = |_: &mut Engine| panic_at_launch(2);
+    is_reclaimed_after_the_proof(&OP, fail, 0);
+    is_reclaimed_after_the_proof(&Retiring(OP), fail, 0);
 }
 
 #[test]

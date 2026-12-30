@@ -14,7 +14,7 @@ use std::{
 use tenferro_core::op::Error;
 use tenferro_gpu::cuda::{
     cudarc::driver::sys::{CUdeviceptr, CUstream},
-    one_route::{self, Context, Cuda, Memory, Scope},
+    one_route::{Context, Cuda, StreamPlan},
 };
 
 use super::ffi::{self, check, Cufft, Handle};
@@ -40,56 +40,14 @@ pub(super) struct Key {
     pub(super) work_area_limit: Option<usize>,
 }
 
-/// The plan of the form that waits: a cuFFT plan, its work area and the context
-/// of both.
-///
-/// Whoever drops it has proven that the device does not use it any more.
+/// A cuFFT plan with its work area. The engine bound it for good, and destroys
+/// it after its last submission is proven complete.
 pub(super) struct Plan {
-    // Destroyed before its work area is released.
-    vendor: Retained,
-    area: Memory,
-}
-
-impl Plan {
-    /// Makes a plan for at most `key.batch` lines.
-    pub(super) fn new(cuda: &mut Cuda, key: &Key) -> Result<Self, Error> {
-        let vendor = Retained::new(cuda, key)?;
-        // Some plans need no work area, but cuFFT still wants a valid address.
-        let area = cuda.memory(vendor.vendor.work_area.max(1))?;
-        Ok(Self { vendor, area })
-    }
-
-    /// The lines that one launch transforms.
-    pub(super) fn lines(&self) -> usize {
-        self.vendor.vendor.lines
-    }
-
-    /// Prepares launches on the stream of `scope`. It enqueues nothing.
-    pub(super) fn bind(&self, scope: &Scope<'_>) -> Result<(), Error> {
-        let area = scope.write(&self.area)?;
-        self.vendor.vendor.bind(scope.stream(), area)
-    }
-
-    /// Enqueues one launch.
-    ///
-    /// # Safety
-    /// The plan is bound in the scope that is open. Its lines, counted from
-    /// `from` and `to`, lie in memory that the scope may read and write. The
-    /// addresses are equal exactly if the key says `in_place`.
-    pub(super) unsafe fn launch(&self, from: CUdeviceptr, to: CUdeviceptr) -> Result<(), Error> {
-        // SAFETY: forwarded to the caller.
-        unsafe { self.vendor.launch(from, to) }
-    }
-}
-
-/// The plan of the form that does not wait. The engine bound it for good, and
-/// destroys it after its last submission.
-pub(super) struct StreamPlan {
-    bound: one_route::StreamPlan<Retained>,
+    bound: StreamPlan<Retained>,
     lines: usize,
 }
 
-impl StreamPlan {
+impl Plan {
     /// Makes a plan for at most `key.batch` lines.
     pub(super) fn new(cuda: &mut Cuda, key: &Key) -> Result<Self, Error> {
         let vendor = Retained::new(cuda, key)?;
@@ -104,7 +62,7 @@ impl StreamPlan {
         self.lines
     }
 
-    pub(super) fn bound(&mut self) -> &mut one_route::StreamPlan<Retained> {
+    pub(super) fn bound(&mut self) -> &mut StreamPlan<Retained> {
         &mut self.bound
     }
 }
@@ -130,8 +88,12 @@ impl Retained {
     /// Enqueues one launch.
     ///
     /// # Safety
-    /// As for [`Plan::launch`].
+    /// The scope that keeps the plan is open. Its lines, counted from `from` and
+    /// `to`, lie in memory that the scope may read and write. The addresses are
+    /// equal exactly if the key says `in_place`.
     pub(super) unsafe fn launch(&self, from: CUdeviceptr, to: CUdeviceptr) -> Result<(), Error> {
+        #[cfg(feature = "test-hooks")]
+        ffi::faults::before_launch();
         // SAFETY: forwarded to the caller.
         unsafe { self.vendor.launch(from, to) }
     }
@@ -214,7 +176,7 @@ impl Vendor {
     }
 
     /// # Safety
-    /// As for [`Plan::launch`].
+    /// As for [`Retained::launch`].
     unsafe fn launch(&self, from: CUdeviceptr, to: CUdeviceptr) -> Result<(), Error> {
         let (name, exec) = if self.kind == ffi::C2C {
             ("cufftExecC2C", self.cufft.exec_c2c)

@@ -177,11 +177,26 @@ pub(super) mod faults {
     thread_local! {
         /// Launches up to the one that fails, or zero.
         static LEFT: Cell<u32> = const { Cell::new(0) };
+        /// As above, for the one that panics.
+        static LEFT_TO_PANIC: Cell<u32> = const { Cell::new(0) };
     }
 
     /// Lets the `nth` launch of this thread fail, counted from one.
     pub(in crate::cuda) fn arm(nth: u32) {
         LEFT.set(nth);
+    }
+
+    pub(in crate::cuda) fn arm_panic(nth: u32) {
+        LEFT_TO_PANIC.set(nth);
+    }
+
+    /// Runs before every launch, in Rust: a function of C cannot unwind.
+    pub(in crate::cuda) fn before_launch() {
+        let left = LEFT_TO_PANIC.get();
+        LEFT_TO_PANIC.set(left.saturating_sub(1));
+        if left == 1 {
+            std::panic::panic_any("injected before a launch");
+        }
     }
 
     pub(super) fn install(cufft: Cufft) -> Cufft {

@@ -10,7 +10,8 @@
 //!   batch 1, each alone and with one `Combine` after every FFT.
 //! - A chain is 100 dependent forward transforms in place, with orthonormal
 //!   scaling. The arms differ only in the op: `C2c` waits, `Retiring` does not.
-//!   They share engine, stream, plan limit, input and coefficients.
+//!   They share engine, stream, plans, input and coefficients, and in both a
+//!   submission keeps shares of its plans.
 //! - A sample is the wall time of `--chains` chains (default 1), each with its
 //!   final synchronisation. The host time per call excludes that.
 //! - The values of every chain are compared with the CPU off the clock.

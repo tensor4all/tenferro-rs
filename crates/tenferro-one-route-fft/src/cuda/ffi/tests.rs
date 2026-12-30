@@ -59,3 +59,11 @@ fn an_armed_launch_fails_once_and_the_others_reach_the_vendor() {
     let status = [(); 4].map(|()| unsafe { faults::exec::<1>(0, null_mut(), null_mut(), FORWARD) });
     assert_eq!(status, [5, 6, 5, 5]);
 }
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn an_armed_panic_comes_once_in_place_of_its_launch() {
+    faults::arm_panic(2);
+    let panics = [(); 4].map(|()| std::panic::catch_unwind(faults::before_launch).is_err());
+    assert_eq!(panics, [false, true, false, false]);
+}
