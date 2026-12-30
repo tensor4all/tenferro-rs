@@ -1,4 +1,4 @@
-//! The FFT that does not wait: its plans are used again, evicted and destroyed
+//! The FFT does not wait: its plans are used again, evicted and destroyed
 //! while and after their work is queued (E3, E3a, S5).
 //!
 //! Run each allocator once:
@@ -23,11 +23,10 @@ use std::{sync::Arc, thread, time::Duration};
 use device::{close, compact, inspect, on_device, plans, stats, tensor, values, Gate};
 use num_complex::{Complex, Complex32, Complex64};
 use tenferro_core::{
-    engine::{Engine, EngineTarget},
-    layout::Layout,
-    op::{apply, run_into_with_modes, Combine, Dims, Input, Meta, Op},
-    target::{Coeff, TargetMeta, TargetMode},
-    tensor::{DType, Tensor},
+    engine::Engine,
+    op::{apply, run_into_with_modes, Combine, Input},
+    target::{Coeff, TargetMode},
+    tensor::Tensor,
 };
 use tenferro_cpu::one_route::serial;
 use tenferro_gpu::cuda::{
@@ -35,26 +34,26 @@ use tenferro_gpu::cuda::{
     one_route::{CudaExt, Keepalive, Memory},
 };
 use tenferro_one_route_fft::{
-    cuda::{plan_stats, PlanStats, Retiring},
+    cuda::{plan_stats, PlanStats},
     C2c, Direction, Normalisation,
 };
 
-fn op(axis: isize, direction: Direction, normalisation: Normalisation) -> Retiring {
-    Retiring(C2c {
+fn op(axis: isize, direction: Direction, normalisation: Normalisation) -> C2c {
+    C2c {
         axis,
         direction,
         normalisation,
-    })
+    }
 }
 
 /// A transform with a scaling. Four of them are the identity.
-const ORTHO: Retiring = Retiring(C2c {
+const ORTHO: C2c = C2c {
     axis: 0,
     direction: Direction::Forward,
     normalisation: Normalisation::Ortho,
-});
+};
 
-fn ops(axis: isize) -> impl Iterator<Item = Retiring> {
+fn ops(axis: isize) -> impl Iterator<Item = C2c> {
     [Direction::Forward, Direction::Inverse]
         .into_iter()
         .flat_map(move |direction| {
@@ -107,25 +106,6 @@ fn address(gpu: &mut Engine, x: &Tensor) -> u64 {
         // SAFETY: nothing is enqueued.
         unsafe { e.with_raw(Vec::new(), |scope| scope.read(memory)) }.unwrap()
     })
-}
-
-#[test]
-fn on_the_host_both_forms_are_the_same() {
-    let x = tensor(&[4, 3, 2]);
-    let meta = Meta::new(DType::C64, Dims::new(&[4, 3]));
-    let layout = Layout::compact(&[4, 3]).unwrap();
-    for op in (0..2).flat_map(ops) {
-        let [retiring, waiting] = [&op as &dyn Op, &op.0].map(|op| {
-            let y = TargetMeta::host(&meta, &layout, TargetMode::Overwrite);
-            op.support(&EngineTarget::host(), std::slice::from_ref(&meta), &[y])
-        });
-        assert_eq!(retiring, waiting);
-        for conj in [false, true] {
-            let y = apply(&op, &mut serial(), [input(&x, conj)]).unwrap();
-            let expected = apply(&op.0, &mut serial(), [input(&x, conj)]).unwrap();
-            assert_eq!(values::<Complex64>(&y), values::<Complex64>(&expected));
-        }
-    }
 }
 
 #[test]
@@ -499,32 +479,23 @@ fn a_cached_plan_with_queued_work_goes_with_the_engine() {
 
 #[test]
 #[ignore = "requires CUDA"]
-fn a_warm_transform_never_waits_and_the_other_form_waits_once() {
+fn a_warm_transform_never_waits() {
     on_device(|mut gpu| {
         let there = tensor(&[8, 4]).to_device(&mut gpu).unwrap();
-        for waits in [0, 100] {
-            let call = |gpu: &mut Engine| {
-                let y = if waits == 0 {
-                    apply(&ORTHO, gpu, [&there])
-                } else {
-                    apply(&ORTHO.0, gpu, [&there])
-                };
-                drop(y.unwrap());
-            };
-            call(&mut gpu);
-            inspect(&mut gpu, |e| e.wait().unwrap());
-            let (made, warm) = (plan_stats(), stats(&mut gpu));
-            for _ in 0..100 {
-                call(&mut gpu);
-            }
-            let after = stats(&mut gpu);
-            println!("100 calls, {waits} waits: {warm:?} -> {after:?}");
-            assert_eq!(after.barriers, warm.barriers + waits);
-            assert_eq!(after.host_waits, warm.host_waits + waits);
-            assert_eq!(after.pressure_polls, warm.pressure_polls);
-            assert_eq!(after.live_bytes, warm.live_bytes);
-            assert_eq!(plans(made), [0, 0, 0]);
+        drop(apply(&ORTHO, &mut gpu, [&there]).unwrap());
+        inspect(&mut gpu, |e| e.wait().unwrap());
+        let (made, warm) = (plan_stats(), stats(&mut gpu));
+        for _ in 0..100 {
+            drop(apply(&ORTHO, &mut gpu, [&there]).unwrap());
         }
+        let after = stats(&mut gpu);
+        println!("100 calls: {warm:?} -> {after:?}");
+        assert_eq!(after.barriers, warm.barriers);
+        assert_eq!(after.host_waits, warm.host_waits);
+        assert_eq!(after.pressure_polls, warm.pressure_polls);
+        assert_eq!((after.direct_copies, after.staged_copies), (0, 0));
+        assert_eq!(after.live_bytes, warm.live_bytes);
+        assert_eq!(plans(made), [0, 0, 0]);
     });
 }
 
@@ -537,7 +508,7 @@ mod failures {
     use super::*;
 
     /// Two launches of one plan for the extents `[3, 5, 2]`, and a scaling.
-    const OP: Retiring = Retiring(C2c { axis: 1, ..ORTHO.0 });
+    const OP: C2c = C2c { axis: 1, ..ORTHO };
 
     #[test]
     #[ignore = "requires CUDA"]
@@ -553,7 +524,7 @@ mod failures {
                 fail_launch(nth);
                 let failed = apply(&OP, &mut gpu, [&there]).unwrap_err();
                 println!("launch {nth}: {failed}");
-                assert!(matches!(&failed, Error::Device(_)));
+                assert!(matches!(&failed, Error::Device(text) if text.contains("EXEC_FAILED")));
                 let after = stats(&mut gpu);
                 assert_eq!(after.barriers, warm.barriers + 1);
                 assert_eq!((after.pending_bytes, after.pending_records), (0, 0));
@@ -562,6 +533,7 @@ mod failures {
                 close(&y.to_host(&mut gpu).unwrap(), &cpu);
             }
             assert_eq!(plans(made), [0, 0, 0]);
+            assert_eq!(gpu.lease_stats().hits, 4);
             assert_eq!(stats(&mut gpu).stream_plans, 1);
         });
     }

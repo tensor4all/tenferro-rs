@@ -23,7 +23,7 @@
     "crates/tenferro-linalg/src/gpu/linalg/householder_qr.rs::gemm_nn_typed": "CUDA linalg provider call (cuSOLVER/cuBLAS) on the engine stream: the raw scope pins the caller-held engine context for the vendor call and restores it on exit (#2206)",
     "crates/tenferro-linalg/src/gpu/linalg/householder_qr.rs::geqrf_trailing_typed": "CUDA linalg provider call (cuSOLVER/cuBLAS) on the engine stream: the raw scope pins the caller-held engine context for the vendor call and restores it on exit (#2206)",
     "crates/tenferro-linalg/src/gpu/linalg/svd_polar.rs::svd_polar_typed": "CUDA linalg provider call (cuSOLVER/cuBLAS) on the engine stream: the raw scope pins the caller-held engine context for the vendor call and restores it on exit (#2206)",
-    "crates/tenferro-one-route-fft/src/cuda.rs::run": "cuFFT launches on the validated route (#3453 E3, E6): the submission keeps its own shares of plans that the engine bound to its stream for good, in the form that waits and in the form that does not"
+    "crates/tenferro-one-route-fft/src/cuda.rs::run": "cuFFT launches on the validated route (#3453 E3, E6): the submission keeps its own shares of plans that the engine bound to its stream for good, and the kernel does not wait"
   },
   "Engine implementation": {
     "crates/tenferro-cpu/src/borrowed_engine.rs::BorrowedCpuEngine": "lane carrier for CpuEngine::with_lanes (#2552 S2b); answers Unsupported for every non-linalg operation",

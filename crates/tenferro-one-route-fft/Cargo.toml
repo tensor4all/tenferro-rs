@@ -22,8 +22,3 @@ tenferro-gpu = { path = "../tenferro-gpu", optional = true, features = ["cuda"] 
 
 [dev-dependencies]
 hostbuf.workspace = true
-
-[[example]]
-name = "cuda_wait_or_retire"
-path = "examples/cuda_wait_or_retire/main.rs"
-required-features = ["cuda"]

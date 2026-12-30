@@ -156,7 +156,7 @@ fn a_donated_operand_is_conjugated_transformed_and_scaled_in_place() {
                     let before = stats(&mut gpu);
                     let y = apply(&op, &mut gpu, [there]).unwrap();
                     let after = stats(&mut gpu);
-                    assert_eq!(after.barriers, before.barriers + 1);
+                    assert_eq!(after.barriers, before.barriers);
                     let scales = !matches!(
                         (op.normalisation, op.direction),
                         (Normalisation::Forward, Direction::Inverse)

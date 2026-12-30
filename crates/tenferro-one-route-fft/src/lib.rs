@@ -304,7 +304,7 @@ impl Op for C2c {
         if e.cpu().is_none() {
             #[cfg(feature = "cuda")]
             {
-                return cuda::transform(&mut e, self, cuda::Form::Wait, *x, y);
+                return cuda::transform(&mut e, self, *x, y);
             }
             #[cfg(not(feature = "cuda"))]
             return Err(Error::Unsupported);

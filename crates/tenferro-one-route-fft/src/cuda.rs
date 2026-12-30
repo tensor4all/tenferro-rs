@@ -3,11 +3,10 @@
 //! It writes a compact target. The engine copies or combines the result into
 //! any other one (K4).
 //!
-//! There are two forms of it, and a measurement decides which one stays. That of
-//! [`C2c`](crate::C2c) waits once, at the end: it returns a plan to the engine
-//! only after the stream is proven idle (E3). That of [`Retiring`] never waits:
-//! the plan is used again behind its earlier work, on the same stream. Nothing
-//! else differs; both use the same plans.
+//! It does not wait (E3). A plan goes back to the engine as soon as its work is
+//! enqueued, and a later call may enqueue it again behind that work, on the same
+//! stream. Every call keeps its own share of plan and work area until its work
+//! is complete, so that evicting the plan is safe at any time (E3a).
 
 mod ffi;
 mod lines;
@@ -16,13 +15,12 @@ mod plan;
 use std::sync::atomic::Ordering;
 
 use tenferro_core::{
-    engine::{EngineTarget, Execution, Lease},
+    engine::{Execution, Lease},
     layout::Layout,
-    op::{Alias, Call, Error, Meta, Metas, Op, Operand, Shapes, Support},
-    target::{Coeff, Target, TargetMeta, TargetMode},
+    op::{Error, Operand},
+    target::{Coeff, Target, TargetMode},
     tensor::DType,
 };
-use tenferro_cpu::one_route::CpuExt;
 use tenferro_gpu::cuda::one_route::{Cuda, CudaExt, Memory, Scope};
 
 use crate::{C2c, Direction};
@@ -127,70 +125,6 @@ pub fn cufft_version() -> Result<i32, Error> {
     Ok(version)
 }
 
-/// The transform of [`C2c`] in the form that does not wait on a CUDA engine.
-///
-/// It gives its plan back as soon as the work is enqueued, and a later call may
-/// enqueue the same plan behind it. Every call keeps its own share of plan and
-/// work area until its work is complete, so that evicting the plan is safe at
-/// any time. On the host it is the same as [`C2c`].
-///
-/// It exists to be compared with [`C2c`], which waits; only one form will stay.
-///
-/// # Examples
-///
-/// ```
-/// use num_complex::Complex64;
-/// use tenferro_core::{op::apply, tensor::Tensor};
-/// use tenferro_one_route_fft::{cuda::Retiring, C2c, Direction, Normalisation};
-///
-/// let op = Retiring(C2c {
-///     axis: 0,
-///     direction: Direction::Forward,
-///     normalisation: Normalisation::Backward,
-/// });
-/// let x = Tensor::new([2], &[Complex64::new(3.0, 0.0), Complex64::new(1.0, 0.0)])?;
-/// let y = apply(&op, &mut tenferro_cpu::one_route::serial(), [&x])?;
-/// assert_eq!(y.map()?.host::<Complex64>()?.data()[1], Complex64::new(2.0, 0.0));
-/// # Ok::<(), tenferro_core::op::Error>(())
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Retiring(pub C2c);
-
-impl Op for Retiring {
-    fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
-        self.0.infer(cx, x, y)
-    }
-
-    fn aliases(&self) -> &[Alias] {
-        self.0.aliases()
-    }
-
-    fn support(&self, target: &EngineTarget, x: &[Meta], y: &[TargetMeta<'_>]) -> Support {
-        self.0.support(target, x, y)
-    }
-
-    fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        let ([x], [y]) = (x, y) else {
-            return Err(Error::Shape);
-        };
-        if e.cpu().is_none() {
-            transform(&mut e, &self.0, Form::Retire, *x, y)
-        } else {
-            self.0.on_host(&mut e, *x, y)
-        }
-    }
-}
-
-/// How a call gives its plans back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Form {
-    /// After the stream is idle.
-    Wait,
-    /// At once.
-    Retire,
-}
-
 /// Runs `op` from `x` into the compact target `y`.
 ///
 /// cuFFT reads a contiguous operand where it is. An operand with gaps or a
@@ -198,7 +132,6 @@ pub(crate) enum Form {
 pub(crate) fn transform(
     e: &mut Execution<'_>,
     op: &C2c,
-    form: Form,
     x: Operand<'_>,
     y: &mut Target<'_>,
 ) -> Result<(), Error> {
@@ -269,25 +202,20 @@ pub(crate) fn transform(
             // The copy or the caller of the donated operand wrote every element.
             return y.finish_enqueued(token);
         }
-        run(e, &work, form, y)
+        run(e, &work, y)
     }
 }
 
-/// Enqueues `work`, and waits for it in the form that waits.
+/// Enqueues `work`, and does not wait for it.
 ///
-/// In both forms the submission keeps shares of the plans, and the runtime gives
-/// them up only for a proven completion. So the plans may go back to the engine
-/// at any time, also with an error or a panic. If completion is lost, nobody
-/// uses them again, and the proof of a recovery destroys them (E3a, E5a).
+/// The submission keeps shares of the plans, and the runtime gives them up only
+/// for a proven completion. So the plans may go back to the engine at any time,
+/// also with an error or a panic. If completion is lost, nobody uses them again,
+/// and the proof of a recovery destroys them (E3a, E5a).
 ///
 /// # Safety
 /// `work` was made for the compact target `y`, and has lines to transform.
-unsafe fn run(
-    e: &mut Execution<'_>,
-    work: &Work<'_>,
-    form: Form,
-    y: &mut Target<'_>,
-) -> Result<(), Error> {
+unsafe fn run(e: &mut Execution<'_>, work: &Work<'_>, y: &mut Target<'_>) -> Result<(), Error> {
     let mut runs = work.plans(e)?;
     let token = e.submission_token(y)?;
     let target = y.device::<Memory>().ok_or(Error::Placement)?;
@@ -304,13 +232,7 @@ unsafe fn run(
                 plans[plan].launch(from, to)
             })
         })?;
-        let scaled = work.finish(e, target);
-        // The launches are queued also if the scaling is not.
-        let idle = match form {
-            Form::Wait => e.wait(),
-            Form::Retire => Ok(()),
-        };
-        scaled.and(idle)?;
+        work.finish(e, target)?;
         y.finish_enqueued(token)
     }
 }

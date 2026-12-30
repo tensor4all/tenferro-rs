@@ -1,5 +1,6 @@
-//! cuFFT plans when a launch fails or its completion cannot be proven (E3, E5,
-//! E5a).
+//! cuFFT plans when a launch panics, its completion cannot be proven, or its
+//! charge does not fit (E3, S5, E5, E5a). A launch that fails is in
+//! `cuda_retire.rs`.
 //!
 //! Run each allocator once:
 //!
@@ -17,12 +18,12 @@ mod device;
 use device::{close, inspect, on_device, plans, stats, tensor};
 use tenferro_core::{
     engine::Engine,
-    op::{apply, Error, Op},
+    op::{apply, Error},
 };
 use tenferro_cpu::one_route::serial;
 use tenferro_gpu::cuda::one_route::{Cuda, CudaExt};
 use tenferro_one_route_fft::{
-    cuda::{fail_launch, panic_at_launch, plan_stats, Retiring},
+    cuda::{fail_launch, panic_at_launch, plan_stats},
     C2c, Direction, Normalisation,
 };
 
@@ -33,41 +34,10 @@ const OP: C2c = C2c {
     normalisation: Normalisation::Ortho,
 };
 
-#[test]
-#[ignore = "requires CUDA"]
-fn a_launch_that_fails_after_another_one_waits_once_and_returns_the_plan() {
-    on_device(|mut gpu| {
-        let x = tensor(&[3, 5, 2]);
-        let cpu = apply(&OP, &mut serial(), [&x]).unwrap();
-        let there = x.to_device(&mut gpu).unwrap();
-        drop(apply(&OP, &mut gpu, [&there]).unwrap());
-        let (before, idle) = (plan_stats(), stats(&mut gpu));
-        for nth in [1, 2] {
-            let warm = stats(&mut gpu);
-            fail_launch(nth);
-            let failed = apply(&OP, &mut gpu, [&there]).unwrap_err();
-            assert!(
-                matches!(&failed, Error::Device(text) if text.contains("EXEC_FAILED")),
-                "{failed}"
-            );
-            let after = stats(&mut gpu);
-            println!("launch {nth}: {failed}; {after:?}");
-            assert_eq!(after.barriers, warm.barriers + 1);
-            assert_eq!((after.pending_bytes, after.pending_records), (0, 0));
-            assert_eq!(after.live_allocations, idle.live_allocations);
-            // The engine is usable, and so is the plan.
-            let y = apply(&OP, &mut gpu, [&there]).unwrap();
-            close(&y.to_host(&mut gpu).unwrap(), &cpu);
-        }
-        assert_eq!(plans(before), [0, 0, 0]);
-        assert_eq!(gpu.lease_stats().hits, 4);
-    });
-}
-
 /// A launch whose completion is lost: the plan stays until a recovery proves the
 /// work complete, and is then destroyed once, with its work area. `fail` arms
 /// the failure of the next call of `op`.
-fn is_reclaimed_after_the_proof<O: Op>(op: &O, fail: fn(&mut Engine), failed_proofs: usize) {
+fn is_reclaimed_after_the_proof(op: &C2c, fail: fn(&mut Engine), failed_proofs: usize) {
     on_device(|mut gpu| {
         let x = tensor(&[3, 5, 2]);
         let cpu = apply(op, &mut serial(), [&x]).unwrap();
@@ -122,23 +92,9 @@ fn is_reclaimed_after_the_proof<O: Op>(op: &O, fail: fn(&mut Engine), failed_pro
 
 #[test]
 #[ignore = "requires CUDA"]
-fn a_plan_whose_final_proof_fails_is_reclaimed_by_a_recovery() {
-    // The wait of the call fails, and then that of the first recovery.
-    let fail = |gpu: &mut Engine| {
-        inspect(gpu, |e| {
-            let cuda = e.device_mut::<Cuda>().unwrap();
-            cuda.fail_next_proofs(2, "event is lost");
-        })
-    };
-    is_reclaimed_after_the_proof(&OP, fail, 1);
-}
-
-#[test]
-#[ignore = "requires CUDA"]
 fn a_plan_is_reclaimed_after_a_panic_between_two_launches() {
     let fail = |_: &mut Engine| panic_at_launch(2);
     is_reclaimed_after_the_proof(&OP, fail, 0);
-    is_reclaimed_after_the_proof(&Retiring(OP), fail, 0);
 }
 
 #[test]
@@ -153,12 +109,18 @@ fn a_plan_is_kept_after_a_panic_until_the_proof_succeeds() {
         panic_at_launch(2);
     };
     is_reclaimed_after_the_proof(&OP, fail, 1);
-    is_reclaimed_after_the_proof(&Retiring(OP), fail, 1);
 }
 
 /// The charge of the plan is admitted up to the exact limit. One byte more is
 /// refused before the first launch, without a wait.
-fn is_admitted_up_to_the_exact_limit<O: Op>(op: &O, waits: u64) {
+#[test]
+#[ignore = "requires CUDA"]
+fn the_charge_of_a_plan_is_reserved_before_the_first_launch() {
+    // Without a scaling, the launches are the only submission of the call.
+    let op = &C2c {
+        normalisation: Normalisation::Backward,
+        ..OP
+    };
     on_device(|mut gpu| {
         let x = tensor(&[3, 5, 2]);
         let cpu = apply(op, &mut serial(), [&x]).unwrap();
@@ -176,7 +138,7 @@ fn is_admitted_up_to_the_exact_limit<O: Op>(op: &O, waits: u64) {
 
         charge(&mut gpu, Some(limit));
         let y = apply(op, &mut gpu, [&there]).unwrap();
-        assert_eq!(stats(&mut gpu).barriers, idle.barriers + waits);
+        assert_eq!(stats(&mut gpu).barriers, idle.barriers);
         close(&y.to_host(&mut gpu).unwrap(), &cpu);
         drop(y);
 
@@ -205,39 +167,5 @@ fn is_admitted_up_to_the_exact_limit<O: Op>(op: &O, waits: u64) {
         let y = apply(op, &mut gpu, [&there]).unwrap();
         close(&y.to_host(&mut gpu).unwrap(), &cpu);
         assert_eq!(plans(made), [0, 0, 0]);
-    });
-}
-
-#[test]
-#[ignore = "requires CUDA"]
-fn the_charge_of_a_plan_is_reserved_before_the_first_launch() {
-    // Without a scaling, the launches are the only submission of the call.
-    let op = C2c {
-        normalisation: Normalisation::Backward,
-        ..OP
-    };
-    is_admitted_up_to_the_exact_limit(&op, 1);
-    is_admitted_up_to_the_exact_limit(&Retiring(op), 0);
-}
-
-#[test]
-#[ignore = "requires CUDA"]
-fn a_warm_transform_waits_once_and_nothing_else_does() {
-    on_device(|mut gpu| {
-        let there = tensor(&[3, 5, 2]).to_device(&mut gpu).unwrap();
-        drop(apply(&OP, &mut gpu, [&there]).unwrap());
-        let (before, warm) = (plan_stats(), stats(&mut gpu));
-        for _ in 0..100 {
-            drop(apply(&OP, &mut gpu, [&there]).unwrap());
-        }
-        let after = stats(&mut gpu);
-        println!("wait form, 100 calls: {warm:?} -> {after:?}");
-        assert_eq!(after.barriers, warm.barriers + 100);
-        assert_eq!(after.host_waits, warm.host_waits + 100);
-        assert_eq!(after.pressure_polls, warm.pressure_polls);
-        assert_eq!((after.direct_copies, after.staged_copies), (0, 0));
-        assert_eq!(after.live_bytes, warm.live_bytes);
-        assert_eq!(after.reserved_bytes, warm.reserved_bytes);
-        assert_eq!(plans(before), [0, 0, 0]);
     });
 }

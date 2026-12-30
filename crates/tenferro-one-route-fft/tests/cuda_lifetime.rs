@@ -1,5 +1,5 @@
-//! cuFFT plans on a real device: values, reuse, eviction and the wait before a
-//! plan is given back (E3, E3a).
+//! cuFFT plans on a real device: values, reuse and eviction (E3, E3a). That a
+//! plan is used again behind its queued work is in `cuda_retire.rs`.
 //!
 //! Run each allocator once:
 //!
@@ -15,13 +15,7 @@
 
 mod device;
 
-use std::{
-    sync::Arc,
-    thread,
-    time::{Duration, Instant},
-};
-
-use device::{close, compact, on_device, plans, stats, tensor, values, Gate};
+use device::{close, compact, on_device, plans, stats, tensor, values};
 use num_complex::{Complex, Complex32, Complex64};
 use tenferro_core::op::{apply, Input};
 use tenferro_cpu::one_route::serial;
@@ -129,41 +123,6 @@ fn extents_that_differ_only_in_blocks_share_one_plan() {
 
 #[test]
 #[ignore = "requires CUDA"]
-fn a_plan_is_given_back_only_after_the_stream_is_idle() {
-    on_device(|mut gpu| {
-        let op = fft(0, Direction::Forward);
-        let x = tensor(&[8, 4]);
-        let cpu = apply(&op, &mut serial(), [&x]).unwrap();
-        let there = x.to_device(&mut gpu).unwrap();
-        // Makes the plan, so that the held call does nothing but launch.
-        drop(apply(&op, &mut gpu, [&there]).unwrap());
-        let (before, idle) = (plan_stats(), stats(&mut gpu));
-
-        let gate = Gate::close(&mut gpu);
-        assert!(stats(&mut gpu).pending_records > 0, "nothing is queued");
-        let held = Arc::clone(&gate);
-        let opener = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(300));
-            let opened = Instant::now();
-            held.open();
-            opened
-        });
-        let y = apply(&op, &mut gpu, [&there]).unwrap();
-        let returned = Instant::now();
-        assert!(returned >= opener.join().unwrap(), "the call did not wait");
-        assert!(!gate.gave_up(), "the gate gave up");
-
-        let after = stats(&mut gpu);
-        println!("plans {:?}; {after:?}", plans(before));
-        assert_eq!(after.barriers, idle.barriers + 1);
-        assert_eq!((after.pending_bytes, after.pending_records), (0, 0));
-        assert_eq!(plans(before), [0, 0, 0]);
-        close(&y.to_host(&mut gpu).unwrap(), &cpu);
-    });
-}
-
-#[test]
-#[ignore = "requires CUDA"]
 fn a_full_cache_destroys_every_evicted_plan_once() {
     on_device(|gpu| {
         let mut gpu = gpu.with_lease_limit(1);
@@ -206,7 +165,7 @@ fn a_chain_of_transforms_in_place_reuses_its_plans_and_allocates_nothing() {
             let now = stats(&mut gpu);
             let warm = warm.get_or_insert(now);
             assert_eq!(now.live_bytes, warm.live_bytes, "round {round}");
-            assert_eq!(now.barriers, warm.barriers + 2 * round);
+            assert_eq!(now.barriers, warm.barriers);
         }
         // Each round multiplied the values by the length, because these
         // transforms do not scale.
