@@ -3,12 +3,14 @@
 //!
 //! ```text
 //! cargo build --locked -j4 --release --manifest-path ext/one-route-m2/Cargo.toml
-//! TENFERRO_CUDA_ALLOCATOR=<vmm|pool> taskset -c <core> \
-//!   ext/one-route-m2/target/release/cuda_submit_time > <raw data>
+//! sbatch --gres=gpu:1 --ntasks=1 --cpus-per-task=1 --time=04:00:00 \
+//!   --deadline=2027-01-03T23:59:00 --output=<raw data> --wrap '
+//!     core=$(sed -n "s/^Cpus_allowed_list:[^0-9]*\([0-9]*\).*/\1/p" /proc/self/status)
+//!     TENFERRO_CUDA_ALLOCATOR=<vmm|pool> taskset -c "$core" \
+//!       ext/one-route-m2/target/release/cuda_submit_time'
 //! ```
 //!
-//! It runs under the conditions of M1: inside a job of Slurm with
-//! `--gres=gpu:1` and the `--deadline` of the window, on a quiet machine.
+//! It runs under the conditions of M1.
 //!
 //! Predeclared rules:
 //! - Three cases: C64 with n = 1024 batch 1, n = 1024 batch 1024 and n = 2^20
@@ -26,8 +28,8 @@
 //! - A block is one sample of every arm and one A/A pair of the reference. The
 //!   order of the arms goes through all six permutations, and the A/A pair comes
 //!   first in every other block.
-//! - `host.rs` of M1 says when the machine is quiet. A block after which it is
-//!   not is rejected, printed all the same, and repeated.
+//! - `host.rs` of M1 says when the machine is quiet and when a block is rejected.
+//!   A rejected block is printed all the same, and repeated.
 //! - A case needs 30 valid blocks.
 //!
 //! What the arms do inside a call:
@@ -54,7 +56,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use host::State;
+use host::{Block, Gpu, State};
 use num_complex::Complex64;
 use reference_fft::{FftExecutor, FftNorm, FftOptions};
 use reference_gpu::cuda::{download_tensor, upload_tensor, CudaEngine};
@@ -305,20 +307,32 @@ fn state(smoke: bool) -> Result<State, Failure> {
     }
 }
 
-/// Waits until the machine is quiet.
-fn quiet(smoke: bool) -> Result<State, Failure> {
+fn gpu_state(smoke: bool) -> Result<Gpu, Failure> {
+    match Gpu::read() {
+        Err(error) if smoke => {
+            println!("GPU unknown: {error}");
+            Ok(Gpu::default())
+        }
+        gpu => Ok(gpu?),
+    }
+}
+
+/// Waits until the machine is quiet. Returns when it began to look for the last
+/// time, and what it saw.
+fn quiet(smoke: bool) -> Result<(Instant, State), Failure> {
     let start = Instant::now();
     loop {
+        let look = Instant::now();
         let state = state(smoke)?;
         if let Some(job) = state.needed_by() {
             return Err(format!("STOPPED: others go first: {job:?}").into());
         }
         let Some(reason) = state.violation() else {
-            return Ok(state);
+            return Ok((look, state));
         };
         if smoke {
             println!("SMOKE the machine is not quiet: {reason}");
-            return Ok(state);
+            return Ok((look, state));
         }
         if start.elapsed() >= PATIENCE {
             return Err(format!("STOPPED: the machine is not quiet: {reason}").into());
@@ -330,41 +344,59 @@ fn quiet(smoke: bool) -> Result<State, Failure> {
 
 /// The valid blocks of one case: the three arms in the order of [`Arm`], and
 /// the control.
-type Block = ([Sample; 3], [Sample; 2]);
+type Taken = ([Sample; 3], [Sample; 2]);
 
-fn measure(engines: &mut Engines, case: &Setup, smoke: bool) -> Result<Vec<Block>, Failure> {
+fn measure(
+    engines: &mut Engines,
+    case: &Setup,
+    smoke: bool,
+    memory: Duration,
+) -> Result<Vec<Taken>, Failure> {
     let wanted = if smoke { 2 } else { BLOCKS };
     let name = case.dims;
-    let mut blocks: Vec<Block> = Vec::new();
+    let mut blocks: Vec<Taken> = Vec::new();
     for attempt in 1..=3 * wanted {
         // A rejected block is repeated in its own order.
         let order = ORDERS[blocks.len() % ORDERS.len()];
         let control_first = blocks.len() % 2 == 1;
-        let before = quiet(smoke)?;
-        let control = |engines: &mut Engines| -> Result<[Sample; 2], Failure> {
-            Ok([engines.reference(case)?, engines.reference(case)?])
+        let control = [Arm::Reference; 2];
+        let arms = if control_first {
+            [&control[..], &order].concat()
+        } else {
+            [&order[..], &control].concat()
         };
-        let early = control_first.then(|| control(engines)).transpose()?;
-        let mut arms = Vec::new();
-        for arm in order {
-            arms.push((arm, engines.sample(arm, case)?));
+        let (start, before) = quiet(smoke)?;
+        let mut gpus = vec![before.gpu.clone()];
+        let mut taken = Vec::new();
+        for (index, arm) in arms.into_iter().enumerate() {
+            if index > 0 {
+                gpus.push(gpu_state(smoke)?);
+            }
+            taken.push((arm, engines.sample(arm, case)?));
         }
-        let control = match early {
-            Some(control) => control,
-            None => control(engines)?,
-        };
+        // The load and the jobs come before the GPU here.
         let after = state(smoke)?;
-        let rejected = after.violation();
+        gpus.push(after.gpu.clone());
+        let block = Block {
+            before,
+            gpus,
+            after,
+            lasted: start.elapsed(),
+        };
+        let rejected = block.rejection(memory);
         println!(
             "RAW case={name:?} attempt={attempt} control_first={control_first} \
-             rejected={rejected:?} arms={arms:?} control={control:?} before={before:?} \
-             after={after:?}"
+             rejected={rejected:?} in_order={taken:?} {block:?}"
         );
         if rejected.is_none() || smoke {
+            let late = taken.split_off(if control_first { 2 } else { 3 });
+            let (control, mut arms) = if control_first {
+                (taken, late)
+            } else {
+                (late, taken)
+            };
             arms.sort_by_key(|(arm, _)| *arm as usize);
-            let arms: Vec<Sample> = arms.into_iter().map(|(_, sample)| sample).collect();
-            let arms = <[Sample; 3]>::try_from(arms).map_err(|_| "an arm is missing")?;
-            blocks.push((arms, control));
+            blocks.push((samples(arms)?, samples(control)?));
         }
         if blocks.len() == wanted {
             return Ok(blocks);
@@ -373,9 +405,14 @@ fn measure(engines: &mut Engines, case: &Setup, smoke: bool) -> Result<Vec<Block
     Err(format!("{name:?}: too many rejected blocks").into())
 }
 
+fn samples<const N: usize>(taken: Vec<(Arm, Sample)>) -> Result<[Sample; N], Failure> {
+    let samples: Vec<Sample> = taken.into_iter().map(|(_, sample)| sample).collect();
+    Ok(samples.try_into().map_err(|_| "a sample is missing")?)
+}
+
 /// The medians over the blocks, and those of the ratios within a block.
-fn summary(name: [usize; 2], blocks: &[Block]) -> Vec<String> {
-    let over = |value: &dyn Fn(&Block) -> f64| median(blocks.iter().map(value).collect());
+fn summary(name: [usize; 2], blocks: &[Taken]) -> Vec<String> {
+    let over = |value: &dyn Fn(&Taken) -> f64| median(blocks.iter().map(value).collect());
     type Time = (&'static str, fn(&Sample) -> f64);
     let times: [Time; 2] = [
         ("submitted", |sample| sample.submitted),
@@ -415,7 +452,14 @@ fn main() -> Result<(), Failure> {
     if !smoke && !host::is_pinned(&cores) {
         return Err(format!("this process is not pinned to one core: {cores}").into());
     }
-    let start = quiet(smoke)?;
+    let memory = match host::job_memory() {
+        Err(error) if smoke => {
+            println!("SLURM unknown: {error}");
+            Duration::MAX
+        }
+        memory => memory?,
+    };
+    let (_, start) = quiet(smoke)?;
     let mut engines = Engines {
         ours: one_route::open(CudaDeviceId::from_ordinal(0))?,
         theirs: CudaEngine::open(reference_gpu::cuda::CudaDeviceId::from_ordinal(0))?,
@@ -433,7 +477,7 @@ fn main() -> Result<(), Failure> {
     println!("CUFFT {}", cufft_version()?);
     println!("ENGINE ours {:?}", stats(&mut engines.ours)?);
     println!("ENGINE reference {:?}", engines.theirs.runtime().stats()?);
-    println!("HOST core={cores} {start:?}");
+    println!("HOST core={cores} job_memory={memory:?} {start:?}");
     println!("RULES calls={CALLS} blocks={BLOCKS} load={}", host::LOAD);
     // Every sample checks the first two.
     println!("WAITS in a call: wait=1 retire=0 (counted) reference=1 (read in its source)");
@@ -452,7 +496,7 @@ fn main() -> Result<(), Failure> {
             theirs * 1e6
         );
         let made = plan_stats();
-        let blocks = measure(&mut engines, &case, smoke)?;
+        let blocks = measure(&mut engines, &case, smoke, memory)?;
         if plan_stats() != made {
             return Err(format!("{dims:?}: a plan was made or destroyed on the clock").into());
         }
