@@ -6,6 +6,49 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.19.1]
+
+### Added
+
+- **AD through extension sub-programs** (#3345, #3456), in traced programs:
+  rule requests gain `subprograms()` and `subprogram_ad()`, `SubprogramAd`
+  differentiates a sub-program with the enclosing transform's rules and cache,
+  and `SemanticAdProgram::into_subprogram`, `SemanticProgramBuilder::inline`
+  and `Subprogram::close` attach or apply the result. Eager execution keeps
+  returning typed errors for operations with sub-programs.
+
+### Changed
+
+- **Linalg AD without dense selector matrices** (#3440): wide QR and
+  rectangular LU derivatives use Slice/Pad/Concatenate instead of indicator
+  matrix GEMMs, with Pad/EmbedDiag fragment shape inference.
+- **Per-operation eager AD residual retention** (#3467): `LinalgAdRule`
+  implements `residual_mask_for_op`, and QR linearization reuses the existing R
+  output.
+- **Inline untracked eager tensors** (#3452): untracked results stay inline
+  until a clone, view or trace capture needs a shared container.
+
+### Fixed
+
+- **Rectangular SVD and `pinv`** (#3441): regularized SVD complement
+  projections, overflow-free scaled Lorentzian factors, and finite-`rtol`
+  validation in every `pinv` entry point.
+- **Eager and traced second derivatives of `svd` agree** (#3449), including
+  reused primal factorizations for singular values and eigenvalues.
+- **Reverse mode over symbolic lengths** (#3465): concatenate, slice, pad and
+  dynamic update VJP rules use run-time shapes for symbolic and bounded lengths.
+- **`Div` derivatives at extreme denominators** (#3446, #3455): sequential
+  division avoids C32/F32 overflow and underflow.
+- **cuTENSOR plan handle lifecycle** (#3459): one tracked handle group per plan
+  with unified reverse-order teardown.
+- **Zero-column CPU LU** (#3440) returns the identity permutation.
+
+### Documentation and CI
+
+- Destination blocker gate and per-backend evidence (#3438), published optional
+  adapters in the release documentation (#3443), rules fetch command and
+  repository checks (#3460, #3445, #3444, #3450, #3448).
+
 ## [0.19.0]
 
 ### Breaking changes
