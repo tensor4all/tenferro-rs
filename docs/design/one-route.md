@@ -63,6 +63,10 @@ A hook that returns an ordinary error leaves the engine usable; `Error::Device` 
 
 **Submissions.** A kernel enqueues work through `CudaExt::with_raw`, which lends the stream while the context is current (E6). The kernel passes along every host resource that the work needs after the call. The runtime reserves all of them before the closure runs, or refuses the submission before anything is enqueued (S5).
 
+E6 also says (maintainer decision, 2026-12-30):
+
+> the first use of a kernel on an engine may compile and load a module and may wait for work already queued in the same device context. Warm calls, imports and transfers with loaded kernels do not wait, except under S5 or E3.
+
 | The closure | What the engine does |
 | --- | --- |
 | Returns | The submission is published; nothing waits |
@@ -79,7 +83,7 @@ If the wait fails as well, completion is unproven and the engine is broken.
 
 **Transfers.** An upload is copied to pinned memory of the runtime first. A download goes through one pinned buffer in chunks of at most 8 MiB, and waits for each of them. The engine keeps that buffer for the next download.
 
-**Two engines.** A transfer uses `Runtime::copy_between`. The copy runs on the stream of the destination, after the earlier work of the source; the later work of the source waits for it on the device. Nothing waits on the host while the runtime has room (S5).
+**Two engines.** A transfer uses `Runtime::copy_between`. The copy runs on the stream of the destination, after the earlier work of the source; the later work of the source waits for it on the device. Nothing waits on the host while the runtime has room (S5) and the kernels it needs are loaded (E6).
 
 - The runtime copies whole buffers that are marked as initialised. If the tensor covers its allocation, the engine marks the allocation in place: all of it was written by work on its stream (S6). Contiguous elements that are only a part of their allocation are copied out on the source first. That is one more launch, which `Usage::packed` does not count because nothing is rearranged.
 - `DeviceStats` counts direct copies and copies that the runtime stages through the host. The second kind happens between two GPUs and is not tested.
@@ -87,7 +91,7 @@ If the wait fails as well, completion is unproven and the engine is broken.
 
 **Imports (S1).** `CudaExt::import` borrows memory of another library without a copy, on the stream of the engine and after the writes of the producer. It returns a `Memory` that is never writable, so it is neither a destination nor donated. All live imports that reach into one allocation, by the base address that the driver reports, have the same `AllocationId`. Once the last of them is released, the same address starts a new identity. The runtime calls the owner's `release` once, after the last work that uses the memory. A refused import returns the owner. This is the storage contract only; DLPack for the new tensor type follows in #3453.
 
-**Combine (K4).** An update of a target is one submission of launches from the kernel catalogue, and nothing waits for it. A kernel uses the same updates through `CudaExt::update`, to pack an operand or to scale its result.
+**Combine (K4).** An update of a target is one submission of launches from the kernel catalogue, and nothing waits for it once its kernels are loaded (E6). A kernel uses the same updates through `CudaExt::update`, to pack an operand or to scale its result.
 
 | Mode | Launches | Reads the old values |
 | --- | --- | --- |
@@ -97,7 +101,7 @@ If the wait fails as well, completion is unproven and the engine is broken.
 
 - **Conjugates.** The catalogue does not scale a conjugate. `alpha * conj(x) + beta * y` is therefore computed as the conjugate of `conj(alpha) * x + conj(beta) * conj(y)`. This rounds in the same way, needs no temporary, and takes one or two launches more.
 - **Layouts.** Axes along which both operands continue are merged first. The catalogue then checks that every element is inside its memory. More than 25 axes that cannot be merged are `Unsupported`.
-- **Kept between calls.** The engine keeps the functions it has bound, at most four, and the device memory of the last pair of coefficients, 32 bytes. That memory is counted as one live allocation. The first use of a mode compiles and loads its module, which blocks the call. On the A100 it also waited for work that was queued on a stream of somebody else; `warm_calls_do_not_wait_for_a_stream_that_is_held` measures it. Whether the contract allows that is open.
+- **Kept between calls.** The engine keeps the functions it has bound, at most four, and the device memory of the last pair of coefficients, 32 bytes. That memory is counted as one live allocation. The first use of a mode compiles and loads its module, which blocks the call. On the A100 it also waited for work that was queued on a stream of somebody else. E6 allows both.
 
 **Limits (S5, S5a).** Those of the runtime: 256 MiB of pending host bytes, which loaded modules share, and 1024 records. `DeviceStats` reports both limits and what is used. Device memory such as a work area is not charged. A submission that can never fit is refused before its first enqueue; one that does not fit now waits for older work, which `pressure_polls` counts.
 
@@ -156,17 +160,17 @@ The owner chose the standard `Arc` over a count inside the payload allocation (t
 | E3a retirement | Test device | `leased_plans_are_exclusive_and_outlive_eviction_and_the_engine`; `gpu/retire/tests.rs` for destruction outside the locks; A100: `a_shutdown_with_queued_work_destroys_what_it_kept_and_returns_its_memory`, `a_full_cache_destroys_every_evicted_plan_once`, `an_engine_destroys_its_plans_when_it_goes_without_a_current_context`. Retirement without a wait is open |
 | E4 lanes | Out of scope of stage 1 | |
 | E5, E5a broken engines | Host, test device | `panic_halfway_*`, `pool_worker_panic_*`, `unproven_completion_breaks_the_engine_until_the_device_recovers`, `a_device_failure_outside_a_kernel_breaks_the_engine_only_if_work_may_be_left`, `a_failed_transfer_leaves_the_engine_usable_unless_completion_is_unproven`, `an_unproven_transfer_breaks_both_engines_and_a_refused_one_neither`, `recovery_discards_private_caches_and_keeps_a_shared_one`; A100: `unproven_completion_quarantines_until_the_engine_recovers_in_place`, `results_of_unproven_work_are_refused_until_a_recovery_proves_them`, `a_terminal_failure_of_the_runtime_is_never_recovered`, `a_source_that_fails_for_good_never_gives_its_allocation_back`, and `fft/cuda_fft_failures.rs` |
-| E6 raw vendor access | A100 | `work_before_inside_and_after_a_raw_scope_runs_in_order`, `a_panic_inside_a_raw_scope_breaks_the_engine_until_it_recovers_in_place`, `an_error_after_the_first_enqueue_waits_once_and_leaves_the_engine_usable`, `memory_of_another_engine_is_refused_inside_a_raw_scope` |
+| E6 raw vendor access | A100 | `work_before_inside_and_after_a_raw_scope_runs_in_order`, `a_panic_inside_a_raw_scope_breaks_the_engine_until_it_recovers_in_place`, `an_error_after_the_first_enqueue_waits_once_and_leaves_the_engine_usable`, `memory_of_another_engine_is_refused_inside_a_raw_scope`; for warm calls `warm_calls_do_not_wait_for_a_stream_that_is_held`, whose cold steps have moved before the gates since that run |
 | O1 op trait | Host | every test op uses public items only; `a_device_supports_what_the_host_supports` in `fft/cuda_fft_matrix.rs` |
 | O2 shapes | Host | `shapes.rs`, `o2_concrete_alloc.rs`, `symbolic_and_concrete_inference_agree` in `fft/cpu_fft.rs` |
 | O3 extents | Host | `outputs.rs`, with `guards_and_support_are_decided_for_the_actual_shapes_before_any_caller_write` and `an_exact_call_with_an_undecided_guard_is_refused_before_the_kernel_runs` |
 
 FFT correctness is in `fft/cpu_fft_matrix.rs`; that a strided input is gathered once and a donated one is transformed in place is in `fft/allocations.rs`. The arithmetic of batches and the making of plans are tested without a device in `crates/tenferro-one-route-fft/src/cuda`; unscaled transforms on the device are compared with the CPU in `fft/cuda_lifetime.rs`, which passed on the A100 too. All normalisations, operands with gaps, conjugates and all targets are compared in `fft/cuda_fft_matrix.rs`, in 1728 cases on the A100.
 
-**The failed test.** `an_import_crosses_to_another_engine_and_may_outlive_its_own` has not passed on the A100 yet. Two causes are known, and both allocators show the same.
+**The failed test.** `an_import_crosses_to_another_engine_and_may_outlive_its_own` has not passed on the A100 yet. Two causes are known, and both allocators show the same. Both are changed in the test, which has not run on a device since.
 
-- **A cold call waits.** At `39d3b9d3` a call waited while the stream of the producer was held, until the test's gate gave up after ten seconds ([logs](https://github.com/tensor4all/tenferro-rs/pull/3468#issuecomment-8202382278)). `warm_calls_do_not_wait_for_a_stream_that_is_held` then timed the candidates at `9f55f45b` ([logs](https://github.com/tensor4all/tenferro-rs/pull/3468#issuecomment-8202802733)): the first update of an engine, which compiles and loads a module, waited until the gate gave up. Opening an engine, an import with a transfer, and the same update again each took less than a millisecond. The test still makes a first update behind its gate, so it is expected to fail until the contract says whether a cold call may wait (#3453).
-- **The test kept a slice.** At `9f55f45b` the cold steps came before the gate, and the test failed later because the import was not released. A slice of the import was still alive in the test itself, which shadowed it with the transferred one. The slice is now dropped together with the import; this has not run on a device yet.
+- **A cold call waited behind the gate.** At `39d3b9d3` a call waited while the stream of the producer was held, until the test's gate gave up after ten seconds ([logs](https://github.com/tensor4all/tenferro-rs/pull/3468#issuecomment-8202382278)). `warm_calls_do_not_wait_for_a_stream_that_is_held` then timed the candidates at `9f55f45b` ([logs](https://github.com/tensor4all/tenferro-rs/pull/3468#issuecomment-8202802733)): the first update of an engine, which compiles and loads a module, waited until the gate gave up. Opening an engine, an import with a transfer, and the same update again each took less than a millisecond. E6 allows a first use to wait. Both tests now do their cold steps before a stream is held and log the times; behind the gates they make only warm calls, imports and transfers with loaded kernels.
+- **The test kept a slice.** At `9f55f45b` the cold steps came before the gate, and the test failed later because the import was not released. A slice of the import was still alive in the test itself, which shadowed it with the transferred one. The slice is now dropped together with the import.
 
 ## Why the unsafe code is sound
 
@@ -204,7 +208,7 @@ The limit is 60 ns above a bare `rustfft` call with its output allocation, at n 
 
 ## Open: CUDA
 
-- Whether a cold call may wait for work on a stream of somebody else (#3453), and with it the failed import test, see above.
+- A device run of the transfer tests with their cold steps before the gates, see the failed test above.
 - The upstream test in which the source of a copy recovers while the destination still reads (#3454, fault 6).
 - The measurement that decides between waiting and retiring for cuFFT (E3).
 

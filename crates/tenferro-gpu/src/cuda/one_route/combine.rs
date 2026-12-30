@@ -311,7 +311,8 @@ impl Kernels {
 }
 
 impl Cuda {
-    /// Enqueues an update as one submission, and does not wait.
+    /// Enqueues an update as one submission, and does not wait once its
+    /// kernels are loaded (E6).
     ///
     /// # Safety
     /// As for [`CudaExt::update`](super::CudaExt::update).

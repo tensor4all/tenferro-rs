@@ -503,8 +503,14 @@ fn overlapping_imports_share_one_read_only_allocation_until_their_last_use() {
 fn an_import_crosses_to_another_engine_and_may_outlive_its_own() {
     on_device(|gpu| {
         let producer = Producer::new(gpu);
+        // The first use of a kernel may wait for all work of the context (E6),
+        // so it comes before the gate. The slice below has the same shape.
+        let mut two = cold("open an engine", open);
+        let own = send(&numbers(LEN), gpu).slice(0, 2..6, 1).unwrap();
+        drop(cold("first update", || {
+            own.to_engine(gpu, &mut two).unwrap()
+        }));
         let gate = producer.write();
-        let mut two = open();
         // SAFETY: the stream is alive and has all writes.
         let ready = unsafe { ReadyOn::from_raw_stream(producer.stream as u64) };
         let x = producer.lend(gpu, 0, LEN, ready);
@@ -530,6 +536,15 @@ fn an_import_crosses_to_another_engine_and_may_outlive_its_own() {
     });
 }
 
+/// Runs `step` while no stream is held, and logs its time. The first use of a
+/// kernel may compile and load a module and wait for queued work (E6).
+fn cold<R>(name: &str, step: impl FnOnce() -> R) -> R {
+    let start = Instant::now();
+    let result = step();
+    println!("{name}: {:?}, cold, no stream held", start.elapsed());
+    result
+}
+
 /// Runs `step` while `gate` holds the stream of a producer, and tells whether
 /// it lasted until the gate gave up.
 fn waited<R>(name: &str, gate: Closed, step: impl FnOnce() -> R) -> (R, bool) {
@@ -542,9 +557,9 @@ fn waited<R>(name: &str, gate: Closed, step: impl FnOnce() -> R) -> (R, bool) {
     (result, waited)
 }
 
-/// The driver may block in any call. This tells which calls wait for work that
-/// is queued on a stream of somebody else. Warm calls must not. What a cold
-/// call does is only reported.
+/// The driver may block in any call. Imports, transfers and updates with a
+/// loaded kernel must not wait for work that is queued on a stream of somebody
+/// else (E6). The cold steps come before the gates; only their times are logged.
 #[test]
 #[ignore = "requires CUDA"]
 fn warm_calls_do_not_wait_for_a_stream_that_is_held() {
@@ -553,7 +568,10 @@ fn warm_calls_do_not_wait_for_a_stream_that_is_held() {
         let x = send(&numbers(LEN), gpu);
         let part = x.slice(0, 2..6, 1).unwrap();
 
-        let (mut two, _) = waited("open an engine", held.write(), open);
+        let mut two = cold("open an engine", open);
+        // The first update of an engine compiles and loads a module.
+        let first = cold("first update", || part.to_engine(gpu, &mut two).unwrap());
+
         // The only step that depends on the held stream.
         let producer = Producer::new(gpu);
         let (there, import) = waited("import and transfer", producer.write(), || {
@@ -562,13 +580,9 @@ fn warm_calls_do_not_wait_for_a_stream_that_is_held() {
             let lent = producer.lend(gpu, 0, LEN, ready);
             lent.tensor.to_engine(gpu, &mut two).unwrap()
         });
-        // The first update of an engine compiles and loads a module.
-        let mut pack = |name| {
-            let step = || part.to_engine(gpu, &mut two).unwrap();
-            waited(name, held.write(), step)
-        };
-        let (first, _) = pack("first update");
-        let (again, update) = pack("the same update again");
+        let (again, update) = waited("the same update again", held.write(), || {
+            part.to_engine(gpu, &mut two).unwrap()
+        });
 
         assert_eq!(values::<f64>(&there, &mut two), Producer::numbers(0, LEN));
         for y in [first, again] {

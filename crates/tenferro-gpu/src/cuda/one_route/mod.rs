@@ -455,7 +455,8 @@ pub trait CudaExt {
 
     /// Enqueues `y = alpha * x + beta * y`, or a copy for
     /// [`TargetMode::Overwrite`], for elements that may have gaps. It does not
-    /// wait. With `conj`, the complex conjugate of `x` takes the place of `x`.
+    /// wait, except that the first use of a kernel may (E6). With `conj`, the
+    /// complex conjugate of `x` takes the place of `x`.
     ///
     /// The old values of `y` are read only if `beta` is not zero (K4). This is
     /// how a kernel packs an operand or scales its result; it counts packed
