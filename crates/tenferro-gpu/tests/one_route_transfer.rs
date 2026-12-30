@@ -151,12 +151,21 @@ fn a_dropped_source_is_not_reused_before_the_copy_has_read_it() {
     });
 }
 
+/// Imports, the allocations that they reach into, and the bytes of those.
+fn imports(stats: &DeviceStats) -> (usize, usize, usize) {
+    (
+        stats.live_imports,
+        stats.imported_allocations,
+        stats.imported_bytes,
+    )
+}
+
 /// Waits for `gpu`, and checks that it holds nothing any more.
 fn gpu_is_idle(gpu: &mut Engine) {
     inspect(gpu, |e| e.wait().unwrap());
     let stats = stats(gpu);
     assert_eq!((stats.live_allocations, stats.live_bytes), (0, 0));
-    assert_eq!((stats.live_imports, stats.imported_bytes), (0, 0));
+    assert_eq!(imports(&stats), (0, 0, 0));
     assert_eq!((stats.pending_bytes, stats.pending_records), (0, 0));
     assert_eq!(stats.quarantined_allocations, 0);
 }
@@ -416,6 +425,10 @@ fn overlapping_imports_share_one_read_only_allocation_until_their_last_use() {
         // SAFETY: the stream is alive and has all writes.
         let ready = unsafe { ReadyOn::from_raw_stream(producer.stream as u64) };
         let a = producer.lend(gpu, 0, 6, ready);
+        // The driver reports the size of the allocation.
+        let size = stats(gpu).imported_bytes;
+        assert!(size >= 8 * LEN);
+        assert_eq!(imports(&stats(gpu)), (1, 1, size));
         let mut event = ptr::null_mut();
         // SAFETY: the driver writes one handle; the stream is alive.
         let recorded = producer.context.enter(|| unsafe {
@@ -436,7 +449,7 @@ fn overlapping_imports_share_one_read_only_allocation_until_their_last_use() {
         assert_eq!(allocation(&a.tensor), allocation(&b.tensor));
         let after = stats(gpu);
         assert_eq!(after.live_allocations, before.live_allocations);
-        assert_eq!((after.live_imports, after.imported_bytes), (2, 2 * 48));
+        assert_eq!(imports(&after), (2, 1, size), "one allocation counts once");
         let expected = a.address;
         let op = kernel(6, move |e, x, y| {
             let source = x[0].device::<Memory>().unwrap();
@@ -470,6 +483,7 @@ fn overlapping_imports_share_one_read_only_allocation_until_their_last_use() {
         let id = allocation(&a_tensor);
         let c = producer.lend(gpu, 1, 2, ReadyOn::synchronized());
         assert_eq!(allocation(&c.tensor), id);
+        assert_eq!(imports(&stats(gpu)), (2, 1, size));
         drop((a_tensor, c.tensor));
         let counts = [&a.released, &b.released, &c.released];
         let released = || counts.map(|count| count.load(Ordering::Relaxed));

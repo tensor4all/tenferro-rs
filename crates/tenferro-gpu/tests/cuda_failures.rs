@@ -27,14 +27,19 @@ use std::{
 
 use one_route_device::*;
 use tenferro_core::{
-    engine::Engine,
+    engine::{Engine, Execution},
+    layout::Layout,
     op::{apply, run_into_with_modes, Combine, Error, NO_INPUTS},
     storage::DeviceMemory,
     target::{Coeff, TargetMode},
-    tensor::Tensor,
+    tensor::{DType, Tensor},
 };
-use tenferro_gpu::cuda::one_route::{
-    Cuda, CudaExt, DeviceStats, Keepalive, Memory, QuarantineWatch,
+use tenferro_gpu::cuda::{
+    cudarc::driver::sys,
+    one_route::{
+        Context, Cuda, CudaExt, DeviceStats, ForeignOwner, Keepalive, Memory, QuarantineWatch,
+        ReadyOn,
+    },
 };
 
 fn send(values: &[f64], gpu: &mut Engine) -> Tensor {
@@ -220,15 +225,15 @@ fn unproven_completion_quarantines_until_the_engine_recovers_in_place() {
 
 #[test]
 #[ignore = "requires CUDA"]
-fn a_recovery_gives_up_the_staging_buffer_of_downloads() {
+fn a_recovery_gives_up_the_staging_of_uploads_and_downloads() {
     on_device(|gpu| {
         let len = 1 << 12;
+        assert_eq!(stats(gpu).staging_bytes, 0);
         let x = send(&numbers(len), gpu);
         settle(gpu);
-        // What the runtime itself keeps for uploads.
-        let uploads = stats(gpu).staging_bytes;
+        assert_eq!(stats(gpu).staging_bytes, 8 * len, "kept for an upload");
         assert!(values::<f64>(&x, gpu) == numbers(len));
-        assert_eq!(stats(gpu).staging_bytes, uploads + 8 * len);
+        assert_eq!(stats(gpu).staging_bytes, 2 * 8 * len);
         let (place, domain) = (stream(gpu), gpu.target().domain());
 
         // The download that uses the buffer is the one whose proof fails, and
@@ -238,11 +243,134 @@ fn a_recovery_gives_up_the_staging_buffer_of_downloads() {
         println!("cause: {cause}");
         assert!(matches!(gpu.recover(), Err(Error::RecoveryFailed { .. })));
         gpu.recover().unwrap();
-        assert_eq!(stats(gpu).staging_bytes, uploads, "kept by the engine");
+        assert_eq!(stats(gpu).staging_bytes, 0);
         assert_eq!((stream(gpu), gpu.target().domain()), (place, domain));
 
         assert!(values::<f64>(&x, gpu) == numbers(len));
-        assert_eq!(stats(gpu).staging_bytes, uploads + 8 * len);
+        assert_eq!(stats(gpu).staging_bytes, 8 * len);
+
+        // An upload that is still queued at the recovery leaves nothing either.
+        let gate = Gate::close(gpu);
+        let y = send(&numbers(len), gpu);
+        hook(gpu, |cuda| cuda.fail_next_proofs(1, "event is lost"));
+        broken(x.to_host(gpu));
+        let opener = open_later(gate);
+        gpu.recover().unwrap();
+        opener.join().unwrap();
+        assert_eq!(stats(gpu).staging_bytes, 0);
+        assert!(values::<f64>(&y, gpu) == numbers(len));
+    });
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn uploads_reuse_their_staging_once_it_is_complete() {
+    on_device(|gpu| {
+        let len = 1 << 12;
+        let gate = Gate::close(gpu);
+        let held = [1.0, 2.0].map(|value| send(&vec![value; len], gpu));
+        // Both are queued, so neither chunk may be written again.
+        let queued = stats(gpu);
+        assert_eq!(queued.staging_bytes, 0);
+        assert!(queued.pending_bytes >= 2 * 8 * len);
+        gate.open();
+        settle(gpu);
+        assert_eq!(stats(gpu).staging_bytes, 2 * 8 * len);
+        for (x, value) in held.iter().zip([1.0, 2.0]) {
+            assert!(values::<f64>(x, gpu) == vec![value; len]);
+        }
+        let warm = stats(gpu).staging_bytes;
+        for _ in 0..20 {
+            drop(send(&numbers(len), gpu));
+            settle(gpu);
+        }
+        assert_eq!(stats(gpu).staging_bytes, warm);
+    });
+}
+
+/// Memory of the driver, which the test frees after its imports are gone.
+struct Lender(Context, u64);
+
+/// Leaves the memory to its [`Lender`].
+struct Borrowed;
+
+impl ForeignOwner for Borrowed {
+    fn release(self: Box<Self>) {}
+}
+
+impl Lender {
+    fn new(gpu: &mut Engine, bytes: usize) -> Self {
+        let context = hook(gpu, |cuda| cuda.context().unwrap());
+        let mut base = 0;
+        let made = context.enter(|| {
+            // SAFETY: the driver writes one address, and the fill stays inside.
+            unsafe {
+                driver(sys::cuMemAlloc_v2(&mut base, bytes))?;
+                driver(sys::cuMemsetD8_v2(base, 1, bytes))?;
+                // The fill may still run when the call returns.
+                driver(sys::cuCtxSynchronize())
+            }
+        });
+        made.unwrap().unwrap();
+        Self(context, base)
+    }
+
+    fn lend(&self, gpu: &mut Engine, len: usize) -> Tensor {
+        let base = self.1;
+        let import = move |e: &mut Execution<'_>| {
+            // SAFETY: the fill is complete, and nobody writes again.
+            unsafe { e.import(base, 8 * len, ReadyOn::synchronized(), Borrowed) }
+                .map_err(|(error, _)| error)
+        };
+        let memory = inspect(gpu, import).unwrap();
+        let layout = Layout::compact(&[len]).unwrap();
+        // SAFETY: all numbers are initialised.
+        let x = unsafe { Tensor::from_device(layout, DType::F64, Box::new(memory)) };
+        x.map_err(|(error, _)| error).unwrap()
+    }
+
+    fn free(self) {
+        // SAFETY: the engine has released every import.
+        let freed = self
+            .0
+            .enter(|| driver(unsafe { sys::cuMemFree_v2(self.1) }));
+        freed.unwrap().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn two_imports_of_one_allocation_are_one_in_the_quarantine() {
+    on_device(|gpu| {
+        let len = 1 << 12;
+        let lender = Lender::new(gpu, 8 * len);
+        let imports = [(); 2].map(|()| lender.lend(gpu, len));
+        let live = stats(gpu);
+        assert_eq!((live.live_imports, live.imported_allocations), (2, 1));
+        assert!(live.imported_bytes >= 8 * len);
+        let watch = watch(gpu);
+        let gate = Gate::close(gpu);
+        let results = [0, 1].map(|index| apply(&duplicate(len), gpu, [&imports[index]]).unwrap());
+        hook(gpu, |cuda| cuda.fail_next_proofs(1, "event is lost"));
+        broken(results[0].to_host(gpu));
+        let (outputs, bytes) = watch.read();
+        for import in imports {
+            drop(import);
+            let expected = (outputs + 1, bytes + live.imported_bytes);
+            assert_eq!(watch.read(), expected);
+        }
+        let opener = open_later(gate);
+        gpu.recover().unwrap();
+        opener.join().unwrap();
+        assert_eq!(watch.read(), (0, 0));
+        for result in &results {
+            assert_eq!(values::<f64>(result, gpu), vec![filled(1); len]);
+        }
+        settle(gpu);
+        let after = stats(gpu);
+        assert_eq!((after.live_imports, after.imported_allocations), (0, 0));
+        assert_eq!(after.imported_bytes, 0);
+        lender.free();
     });
 }
 
