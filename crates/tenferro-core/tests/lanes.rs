@@ -110,7 +110,7 @@ fn lanes_have_their_own_scratch_which_the_engine_keeps() {
     let old = |engine: &mut Engine, new: f64| value(&apply(&op, engine, [&scalar(new)]).unwrap());
     assert_eq!(old(&mut engine, 9.0), 0.0);
 
-    let mut split = |engine: &mut Engine, lanes: usize, new: f64| -> Vec<f64> {
+    let split = |engine: &mut Engine, lanes: usize, new: f64| -> Vec<f64> {
         let results = on_threads(engine, lanes, |i, lane| old(lane, new + i as f64)).unwrap();
         results.into_iter().map(Result::unwrap).collect()
     };
