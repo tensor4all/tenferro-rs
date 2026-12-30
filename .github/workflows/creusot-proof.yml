@@ -9,7 +9,8 @@ name: Creusot proofs
 #
 # The same harness proves tensor-core's exact element counts (#3244):
 # `crates/tenferro-tensor-core/src/shape_count.rs`, behind the `Result`
-# adapters in that crate's `lib.rs`.
+# adapters in that crate's `lib.rs`, and its compact column-major stride
+# arithmetic (#3482 part 1): `crates/tenferro-tensor-core/src/strides.rs`.
 #
 # Non-blocking on purpose: the prover toolchain is a pinned nightly plus an opam
 # switch, so a red proof job informs a PR rather than gating it.
@@ -19,6 +20,7 @@ on:
     paths:
       - "crates/tenferro-tensor/src/types/split_ranges.rs"
       - "crates/tenferro-tensor-core/src/shape_count.rs"
+      - "crates/tenferro-tensor-core/src/strides.rs"
       - "crates/tenferro-tensor-core/src/lib.rs"
       - "ext/proofs/split-ranges/**"
       - ".github/workflows/creusot-proof.yml"
@@ -122,6 +124,39 @@ jobs:
           if cargo creusot > "${RUNNER_TEMP}/mutant.log" 2>&1; then
             cat "${RUNNER_TEMP}/mutant.log"
             echo "::error::the mutant without the zero precheck was proved"
+            exit 1
+          fi
+          tail -n 60 "${RUNNER_TEMP}/mutant.log"
+          git checkout -- "${src}"
+          cargo creusot
+
+      # #3482 part 1: the stride contract is stated against the exact model
+      # `stride_prefix_product`. The model name also occurs in loop invariants,
+      # so check the exact success and failure postcondition clauses in source
+      # as well; the proof client in `strides.rs` makes `cargo creusot` reject a
+      # deleted callee contract.
+      - name: The stride contract still states the exact prefixes and failure
+        working-directory: ext/proofs/split-ranges
+        run: |
+          set -euo pipefail
+          coma=verif/tenferro_split_proofs_rlib/strides
+          src=../../../crates/tenferro-tensor-core/src/strides.rs
+          grep -qF "stride_prefix_product" "${coma}/checked_col_major_strides.coma"
+          grep -qF "(^strides)@[i]@ == stride_prefix_product(shape@, i)" "${src}"
+          grep -qF "stride_prefix_product(shape@, k) > isize::MAX@" "${src}"
+
+      # A wrong prefix update must make the stride proof fail: every later
+      # stride would be off by one instead of the product of earlier extents.
+      - name: A wrong prefix update is rejected
+        working-directory: ext/proofs/split-ranges
+        run: |
+          set -euo pipefail
+          src=../../../crates/tenferro-tensor-core/src/strides.rs
+          sed -i 's/                stride = next;/                stride = next.wrapping_add(1);/' "${src}"
+          grep -qF "stride = next.wrapping_add(1);" "${src}"
+          if cargo creusot > "${RUNNER_TEMP}/mutant.log" 2>&1; then
+            cat "${RUNNER_TEMP}/mutant.log"
+            echo "::error::the mutant with a wrong prefix update was proved"
             exit 1
           fi
           tail -n 60 "${RUNNER_TEMP}/mutant.log"
