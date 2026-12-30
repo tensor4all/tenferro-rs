@@ -32,7 +32,7 @@ use tenferro_core::{
 use tenferro_cpu::one_route::serial;
 use tenferro_gpu::cuda::{
     cudarc::driver::sys::{self, CUresult},
-    one_route::{CudaExt, Keepalive},
+    one_route::{CudaExt, Keepalive, Memory},
 };
 use tenferro_one_route_fft::{
     cuda::{plan_stats, PlanStats, Retiring},
@@ -97,6 +97,16 @@ fn until_idle(gpu: &mut Engine) {
         }
         .unwrap();
     });
+}
+
+/// Where the memory of `x` is on the device.
+fn address(gpu: &mut Engine, x: &Tensor) -> u64 {
+    let x = x.view().to_tensor();
+    inspect(gpu, move |e| {
+        let memory = x.device::<Memory>().unwrap();
+        // SAFETY: nothing is enqueued.
+        unsafe { e.with_raw(Vec::new(), |scope| scope.read(memory)) }.unwrap()
+    })
 }
 
 #[test]
@@ -255,6 +265,7 @@ fn a_hundred_dependent_calls_are_queued_on_one_plan() {
         drop(apply(&ORTHO, &mut gpu, [warm]).unwrap());
         let mut y = x.to_device(&mut gpu).unwrap();
         until_idle(&mut gpu);
+        let place = address(&mut gpu, &y);
         let hits = gpu.lease_stats().hits;
         let (made, before) = (plan_stats(), stats(&mut gpu));
 
@@ -262,6 +273,7 @@ fn a_hundred_dependent_calls_are_queued_on_one_plan() {
         let held = stats(&mut gpu);
         for _ in 0..100 {
             y = apply(&ORTHO, &mut gpu, [Input::from(y)]).unwrap();
+            assert_eq!(address(&mut gpu, &y), place, "a new output");
         }
         let queued = stats(&mut gpu);
         assert!(!gate.gave_up(), "the calls were not queued");
@@ -269,6 +281,9 @@ fn a_hundred_dependent_calls_are_queued_on_one_plan() {
         assert_eq!(plans(made), [0, 0, 0]);
         assert_eq!(gpu.lease_stats().hits, hits + 100);
         assert_eq!(queued.barriers, before.barriers);
+        assert_eq!(queued.host_waits, before.host_waits);
+        assert_eq!(queued.pressure_polls, before.pressure_polls);
+        assert_eq!(queued.live_allocations, before.live_allocations);
         assert_eq!(queued.live_bytes, before.live_bytes);
         assert_eq!(queued.stream_plans, 1);
         // One share and one completion for each call.
@@ -282,6 +297,57 @@ fn a_hundred_dependent_calls_are_queued_on_one_plan() {
         close(&y.to_host(&mut gpu).unwrap(), &x);
         assert_eq!(plans(made), [0, 0, 0]);
         gpu.clear_caches();
+        assert_eq!(plans(made), [0, 1, 0]);
+    });
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn an_evicted_plan_lives_until_the_last_of_its_submissions_is_complete() {
+    on_device(|mut gpu| {
+        let x = tensor(&[16, 8]);
+        let warm = Input::from(x.to_device(&mut gpu).unwrap());
+        drop(apply(&ORTHO, &mut gpu, [warm]).unwrap());
+        let mut y = x.to_device(&mut gpu).unwrap();
+        inspect(&mut gpu, |e| e.wait().unwrap());
+        let (made, idle) = (plan_stats(), stats(&mut gpu));
+        assert_eq!((idle.pending_bytes, idle.pending_records), (0, 0));
+
+        // Each half of the chain is behind a gate of its own.
+        let mut halves = Vec::new();
+        for _ in 0..2 {
+            let gate = Gate::close(&mut gpu);
+            for _ in 0..50 {
+                y = apply(&ORTHO, &mut gpu, [Input::from(y)]).unwrap();
+            }
+            halves.push((gate, stats(&mut gpu).pending_bytes));
+        }
+        gpu.clear_caches();
+        let [(first, half), (second, all)] = [&halves[0], &halves[1]];
+        assert!(!first.gave_up());
+        assert_eq!(plans(made), [0, 0, 0]);
+
+        // This fits when all of the first half is retired, and not before. The
+        // second half cannot be, so nothing but the first is seen complete.
+        first.open();
+        let limit = idle.pending_bytes_limit - idle.module_bytes;
+        let bytes = limit - (all - half);
+        inspect(&mut gpu, move |e| {
+            let keep = vec![Keepalive::new((), bytes)];
+            // SAFETY: nothing is enqueued.
+            unsafe { e.with_raw(keep, |_| Ok(())) }.unwrap();
+        });
+        let between = stats(&mut gpu);
+        println!("{between:?}");
+        assert!(!second.gave_up(), "the second half was not held");
+        assert_eq!(between.pending_bytes, limit, "the first half is retired");
+        assert_eq!(between.barriers, idle.barriers);
+        assert_eq!(between.stream_plans, 1);
+        assert_eq!(plans(made), [0, 0, 0], "fifty submissions still use it");
+
+        second.open();
+        close(&y.to_host(&mut gpu).unwrap(), &x);
+        assert_eq!(stats(&mut gpu).stream_plans, 0);
         assert_eq!(plans(made), [0, 1, 0]);
     });
 }
