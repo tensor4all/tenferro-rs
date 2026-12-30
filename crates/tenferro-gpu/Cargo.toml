@@ -196,11 +196,6 @@ path = "tests/seam_fusion.rs"
 required-features = ["cuda"]
 
 [[test]]
-name = "seam_vendor"
-path = "tests/seam_vendor.rs"
-required-features = ["cuda"]
-
-[[test]]
 name = "seam_contraction"
 path = "tests/seam_contraction.rs"
 required-features = ["cuda"]

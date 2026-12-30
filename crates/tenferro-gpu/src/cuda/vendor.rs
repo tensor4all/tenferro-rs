@@ -1,5 +1,5 @@
-//! Vendor operations on the runtime's own stream: cuBLAS GEMM, strided-batched GEMM, and
-//! the conjugate dot BLAS-1 folds its callers into.
+//! Vendor operations on the runtime's own stream: the conjugate dot BLAS-1 folds its
+//! callers into.
 //!
 //! The handle is created once per runtime with host pointer mode and the runtime's
 //! stream, and every call runs inside the runtime's raw scope, so the operands are
@@ -14,31 +14,6 @@ use crate::gpu::GpuError;
 
 use super::runtime::CudaRuntime;
 
-/// One GEMM request over runtime allocations, in column-major order.
-#[derive(Debug)]
-#[doc(hidden)]
-pub struct GemmRequest<'a> {
-    /// Dtype of all three operands.
-    pub dtype: DType,
-    /// Left operand and whether it is transposed.
-    pub a: &'a DeviceBuffer,
-    /// Whether `a` is transposed.
-    pub trans_a: bool,
-    /// Right operand.
-    pub b: &'a DeviceBuffer,
-    /// Whether `b` is transposed.
-    pub trans_b: bool,
-    /// Destination.
-    pub c: &'a DeviceBuffer,
-    /// `(m, n, k)` of the product.
-    pub shape: (i64, i64, i64),
-    /// Leading dimensions `(lda, ldb, ldc)` in elements.
-    pub leading: (i64, i64, i64),
-    /// `(batches, stride_a, stride_b, stride_c)` in elements; `batches = 1` is a plain
-    /// GEMM.
-    pub batches: (i64, i64, i64, i64),
-}
-
 /// A cuBLAS handle bound to one runtime's stream.
 #[doc(hidden)]
 pub struct Cublas {
@@ -46,9 +21,9 @@ pub struct Cublas {
     runtime: CudaRuntime,
     /// Set when a pointer-mode change failed, which leaves the handle's mode unproven.
     ///
-    /// Every entry reads its coefficients in the mode it sets, so a handle with an unproven mode
-    /// would let a GEMM read stack coefficients as device addresses. The engine replaces such a
-    /// handle instead of reusing it.
+    /// The dot entry sets device pointer mode for its result and restores host pointer mode on
+    /// every path out. A handle whose mode is unproven could make a later call read its result
+    /// pointer as a host address, so the engine replaces such a handle instead of reusing it.
     mode_unproven: bool,
 }
 
@@ -136,96 +111,6 @@ impl Cublas {
     pub(crate) fn mode_unproven(&self) -> bool {
         self.mode_unproven
     }
-
-    /// One dense or strided-batched GEMM in column-major order.
-    ///
-    /// # Errors
-    ///
-    /// [`GpuError::Unsupported`] for an operand layout the adapter does not take (a
-    /// non-positive extent, a leading dimension below the operand's row count, or an extent,
-    /// leading dimension or batch count above `i32::MAX`, which these 32-bit cuBLAS entry
-    /// points cannot express), and the library's typed failure.
-    pub fn gemm(&mut self, call: &GemmRequest<'_>) -> Result<(), GpuError> {
-        self.ensure_mode_proven()?;
-        let (m, n, k) = call.shape;
-        let (lda, ldb, ldc) = call.leading;
-        let (batches, stride_a, stride_b, stride_c) = call.batches;
-        let a_rows = if call.trans_a { k } else { m };
-        let b_rows_expected = if call.trans_b { n } else { k };
-        if m <= 0 || n <= 0 || k <= 0 || batches <= 0 {
-            return Err(GpuError::unsupported("gemm", "extents must be positive"));
-        }
-        if lda < a_rows || ldb < b_rows_expected || ldc < m {
-            return Err(GpuError::unsupported(
-                "gemm",
-                "a leading dimension is below the operand's row count",
-            ));
-        }
-        // Column-major GEMM: cuBLAS takes the transposed operand's row count as its
-        // leading-dimension bound, which is what the checks above use.
-        let trans_a = transpose(call.trans_a);
-        let trans_b = transpose(call.trans_b);
-        let handle = self.handle;
-        let dtype = call.dtype;
-        let (a, b, c) = (call.a, call.b, call.c);
-        let (m, n, k) = (
-            narrow_i32("gemm", "m", m)?,
-            narrow_i32("gemm", "n", n)?,
-            narrow_i32("gemm", "k", k)?,
-        );
-        let (lda, ldb, ldc) = (
-            narrow_i32("gemm", "lda", lda)?,
-            narrow_i32("gemm", "ldb", ldb)?,
-            narrow_i32("gemm", "ldc", ldc)?,
-        );
-        let batches = narrow_i32("gemm", "batch count", batches)?;
-        // The strides travel in the 64-bit strided-batched ABI (`c_longlong`), so they are
-        // not narrowed here.
-        // SAFETY: the raw scope registered all three operands in this runtime, so the
-        // addresses belong to it and stay alive until the scope's completion; the
-        // library call runs on the runtime's stream.
-        unsafe {
-            self.runtime
-                .with_raw_locked(
-                    vec![
-                        RawResource::Buffer(a),
-                        RawResource::Buffer(b),
-                        RawResource::Buffer(c),
-                    ],
-                    |raw| {
-                        let ptr =
-                            |buffer: &DeviceBuffer| -> Result<*mut std::ffi::c_void, GpuError> {
-                                raw.device_ptr(buffer)
-                                    .map(|address| address as usize as *mut std::ffi::c_void)
-                                    .map_err(|error| GpuError::Unavailable {
-                                        detail: error.to_string(),
-                                    })
-                            };
-                        let (a, b, c) = (ptr(a)?, ptr(b)?, ptr(c)?);
-                        let status = if batches == 1 {
-                            gemm_single(
-                                handle, dtype, trans_a, trans_b, m, n, k, a, lda, b, ldb, c, ldc,
-                            )
-                        } else {
-                            gemm_batched(
-                                handle, dtype, trans_a, trans_b, m, n, k, a, lda, stride_a, b, ldb,
-                                stride_b, c, ldc, stride_c, batches,
-                            )
-                        };
-                        match status {
-                            cublas::cublasStatus_t::CUBLAS_STATUS_SUCCESS => Ok(()),
-                            other => Err(GpuError::Unsupported {
-                                op: "gemm",
-                                detail: format!("cuBLAS reported {other:?}"),
-                            }),
-                        }
-                    },
-                )
-                .map_err(|error| GpuError::Unavailable {
-                    detail: error.to_string(),
-                })?
-        }
-    }
 }
 
 impl Cublas {
@@ -302,9 +187,8 @@ impl Cublas {
                             });
                         }
                         let status = entry.call(handle, n, x, y, result);
-                        // The handle is shared with the GEMM entries, which read their
-                        // coefficients on the host, so host pointer mode comes back on every
-                        // path out of here, whatever the dot reported.
+                        // The handle is created in host pointer mode, so host pointer mode
+                        // comes back on every path out of here, whatever the dot reported.
                         let restored = cublas::cublasSetPointerMode_v2(
                             handle,
                             cublas::cublasPointerMode_t::CUBLAS_POINTER_MODE_HOST,
@@ -408,9 +292,9 @@ impl Drop for Cublas {
 
 /// Narrow one cuBLAS size argument to its 32-bit entry-point type.
 ///
-/// cuBLAS's extents, leading dimensions and batch count are `i32`. An `as` cast above
-/// `i32::MAX` wraps silently and runs a GEMM of a different size, so the value is refused
-/// with the field and its value instead of being narrowed.
+/// cuBLAS's size arguments are `i32`. An `as` cast above `i32::MAX` wraps silently and
+/// runs a call of a different size, so the value is refused with the field and its value
+/// instead of being narrowed.
 ///
 /// # Errors
 ///
@@ -426,235 +310,4 @@ pub(crate) fn narrow_i32(
             format!("{field} = {value} does not fit the i32 range of the cuBLAS entry points"),
         )
     })
-}
-
-fn transpose(transposed: bool) -> cublas::cublasOperation_t {
-    if transposed {
-        cublas::cublasOperation_t::CUBLAS_OP_T
-    } else {
-        cublas::cublasOperation_t::CUBLAS_OP_N
-    }
-}
-
-/// A `double2`-shaped coefficient with CUDA's 16-byte alignment (never a
-/// `num_complex` value, whose alignment is 8).
-#[repr(C, align(16))]
-pub(crate) struct ComplexCoefficient {
-    pub(crate) re: f64,
-    pub(crate) im: f64,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn gemm_single(
-    handle: cublas::cublasHandle_t,
-    dtype: DType,
-    trans_a: cublas::cublasOperation_t,
-    trans_b: cublas::cublasOperation_t,
-    m: i32,
-    n: i32,
-    k: i32,
-    a: *mut std::ffi::c_void,
-    lda: i32,
-    b: *mut std::ffi::c_void,
-    ldb: i32,
-    c: *mut std::ffi::c_void,
-    ldc: i32,
-) -> cublas::cublasStatus_t {
-    let alpha = 1.0f64;
-    let beta = 0.0f64;
-    let alpha32 = 1.0f32;
-    let beta32 = 0.0f32;
-    let complex = ComplexCoefficient { re: 1.0, im: 0.0 };
-    let complex_zero = ComplexCoefficient { re: 0.0, im: 0.0 };
-    // SAFETY: the pointers were validated by the caller's scope; the coefficients are
-    // live stack values in host pointer mode.
-    unsafe {
-        match dtype {
-            DType::F32 => cublas::cublasSgemm_v2(
-                handle,
-                trans_a,
-                trans_b,
-                m,
-                n,
-                k,
-                &alpha32,
-                a.cast(),
-                lda,
-                b.cast(),
-                ldb,
-                &beta32,
-                c.cast(),
-                ldc,
-            ),
-            DType::F64 => cublas::cublasDgemm_v2(
-                handle,
-                trans_a,
-                trans_b,
-                m,
-                n,
-                k,
-                &alpha,
-                a.cast(),
-                lda,
-                b.cast(),
-                ldb,
-                &beta,
-                c.cast(),
-                ldc,
-            ),
-            DType::C32 => cublas::cublasCgemm_v2(
-                handle,
-                trans_a,
-                trans_b,
-                m,
-                n,
-                k,
-                (&complex as *const ComplexCoefficient).cast(),
-                a.cast(),
-                lda,
-                b.cast(),
-                ldb,
-                (&complex_zero as *const ComplexCoefficient).cast(),
-                c.cast(),
-                ldc,
-            ),
-            DType::C64 => cublas::cublasZgemm_v2(
-                handle,
-                trans_a,
-                trans_b,
-                m,
-                n,
-                k,
-                (&complex as *const ComplexCoefficient).cast(),
-                a.cast(),
-                lda,
-                b.cast(),
-                ldb,
-                (&complex_zero as *const ComplexCoefficient).cast(),
-                c.cast(),
-                ldc,
-            ),
-            other => {
-                let _ = other;
-                cublas::cublasStatus_t::CUBLAS_STATUS_NOT_SUPPORTED
-            }
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn gemm_batched(
-    handle: cublas::cublasHandle_t,
-    dtype: DType,
-    trans_a: cublas::cublasOperation_t,
-    trans_b: cublas::cublasOperation_t,
-    m: i32,
-    n: i32,
-    k: i32,
-    a: *mut std::ffi::c_void,
-    lda: i32,
-    stride_a: i64,
-    b: *mut std::ffi::c_void,
-    ldb: i32,
-    stride_b: i64,
-    c: *mut std::ffi::c_void,
-    ldc: i32,
-    stride_c: i64,
-    batches: i32,
-) -> cublas::cublasStatus_t {
-    let alpha = 1.0f64;
-    let beta = 0.0f64;
-    let alpha32 = 1.0f32;
-    let beta32 = 0.0f32;
-    let complex = ComplexCoefficient { re: 1.0, im: 0.0 };
-    let complex_zero = ComplexCoefficient { re: 0.0, im: 0.0 };
-    // SAFETY: as `gemm_single`, with the caller's batch strides.
-    unsafe {
-        match dtype {
-            DType::F32 => cublas::cublasSgemmStridedBatched(
-                handle,
-                trans_a,
-                trans_b,
-                m,
-                n,
-                k,
-                &alpha32,
-                a.cast(),
-                lda,
-                stride_a,
-                b.cast(),
-                ldb,
-                stride_b,
-                &beta32,
-                c.cast(),
-                ldc,
-                stride_c,
-                batches,
-            ),
-            DType::F64 => cublas::cublasDgemmStridedBatched(
-                handle,
-                trans_a,
-                trans_b,
-                m,
-                n,
-                k,
-                &alpha,
-                a.cast(),
-                lda,
-                stride_a,
-                b.cast(),
-                ldb,
-                stride_b,
-                &beta,
-                c.cast(),
-                ldc,
-                stride_c,
-                batches,
-            ),
-            DType::C32 => cublas::cublasCgemmStridedBatched(
-                handle,
-                trans_a,
-                trans_b,
-                m,
-                n,
-                k,
-                (&complex as *const ComplexCoefficient).cast(),
-                a.cast(),
-                lda,
-                stride_a,
-                b.cast(),
-                ldb,
-                stride_b,
-                (&complex_zero as *const ComplexCoefficient).cast(),
-                c.cast(),
-                ldc,
-                stride_c,
-                batches,
-            ),
-            DType::C64 => cublas::cublasZgemmStridedBatched(
-                handle,
-                trans_a,
-                trans_b,
-                m,
-                n,
-                k,
-                (&complex as *const ComplexCoefficient).cast(),
-                a.cast(),
-                lda,
-                stride_a,
-                b.cast(),
-                ldb,
-                stride_b,
-                (&complex_zero as *const ComplexCoefficient).cast(),
-                c.cast(),
-                ldc,
-                stride_c,
-                batches,
-            ),
-            other => {
-                let _ = other;
-                cublas::cublasStatus_t::CUBLAS_STATUS_NOT_SUPPORTED
-            }
-        }
-    }
 }
