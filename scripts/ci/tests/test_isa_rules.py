@@ -48,6 +48,7 @@ GUARDED_WORKFLOW_JOBS = {
     ".github/workflows/oracle-replay-nightly.yml": ("oracle-replay",),
     ".github/workflows/docs.yml": ("build",),
     ".github/workflows/creusot-proof.yml": ("prove",),
+    ".github/workflows/weekly-forge.yml": ("workspace",),
 }
 
 
