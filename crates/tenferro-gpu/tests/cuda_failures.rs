@@ -219,6 +219,34 @@ fn unproven_completion_quarantines_until_the_engine_recovers_in_place() {
 
 #[test]
 #[ignore = "requires CUDA"]
+fn a_recovery_gives_up_the_staging_buffer_of_downloads() {
+    on_device(|gpu| {
+        let len = 1 << 12;
+        let x = send(&numbers(len), gpu);
+        settle(gpu);
+        // What the runtime itself keeps for uploads.
+        let uploads = stats(gpu).staging_bytes;
+        assert!(values::<f64>(&x, gpu) == numbers(len));
+        assert_eq!(stats(gpu).staging_bytes, uploads + 8 * len);
+        let (place, domain) = (stream(gpu), gpu.target().domain());
+
+        // The download that uses the buffer is the one whose proof fails, and
+        // the first recovery has none either.
+        hook(gpu, |cuda| cuda.fail_next_proofs(2, "event is lost"));
+        let cause = broken(x.to_host(gpu));
+        println!("cause: {cause}");
+        assert!(matches!(gpu.recover(), Err(Error::RecoveryFailed { .. })));
+        gpu.recover().unwrap();
+        assert_eq!(stats(gpu).staging_bytes, uploads, "kept by the engine");
+        assert_eq!((stream(gpu), gpu.target().domain()), (place, domain));
+
+        assert!(values::<f64>(&x, gpu) == numbers(len));
+        assert_eq!(stats(gpu).staging_bytes, uploads + 8 * len);
+    });
+}
+
+#[test]
+#[ignore = "requires CUDA"]
 fn results_of_unproven_work_are_refused_until_a_recovery_proves_them() {
     on_device(|gpu| {
         let len = 1 << 12;

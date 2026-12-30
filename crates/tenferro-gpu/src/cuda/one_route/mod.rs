@@ -354,6 +354,9 @@ impl Device for Cuda {
             // The stream is idle, and the driver reports no failed work.
             Ok(()) => {
                 self.retirement.prove();
+                // The core clears its own pools; this one is ours (E5a). No
+                // work reads or writes it any more.
+                self.staging = None;
                 Ok(())
             }
             Err(error) => {
