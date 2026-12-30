@@ -1,6 +1,6 @@
 # One route: Stage 1 implementation status
 
-The contract is [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453); the scope and gates are in [#3454](https://github.com/tensor4all/tenferro-rs/issues/3454). The integration branch starts at `23b468cf9`. The host part is merged ([#3458](https://github.com/tensor4all/tenferro-rs/pull/3458)). The CUDA part has what the core needs for a device, an engine, and a first cuFFT kernel that waits for the device in every call. CI only compiles the CUDA code. **The device tests are run by hand on an A100**; the table below says which clauses they cover. All other device behaviour is tested on a simulated device only, which is no evidence about a real one.
+The contract is [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453); the scope and gates are in [#3454](https://github.com/tensor4all/tenferro-rs/issues/3454). The integration branch starts at `23b468cf9`. The host part is merged ([#3458](https://github.com/tensor4all/tenferro-rs/pull/3458)). The CUDA part has what the core needs for a device, an engine, and a first cuFFT kernel whose plans retire on the device, instead of a wait for the device in every call. CI only compiles the CUDA code. **The device tests are run by hand on an A100**; the table below says which clauses they cover. All other device behaviour is tested on a simulated device only, which is no evidence about a real one.
 
 ## Where things are
 
