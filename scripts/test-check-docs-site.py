@@ -226,8 +226,27 @@ def test_llms_cross_repo_meta_skill_url_is_allowed() -> None:
             - [using-tenferro](https://github.com/tensor4all/tensor4all-meta/blob/main/skills/using-tenferro/SKILL.md): Cross-repository skill.
             """,
         )
+        write(fake_root / "target/docs-site/design/dynamic-symbolic-shapes.html", "# design\n")
+        make_eager_ad_fixture(fake_root)
         result = run_checker(fake_root)
-        assert "unsupported URL" not in result.stderr
+        assert result.returncode == 0, result.stderr
+
+
+def test_llms_near_miss_meta_skill_url_fails() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        fake_root = pathlib.Path(tmp)
+        make_minimal_docs_root(fake_root)
+        write(
+            fake_root / "docs/llms.txt",
+            """
+            - [README](https://github.com/tensor4all/tenferro-rs/blob/main/README.md): Router.
+            - [Skill](https://github.com/tensor4all/tenferro-rs/blob/main/.agents/skills/tenferro-compute/SKILL.md): Downstream usage guidance.
+            - [using-tenferro](https://github.com/tensor4all/tensor4all-meta/blob/main/skills/using-tenferro/SKILL.md?plain=1): Near-miss URL.
+            """,
+        )
+        result = run_checker(fake_root)
+        assert result.returncode != 0
+        assert "unsupported URL" in result.stderr
 
 
 def test_llms_unknown_external_url_fails() -> None:
@@ -325,5 +344,6 @@ if __name__ == "__main__":
     test_readme_missing_skill_link_fails()
     test_llms_missing_readme_link_fails()
     test_llms_cross_repo_meta_skill_url_is_allowed()
+    test_llms_near_miss_meta_skill_url_fails()
     test_llms_unknown_external_url_fails()
     test_skill_reference_resolves_and_built_site_copy_checked()

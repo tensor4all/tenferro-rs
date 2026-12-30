@@ -353,11 +353,12 @@ and Rust users coming from ndarray, nalgebra, or ndarray-linalg through the
 [ndarray/nalgebra mapping](https://tensor4all.org/tenferro-rs/getting-started/ndarray-nalgebra-mapping.html).
 Agents and users writing downstream Rust should load the bundled
 [tenferro-compute skill](https://github.com/tensor4all/tenferro-rs/blob/main/.agents/skills/tenferro-compute/SKILL.md)
-for API-tier, crate, import, and pitfall guidance. For implementing, reviewing,
-debugging, or benchmarking tenferro-rs itself, also load the cross-repository
+for API-tier, crate, import, and pitfall guidance. For downstream
+implementation, review, debugging, or benchmarking of code that consumes
+`tenferro-*` crates, also load the cross-repository
 [using-tenferro skill](https://github.com/tensor4all/tensor4all-meta/blob/main/skills/using-tenferro/SKILL.md)
-for API discovery, numerical validation, FFTs, peak memory, performance, and
-CUDA guidance. Or start from the
+for API discovery in the resolved source, numerical validation, FFTs, peak
+memory, performance, and CUDA guidance. Or start from the
 [llms.txt index](docs/llms.txt) — the single machine-oriented router whose
 entries (including the skill's [API cheatsheet](https://tensor4all.org/tenferro-rs/skill-references/api-cheatsheet.md),
 [crate selection](https://tensor4all.org/tenferro-rs/skill-references/crate-selection.md),
