@@ -760,6 +760,18 @@ impl<F: FnOnce(&mut PlanHandles)> PlanBuild<F> {
         self.handles.set_plan(handle);
     }
 
+    /// Record a successful creation before the enclosing raw scope can fail to seal.
+    fn record_plan_creation(
+        &mut self,
+        status: ct::cutensorStatus_t,
+        plan: ct::cutensorPlan_t,
+        op: &'static str,
+    ) -> Result<(), GpuError> {
+        check(status, op, "cutensorCreatePlan")?;
+        self.set_plan(plan);
+        Ok(())
+    }
+
     /// Hand the handles to the plan cache, so dropping the guard does not destroy them.
     fn into_cached(mut self, workspace_bytes: u64) -> CachedPlan {
         self.teardown = None;
@@ -1647,23 +1659,22 @@ impl Cutensor {
             // no workspace pointer, so the estimate is only what the plan is allowed to plan
             // with (the same limit the benchmark's cuTENSOR arm passes); nothing is allocated or
             // registered for it here.
-            let status = unsafe {
+            unsafe {
                 self.runtime
                     .with_raw_locked(Vec::new(), |_raw| {
-                        (vtable.create_plan)(
+                        let status = (vtable.create_plan)(
                             handle,
                             &mut plan,
                             build.handles.operation,
                             build.handles.preference,
                             workspace_bytes,
-                        )
+                        );
+                        build.record_plan_creation(status, plan, "permute")
                     })
                     .map_err(|error| GpuError::Unavailable {
                         detail: error.to_string(),
                     })?
-            };
-            check(status, "permute", "cutensorCreatePlan")?;
-            build.set_plan(plan);
+            }?;
         }
         plan_build_failure("permute", 5)?;
         Ok(build.into_cached(workspace_bytes))
@@ -1834,23 +1845,22 @@ impl Cutensor {
             // SAFETY: the handle and the operation descriptor are live, and the limit is at
             // least the library's minimum whenever it is below the recommendation. Creating a
             // plan reads no workspace: each call borrows the plan's requirement afterwards.
-            let status = unsafe {
+            unsafe {
                 self.runtime
                     .with_raw_locked(Vec::new(), |_raw| {
-                        (vtable.create_plan)(
+                        let status = (vtable.create_plan)(
                             handle,
                             &mut plan,
                             build.handles.operation,
                             build.handles.preference,
                             limit_bytes,
-                        )
+                        );
+                        build.record_plan_creation(status, plan, "contract")
                     })
                     .map_err(|error| GpuError::Unavailable {
                         detail: error.to_string(),
                     })?
-            };
-            check(status, "contract", "cutensorCreatePlan")?;
-            build.set_plan(plan);
+            }?;
             // The limit was an estimate made before the plan chose its kernel; the created plan
             // reports what it needs, and each call borrows that (#3030).
             let mut required = 0u64;
