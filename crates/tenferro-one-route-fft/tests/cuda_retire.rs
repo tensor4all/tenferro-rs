@@ -362,7 +362,14 @@ fn a_full_cache_destroys_every_evicted_plan_once() {
             let cpu = apply(&ORTHO, &mut serial(), [&x]).unwrap();
             (x.to_device(&mut gpu).unwrap(), cpu)
         });
+        // Loads the kernel of the scaling. The engine keeps the memory of the last
+        // coefficients, which then counts as idle. The two lengths have others, so
+        // every call below replaces it.
+        drop(apply(&ORTHO, &mut gpu, [&cases[1].0]).unwrap());
+        inspect(&mut gpu, |e| e.wait().unwrap());
+        gpu.clear_caches();
         let (made, idle) = (plan_stats(), stats(&mut gpu));
+        assert_eq!(idle.stream_plans, 0);
         let results: Vec<Tensor> = (0..100)
             .map(|call| apply(&ORTHO, &mut gpu, [&cases[call % 2].0]).unwrap())
             .collect();
