@@ -84,6 +84,25 @@ fn a_state_reconstructs_its_matrix_before_and_after_an_append() {
 }
 
 #[test]
+fn a_borrowed_matrix_is_gathered_only_if_it_has_gaps_or_another_order() {
+    let a = random::<f64>(3, 7, 3);
+    for (name, x, _) in views::<f64>(&[7, 3], &a.v) {
+        let mut engine = serial();
+        let before = bits(&x);
+        let qr = HouseholderQr::factor(&mut engine, &x).unwrap();
+        let used = engine.usage();
+        // The copy into the state itself is not counted.
+        let contiguous = ["compact", "offset", "conjugated"].contains(&name);
+        let gathered = if contiguous { 0 } else { 21 };
+        assert_eq!((used.packed, used.staged), (gathered, 0), "{name}");
+        assert!(bits(&x) == before, "{name}");
+        let r = qr.r(&mut engine, QrGauge::Raw).unwrap();
+        let product = qr.apply_q(&mut engine, &r, QrGauge::Raw).unwrap();
+        mats(&product)[0].near(&a, 1e-13);
+    }
+}
+
+#[test]
 fn a_state_shows_its_shape_and_not_its_elements() {
     let a = single::<f64>(&random::<f64>(1, 4, 3));
     let qr = HouseholderQr::factor(&mut serial(), &a).unwrap();
@@ -135,6 +154,72 @@ fn from_factors<T: Num>() {
 #[test]
 fn a_state_from_factors_is_that_of_their_product() {
     all_dtypes!(from_factors());
+}
+
+fn any_layout<T: Num>() {
+    let mut engine = serial();
+    for (m, l, n) in [(5, 3, 3), (3, 2, 5), (4, 4, 4)] {
+        let k = m.min(n);
+        let q: Vec<Mat> = (0..2).map(|b| random::<T>(b + 20, m, l)).collect();
+        let r: Vec<Mat> = (0..2)
+            .map(|b| {
+                let r = random::<T>(b + 30, l, n);
+                Mat::from_fn(l, n, |i, j| if i > j { c(0.0, 0.0) } else { r.at(i, j) })
+            })
+            .collect();
+        let a: Vec<Mat> = q.iter().zip(&r).map(|(q, r)| q.dot(r)).collect();
+        // Not a factor of the state, so its lower part counts as well.
+        let block: Vec<Mat> = (0..2).map(|b| random::<T>(b + 40, k, 3)).collect();
+        let flat = |x: &[Mat]| -> Vec<C> { x.iter().flat_map(|x| x.v.clone()).collect() };
+        let qs = views::<T>(&[m, l, 2], &flat(&q));
+        let rs = views::<T>(&[l, n, 2], &flat(&r));
+        let blocks = views::<T>(&[k, 3, 2], &flat(&block));
+        for (((name, q, q_conj), (_, r, r_conj)), (_, x, x_conj)) in qs.iter().zip(&rs).zip(&blocks)
+        {
+            let sources = [bits(q), bits(r), bits(x)];
+            let factors = (input(q, *q_conj), input(r, *r_conj));
+            let qr = HouseholderQr::from_factors(&mut engine, factors.0, factors.1).unwrap();
+            check::<T>(&mut engine, &qr, &a);
+            for gauge in GAUGES {
+                let thin = qr.q_columns(&mut engine, 0..k, gauge).unwrap();
+                let product = qr.apply_q(&mut engine, input(x, *x_conj), gauge).unwrap();
+                assert_eq!(dims(&product), [m, 3, 2], "{name}");
+                for ((product, thin), x) in mats(&product).iter().zip(mats(&thin)).zip(&block) {
+                    product.near(&thin.dot(x), 60.0 * T::EPS);
+                }
+            }
+            assert!(sources == [bits(q), bits(r), bits(x)], "{name}");
+        }
+    }
+}
+
+#[test]
+fn factors_and_blocks_of_any_layout_give_the_explicit_product() {
+    all_dtypes!(any_layout());
+}
+
+fn import_and_grow<T: Num>() {
+    let mut engine = serial();
+    let one = |a: &Mat| stacked::<T>(std::slice::from_ref(a));
+    // The second append makes the matrix wide.
+    let (q, r) = (
+        random::<T>(50, 4, 2),
+        Mat::diag(&[c(2.0, 0.0), c(-3.0, 0.0)]),
+    );
+    let blocks = [random::<T>(51, 4, 1), random::<T>(52, 4, 3)];
+    let mut a = q.dot(&r);
+    let mut qr = HouseholderQr::from_factors(&mut engine, one(&q), one(&r)).unwrap();
+    for block in &blocks {
+        qr = qr.append(&mut engine, one(block)).unwrap();
+        a.n += block.n;
+        a.v.extend(&block.v);
+        check::<T>(&mut engine, &qr, std::slice::from_ref(&a));
+    }
+}
+
+#[test]
+fn a_state_from_factors_grows_more_than_once() {
+    all_dtypes!(import_and_grow());
 }
 
 #[test]
@@ -193,21 +278,40 @@ fn a_state_without_elements_has_factors() {
 }
 
 #[test]
-fn the_leading_singular_vectors_come_from_the_small_factor() {
+fn a_truncated_svd_comes_from_the_small_factor() {
     // The use of `apply_q`: an SVD of `r`, of which only some vectors are kept.
     let mut engine = serial();
-    let a = random::<f64>(6, 16, 4);
-    let x = single::<f64>(&a);
-    let qr = HouseholderQr::factor(&mut engine, &x).unwrap();
-    let r = qr.r(&mut engine, QrGauge::Raw).unwrap();
-    let small = apply_outputs(&Svd::default(), &mut engine, [&r]).unwrap();
-    let kept = single::<f64>(&mats(&small[0])[0].columns(0..2));
-    let u = qr.apply_q(&mut engine, &kept, QrGauge::Raw).unwrap();
-    let thin = apply_outputs(&Svd::default(), &mut engine, [&x]).unwrap();
-    // The same vectors up to their signs.
-    let overlap = mats(&u)[0].h().dot(&mats(&thin[0])[0].columns(0..2));
-    let magnitudes = Mat::from_fn(2, 2, |i, j| c(overlap.at(i, j).norm(), 0.0));
-    magnitudes.near(&Mat::eye(2), 1e-12);
+    let svd = |engine: &mut Engine, x: &Tensor| -> [Mat; 3] {
+        let y = apply_outputs(&Svd::default(), engine, [x]).unwrap();
+        let s = Mat::diag(&common::values(&y[1]));
+        [mats(&y[0]).remove(0), s, mats(&y[2]).remove(0)]
+    };
+    // The leading part of `u s vh`.
+    let leading = |u: &Mat, s: &Mat, vh: &Mat, kept: usize| {
+        let vh = vh.t().columns(0..kept).t();
+        let s = Mat::from_fn(kept, kept, |i, j| s.at(i, j));
+        u.columns(0..kept).dot(&s).dot(&vh)
+    };
+    for ratio in [2, 4, 8] {
+        let tall = random::<f64>(6, 4 * ratio, 4);
+        // A wide matrix goes the same way through its adjoint.
+        let adjoint = random::<f64>(7, 4, 4 * ratio).h();
+        for a in [tall, adjoint] {
+            let x = single::<f64>(&a);
+            let qr = HouseholderQr::factor(&mut engine, &x).unwrap();
+            let r = qr.r(&mut engine, QrGauge::Raw).unwrap();
+            let [small, s, vh] = svd(&mut engine, &r);
+            let [thin, thin_s, thin_vh] = svd(&mut engine, &x);
+            s.near(&thin_s, 1e-12);
+            for kept in [1, 2, 4] {
+                let block = single::<f64>(&small.columns(0..kept));
+                let u = qr.apply_q(&mut engine, &block, QrGauge::Raw).unwrap();
+                let u = mats(&u).remove(0);
+                u.orthonormal(1e-12);
+                leading(&u, &s, &vh, kept).near(&leading(&thin, &thin_s, &thin_vh, kept), 1e-12);
+            }
+        }
+    }
 }
 
 #[test]

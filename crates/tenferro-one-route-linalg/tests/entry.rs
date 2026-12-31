@@ -221,6 +221,15 @@ fn a_batch_gives_the_same_bits_with_one_two_and_four_threads() {
         let product = qr.apply_q(engine, &r, QrGauge::PositiveDiagonal);
         vec![q.unwrap(), product.unwrap(), r]
     });
+    // From factors, also when each matrix is tiny.
+    for (m, n) in [(8, 4), (2, 2)] {
+        let q: Vec<Mat> = (0..64).map(|b| random::<C>(b, m, n)).collect();
+        let (q, r) = (stacked::<C>(&q), stacked::<C>(&vec![Mat::eye(n); 64]));
+        check(&|engine| {
+            let qr = HouseholderQr::from_factors(engine, &q, &r).unwrap();
+            vec![qr.r(engine, QrGauge::Raw).unwrap()]
+        });
+    }
 }
 
 #[test]
