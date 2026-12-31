@@ -98,6 +98,36 @@
       "family": "GPU rows",
       "reason": "GPU breadth (not in CPU baseline)",
       "suites": []
+    },
+    {
+      "closing_stage": 4,
+      "family": "main change since 99666418e: extension sub-program differentiation (#3456)",
+      "reason": "callee AD and sub-programs",
+      "suites": []
+    },
+    {
+      "closing_stage": 3,
+      "family": "main changes since 99666418e: AD and linalg AD (#3455, #3440, #3464, #3465, #3467, #3469, #3478)",
+      "reason": "AD port; old tenferro-ad and linalg AD rules and their tests",
+      "suites": [
+        "cpu/linalg_jvp_vjp",
+        "cpu/perf_issues"
+      ]
+    },
+    {
+      "closing_stage": 2,
+      "family": "main changes since 99666418e: positive-diagonal QR (#3491) and safe erased strided descriptor constructors (#3492)",
+      "reason": "stage 2 CPU breadth (linalg CPU rows and tenferro-cpu descriptors)",
+      "suites": [
+        "cpu/cpu_ops",
+        "cpu/linalg_jvp_vjp"
+      ]
+    },
+    {
+      "closing_stage": 5,
+      "family": "main changes since 99666418e: cuTENSOR plan tracking, unused cuBLAS GEMM wrapper deletion, zero-column LU permutation and Forge doctest pin (#3457, #3472, #3485, #3484, #3490)",
+      "reason": "GPU breadth; the CPU baseline has no GPU rows",
+      "suites": []
     }
   ],
   "inventory_files": {
