@@ -34,9 +34,10 @@ use crate::{
 
 /// Determinants `[batch...]` of a batch of matrices `[n, n, batch...]`.
 ///
-/// The value is `sign * exp(log|det|)` from an LU with partial pivoting, so the
-/// product of the pivots is formed without overflow on the way. A singular
-/// matrix gives zero, and one of order zero gives one.
+/// The value is the product of the pivots of an LU with partial pivoting. Its
+/// exponent is kept apart, so no intermediate product overflows or underflows. A
+/// singular matrix gives zero, one of order zero gives one, and one of order one
+/// gives its element.
 ///
 /// # Examples
 ///
@@ -50,6 +51,69 @@ use crate::{
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Det;
+
+/// `2^k`, which is infinite for `k > 1023`. `k` must be at least -1022.
+fn power_of_two(k: i64) -> f64 {
+    f64::from_bits(((k.min(1024) + 1023) as u64) << 52)
+}
+
+/// The exponent of a finite `x` that is not zero: `2^e <= |x| < 2^(e + 1)`.
+fn exponent(x: impl Float) -> i64 {
+    // The significand is an integer, with leading zeros if `x` is subnormal.
+    let (significand, exponent, _) = x.integer_decode();
+    i64::from(exponent) + i64::from(significand.ilog2())
+}
+
+/// A product `value * 2^exponent`, where the largest part of `value` is in
+/// `[1, 2)`, or zero, or not finite.
+struct Product<T> {
+    value: T,
+    exponent: i64,
+}
+
+impl<T: Scalar> Product<T> {
+    fn new(value: T) -> Self {
+        let largest = value.largest_part();
+        if largest.is_zero() || !largest.is_finite() {
+            return Self { value, exponent: 0 };
+        }
+        let exponent = exponent(largest);
+        // Two factors, because `2^-exponent` can be beyond the largest number.
+        let half = -exponent / 2;
+        let value = [half, -exponent - half]
+            .into_iter()
+            .fold(value, |x, k| x.scaled(T::nearest(power_of_two(k))));
+        Self { value, exponent }
+    }
+
+    fn times(&self, x: T) -> Self {
+        let x = Self::new(x);
+        // Neither part leaves the range: both factors have parts below two.
+        let product = Self::new(self.value.times(x.value));
+        Self {
+            value: product.value,
+            exponent: self.exponent + x.exponent + product.exponent,
+        }
+    }
+
+    /// The nearest element. One that overflows is `value` times infinity, by
+    /// components.
+    fn finish(self) -> T {
+        let largest = self.value.largest_part();
+        if largest.is_zero() || !largest.is_finite() {
+            return self.value;
+        }
+        let lowest = exponent(T::RealElement::min_positive_value());
+        let first = self.exponent.max(lowest);
+        let value = self.value.scaled(T::nearest(power_of_two(first)));
+        if first == self.exponent {
+            return value;
+        }
+        // The first factor was exact for the largest part, so it is rounded once.
+        let rest = (self.exponent - lowest).max(lowest);
+        value.scaled(T::nearest(power_of_two(rest)))
+    }
+}
 
 impl Kernel for Det {
     fn host<T: Scalar>(
@@ -82,17 +146,21 @@ impl Kernel for Det {
                 parts,
                 |exec, [lu, pivots, parity], workspace| {
                     let lu = a.load::<T>(lu, exec)?;
+                    if n == 1 {
+                        for (slot, &x) in det.slots().iter_mut().zip(&*lu) {
+                            slot.write(x);
+                        }
+                        return Ok(());
+                    }
                     let pivots = filled(pivots, n * batch, 0_i32)?;
                     let parity = filled(parity, batch, T::ONE)?;
                     let op = Provider::LuFactor;
                     tlinalg::packed_lu::factor_into(op, n, n, lu, pivots, parity, workspace, exec)?;
                     let factors = lu.chunks_exact(n * n).zip(&*parity);
                     for (slot, (lu, &parity)) in det.slots().iter_mut().zip(factors) {
-                        let start = (parity, T::RealElement::zero());
-                        let (sign, log) = lu.iter().step_by(n + 1).fold(start, |(sign, log), u| {
-                            (sign.times(u.sign()), log + u.modulus().ln())
-                        });
-                        slot.write(sign.scaled(log.exp()));
+                        let pivots = lu.iter().step_by(n + 1);
+                        let product = pivots.fold(Product::new(parity), |y, &u| y.times(u));
+                        slot.write(product.finish());
                     }
                     Ok(())
                 },

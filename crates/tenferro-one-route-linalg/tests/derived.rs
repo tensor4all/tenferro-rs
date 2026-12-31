@@ -56,6 +56,89 @@ fn extreme_determinants_keep_their_value_and_sign() {
     assert!((det - 1.0).abs() < 1e-4, "{det}");
 }
 
+/// The determinant of a diagonal matrix, compared with NaN equal to NaN and with
+/// the sign of zero.
+#[track_caller]
+fn det_of_diagonal<T: Num>(d: &[C], expected: C) {
+    let det = values(&run(&Det, &[&single::<T>(&Mat::diag(d))]).unwrap())[0];
+    let same = |x: f64, y: f64| x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan());
+    let equal = same(det.re, expected.re) && same(det.im, expected.im);
+    assert!(equal, "{d:?}: {det} {expected}");
+}
+
+fn determinants_of_order_one<T: Num>(max: f64, least: f64) {
+    for x in [max, -max, least, -least, 0.0, -0.0, f64::INFINITY] {
+        det_of_diagonal::<T>(&[c(x, 0.0)], c(x, 0.0));
+    }
+    det_of_diagonal::<T>(&[c(f64::NEG_INFINITY, 0.0)], c(f64::NEG_INFINITY, 0.0));
+    det_of_diagonal::<T>(&[c(f64::NAN, 0.0)], c(f64::NAN, 0.0));
+    if T::COMPLEX {
+        // The modulus overflows, and the parts are far apart.
+        det_of_diagonal::<T>(&[c(max, -max)], c(max, -max));
+        det_of_diagonal::<T>(&[c(max, least)], c(max, least));
+    }
+    det_of_diagonal::<T>(&[], c(1.0, 0.0));
+}
+
+#[test]
+fn a_determinant_of_order_one_is_the_element_itself() {
+    let (max, least) = (f32::MAX.into(), f32::from_bits(1).into());
+    determinants_of_order_one::<f32>(max, least);
+    determinants_of_order_one::<num_complex::Complex32>(max, least);
+    determinants_of_order_one::<f64>(f64::MAX, f64::from_bits(1));
+    determinants_of_order_one::<C>(f64::MAX, f64::from_bits(1));
+    // Every matrix of a batch, and conjugated.
+    let x = [c(1.0, 2.0), c(3.0, -4.0)];
+    let a = tensor::<C>(&[1, 1, 2], &x);
+    let det = apply(&Det, &mut serial(), [input(&a, true)]).unwrap();
+    assert_eq!(values(&det), x.map(|x| x.conj()));
+}
+
+fn real_pivots_at_the_limits<T: Num>(max: f64, least: f64) {
+    let inf = f64::INFINITY;
+    for (d, expected) in [
+        ([inf, 1.0], inf),
+        ([-inf, 1.0], -inf),
+        ([1.0, -inf], -inf),
+        ([-inf, -2.0], inf),
+        ([inf, 0.0], f64::NAN),
+        ([1.0, -0.0], -0.0),
+        ([max, 1.0], max),
+        ([max, -0.5], -max / 2.0),
+        ([max, 2.0], inf),
+        ([least, 1.0], least),
+        // Half of the least number and more, and less than half of it.
+        ([least, 0.75], least),
+        ([least, 0.5 - T::EPS / 4.0], 0.0),
+        ([-least, least], -0.0),
+    ] {
+        det_of_diagonal::<T>(&d.map(|x| c(x, 0.0)), c(expected, 0.0));
+    }
+}
+
+#[test]
+fn real_pivots_at_the_limits_keep_their_product_and_sign() {
+    real_pivots_at_the_limits::<f32>(f32::MAX.into(), f32::from_bits(1).into());
+    real_pivots_at_the_limits::<f64>(f64::MAX, f64::from_bits(1));
+    // An overflow on the way to zero.
+    let d = [1e200, 1e200, 0.0].map(|x| c(x, 0.0));
+    det_of_diagonal::<f64>(&d, c(0.0, 0.0));
+}
+
+fn a_complex_pivot_beyond_the_range<T: Num>(large: f64, small: f64) {
+    let d = [c(large, large), c(small, 0.0)];
+    let det = values(&run(&Det, &[&single::<T>(&Mat::diag(&d))]).unwrap())[0];
+    let expected = c(large * small, large * small);
+    let error = (det - expected).norm();
+    assert!(error <= 10.0 * T::EPS * expected.norm(), "{det} {expected}");
+}
+
+#[test]
+fn a_complex_pivot_whose_modulus_overflows_keeps_its_phase() {
+    a_complex_pivot_beyond_the_range::<num_complex::Complex32>(3e38, 1e-38);
+    a_complex_pivot_beyond_the_range::<C>(1.5e308, 1e-308);
+}
+
 #[test]
 fn every_matrix_of_a_batch_has_the_parity_of_its_own_pivots() {
     let a = real(&[2, 2, 2], &[0.0, 1e-200, 1e-200, 0.0, 2.0, 0.0, 0.0, 3.0]);

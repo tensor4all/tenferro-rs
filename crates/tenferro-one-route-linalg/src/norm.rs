@@ -8,7 +8,7 @@ use tenferro_core::{
     engine::{EngineTarget, Execution},
     op::{Call, Dim, Dims, Error, Meta, Metas, Op, Operand, Shapes, Support},
     target::{Target, TargetMeta},
-    tensor::{Element, TensorError},
+    tensor::{DType, Element, TensorError},
 };
 use tlinalg::Op as Provider;
 
@@ -42,9 +42,15 @@ pub enum NormOrd {
     Inf,
     /// Smallest `|x|`; of a matrix the smallest sum of `|x|` along a row.
     NegInf,
-    /// `(sum |x|^p)^(1/p)` for a finite `p` that is not zero. Of a matrix,
-    /// `1` and `-1` are the largest and the smallest sum of `|x|` along a
-    /// column, and `2` and `-2` the largest and the smallest singular value.
+    /// `(sum |x|^p)^(1/p)`. Of a matrix, `1` and `-1` are the largest and the
+    /// smallest sum of `|x|` along a column, and `2` and `-2` the largest and the
+    /// smallest singular value.
+    ///
+    /// `|p|` must be from the machine epsilon to the largest number of the real
+    /// dtype; another order is
+    /// [`LinalgError::InvalidArgument`](crate::LinalgError::InvalidArgument). The
+    /// root multiplies the relative rounding error of the sum by `1 / |p|`, so
+    /// below the epsilon no digit of the norm would be right.
     P(f64),
 }
 
@@ -494,11 +500,19 @@ impl Op for Norm {
         };
         let dtype = real(x.dtype)?;
         if let NormOrd::P(p) = self.ord {
-            if !p.is_finite() || p == 0.0 {
+            let (least, most) = match dtype {
+                DType::F32 => (f32::EPSILON.into(), f32::MAX.into()),
+                _ => (f64::EPSILON, f64::MAX),
+            };
+            if !(least..=most).contains(&p.abs()) {
                 return Err(LinalgError::InvalidArgument {
                     op: "norm",
                     argument: "ord",
-                    message: format!("the order p must be finite and not zero, got {p}"),
+                    message: format!(
+                        "the order p must have a magnitude from {least:e} to {most:e} for \
+                         {dtype:?}, got {p:e}; use `NormOrd::Zero` to count the elements that \
+                         are not zero, or `NormOrd::Inf` or `NormOrd::NegInf` for an extreme"
+                    ),
                 }
                 .into());
             }

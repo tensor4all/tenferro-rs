@@ -37,14 +37,16 @@ pub(crate) trait Scalar:
     /// `|x|^2`.
     fn square(self) -> Self::RealElement;
     fn scaled(self, factor: Self::RealElement) -> Self;
-    /// `x / |x|`, and zero for zero.
-    fn sign(self) -> Self;
+    /// The larger of the magnitudes of the real and the imaginary part, which is
+    /// finite for every finite element. A NaN beside a number does not show.
+    fn largest_part(self) -> Self::RealElement;
     /// The nearest real element.
     fn nearest(value: f64) -> Self::RealElement;
 }
 
 macro_rules! scalars {
-    ($($t:ty, $real:ty, |$x:ident| $re:expr, $finite:expr, $modulus:expr, $square:expr;)*) => {$(
+    ($($t:ty, $real:ty, |$x:ident| $re:expr, $finite:expr, $modulus:expr, $square:expr,
+        $largest:expr;)*) => {$(
         impl Scalar for $t {
             type RealElement = $real;
             #[inline]
@@ -72,12 +74,9 @@ macro_rules! scalars {
                 self * factor
             }
             #[inline]
-            fn sign(self) -> Self {
-                if self == Self::default() {
-                    self
-                } else {
-                    self / self.modulus()
-                }
+            fn largest_part(self) -> $real {
+                let $x = self;
+                $largest
             }
             #[inline]
             fn nearest(value: f64) -> $real {
@@ -87,12 +86,14 @@ macro_rules! scalars {
     )*};
 }
 scalars! {
-    f32, f32, |x| x, f32::is_finite(x), x.abs(), x * x;
-    f64, f64, |x| x, f64::is_finite(x), x.abs(), x * x;
+    f32, f32, |x| x, f32::is_finite(x), x.abs(), x * x, x.abs();
+    f64, f64, |x| x, f64::is_finite(x), x.abs(), x * x, x.abs();
     Complex32, f32, |x| x.re,
-        x.re.is_finite() && x.im.is_finite(), x.norm(), x.norm_sqr();
+        x.re.is_finite() && x.im.is_finite(), x.norm(), x.norm_sqr(),
+        x.re.abs().max(x.im.abs());
     Complex64, f64, |x| x.re,
-        x.re.is_finite() && x.im.is_finite(), x.norm(), x.norm_sqr();
+        x.re.is_finite() && x.im.is_finite(), x.norm(), x.norm_sqr(),
+        x.re.abs().max(x.im.abs());
 }
 
 /// The host kernel of an op, for one element type.

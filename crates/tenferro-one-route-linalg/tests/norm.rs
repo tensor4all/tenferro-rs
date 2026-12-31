@@ -333,6 +333,22 @@ fn axes_and_orders_that_do_not_exist_are_refused() {
         );
         assert!(expected, "{error}");
     }
+    // An order that the real dtype cannot hold, or that leaves no right digit.
+    let refused = |p: f64, x: &Tensor| {
+        let error = linalg_error(run(&Norm::new(NormOrd::P(p)), x));
+        assert!(matches!(error, LinalgError::InvalidArgument { .. }), "{p}");
+    };
+    let two = [c(2.0, 0.0)];
+    for p in [1e-50, -1e-50, 1e-8, 1e300] {
+        refused(p, &tensor::<f32>(&[1], &two));
+        refused(p, &tensor::<num_complex::Complex32>(&[1], &two));
+    }
+    refused(1e-50, &tensor::<f64>(&[1], &two));
+    refused(-1e-50, &tensor::<C>(&[1], &two));
+    for p in [0.01, -0.01, 64.0] {
+        let y = numbers(&Norm::new(NormOrd::P(p)), &tensor::<f32>(&[1], &two));
+        assert!((y[0] - 2.0).abs() < 1e-4, "{p}: {y:?}");
+    }
     let integers = Tensor::new([2], &[1_i64, 2]).unwrap().into_dyn();
     let result = run(&Norm::default(), &integers);
     assert!(matches!(result, Err(Error::Unsupported)));
