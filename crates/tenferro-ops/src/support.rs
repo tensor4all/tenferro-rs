@@ -1,4 +1,4 @@
-//! Support inventory generated from [`Op::support`](tenferro_core::op::Op::support).
+//! Support inventory generated from [`Op::support`].
 
 use tenferro_core::{
     engine::{EngineTarget, Placement},

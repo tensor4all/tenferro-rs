@@ -197,6 +197,24 @@ fn pow_and_xlogy_match_definitions_and_refuse_negative_integer_exponents() {
     let neg = Tensor::new([2], &[2_i32, -1]).unwrap().into_dyn();
     assert!(apply(&Map::binary(BinaryOp::Pow), &mut e, [&base, &neg]).is_err());
 
+    let a32 = Tensor::new([2], &[2.0_f32, 4.0]).unwrap().into_dyn();
+    let b32 = Tensor::new([2], &[3.0_f32, 0.5]).unwrap().into_dyn();
+    let out = apply(&Map::binary(BinaryOp::Pow), &mut e, [&a32, &b32]).unwrap();
+    let got = logical::<f32>(&out);
+    assert!(close(got[0] as f64, 8.0, 1e-6));
+    assert!(close(got[1] as f64, 2.0, 1e-6));
+
+    let za32 = Tensor::new([2], &[Complex32::new(1.0, 1.0), Complex32::new(2.0, 0.0)])
+        .unwrap()
+        .into_dyn();
+    let zb32 = Tensor::new([2], &[Complex32::new(2.0, 0.0), Complex32::new(0.5, 0.25)])
+        .unwrap()
+        .into_dyn();
+    let out = apply(&Map::binary(BinaryOp::Pow), &mut e, [&za32, &zb32]).unwrap();
+    let got = logical::<Complex32>(&out);
+    assert!((got[0] - Complex32::new(1.0, 1.0).powc(Complex32::new(2.0, 0.0))).norm() < 1e-5);
+    assert!((got[1] - Complex32::new(2.0, 0.0).powc(Complex32::new(0.5, 0.25))).norm() < 1e-5);
+
     let x = Tensor::new([4], &[0.0_f64, 2.0, -1.0, 0.0])
         .unwrap()
         .into_dyn();
@@ -280,5 +298,56 @@ fn analytic_ops_read_strided_inputs_and_honor_operand_conjugation() {
     {
         let want = v.conj().exp();
         assert!((g - want).norm() < 1e-12);
+    }
+}
+
+#[test]
+fn real_analytic_scalar_fallback_matches_definitions_on_strided_inputs() {
+    let mut e = engine();
+    let xs = [0.25_f64, 0.5, 1.0, 1.5, 2.0, 3.0];
+    let ops = [
+        (UnaryOp::Exp, (|x: f64| x.exp()) as fn(f64) -> f64),
+        (UnaryOp::Log, |x| x.ln()),
+        (UnaryOp::Expm1, |x| x.exp_m1()),
+        (UnaryOp::Log1p, |x| x.ln_1p()),
+        (UnaryOp::Erf, libm::erf),
+        (UnaryOp::Erfc, libm::erfc),
+        (UnaryOp::Sin, |x| x.sin()),
+        (UnaryOp::Cos, |x| x.cos()),
+        (UnaryOp::Tanh, |x| x.tanh()),
+        (UnaryOp::Sqrt, |x| x.sqrt()),
+        (UnaryOp::Rsqrt, |x| 1.0 / x.sqrt()),
+        (UnaryOp::Sigmoid, |x| 1.0 / (1.0 + (-x).exp())),
+        (UnaryOp::Silu, |x| x / (1.0 + (-x).exp())),
+        (UnaryOp::Softplus, |x| x.max(0.0) + (-x.abs()).exp().ln_1p()),
+        (UnaryOp::Gelu, |x| {
+            0.5 * x * (1.0 + libm::erf(x * std::f64::consts::FRAC_1_SQRT_2))
+        }),
+        (UnaryOp::GeluTanh, |x| {
+            let inner = (2.0 / std::f64::consts::PI).sqrt() * (x + 0.044_715 * x * x * x);
+            0.5 * x * (1.0 + inner.tanh())
+        }),
+    ];
+    for operand in layouts(&xs) {
+        for (op, f) in ops {
+            let out = apply(&Map::unary(op), &mut e, [&operand]).unwrap();
+            for (&x, &g) in xs.iter().zip(&logical::<f64>(&out)) {
+                let want = f(x);
+                assert!(close(g, want, 1e-12), "{op:?} at {x}: {g} vs {want}");
+            }
+        }
+    }
+    let xs32 = xs.map(|x| x as f32);
+    for operand in layouts(&xs32) {
+        for (op, f) in ops {
+            let out = apply(&Map::unary(op), &mut e, [&operand]).unwrap();
+            for (&x, &g) in xs32.iter().zip(&logical::<f32>(&out)) {
+                let want = f(x as f64) as f32;
+                assert!(
+                    close(g as f64, want as f64, 2e-5),
+                    "{op:?} f32 at {x}: {g} vs {want}"
+                );
+            }
+        }
     }
 }
