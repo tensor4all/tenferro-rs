@@ -55,7 +55,7 @@ checked cast refusals and view layouts, the promotion lattice, and conversion
 destinations; plus the support inventory and symbolic inference.
 
 The paired 60 ns overhead harness is
-`crates/tenferro-ops/examples/cpu_overhead_gate.rs` (unary `neg` on f64, fresh
+`crates/tenferro-ops/examples/ops_cpu_overhead_gate.rs` (unary `neg` on f64, fresh
 outputs, 30 paired blocks, A/A validity rule, gate at n = 4). It was run on
 the development host (evo, Ryzen AI 9 HX 470, pinned to CPU 0, release build,
 baseline target features) while other worker builds were running on the same

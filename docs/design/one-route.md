@@ -281,4 +281,4 @@ support a host compact overwrite natively; non-compact and combine destinations
 are staged by the entry and committed by the core combine kernel. The support
 inventory generated from `Op::support` is checked against the frozen
 `docs/design/one-route-stage2/capabilities.json`. The 60 ns paired overhead
-harness is `crates/tenferro-ops/examples/cpu_overhead_gate.rs`.
+harness is `crates/tenferro-ops/examples/ops_cpu_overhead_gate.rs`.
