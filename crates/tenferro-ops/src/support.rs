@@ -13,8 +13,25 @@ use crate::cast::{Cast, Convert};
 use crate::contraction::{DotGeneral, MatMul};
 use crate::map::{BinaryOp, Map, MapOp, TernaryOp};
 use crate::norm::Norm;
+use crate::random::{Random, RngAlgorithm};
 use crate::reduce::Reduce;
 use crate::softmax::Softmax;
+
+/// The random core-op names ported by T8.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_route_ops::support::STAGE2_T8_NAMES;
+/// assert_eq!(STAGE2_T8_NAMES.len(), 5);
+/// ```
+pub const STAGE2_T8_NAMES: &[&str] = &[
+    "rng_fold_in",
+    "rng_integer",
+    "rng_normal",
+    "rng_split",
+    "rng_uniform",
+];
 
 /// One row of the generated support inventory.
 ///
@@ -61,6 +78,7 @@ fn family(name: &str) -> &'static str {
         "softmax" | "log_softmax" | "masked_softmax" | "masked_log_softmax" => "softmax",
         "layer_norm" | "rms_norm" => "normalization",
         "dot_general" | "matmul" => "contraction",
+        "rng_split" | "rng_fold_in" | "rng_uniform" | "rng_normal" | "rng_integer" => "random",
         _ => "elementwise",
     }
 }
@@ -109,7 +127,7 @@ fn target_meta<'a>(
     }
 }
 
-fn row<O: Op>(name: &'static str, op: &O, inputs: &[Meta], output: &Meta) -> SupportRow {
+fn row(name: &'static str, op: &dyn Op, inputs: &[Meta], output: &Meta) -> SupportRow {
     let dims: Vec<usize> = output
         .dims
         .iter()
@@ -162,7 +180,12 @@ fn inferred_output<O: Op>(op: &O, inputs: &[Meta]) -> Meta {
 /// ```
 pub fn support_table() -> Vec<SupportRow> {
     let mut rows = Vec::with_capacity(
-        Map::NAMES.len() + 4 + Reduce::NAMES.len() + Softmax::NAMES.len() + Norm::NAMES.len(),
+        Map::NAMES.len()
+            + 4
+            + Reduce::NAMES.len()
+            + Softmax::NAMES.len()
+            + Norm::NAMES.len()
+            + STAGE2_T8_NAMES.len(),
     );
     for &name in Map::NAMES {
         let Some(op) = Map::named(name) else {
@@ -221,7 +244,43 @@ pub fn support_table() -> Vec<SupportRow> {
         let output = inferred_output(&op, &norm_input);
         rows.push(row(name, &op, &norm_input, &output));
     }
+    let key = Meta::new(DType::I32, Dims::new(&[2]));
+    let bound = Meta::new(DType::I32, Dims::new(&[]));
+    for &name in STAGE2_T8_NAMES {
+        let Some(op) = t8_op(name) else {
+            continue;
+        };
+        let (inputs, output) = match name {
+            "rng_split" => (vec![key.clone()], Meta::new(DType::I32, Dims::new(&[1, 2]))),
+            "rng_fold_in" => (
+                vec![key.clone(), bound.clone()],
+                Meta::new(DType::I32, Dims::new(&[2])),
+            ),
+            "rng_uniform" | "rng_normal" => {
+                (vec![key.clone()], Meta::new(DType::F64, Dims::new(&[2])))
+            }
+            "rng_integer" => (
+                vec![key.clone(), bound.clone(), bound.clone()],
+                Meta::new(DType::I32, Dims::new(&[2])),
+            ),
+            _ => unreachable!(),
+        };
+        rows.push(row(name, &*op, &inputs, &output));
+    }
     rows
+}
+
+fn t8_op(name: &str) -> Option<Box<dyn Op>> {
+    let algorithm = RngAlgorithm::Philox4x32_10;
+    let op: Box<dyn Op> = match name {
+        "rng_split" => Box::new(Random::split(algorithm, [1, 2])),
+        "rng_fold_in" => Box::new(Random::fold_in(algorithm)),
+        "rng_uniform" => Box::new(Random::uniform(algorithm, DType::F64, [2])),
+        "rng_normal" => Box::new(Random::normal(algorithm, DType::F64, [2])),
+        "rng_integer" => Box::new(Random::integer(algorithm, DType::I32, [2])),
+        _ => return None,
+    };
+    Some(op)
 }
 
 /// The set of old core-op names registered by this crate.
@@ -230,7 +289,7 @@ pub fn support_table() -> Vec<SupportRow> {
 ///
 /// ```
 /// use tenferro_route_ops::support::registered_names;
-/// assert_eq!(registered_names().len(), 58);
+/// assert_eq!(registered_names().len(), 63);
 /// ```
 pub fn registered_names() -> Vec<&'static str> {
     let mut names: Vec<_> = Map::NAMES.to_vec();
@@ -238,6 +297,7 @@ pub fn registered_names() -> Vec<&'static str> {
     names.extend_from_slice(Reduce::NAMES);
     names.extend_from_slice(Softmax::NAMES);
     names.extend_from_slice(Norm::NAMES);
+    names.extend(STAGE2_T8_NAMES);
     names
 }
 

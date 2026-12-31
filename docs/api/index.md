@@ -96,8 +96,8 @@ are not the recommended application-facing API surface.
 - [tenferro-internal-ops](./tenferro_ops/index.html): graph operation
   vocabulary, shared primitive-rule vocabulary and metadata
 - [tenferro-ops](./tenferro_route_ops/index.html): stage 2 one-route elementwise,
-  analytic, conversion, reduction, softmax and normalization operations
-  (unpublished)
+  analytic, conversion, reduction, softmax, normalization and random
+  operations (unpublished)
 - [tenferro-internal-extension-macros](./tenferro_extension_macros/index.html):
   internal extension-op registration macros
 - [cbrng](./cbrng/index.html): counter-based
