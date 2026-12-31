@@ -32,5 +32,7 @@ The ported tests cover the reference f64 matmul, inner products, batched and
 multi-axis contractions, zero extents, conjugation, scaled combine modes,
 padded and strided destinations, transposed/reversed inputs, all four supported
 dtypes, validation errors before writes, symbolic inference and plan-cache use.
-The 60 ns overhead gate is measured on a quiet host by the benchmark lead; the
-shared-host local measurement is reported in the PR body.
+The paired 60 ns overhead harness is
+`crates/tenferro-ops/examples/contraction_cpu_overhead_gate.rs`; the quiet-host
+gate is measured by the benchmark lead, and the shared-host local measurement is
+reported in the PR body.

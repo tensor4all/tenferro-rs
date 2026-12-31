@@ -294,5 +294,7 @@ uses `FaerLimit::NONE`, matching the CPU contraction rule. The ops support
 overwrite, accumulate and scaled combine destinations natively for compact and
 strided host layouts; device targets are unsupported. The support inventory
 checks the two names against the frozen capability inventory and its
-destination policy. The plans currently execute without a caller-owned
-contraction workspace; reusing engine scratch for packed routes remains open.
+destination policy. The paired 60 ns overhead harness is
+`crates/tenferro-ops/examples/contraction_cpu_overhead_gate.rs`. The plans
+currently execute without a caller-owned contraction workspace; reusing engine
+scratch for packed routes remains open.

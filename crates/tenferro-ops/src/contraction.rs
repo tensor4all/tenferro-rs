@@ -1,5 +1,6 @@
 //! Contraction operations: `dot_general` and rank-2 `matmul`.
 
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use cpueinsum::tcontract::api::{
@@ -9,11 +10,11 @@ use cpueinsum::tcontract::{FaerLimit, PlanConfig};
 use cpueinsum::{BinaryPlan, SliceAccumulationSource};
 use num_complex::{Complex32, Complex64};
 
-use crate::host::{read, with_host_exec, Buf};
+use crate::host::{read, with_host_exec};
 use tenferro_core::{
     engine::{EngineTarget, Execution, Placement},
     layout::Layout,
-    op::{Call, Dims, Error, Meta, Metas, Op, Operand, Shapes, Support},
+    op::{Call, Dims, Error, Meta, Metas, Op, Shapes, Support},
     target::{Coeff, Target, TargetMeta, TargetMode},
     tensor::{DType, Element, View},
 };
@@ -244,10 +245,52 @@ impl Op for MatMul {
     }
 }
 
+#[derive(Clone)]
+enum KeyBuf<T: Copy + Default, const N: usize> {
+    Inline { len: u8, data: [T; N] },
+    Heap(Vec<T>),
+}
+
+impl<T: Copy + Default, const N: usize> KeyBuf<T, N> {
+    fn from_slice(values: &[T]) -> Self {
+        if values.len() <= N {
+            let mut data = [T::default(); N];
+            data[..values.len()].copy_from_slice(values);
+            Self::Inline {
+                len: values.len() as u8,
+                data,
+            }
+        } else {
+            Self::Heap(values.to_vec())
+        }
+    }
+
+    fn as_slice(&self) -> &[T] {
+        match self {
+            Self::Inline { len, data } => &data[..*len as usize],
+            Self::Heap(values) => values,
+        }
+    }
+}
+
+impl<T: Copy + Default + PartialEq, const N: usize> PartialEq for KeyBuf<T, N> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl<T: Copy + Default + Eq, const N: usize> Eq for KeyBuf<T, N> {}
+
+impl<T: Copy + Default + Hash, const N: usize> Hash for KeyBuf<T, N> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_slice().hash(state);
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct LayoutKey {
-    dims: Buf<usize>,
-    strides: Buf<isize>,
+    dims: KeyBuf<usize, 4>,
+    strides: KeyBuf<isize, 4>,
     offset: isize,
 }
 
@@ -258,8 +301,8 @@ impl LayoutKey {
 
     fn of_layout(layout: &Layout) -> Self {
         Self {
-            dims: Buf::from_slice(layout.dims()),
-            strides: Buf::from_slice(layout.strides()),
+            dims: KeyBuf::from_slice(layout.dims()),
+            strides: KeyBuf::from_slice(layout.strides()),
             // Host guards expose the span the layout reaches, not the backing
             // allocation, so the plan addresses the same coordinates.
             offset: layout.offset() - layout.span().start as isize,
@@ -280,35 +323,33 @@ struct ContractionKey {
     out: LayoutKey,
     lhs_conj: bool,
     rhs_conj: bool,
-    lhs_contracting: Buf<usize>,
-    rhs_contracting: Buf<usize>,
-    lhs_batch: Buf<usize>,
-    rhs_batch: Buf<usize>,
+    lhs_contracting: KeyBuf<usize, 2>,
+    rhs_contracting: KeyBuf<usize, 2>,
+    lhs_batch: KeyBuf<usize, 2>,
+    rhs_batch: KeyBuf<usize, 2>,
     budget: usize,
 }
 
 impl ContractionKey {
     fn new(
         dtype: ContractDType,
-        lhs: &View<'_>,
-        rhs: &View<'_>,
+        lhs: (&View<'_>, bool),
+        rhs: (&View<'_>, bool),
         out: &Layout,
-        lhs_conj: bool,
-        rhs_conj: bool,
         axes: Axes<'_>,
         budget: usize,
     ) -> Self {
         Self {
             dtype,
-            lhs: LayoutKey::of_view(lhs),
-            rhs: LayoutKey::of_view(rhs),
+            lhs: LayoutKey::of_view(lhs.0),
+            rhs: LayoutKey::of_view(rhs.0),
             out: LayoutKey::of_layout(out),
-            lhs_conj,
-            rhs_conj,
-            lhs_contracting: Buf::from_slice(axes.lhs_contracting),
-            rhs_contracting: Buf::from_slice(axes.rhs_contracting),
-            lhs_batch: Buf::from_slice(axes.lhs_batch),
-            rhs_batch: Buf::from_slice(axes.rhs_batch),
+            lhs_conj: lhs.1,
+            rhs_conj: rhs.1,
+            lhs_contracting: KeyBuf::from_slice(axes.lhs_contracting),
+            rhs_contracting: KeyBuf::from_slice(axes.rhs_contracting),
+            lhs_batch: KeyBuf::from_slice(axes.lhs_batch),
+            rhs_batch: KeyBuf::from_slice(axes.rhs_batch),
             budget,
         }
     }
@@ -395,11 +436,9 @@ fn run_contraction<O: Op>(op: &O, axes: Axes<'_>, call: Call<'_>) -> Result<(), 
     let budget = e.cpu().map_or(1, |cpu| cpu.threads());
     let key = ContractionKey::new(
         dtype,
-        &lhs_view,
-        &rhs_view,
+        (&lhs_view, lhs_conj),
+        (&rhs_view, rhs_conj),
         target.layout(),
-        lhs_conj,
-        rhs_conj,
         axes,
         budget,
     );
