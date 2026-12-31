@@ -9,13 +9,16 @@ Contract: [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453). What t
 - Output shapes are changed in the list of the entry instead of being built and moved there. This saved 27 to 35 ns for three outputs.
 - Rejected after measurement: to keep the rarely used layouts of an operand outside its wrapper. It made no difference.
 
-## Overhead: the gate for three outputs is not met
+## Overhead: the gates are not met
 
-The development host (Ryzen AI 9 HX 470) was shared and fully loaded, with boost on. These numbers show where the time goes and are no published benchmark. The gate has to be repeated on evo2.
+Measured on the development host (Ryzen AI 9 HX 470), which is shared and had boost on. These numbers show where the time goes and are no published benchmark; the gates have to be repeated on evo2. The control held in every row of both runs ([samples](2026-12-31-one-route-linalg-gate-raw.txt)). Earlier runs, while the host was fully loaded, were invalid at n = 2.
 
-All runs of the harness failed their control at n = 2, so its verdict is INVALID and never PASS. The two runs of the final code show +324 and +315 ns for the SVD against a limit of 200 ns ([samples](2026-12-31-one-route-linalg-gate-raw.txt)). The rows whose control held also exceed 200 ns, with +391 ns at n = 8. The Cholesky factorisation has one output and a limit of 60 ns. It shows -726 and +93 ns at n = 2 (both controls failed), +134 and +101 ns at n = 8 (the first control held), and is 270 to 312 ns faster than the bare call at n = 32. This gate is open too.
+| Difference to the bare call, ns | n = 2 | n = 8 | n = 32 | Limit at n = 2 |
+| --- | --- | --- | --- | --- |
+| SVD, three outputs | +372, +389 | +503, +494 | +1732, +1581 | 200 |
+| Cholesky, one output | +120, +100 | +139, +119 | -292, -334 | 60 |
 
-The fastest of many short samples suffers less from the load. By that measure, for the SVD at n = 2:
+The parts, each as the fastest of many short samples, for the SVD at n = 2:
 
 | Part | ns |
 | --- | --- |
@@ -25,6 +28,6 @@ The fastest of many short samples suffers less from the load. By that measure, f
 | Shape rule of the SVD | 37 |
 | `svd_workspace`, which the bare arm does not repeat | 50 |
 
-So the entry alone uses the whole limit: each further output costs about 65 ns, or 32 ns if the caller brings the destinations. Two likely reasons are not verified. The pool has one slot without a lock, so two of three blocks go through its mutex; and `apply_outputs` moves each finished tensor, of 256 bytes, into its `Vec`. Work on them belongs to the core and is left open.
+These parts explain about 290 ns; the rest is in the kernel wrapper of the crate and was not found by the two changes tried. The entry alone uses the whole limit: each further output costs about 65 ns, or 32 ns if the caller brings the destinations. Two likely reasons are not verified. The pool has one slot without a lock, so two of three blocks go through its mutex; and `apply_outputs` moves each finished tensor, of 256 bytes, into its `Vec`. Work on them belongs to the core and is left open.
 
 Five and more outputs cost five allocations for each call, because the entry keeps its records inline only for four.
