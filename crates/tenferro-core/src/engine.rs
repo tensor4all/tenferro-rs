@@ -2,9 +2,11 @@
 
 use std::{
     any::Any,
+    cell::RefCell,
     fmt,
     mem::MaybeUninit,
     panic::{catch_unwind, AssertUnwindSafe},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -495,12 +497,18 @@ pub struct Engine {
     target: EngineTarget,
     pool: HostPool,
     broken: Option<String>,
+    /// Where the lane of this engine sees that it is broken (E5).
+    lane: Option<LaneBroken>,
     plans: Plans,
     shared_plans: bool,
     leases: Leases,
     scratch: Scratch,
     usage: Usage,
 }
+
+/// Why the engine of a lane is broken, if it is. The lane reads it here and not
+/// from the engine in its place, because `f` can exchange that one (E4).
+pub(crate) type LaneBroken = Rc<RefCell<Option<String>>>;
 
 /// The parts of a host engine that a split borrows side by side (E4).
 pub(crate) struct LaneParts<'a> {
@@ -529,6 +537,7 @@ impl Engine {
             device: Erased::device(device),
             pool: HostPool::new(DEFAULT_POOL_BYTES),
             broken: None,
+            lane: None,
             plans: Plans::new(PlanCache::new(DEFAULT_PLANS)),
             shared_plans: false,
             leases: Leases::new(DEFAULT_LEASES),
@@ -545,12 +554,14 @@ impl Engine {
         plans: Plans,
         leases: Leases,
         scratch: Scratch,
+        lane: LaneBroken,
     ) -> Self {
         Self {
             target: device.target(),
             device: Erased::device(device),
             pool,
             broken: None,
+            lane: Some(lane),
             plans,
             shared_plans: true,
             leases,
@@ -785,13 +796,20 @@ impl Engine {
         }
         self.clear_caches();
         self.broken = None;
+        if let Some(lane) = &self.lane {
+            lane.replace(None);
+        }
         Ok(())
     }
 
     /// Records the first cause and returns the error for it (E5).
     #[cold]
     pub(crate) fn break_with(&mut self, cause: String) -> Error {
-        Error::EngineBroken(self.broken.get_or_insert(cause).clone())
+        let cause = self.broken.get_or_insert(cause);
+        if let Some(lane) = &self.lane {
+            lane.replace(Some(cause.clone()));
+        }
+        Error::EngineBroken(cause.clone())
     }
 
     #[inline]
@@ -847,7 +865,7 @@ impl Engine {
         match catch_unwind(AssertUnwindSafe(|| call(device))) {
             Ok(Err(Error::EngineBroken(cause))) => Err(self.break_with(cause)),
             Ok(result) => result,
-            Err(panic) => Err(self.break_with(panic_cause(&*panic))),
+            Err(panic) => Err(self.break_with(panic_cause(panic))),
         }
     }
 

@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::{
-    engine::{Device, Engine, PlanCache, Usage},
+    engine::{Device, Engine, LaneBroken, PlanCache, Usage},
     error::{panic_cause, Error},
     plan::{Leases, Plans},
     scratch::Scratch,
@@ -46,7 +46,8 @@ impl Lane {
     ///
     /// # Errors
     /// Returns [`Error::EngineBroken`] if `f` panics, and for every later call.
-    /// The split engine is broken then too, once the split ends.
+    /// The split engine is broken then too, once the split ends. It also is if
+    /// the engine of this lane ends broken, wherever `f` has put it.
     ///
     /// # Examples
     ///
@@ -66,23 +67,26 @@ impl Lane {
         if let Some(cause) = &self.broken {
             return Err(Error::EngineBroken(cause.clone()));
         }
+        let own = LaneBroken::default();
         let mut engine = Engine::for_lane(
             device,
             self.pool.clone(),
             Plans::new(self.plans.clone()),
             Leases::new(self.lease_limit),
             mem::take(&mut self.scratch),
+            own.clone(),
         );
         let result = catch_unwind(AssertUnwindSafe(|| f(&mut engine)));
         // `f` may have put another engine in this place. Then the lane keeps
-        // the scratch of that one, which is as good.
+        // the scratch of that one, which is as good, but a break of its own
+        // engine counts all the same (E5).
         let (scratch, usage, broken) = engine.into_lane();
         self.scratch = scratch;
         self.usage = self.usage.and(usage);
-        self.broken = broken;
+        self.broken = own.take().or(broken);
         result.map_err(|panic| {
-            let cause = self.broken.get_or_insert_with(|| panic_cause(&*panic));
-            Error::EngineBroken(cause.clone())
+            let cause = panic_cause(panic);
+            Error::EngineBroken(self.broken.get_or_insert(cause).clone())
         })
     }
 }
@@ -186,8 +190,8 @@ impl Engine {
             broken = broken.or(lane.broken);
         }
         let result = result.unwrap_or_else(|panic| {
-            let cause = broken.get_or_insert_with(|| panic_cause(&*panic));
-            Err(Error::EngineBroken(cause.clone()))
+            let cause = panic_cause(panic);
+            Err(Error::EngineBroken(broken.get_or_insert(cause).clone()))
         });
         match broken {
             Some(cause) => Err(self.break_with(cause)),

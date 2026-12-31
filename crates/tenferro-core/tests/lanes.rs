@@ -5,6 +5,7 @@
 use std::{
     cell::RefCell,
     mem::{self, MaybeUninit},
+    panic::panic_any,
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Barrier,
@@ -276,6 +277,128 @@ fn a_lane_that_recovers_leaves_the_engine_usable() {
     });
     assert!(results.unwrap().into_iter().all(|r| r.unwrap() == 3.0));
     assert!(apply(&Fails, &mut engine, [&scalar(1.0)]).is_ok());
+}
+
+#[test]
+fn a_broken_lane_breaks_the_engine_also_if_its_engine_was_replaced() {
+    thread_local!(static KEPT: RefCell<Option<Engine>> = const { RefCell::new(None) });
+    let fail = |engine: &mut Engine| {
+        let result = apply(&Fails, engine, [&scalar(-1.0)]);
+        assert!(matches!(result, Err(Error::EngineBroken(_))));
+    };
+    // The broken engine is dropped, breaks after it was taken out, or recovers
+    // there.
+    for (place, breaks) in [(0, true), (1, true), (2, false)] {
+        let mut engine = Engine::new(Host);
+        let result = on_threads(&mut engine, 2, |i, lane| {
+            if i == 0 {
+                return;
+            }
+            if place == 0 {
+                fail(lane);
+                drop(mem::replace(lane, Engine::new(Host)));
+            } else {
+                let mut taken = mem::replace(lane, Engine::new(Host));
+                fail(&mut taken);
+                if place == 2 {
+                    taken.recover().unwrap();
+                }
+                KEPT.set(Some(taken));
+            }
+            // The replacement itself is usable.
+            apply(&Fails, lane, [&scalar(1.0)]).unwrap();
+        });
+        let cause = "kernel panic at -1";
+        match result {
+            Err(Error::EngineBroken(found)) => assert!(breaks && found == cause),
+            result => assert!(!breaks && result.is_ok(), "{place}: {result:?}"),
+        }
+        assert_eq!(apply(&Fails, &mut engine, [&scalar(1.0)]).is_err(), breaks);
+        engine.recover().unwrap();
+        assert!(on_threads(&mut engine, 2, |_, _| ()).is_ok());
+    }
+
+    // What a kept engine does after its lane has ended is its own affair.
+    let mut engine = Engine::new(Host);
+    let split = engine.split(1, |_: &mut Host, lanes| {
+        lanes[0].run(Host, |lane| {
+            KEPT.set(Some(mem::replace(lane, Engine::new(Host))));
+        })?;
+        KEPT.with_borrow_mut(|kept| fail(kept.as_mut().unwrap()));
+        lanes[0].run(Host, |_| ())
+    });
+    split.unwrap();
+    KEPT.take();
+    assert!(apply(&Fails, &mut engine, [&scalar(1.0)]).is_ok());
+}
+
+/// The payload of a panic whose destructor panics as well, with another one.
+struct Bomb(usize);
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        if self.0 > 0 {
+            panic_any(Bomb(self.0 - 1));
+        }
+    }
+}
+
+/// Panics with a [`Bomb`].
+#[derive(Debug)]
+struct Explodes;
+
+impl Op for Explodes {
+    fn infer(&self, _: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+        y.push(x[0].clone());
+        Ok(())
+    }
+
+    fn run(&self, _: Call<'_>) -> Result<(), Error> {
+        panic_any(Bomb(2))
+    }
+}
+
+#[test]
+fn a_panic_whose_payload_panics_when_dropped_still_only_breaks_the_engine() {
+    // In a kernel, in the closure of the lane, and in the backend; then in
+    // both of these after the lane was broken already.
+    for place in 0..5 {
+        let mut engine = Engine::new(Host);
+        let result = engine.split(1, |_: &mut Host, lanes| {
+            let result = lanes[0].run(Host, |lane| match place {
+                0 => assert!(matches!(
+                    apply(&Explodes, lane, [&scalar(1.0)]),
+                    Err(Error::EngineBroken(_))
+                )),
+                1 => panic_any(Bomb(2)),
+                3 | 4 => {
+                    assert!(apply(&Fails, lane, [&scalar(-1.0)]).is_err());
+                    if place == 3 {
+                        panic_any(Bomb(2));
+                    }
+                }
+                _ => {}
+            });
+            let panicked = place == 1 || place == 3;
+            assert_eq!(matches!(result, Err(Error::EngineBroken(_))), panicked);
+            if place == 2 || place == 4 {
+                panic_any(Bomb(2));
+            }
+            Ok(())
+        });
+        let cause = match place {
+            3 | 4 => "kernel panic at -1",
+            _ => "non-string kernel panic",
+        };
+        assert!(
+            matches!(&result, Err(Error::EngineBroken(found)) if found == cause),
+            "{place}: {result:?}"
+        );
+        let result = apply(&Fails, &mut engine, [&scalar(1.0)]);
+        assert!(matches!(result, Err(Error::EngineBroken(found)) if found == cause));
+        engine.recover().unwrap();
+        assert!(apply(&Fails, &mut engine, [&scalar(1.0)]).is_ok());
+    }
 }
 
 #[test]

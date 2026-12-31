@@ -1,4 +1,8 @@
-use std::any::Any;
+use std::{
+    any::Any,
+    mem,
+    panic::{catch_unwind, AssertUnwindSafe},
+};
 
 use crate::tensor::TensorError;
 
@@ -84,13 +88,19 @@ pub enum Error {
     Tensor(#[from] TensorError),
 }
 
-/// The message of a panic, as the cause that broke an engine (E5).
+/// The message of a panic, as the cause that broke an engine (E5). It ends the
+/// panic for good: a payload whose destructor panics does not start another.
 #[cold]
-pub(crate) fn panic_cause(payload: &(dyn Any + Send)) -> String {
-    payload
+pub(crate) fn panic_cause(payload: Box<dyn Any + Send>) -> String {
+    let cause = payload
         .downcast_ref::<String>()
         .map(String::as_str)
         .or_else(|| payload.downcast_ref::<&str>().copied())
         .unwrap_or("non-string kernel panic")
-        .to_owned()
+        .to_owned();
+    if let Err(another) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+        // Its destructor may panic as well, so it is leaked.
+        mem::forget(another);
+    }
+    cause
 }
