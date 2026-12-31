@@ -143,7 +143,6 @@ tenferro_gpu::cuda::structural::CudaEngine::to_contiguous_view
 tenferro_gpu::cuda::transfer::download_pending
 tenferro_gpu::cuda::transfer::upload_pending
 tenferro_gpu::cuda::vendor::Cublas
-tenferro_gpu::cuda::vendor::GemmRequest
 tenferro_gpu::gpu::Buffer
 tenferro_gpu::gpu::Buffer::allocation
 tenferro_gpu::gpu::Buffer::identity

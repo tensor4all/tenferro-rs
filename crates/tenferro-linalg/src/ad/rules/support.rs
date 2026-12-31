@@ -4,7 +4,7 @@ use tenferro_ad::extension::rule_support as ad_support;
 use tenferro_ad::extension::{ADRuleError, ADRuleKind, ADRuleResult, PrimitiveRuleBuilder};
 use tenferro_runtime::DimExpr;
 use tenferro_runtime::StdTensorOp;
-use tenferro_tensor::{DType, DotGeneralConfig, PadConfig};
+use tenferro_tensor::{DType, DotGeneralConfig, PadConfig, SliceConfig};
 
 use crate::extension::LinalgOp;
 use crate::flags::Uplo;
@@ -162,22 +162,6 @@ pub(super) fn convert_fixed_ref_to_dtype(
             },
         )[0],
     )
-}
-
-pub(super) fn fixed_scale_with_dtype(
-    builder: &mut dyn PrimitiveRuleBuilder,
-    input: ValueRef<StdTensorOp>,
-    factor: f64,
-    shape: Vec<DimExpr>,
-    dtype: DType,
-    op: &'static str,
-) -> ADRuleResult<LocalValueId> {
-    let constant = broadcast_scalar_constant_with_dtype(builder, factor, shape, dtype, op)?;
-    Ok(builder.add_operation(
-        StdTensorOp::Mul,
-        vec![ValueRef::Local(constant), input],
-        OperationRole::Primary,
-    )[0])
 }
 
 pub(super) fn broadcast_scalar_constant_with_dtype(
@@ -583,6 +567,19 @@ pub(super) fn vector_shape(dim: impl Into<DimExpr>, batch_shape: &[DimExpr]) -> 
     shape
 }
 
+/// Return the matrices with entries `spectrum[i]` and `spectrum[j]`, respectively.
+/// All trailing batch axes keep their order.
+pub(super) fn broadcast_spectrum(
+    builder: &mut dyn PrimitiveRuleBuilder,
+    spectrum: ValueRef<StdTensorOp>,
+    shape: &[DimExpr],
+) -> [LocalValueId; 2] {
+    [0, 1].map(|axis| {
+        let dims = std::iter::once(axis).chain(2..shape.len()).collect();
+        broadcast_in_dim_fixed(builder, spectrum.clone(), shape.to_vec(), dims)
+    })
+}
+
 pub(super) fn vector_to_matrix_broadcast_dims(batch_ndim: usize) -> Vec<usize> {
     let mut dims = Vec::with_capacity(1 + batch_ndim);
     dims.push(1);
@@ -590,23 +587,105 @@ pub(super) fn vector_to_matrix_broadcast_dims(batch_ndim: usize) -> Vec<usize> {
     dims
 }
 
-pub(super) fn leading_column_selector_fixed(
+pub(super) fn slice_cols_fixed(
     builder: &mut dyn PrimitiveRuleBuilder,
-    dtype: DType,
-    leading_cols: usize,
-    total_cols: usize,
-    batch_shape: &[DimExpr],
-    anchor: ValueRef<StdTensorOp>,
+    input: ValueRef<StdTensorOp>,
+    rows: usize,
+    col_start: usize,
+    col_end: usize,
+    batch_sizes: &[usize],
 ) -> LocalValueId {
-    let eye = identity_matrix_fixed(builder, dtype, leading_cols, batch_shape, anchor);
-    let rank = 2 + batch_shape.len();
-    pad_fixed(
+    fixed_unary(
         builder,
-        ValueRef::Local(eye),
-        rank,
-        vec![0; rank],
-        pad_vec(rank, 1, (total_cols - leading_cols) as i64),
+        StdTensorOp::Slice(matrix_slice_config(
+            0,
+            rows,
+            col_start,
+            col_end,
+            batch_sizes,
+        )),
+        input,
     )
+}
+
+pub(super) fn slice_cols_linear(
+    builder: &mut dyn PrimitiveRuleBuilder,
+    input: LocalValueId,
+    rows: usize,
+    col_start: usize,
+    col_end: usize,
+    batch_sizes: &[usize],
+) -> LocalValueId {
+    linear_unary(
+        builder,
+        StdTensorOp::Slice(matrix_slice_config(
+            0,
+            rows,
+            col_start,
+            col_end,
+            batch_sizes,
+        )),
+        input,
+    )
+}
+
+pub(super) fn slice_rows_linear(
+    builder: &mut dyn PrimitiveRuleBuilder,
+    input: LocalValueId,
+    row_start: usize,
+    row_end: usize,
+    cols: usize,
+    batch_sizes: &[usize],
+) -> LocalValueId {
+    linear_unary(
+        builder,
+        StdTensorOp::Slice(matrix_slice_config(
+            row_start,
+            row_end,
+            0,
+            cols,
+            batch_sizes,
+        )),
+        input,
+    )
+}
+
+pub(super) fn concat_cols_linear(
+    builder: &mut dyn PrimitiveRuleBuilder,
+    lhs: LocalValueId,
+    rhs: LocalValueId,
+) -> LocalValueId {
+    linear_binary(
+        builder,
+        StdTensorOp::Concatenate {
+            axis: 1,
+            input_count: 2,
+        },
+        lhs,
+        rhs,
+    )
+}
+
+fn matrix_slice_config(
+    row_start: usize,
+    row_end: usize,
+    col_start: usize,
+    col_end: usize,
+    batch_sizes: &[usize],
+) -> SliceConfig {
+    let rank = 2 + batch_sizes.len();
+    let mut starts = vec![0; rank];
+    starts[0] = row_start;
+    starts[1] = col_start;
+    let mut limits = Vec::with_capacity(rank);
+    limits.push(row_end);
+    limits.push(col_end);
+    limits.extend_from_slice(batch_sizes);
+    SliceConfig {
+        starts,
+        limits,
+        strides: vec![1; rank],
+    }
 }
 
 pub(super) fn column_range_selector_symbolic(
@@ -715,25 +794,6 @@ pub(super) fn leading_column_selector_symbolic(
         vec![ValueRef::Local(identity), ValueRef::Local(zeros)],
         OperationRole::Primary,
     )[0]
-}
-
-pub(super) fn trailing_column_selector_fixed(
-    builder: &mut dyn PrimitiveRuleBuilder,
-    dtype: DType,
-    leading_cols: usize,
-    trailing_cols: usize,
-    batch_shape: &[DimExpr],
-    anchor: ValueRef<StdTensorOp>,
-) -> LocalValueId {
-    let eye = identity_matrix_fixed(builder, dtype, trailing_cols, batch_shape, anchor);
-    let rank = 2 + batch_shape.len();
-    pad_fixed(
-        builder,
-        ValueRef::Local(eye),
-        rank,
-        pad_vec(rank, 1, leading_cols as i64),
-        vec![0; rank],
-    )
 }
 
 pub(super) fn identity_matrix_fixed(
@@ -845,80 +905,6 @@ pub(super) fn augment_upper_to_square_fixed(
         builder,
         ValueRef::Local(upper_square),
         ValueRef::Local(trailing_eye),
-    )
-}
-
-pub(super) struct LeadingMatrixSlice<'a> {
-    leading: usize,
-    total: usize,
-    dtype: DType,
-    batch_shape: &'a [DimExpr],
-    anchor: ValueRef<StdTensorOp>,
-    rank: usize,
-}
-
-impl<'a> LeadingMatrixSlice<'a> {
-    pub(super) fn new(
-        leading: usize,
-        total: usize,
-        dtype: DType,
-        batch_shape: &'a [DimExpr],
-        anchor: ValueRef<StdTensorOp>,
-        rank: usize,
-    ) -> Self {
-        Self {
-            leading,
-            total,
-            dtype,
-            batch_shape,
-            anchor,
-            rank,
-        }
-    }
-}
-
-pub(super) fn take_leading_cols_linear(
-    builder: &mut dyn PrimitiveRuleBuilder,
-    input: LocalValueId,
-    spec: LeadingMatrixSlice<'_>,
-) -> LocalValueId {
-    let selector = leading_column_selector_fixed(
-        builder,
-        spec.dtype,
-        spec.leading,
-        spec.total,
-        spec.batch_shape,
-        spec.anchor,
-    );
-    let selector_t = transpose_matrix_fixed(builder, ValueRef::Local(selector), spec.rank);
-    matmul_linear(
-        builder,
-        ValueRef::Local(input),
-        ValueRef::Local(selector_t),
-        vec![true, false],
-        spec.rank,
-    )
-}
-
-pub(super) fn take_leading_rows_linear(
-    builder: &mut dyn PrimitiveRuleBuilder,
-    input: LocalValueId,
-    spec: LeadingMatrixSlice<'_>,
-) -> LocalValueId {
-    let selector = leading_column_selector_fixed(
-        builder,
-        spec.dtype,
-        spec.leading,
-        spec.total,
-        spec.batch_shape,
-        spec.anchor,
-    );
-    matmul_linear(
-        builder,
-        ValueRef::Local(selector),
-        ValueRef::Local(input),
-        vec![false, true],
-        spec.rank,
     )
 }
 

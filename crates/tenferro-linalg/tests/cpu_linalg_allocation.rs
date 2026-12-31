@@ -738,6 +738,23 @@ fn into_entries_allocate_nothing_per_call_in_steady_state() {
     assert_eq!(bits(&q), bits(&expected.q));
     assert_eq!(bits(&r), bits(&expected.r));
 
+    let pos_opts = QrOptions::default().gauge(tenferro_linalg::QrGauge::PositiveDiagonal);
+    let expected = general.qr_with(&pos_opts, &mut host).unwrap();
+    require_zero(&mut host, "qr_into_positive/16", &mut |e| {
+        general
+            .qr_into(
+                &pos_opts,
+                e,
+                Qr {
+                    q: Dest::overwrite(&mut q),
+                    r: Dest::overwrite(&mut r),
+                },
+            )
+            .unwrap()
+    });
+    assert_eq!(bits(&q), bits(&expected.q));
+    assert_eq!(bits(&r), bits(&expected.r));
+
     // triangular_solve_into
     let expected = spd.triangular_solve(&general, &mut host).unwrap();
     let mut x = zeros(&[n, n]);

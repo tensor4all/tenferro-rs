@@ -13,6 +13,8 @@ mod ad_structural_primitives;
 mod array_api;
 #[path = "integration/binding_validation.rs"]
 mod binding_validation;
+#[path = "integration/bounded_vjp.rs"]
+mod bounded_vjp;
 #[path = "integration/broadcast_error_parity.rs"]
 mod broadcast_error_parity;
 #[path = "integration/cache_management.rs"]
@@ -131,6 +133,8 @@ mod signed_axes;
 mod softmax_semantic_ops;
 #[path = "integration/staging_surface_contract.rs"]
 mod staging_surface_contract;
+#[path = "integration/subprogram_ad.rs"]
+mod subprogram_ad;
 #[path = "integration/sym_dim.rs"]
 mod sym_dim;
 #[path = "integration/symbolic_broadcast_fusion.rs"]
@@ -139,5 +143,7 @@ mod symbolic_broadcast_fusion;
 mod symbolic_grad;
 #[path = "integration/symbolic_input.rs"]
 mod symbolic_input;
+#[path = "integration/symbolic_structural_vjp.rs"]
+mod symbolic_structural_vjp;
 #[path = "integration/unification_retirement_contract.rs"]
 mod unification_retirement_contract;

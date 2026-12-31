@@ -389,13 +389,13 @@ pub(crate) fn qr_into<T: FaerLinalg>(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     input: &TypedTensorView<'_, T>,
+    positive: bool,
     q: &mut TypedTensorViewMut<'_, T>,
     r: &mut TypedTensorViewMut<'_, T>,
 ) -> tenferro_tensor::Result<bool> {
     const OP: &str = "qr_read_into";
     let (m, n, batch_shape) = matrix_core_and_batch(input.shape(), OP)?;
-    reject_negative_strides(OP, input)?;
-    if has_zero_dim(input.shape()) {
+    if input.strides().iter().any(|&s| s < 0) || has_zero_dim(input.shape()) {
         return Ok(false);
     }
     let k = m.min(n);
@@ -409,14 +409,25 @@ pub(crate) fn qr_into<T: FaerLinalg>(
         buffers,
         tlinalg::qr::qr_workspace::<T>(m, n, batch, exec).map_err(provider(Op::Qr)),
     )?;
-    tlinalg::qr::qr_into(
-        Op::Qr,
-        raw_view(OP, input)?,
-        q,
-        r,
-        workspace.bytes_mut(),
-        exec,
-    )
+    if positive {
+        tlinalg::qr::qr_positive_into(
+            Op::Qr,
+            raw_view(OP, input)?,
+            q,
+            r,
+            workspace.bytes_mut(),
+            exec,
+        )
+    } else {
+        tlinalg::qr::qr_into(
+            Op::Qr,
+            raw_view(OP, input)?,
+            q,
+            r,
+            workspace.bytes_mut(),
+            exec,
+        )
+    }
     .map_err(provider(Op::Qr))?;
     Ok(true)
 }

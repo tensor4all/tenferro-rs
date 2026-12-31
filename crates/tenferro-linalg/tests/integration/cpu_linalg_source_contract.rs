@@ -286,6 +286,7 @@ fn faer_eligible_reads_reach_the_view_path_before_any_materialization() {
         ("svd_full_read", "svd_full_faer_view_entered"),
         ("svd_values_read", "svd_values_faer_view_entered"),
         ("qr_read", "qr_faer_view_entered"),
+        ("qr_with_options_read", "qr_faer_view_entered"),
         ("eigh_read", "eigh_faer_view_entered"),
         ("eig_read", "linalg::faer_linalg::eig"),
         ("eig_values_read", "linalg::faer_linalg::eig_values"),
@@ -341,6 +342,7 @@ fn public_cpu_linalg_read_methods_keep_one_operation_entry() {
         ("svd_read", "svd_entered"),
         ("svd_full_read", "svd_full_entered"),
         ("qr_read", "qr_entered"),
+        ("qr_with_options_read", "qr_entered"),
         ("eigh_read", "eigh_entered"),
         ("cholesky_read", "cholesky_entered"),
         ("lu_read", "lu_entered"),
@@ -592,5 +594,58 @@ fn cpu_eigh_outputs_are_typed_without_count_adapters() {
     assert!(
         !eigh_impl.contains(".expect("),
         "eigh_entered should not panic"
+    );
+}
+
+#[test]
+fn cpu_qr_with_options_routes_through_tlinalg_qr_positive_into() {
+    let backend = cpu_backend_source();
+    for hook in ["qr_with_options", "qr_with_options_read"] {
+        let section = rust_function_section(&backend, hook);
+        assert!(
+            !section.contains("apply_qr_gauge"),
+            "CpuEngine::{hook} must not run the second host gauge pass"
+        );
+        assert!(
+            section.contains("QrGauge::PositiveDiagonal"),
+            "CpuEngine::{hook} must pass the PositiveDiagonal flag to the provider route"
+        );
+    }
+
+    let with_exec = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("cpu")
+            .join("linalg")
+            .join("faer_linalg")
+            .join("with_exec.rs"),
+    )
+    .unwrap_or_else(|err| panic!("faer with_exec source should be readable: {err}"));
+    let qr_typed = rust_function_section(&with_exec, "qr_typed");
+    assert!(
+        qr_typed.contains("tlinalg::qr::qr_positive_into("),
+        "CPU qr_typed must route PositiveDiagonal to tlinalg::qr::qr_positive_into"
+    );
+
+    let direct = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("cpu")
+            .join("linalg")
+            .join("faer_linalg")
+            .join("direct.rs"),
+    )
+    .unwrap_or_else(|err| panic!("faer direct source should be readable: {err}"));
+    let qr_into = rust_function_section(&direct, "qr_into");
+    assert!(
+        qr_into.contains("tlinalg::qr::qr_positive_into("),
+        "CPU direct qr_into must route PositiveDiagonal to tlinalg::qr::qr_positive_into"
+    );
+
+    let trait_source = linalg_backend_trait_source();
+    let default_with_options = rust_function_section(&trait_source, "qr_with_options");
+    assert!(
+        default_with_options.contains("apply_qr_gauge"),
+        "LinalgBackend::qr_with_options must retain the host gauge fallback for other providers"
     );
 }

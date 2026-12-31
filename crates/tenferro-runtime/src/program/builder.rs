@@ -14,7 +14,9 @@ use super::bindings::PendingBinding;
 use super::identity::SemanticIdentity;
 use super::metadata::SemanticProvenance;
 use super::op::{SemanticOp, SemanticOperation};
-use super::subprogram::{attach_calls, AttachedCalls, Subprogram, SubprogramCall};
+use super::subprogram::{
+    attach_calls, check_inline_inputs, AttachedCalls, Subprogram, SubprogramCall,
+};
 use super::value::ProgramBuilderNonce;
 use super::{
     Alias, BindingKey, CoreSemanticOp, Effect, EffectAccess, EffectResource, FrozenProgram,
@@ -1130,6 +1132,59 @@ impl SemanticProgramBuilder {
             operation.subprograms = attached.calls.into();
         }
         Ok(outputs)
+    }
+
+    /// Copy a sub-program's operations into this program.
+    ///
+    /// `inputs` are the callee's parameters followed by its captures. The
+    /// result holds the values of the callee's outputs, in order. An AD rule
+    /// uses this to apply an operator, or the derivative of one, once.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
+    /// use tenferro_runtime::{DType, TraceContext};
+    ///
+    /// let square = TraceContext::record(&[(DType::F64, 1)], |_, inputs| {
+    ///     Ok(vec![inputs[0].mul(&inputs[0])?])
+    /// })?;
+    /// let mut builder = SemanticProgramBuilder::new();
+    /// let x = builder.input(ProgramInputSpec::new(DType::F64, [3.into()]))?;
+    /// let y = builder.inline(square.subprogram(), &[x])?[0];
+    /// assert_eq!(builder.finish(&[y])?.program.operations().len(), 1);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProgramBuildError::Arity`] for a wrong number of inputs,
+    /// [`ProgramBuildError::ForeignValue`] for a value of another builder,
+    /// [`ProgramBuildError::Subprogram`] when an input has another dtype, rank
+    /// or constant extent than the callee declares, and otherwise the errors
+    /// of [`Self::import`].
+    pub fn inline(
+        &mut self,
+        program: &Subprogram,
+        inputs: &[ProgramValue],
+    ) -> Result<Box<[ProgramValue]>, ProgramBuildError> {
+        let callee = program.program();
+        validate_arity(callee.inputs().len(), inputs.len())?;
+        self.validate_inputs(inputs)?;
+        check_inline_inputs(callee, &self.input_metadata(inputs)?)?;
+        let input_map: Vec<_> = callee
+            .inputs()
+            .iter()
+            .copied()
+            .zip(inputs.iter().copied())
+            .collect();
+        let imported = self.import(ProgramImport {
+            program: callee,
+            bindings: None,
+            roots: callee.outputs(),
+            input_map: &input_map,
+        })?;
+        Ok(imported.roots().into())
     }
 
     fn next_value_slot(&self) -> Result<u32, ProgramBuildError> {
