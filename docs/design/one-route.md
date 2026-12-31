@@ -186,7 +186,7 @@ The harness and the form that waited were deleted with the decision; both are in
 
 | Op | Built from |
 | --- | --- |
-| `Det` | packed LU, then the product of the pivots. Each component of the product has an exponent and a 128-bit significand of its own and is rounded to the dtype once, at the end. So a component is lost only if it is outside the range of the dtype itself, or if it is less than about `2^-124` per pivot of the magnitude of the product and comes from a cancellation. The element itself for order one |
+| `Det` | packed LU, then the exact product of the pivots: an integer of as many bits as it takes, for each component, in units of one power of two. Each component is rounded to the dtype once, at the end, to the nearest number with ties to even. So components that cancel are exactly zero, and one is lost only if it is outside the range of the dtype itself. The integers lie in the scratch of the engine; for `n` pivots they take `O(n^2)` steps, after an LU of `O(n^3)`. The element itself for order one |
 | `Inv` | `Solve` with the identity as the right-hand side, in the destination |
 | `Pinv` | thin SVD, then the product of the scaled factors through a `cpueinsum` plan that the engine keeps |
 | `Lstsq` | Householder QR, `q^H b` through the reflectors, triangular solve. `m >= n`. A negligible diagonal element of `r` is `LinalgError::Singular` |

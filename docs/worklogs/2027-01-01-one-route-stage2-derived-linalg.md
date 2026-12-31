@@ -10,7 +10,7 @@ Contract: [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453), sectio
 - An attempt can now make several calls of the provider. Each may ask for more workspace than the one before, so the retry repeats until none does; it used to repeat once.
 - `Outer` alone takes the combine modes, because `capabilities.json` plans them for it. The entry stages the product and combines it.
 - `Norm` takes signed axes, as the published options do.
-- `Det` multiplies the pivots in a wider number: each component has an exponent and a 128-bit significand of its own, and is rounded once. One exponent for both components was tried and rejected in review, because the scaling lost the smaller component of `diag(2^600 + 2^-600 i, 2^400)`. A product in the precision of the elements was rejected too, because it is rounded twice when the result is subnormal: `diag(f32::from_bits(1), 1 + eps, 0.49999997)` gave zero. The published `sign * exp(sum log abs(u_ii))` was tried first and rejected in review: the round trip through the logarithm turns `f32::MAX` into infinity, and the modulus of a finite complex pivot can overflow.
+- `Det` multiplies the pivots exactly, in integers of the scratch, and rounds each component once. Three numbers of a fixed width were tried and rejected in review. The precision of the elements rounds twice when the result is subnormal: `diag(f32::from_bits(1), 1 + eps, 0.49999997)` gave zero. One exponent for both components lost the smaller one of `diag(2^600 + 2^-600 i, 2^400)`. A 128-bit significand for each component can still cross a midpoint (`a_product_next_to_a_midpoint_is_rounded_to_its_side`), and it left a residual where the components cancel, so the rule for a zero component did not hold (`parts_that_cancel_after_several_pivots_are_exactly_zero`). No fixed width avoids this, because the product of `n` pivots has up to `53 n` bits. The published `sign * exp(sum log abs(u_ii))` was tried first and rejected in review: the round trip through the logarithm turns `f32::MAX` into infinity, and the modulus of a finite complex pivot can overflow.
 
 ## Differences from the published route
 
@@ -38,7 +38,7 @@ Both were compared with the published route, which gives the same values.
 
 ## Where the old tests went
 
-New tests are in `crates/tenferro-one-route-linalg/tests/derived.rs` (D), `norm.rs` (N), `entry.rs` (E) and `allocations.rs` (A).
+New tests are in `crates/tenferro-one-route-linalg/tests/derived.rs` (D), `determinant.rs`, `norm.rs` (N), `entry.rs` (E) and `allocations.rs` (A).
 
 | Old test in `tenferro-linalg` | Counterpart |
 | --- | --- |
