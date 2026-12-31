@@ -230,12 +230,14 @@ pub trait CpuEngineExt {
     /// this engine is broken too, unless the lane recovered.
     ///
     /// # Errors
-    /// Returns [`Error::Lanes`] if a share is zero or the shares exceed the
-    /// threads, [`Error::Unsupported`] unless this is a CPU engine, and
-    /// [`Error::EngineBroken`] on a broken one. `f` does not run in these
-    /// cases, and the state of the engine does not change. After a panic in a
-    /// lane the error is [`Error::EngineBroken`] with the cause of the first
-    /// such lane, and the results of the others are dropped.
+    /// Checked in this order: returns [`Error::EngineBroken`] on a broken
+    /// engine, [`Error::Unsupported`] unless this is a CPU engine, and
+    /// [`Error::Lanes`] on an engine that was kept after its lane ended, or if
+    /// a share is zero or the shares exceed the threads. In these cases no lane
+    /// is made, `f` does not run, and the state of the engine does not change.
+    ///
+    /// After a panic in a lane the error is [`Error::EngineBroken`] with the
+    /// cause of the first such lane, and the results of the others are dropped.
     ///
     /// # Examples
     ///
@@ -256,7 +258,8 @@ pub trait CpuEngineExt {
     /// let _ = engine.with_lanes(&[1], |_, _| engine.usage());
     /// ```
     ///
-    /// A lane does not leave the closure, neither as a borrow nor as an engine:
+    /// A lane is not a result of the closure, neither as a borrow nor as an
+    /// engine, because a result is `Send`:
     ///
     /// ```compile_fail
     /// use tenferro_cpu::one_route::{serial, CpuEngineExt};
@@ -267,6 +270,13 @@ pub trait CpuEngineExt {
     /// use tenferro_cpu::one_route::{serial, CpuEngineExt};
     /// let _ = serial().with_lanes(&[1], |_, lane| std::mem::replace(lane, serial()));
     /// ```
+    ///
+    /// Safe code can still take the engine out of its lane and keep it on the
+    /// thread of the lane, for example in a thread-local. Once the lane has
+    /// ended, such an engine has no access to the threads any more:
+    /// [`CpuExt::with_exec`] and `with_lanes` return [`Error::Lanes`]. Only the
+    /// threads are revoked. The engine owns its scratch and goes on using it,
+    /// and an op that needs no token still runs.
     fn with_lanes<R: Send>(
         &mut self,
         shares: &[usize],
@@ -284,17 +294,24 @@ impl CpuEngineExt for Engine {
         shares: &[usize],
         f: impl Fn(usize, &mut Engine) -> R + Sync,
     ) -> Result<Vec<R>, Error> {
+        // `split` makes its lanes before it calls back, so the shares are checked
+        // first. A split into no lanes makes nothing, and refuses a broken or a
+        // foreign engine before the shares count.
+        let threads = self.split(0, |cpu: &mut Cpu, _| {
+            cpu.with_token(|exec| Ok(exec.budget().get()))
+        })?;
+        let total = shares
+            .iter()
+            .try_fold(0_usize, |sum, &share| sum.checked_add(share));
+        if shares.contains(&0) || total.is_none_or(|total| total > threads) {
+            // Not the shares themselves: there may be any number of them.
+            return Err(Error::Lanes(format!(
+                "each of the {} shares must be at least one, and together they \
+                 may not exceed the {threads} threads of the engine",
+                shares.len()
+            )));
+        }
         self.split(shares.len(), |cpu: &mut Cpu, lanes| {
-            let threads = cpu.threads();
-            let total = shares
-                .iter()
-                .try_fold(0_usize, |sum, &share| sum.checked_add(share));
-            if shares.contains(&0) || total.is_none_or(|total| total > threads) {
-                return Err(Error::Lanes(format!(
-                    "every share of {shares:?} must be at least one, and together \
-                     they may not exceed the {threads} threads of the engine"
-                )));
-            }
             let mut slots: Vec<(&mut Lane, Option<R>)> =
                 lanes.iter_mut().map(|lane| (lane, None)).collect();
             cpu.with_token(|exec| {

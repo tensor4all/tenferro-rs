@@ -139,6 +139,37 @@ fn wrong_shares_and_foreign_engines_are_refused_before_a_lane_runs() {
     assert!(matches!(width(&mut other), Err(Error::Unsupported)));
 }
 
+#[test]
+fn a_broken_or_foreign_engine_is_reported_before_its_shares() {
+    struct Other;
+    impl Device for Other {}
+    let never = |_: usize, _: &mut Engine| -> () { unreachable!() };
+    let mut broken = serial();
+    assert!(apply(&Panics, &mut broken, NO_INPUTS).is_err());
+    let mut other = Engine::new(Other);
+    let mut broken_other = Engine::new(Other);
+    let result = broken_other.split(1, |_: &mut Other, _| -> Result<(), Error> {
+        panic!("other")
+    });
+    assert!(result.is_err());
+    for shares in [&[][..], &[1], &[0], &[2], &[usize::MAX, 2]] {
+        for engine in [&mut broken, &mut broken_other] {
+            let refused = engine.with_lanes(shares, never);
+            assert!(
+                matches!(refused, Err(Error::EngineBroken(_))),
+                "{refused:?}"
+            );
+        }
+        let refused = other.with_lanes(shares, never);
+        assert!(matches!(refused, Err(Error::Unsupported)), "{refused:?}");
+    }
+    broken.recover().unwrap();
+    assert!(matches!(
+        broken.with_lanes(&[2], never),
+        Err(Error::Lanes(_))
+    ));
+}
+
 /// Panics in the kernel while it holds the token of its engine.
 #[derive(Debug)]
 struct Panics;

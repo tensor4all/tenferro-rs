@@ -110,6 +110,9 @@ impl Engine {
     /// cache are shared, so their bounds hold for all lanes together. A lane
     /// starts without leased plans and drops its own at the end.
     ///
+    /// The lanes are made before `fork` runs, and the engine keeps a place for
+    /// the scratch of each. Check a number that comes from a user first.
+    ///
     /// # Errors
     /// Returns [`Error::EngineBroken`] on a broken engine, and
     /// [`Error::Unsupported`] unless this is a host engine whose backend is a
