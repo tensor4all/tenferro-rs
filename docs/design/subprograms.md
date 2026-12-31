@@ -20,7 +20,7 @@ once and specialized for each concrete shape it is prepared at.
 | Attaching calls (traced) and validating them | `SemanticProgramBuilder` / `TraceContext::add_extension_with_subprograms` | step 1 (PR 2) |
 | Preparing callees with the outer program | `runtime/machinery/preparation.rs` | step 1 (PR 2) |
 | Running a callee from an extension command (CPU) | `ExtensionExecutionContext::run_subprogram_into`, `execute_with_subprograms` | step 1 (PR 2) |
-| AD through sub-programs (`SubprogramAd`) | — | PR 3 |
+| AD through sub-programs | `tenferro_ad::semantic_extension::SubprogramAd`, `SemanticAdProgram::into_subprogram`, `Subprogram::close`, `SemanticProgramBuilder::inline` | step 1 (PR 3) |
 | `scan`, `cond`/`switch`, `while_loop` | — | PRs 4–6 |
 
 ## Representation
@@ -50,11 +50,10 @@ once and specialized for each concrete shape it is prepared at.
   (`outputs`). An output that depends on a placeholder input `f` added itself
   fails with `InvalidArgument` (`f`), because that input would be neither a
   parameter nor a capture. A placeholder no output uses is pruned.
-- `Subprogram::close(FrozenProgram)` from the step-1 design is not public yet.
-  `record` is the only producer, and its snapshot already orders parameters
-  before captures. Closing an arbitrary frozen program needs input reordering
-  with `InputDim` remapping. It will be added when AD needs to turn a
-  derivative program into a sub-program (PR 3).
+- `Subprogram::close(FrozenProgram)` closes any frozen program, such as a
+  derivative program. Its unbound inputs become the parameters in program
+  order, used or not. Bound inputs move behind them as captures, and extents
+  that name inputs by position are renumbered.
 
 ## Calls and identity
 
@@ -109,8 +108,7 @@ once and specialized for each concrete shape it is prepared at.
 - Callees must be free of effects and have outputs whose extents are determined
   by their inputs.
 - Calls are **traced only**: the eager entries take an operation without a
-  program to carry a sub-program, and refuse a payload that needs one. An eager
-  entry can come with AD (PR 3).
+  program to carry a sub-program, and refuse a payload that needs one.
 
 ## Preparation
 
@@ -149,11 +147,45 @@ once and specialized for each concrete shape it is prepared at.
   the check passes it, with the own operands only (not the captures), to
   `infer_output_meta`.
 
+## Differentiation
+
+- The transforms do not enter a callee on their own. The extension's rule
+  decides what the derivative of the operation is and builds it from derivatives
+  of the callee.
+- Every rule request has `subprograms()` and `subprogram_ad()`. `SubprogramAd`
+  holds the rule set of the enclosing transform and, inside an `AdContext` or an
+  eager runtime, its transform cache. The free functions `semantic_jvp` and
+  `semantic_vjp` have no cache, and neither has a `SubprogramAd` under them.
+- The ordered inputs of a request (primals, tangents, activity, the returned
+  cotangents) cover **all operands of the operation**: its own, then the captures
+  of its calls. A capture can therefore be active.
+- `SubprogramAd::jvp` and `vjp` return a program over the callee's inputs
+  followed by the active seeds. A rule applies it once with
+  `into_subprogram` and `SemanticProgramBuilder::inline`, or attaches it to an
+  operation it emits. Higher orders need nothing more, because an emitted
+  operation carries its callee and is differentiated by the same rule.
+- An operation whose callee is the adjoint of a linear operator needs the
+  cotangent first. The rule builds that program with a fresh builder, `inline`
+  and `Subprogram::close`, as the fixture does.
+- Options that make absent derivatives explicit zeros, or return the primal
+  outputs with the tangents, come with `scan`, their first user.
+
+The fixture is a solve of `(I - A(theta)) x = b`:
+
+- JVP: `(I - A) dx = db + dA x`. The term `db` belongs to it whenever `b` is an
+  operand.
+- VJP: `(I - A^H) l = ct_x`, then `ct_b = l`, and `ct_theta` is the pullback of
+  `theta -> A(theta) x` at the solution with cotangent `l`.
+
+`crates/tenferro-ad/tests/integration/subprogram_ad.rs` checks both, and the
+second order, for real and complex operators.
+
 ## What rejects an operation with calls
 
 No path may run such an operation without its calls, so each of these returns a
 typed error and has a test: an executor without sub-program support, an engine
 that does not take host tensors, immediate (eager) and destination preparation,
-recording an eager extension, semantic `jvp` / `vjp` (until PR 3), XLA
-lowering, and arity mismatches at every entry that takes no sub-programs.
+recording an eager extension, XLA lowering, and arity mismatches at every entry
+that takes no sub-programs. An eager derivative whose rule emits such an
+operation stops at the last of these.
 Fusion does not splice the elementwise body of such an operation.

@@ -391,5 +391,26 @@ api_ops! {
             exit_condition: "kept while extension AD rule traits declare per-payload residual masks alongside family-wide residual_mask()";
             status: retained;
         }
+        E18 {
+            symbols: [
+                "pub const fn tenferro_ad::semantic_extension::SemanticLinearizeRequest<'a>::subprograms(self) -> &'a [tenferro_runtime::program::subprogram::Subprogram]",
+                "pub const fn tenferro_ad::semantic_extension::SemanticLinearizeRequest<'a>::subprogram_ad(self) -> tenferro_ad::semantic_extension::SubprogramAd<'a>",
+                "pub const fn tenferro_ad::semantic_extension::SemanticLinearTransposeRequest<'a>::subprograms(&self) -> &'a [tenferro_runtime::program::subprogram::Subprogram]",
+                "pub const fn tenferro_ad::semantic_extension::SemanticLinearTransposeRequest<'a>::subprogram_ad(&self) -> tenferro_ad::semantic_extension::SubprogramAd<'a>",
+                "pub const fn tenferro_ad::semantic_extension::SemanticPrimalVjpRequest<'a>::subprograms(&self) -> &'a [tenferro_runtime::program::subprogram::Subprogram]",
+                "pub const fn tenferro_ad::semantic_extension::SemanticPrimalVjpRequest<'a>::subprogram_ad(&self) -> tenferro_ad::semantic_extension::SubprogramAd<'a>",
+                "pub fn tenferro_ad::semantic_extension::SubprogramAd<'a>::jvp(&self, &tenferro_runtime::program::subprogram::Subprogram, &[bool]) -> core::result::Result<tenferro_ad::semantic_transform::SemanticAdProgram, tenferro_ad::semantic_transform::SemanticAdTransformError>",
+                "pub fn tenferro_ad::semantic_extension::SubprogramAd<'a>::vjp(&self, &tenferro_runtime::program::subprogram::Subprogram, &[bool], &[bool]) -> core::result::Result<tenferro_ad::semantic_transform::SemanticAdProgram, tenferro_ad::semantic_transform::SemanticAdTransformError>",
+                "pub fn tenferro_ad::semantic_transform::SemanticAdProgram::into_subprogram(self) -> core::result::Result<tenferro_runtime::trace_record::RecordedProgram, tenferro_runtime::program::error::ProgramFinishError>"
+            ];
+            scope: "differentiating the sub-programs of an extension operation inside its AD rule (`docs/design/subprograms.md`)";
+            category: "extension AD | rule request accessor | transform";
+            owner_module: "tenferro_ad::{semantic_extension, semantic_transform}";
+            distinct_from: "subprogram";
+            reason: "not `RecordedProgram::subprogram` (the program of one recording): `subprograms` lists the callees of the operation being differentiated and `subprogram_ad` is their AD access. #3345 (approved in #2691): the rule of an operation that carries a program needs that program and its derivatives under the active rule set and transform cache; these are program transforms, not tensor operations of the grammar";
+            verification: "tenferro-ad `tests/integration/subprogram_ad.rs` (finite differences, adjoint identity and HVP for f64 and c64), `src/semantic_transform/tests.rs` and the doctests";
+            exit_condition: "kept while extension operations carry sub-programs";
+            status: retained;
+        }
     }
 }

@@ -456,6 +456,86 @@ fn test_cuda_triangular_solve_batched_f64_matches_cpu() {
 }
 
 #[test]
+#[ignore = "requires a CUDA device"]
+fn test_cuda_lu_zero_dims_match_cpu() {
+    fn check<T>(cpu: &mut CpuEngine, gpu: &mut CudaEngine, sentinel: T)
+    where
+        T: tenferro_tensor::TensorScalar
+            + num_traits::Zero
+            + num_traits::One
+            + PartialEq
+            + std::fmt::Debug,
+    {
+        let tensor = |shape: &[usize], data: Vec<T>| {
+            Tensor::from_typed(TypedTensor::from_vec_col_major(shape, data).unwrap())
+        };
+        for shape in [
+            &[3, 0][..],
+            &[3, 0, 2],
+            &[0, 3],
+            &[0, 3, 2],
+            &[0, 0],
+            &[3, 0, 0],
+            &[3, 2, 0],
+        ] {
+            let (m, n, batch) = (shape[0], shape[1], &shape[2..]);
+            let k = m.min(n);
+            let batches = batch.iter().product::<usize>();
+            let matrix = |rows, cols| [&[rows, cols][..], batch].concat();
+            let p_shape = matrix(m, m);
+            let mut identity = vec![T::zero(); m * m * batches];
+            if !identity.is_empty() {
+                for block in identity.chunks_exact_mut(m * m) {
+                    for diagonal in block.iter_mut().step_by(m + 1) {
+                        *diagonal = T::one();
+                    }
+                }
+            }
+
+            let input = tensor(shape, vec![]);
+            let expected = cpu.lu(&input).unwrap();
+            let device = upload(gpu, &input);
+            if !identity.is_empty() {
+                // Seed the pool with a non-identity buffer the size of P.
+                drop(upload(
+                    gpu,
+                    &tensor(&p_shape, vec![sentinel; identity.len()]),
+                ));
+            }
+            let actual = gpu.lu(&device).unwrap();
+            let p = download(gpu, &actual.p);
+            let l = download(gpu, &actual.l);
+            let u = download(gpu, &actual.u);
+            let parity = download(gpu, &actual.parity);
+            assert_eq!(p.shape(), p_shape);
+            assert_eq!(l.shape(), matrix(m, k));
+            assert_eq!(u.shape(), matrix(k, n));
+            assert_eq!(parity.shape(), batch);
+            assert_eq!(p.as_slice::<T>().unwrap(), identity, "P for {shape:?}");
+            assert!(l.as_slice::<T>().unwrap().is_empty());
+            assert!(u.as_slice::<T>().unwrap().is_empty());
+            assert_eq!(parity.as_slice::<T>().unwrap(), vec![T::one(); batches]);
+            for (got, want) in [
+                (&p, &expected.p),
+                (&l, &expected.l),
+                (&u, &expected.u),
+                (&parity, &expected.parity),
+            ] {
+                assert_eq!(got.shape(), want.shape());
+                assert_eq!(got.as_slice::<T>().unwrap(), want.as_slice::<T>().unwrap());
+            }
+        }
+    }
+
+    let mut cpu = cpu_backend();
+    let mut gpu = gpu_backend();
+    check(&mut cpu, &mut gpu, 7.5_f32);
+    check(&mut cpu, &mut gpu, 7.5_f64);
+    check(&mut cpu, &mut gpu, Complex32::new(7.5, -2.5));
+    check(&mut cpu, &mut gpu, Complex64::new(7.5, -2.5));
+}
+
+#[test]
 #[ignore]
 fn test_cuda_lu_f32_reconstructs_pa_equals_lu() {
     let input = tensor_f32(vec![2, 2], vec![0.0, 1.0, 1.0, 0.0]);

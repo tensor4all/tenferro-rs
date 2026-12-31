@@ -33,6 +33,52 @@ _STORAGE_OWNERSHIP_CHECKER = (
     "python3 scripts/check-storage-ownership-contracts.py"
 )
 
+
+def _workspace_faer_commands(cargo_profile: str) -> tuple[str, ...]:
+    """Return the workspace CPU test selection for one Cargo profile."""
+
+    nextest_profile = f"--cargo-profile {cargo_profile}"
+    cargo_test_profile = f"--profile {cargo_profile}"
+    return (
+        f"cargo nextest run --workspace {nextest_profile} --no-fail-fast",
+        f"cargo test --doc --workspace {cargo_test_profile}",
+        # #3013 slice 1: the GPU-less `tenferro-gpu` rocm skeleton and its `rocm_engine`
+        # contract tests; the device tests in that target are #[ignore]d here and run by the
+        # `rocm-device` profile.
+        f"cargo test -p tenferro-gpu --features rocm {cargo_test_profile} --lib",
+        f"cargo test -p tenferro-gpu --features rocm {cargo_test_profile} --test rocm_engine",
+        f"cargo test -p tenferro-gpu --features rocm {cargo_test_profile} --doc",
+        f"cargo test -p tenferro-gpu --features cuda,rocm {cargo_test_profile} --lib",
+        f"cargo test -p tenferro-gpu --features cuda,rocm {cargo_test_profile} --doc",
+        # #2489 M3: vendor selection on a GPU-less host, for each feature composition. `rocm` and
+        # `cuda,rocm` are built by no other test lane; the real-device tests are #[ignore]d.
+        f"cargo test -p tenferro-linalg --features rocm {cargo_test_profile} --lib gpu_provider",
+        f"cargo test -p tenferro-linalg --features rocm {cargo_test_profile} --test gpu_provider_system",
+        f"cargo test -p tenferro-linalg --features rocm {cargo_test_profile} --doc gpu_provider",
+        f"cargo test -p tenferro-linalg --features cuda,rocm {cargo_test_profile} --lib gpu_provider",
+        f"cargo test -p tenferro-linalg --features cuda,rocm {cargo_test_profile} --test gpu_provider_system",
+        f"cargo test -p tenferro-linalg --features cuda,rocm {cargo_test_profile} --doc gpu_provider",
+        # #2489 M4: the ROCm GEMM contraction route. Spec validation and the permutation need no
+        # device; the device tests are #[ignore]d here and run by the `rocm-device` profile.
+        f"cargo test -p tenferro-linalg --features rocm {cargo_test_profile} --lib rocm_contract",
+        f"cargo test -p tenferro-linalg --features rocm {cargo_test_profile} --test rocm_contract",
+        f"cargo test -p tenferro-linalg --features cuda,rocm {cargo_test_profile} --lib rocm_contract",
+        # #2489 M5: the rocFFT route. Shape validation needs no device; device tests are #[ignore]d
+        # here and run by the `rocm-device` profile.
+        f"cargo test -p tenferro-linalg --features rocm {cargo_test_profile} --test rocm_fft",
+        f"cargo test -p tenferro-linalg --features rocm {cargo_test_profile} --doc rocm_fft",
+        # Issue #1790 asks for proportionate CI for the external scalar work. The object-level
+        # evidence behind #1785's compilation boundary is otherwise only ever produced by hand,
+        # and the claim it makes is checked nowhere else: no ScalarSet type may appear in the
+        # parameters of a contribution kernel instantiation. Reuse the lane's dependencies.
+        "python3 scripts/check-scalar-composition-kernel-sharing.py "
+        f"--report target/scalar-composition-kernel-sharing.md --profile {cargo_profile} "
+        "--against-package tenferro-scalar-consumer-application "
+        "--against-target contribution_reuse --against-sets 2 "
+        "--set-type-names ExtendedSet,ExtendedTag,ApplicationSet,ApplicationTag",
+    )
+
+
 PROFILE_COMMANDS: dict[str, tuple[str, ...]] = {
     "fmt": (
         "cargo fmt --all --check",
@@ -54,44 +100,10 @@ PROFILE_COMMANDS: dict[str, tuple[str, ...]] = {
         "cargo clippy --manifest-path ext/sparse/Cargo.toml --all-targets -- "
         f"{_CLIPPY_FLAGS}",
     ),
-    "workspace-faer": (
-        f"cargo nextest run --workspace {_NEXTEST_PROFILE} --no-fail-fast",
-        f"cargo test --doc --workspace {_CARGO_TEST_PROFILE}",
-        # #3013 slice 1: the GPU-less `tenferro-gpu` rocm skeleton and its `rocm_engine`
-        # contract tests; the device tests in that target are #[ignore]d here and run by the
-        # `rocm-device` profile.
-        f"cargo test -p tenferro-gpu --features rocm {_CARGO_TEST_PROFILE} --lib",
-        f"cargo test -p tenferro-gpu --features rocm {_CARGO_TEST_PROFILE} --test rocm_engine",
-        f"cargo test -p tenferro-gpu --features rocm {_CARGO_TEST_PROFILE} --doc",
-        f"cargo test -p tenferro-gpu --features cuda,rocm {_CARGO_TEST_PROFILE} --lib",
-        f"cargo test -p tenferro-gpu --features cuda,rocm {_CARGO_TEST_PROFILE} --doc",
-        # #2489 M3: vendor selection on a GPU-less host, for each feature composition. `rocm` and
-        # `cuda,rocm` are built by no other test lane; the real-device tests are #[ignore]d.
-        f"cargo test -p tenferro-linalg --features rocm {_CARGO_TEST_PROFILE} --lib gpu_provider",
-        f"cargo test -p tenferro-linalg --features rocm {_CARGO_TEST_PROFILE} --test gpu_provider_system",
-        f"cargo test -p tenferro-linalg --features rocm {_CARGO_TEST_PROFILE} --doc gpu_provider",
-        f"cargo test -p tenferro-linalg --features cuda,rocm {_CARGO_TEST_PROFILE} --lib gpu_provider",
-        f"cargo test -p tenferro-linalg --features cuda,rocm {_CARGO_TEST_PROFILE} --test gpu_provider_system",
-        f"cargo test -p tenferro-linalg --features cuda,rocm {_CARGO_TEST_PROFILE} --doc gpu_provider",
-        # #2489 M4: the ROCm GEMM contraction route. Spec validation and the permutation need no
-        # device; the device tests are #[ignore]d here and run by the `rocm-device` profile.
-        f"cargo test -p tenferro-linalg --features rocm {_CARGO_TEST_PROFILE} --lib rocm_contract",
-        f"cargo test -p tenferro-linalg --features rocm {_CARGO_TEST_PROFILE} --test rocm_contract",
-        f"cargo test -p tenferro-linalg --features cuda,rocm {_CARGO_TEST_PROFILE} --lib rocm_contract",
-        # #2489 M5: the rocFFT route. Shape validation needs no device; device tests are #[ignore]d
-        # here and run by the `rocm-device` profile.
-        f"cargo test -p tenferro-linalg --features rocm {_CARGO_TEST_PROFILE} --test rocm_fft",
-        f"cargo test -p tenferro-linalg --features rocm {_CARGO_TEST_PROFILE} --doc rocm_fft",
-        # Issue #1790 asks for proportionate CI for the external scalar work. The object-level
-        # evidence behind #1785's compilation boundary is otherwise only ever produced by hand,
-        # and the claim it makes is checked nowhere else: no ScalarSet type may appear in the
-        # parameters of a contribution kernel instantiation. Reuse the lane's ci dependencies.
-        "python3 scripts/check-scalar-composition-kernel-sharing.py "
-        "--report target/scalar-composition-kernel-sharing.md --profile ci "
-        "--against-package tenferro-scalar-consumer-application "
-        "--against-target contribution_reuse --against-sets 2 "
-        "--set-type-names ExtendedSet,ExtendedTag,ApplicationSet,ApplicationTag",
-    ),
+    "workspace-faer": _workspace_faer_commands(_CARGO_PROFILE),
+    # The same CPU test selection with release optimization for the nightly
+    # release-optimized run (`.github/workflows/nightly-release.yml`).
+    "workspace-faer-release": _workspace_faer_commands("release-nightly"),
     # #3014: the ROCm device tests on a real AMD device (evo, gfx1150), with every `#[ignore]`d
     # test selected, so the run cannot be green by reporting them "ignored". Not part of `full`:
     # no hosted runner has an AMD GPU. `.github/workflows/CI_rocm.yml` runs it on dispatch. The

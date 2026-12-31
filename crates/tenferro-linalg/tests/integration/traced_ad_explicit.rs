@@ -1625,9 +1625,9 @@ fn full_eigh_sum_grad_optimized_graph_is_structurally_compact() {
         "semantic VJP should bound uncompiled multi-output Eigh residual carriers: {summary:?}"
     );
     assert_eq!(
-        summary.counts.get("DotGeneral").copied().unwrap_or(0),
-        5,
-        "full Eigh semantic VJP currently keeps source and pullback matmuls before compile pruning"
+        summary.counts.get("DotGeneral"),
+        Some(&3),
+        "full Eigh VJP needs only the projection and pullback products"
     );
 }
 
@@ -3239,4 +3239,185 @@ fn rectangular_svd_rejects_invalid_widths_and_pinv_cutoffs() {
             .unwrap(),
     );
     assert_eq!(inverse.as_slice::<f32>().unwrap(), &[0.5, 0.]);
+}
+
+#[test]
+fn svd_and_eigh_spectrum_broadcast_matches_fd() {
+    use num_complex::Complex64;
+    let ad = ad_context();
+    let trace = TraceContext::new();
+
+    // Square F64 SVD with all three outputs active.
+    let sq_data = vec![3.0, 0.2, -0.1, 0.4, 2.0, 0.3, -0.2, 0.1, 1.2];
+    let sq_dir = vec![0.05, -0.02, 0.03, 0.01, -0.04, 0.02, -0.03, 0.04, 0.01];
+    let u_w = vec![0.7, -0.3, 0.5, 0.2, 0.9, -0.4, -0.6, 0.8, 0.1];
+    let vh_w = vec![0.4, 0.6, -0.5, -0.2, 0.3, 0.7, 0.9, -0.1, -0.8];
+    let svd_loss_f64 = |xs: &[f64]| {
+        let a = trace
+            .from_tensor_concrete_shape(f64_tensor(vec![3, 3], xs.to_vec()))
+            .unwrap();
+        let Svd { u, s, vh } = a.svd().unwrap();
+        let lu = weighted_square_sum(&u, vec![3, 3], u_w.clone());
+        let lvh = weighted_square_sum(&vh, vec![3, 3], vh_w.clone());
+        let ls = reduce_all(&s);
+        let l = (&(&lu + &lvh).unwrap() + &ls).unwrap();
+        (a, l)
+    };
+    let (a, loss) = svd_loss_f64(&sq_data);
+    let grad = ad.grad(&loss, &a).unwrap();
+    let grad_val = eval(&grad);
+    let dot_vjp: f64 = get_f64_data(&grad_val)
+        .iter()
+        .zip(&sq_dir)
+        .map(|(g, d)| g * d)
+        .sum();
+    let da = trace
+        .from_tensor_concrete_shape(f64_tensor(vec![3, 3], sq_dir.clone()))
+        .unwrap();
+    let jvp_val = eval(&ad.jvp(&loss, &a, &da).unwrap());
+    let fd_svd = finite_diff_directional_scalar(
+        |xs| get_f64_data(&eval(&svd_loss_f64(xs).1))[0],
+        &sq_data,
+        &sq_dir,
+        1.0e-6,
+    );
+    assert_close_scalar(
+        "square f64 svd VJP after broadcast refactor",
+        dot_vjp,
+        fd_svd,
+        1.0e-6,
+    );
+    assert_close_scalar(
+        "square f64 svd JVP after broadcast refactor",
+        get_f64_data(&jvp_val)[0],
+        fd_svd,
+        1.0e-6,
+    );
+
+    // 2. Batched C64 Eigh VJP & JVP vs central finite differences.
+    let eigh_base = vec![
+        Complex64::new(4.0, 0.0),
+        Complex64::new(0.3, -0.2),
+        Complex64::new(0.3, 0.2),
+        Complex64::new(1.5, 0.0),
+        Complex64::new(5.0, 0.0),
+        Complex64::new(-0.4, 0.25),
+        Complex64::new(-0.4, -0.25),
+        Complex64::new(2.2, 0.0),
+    ];
+    let eigh_dir = vec![
+        Complex64::new(0.08, 0.0),
+        Complex64::new(0.03, -0.04),
+        Complex64::new(0.03, 0.04),
+        Complex64::new(-0.05, 0.0),
+        Complex64::new(-0.06, 0.0),
+        Complex64::new(0.02, 0.05),
+        Complex64::new(0.02, -0.05),
+        Complex64::new(0.07, 0.0),
+    ];
+    let v_weights: Vec<Complex64> = [0.6, -0.7, 1.3, 0.4, -0.5, 0.9, 0.2, -1.1]
+        .into_iter()
+        .map(|w| Complex64::new(w, 0.0))
+        .collect();
+    let eigh_loss_c64 = |zs: &[Complex64]| {
+        let h = trace
+            .from_tensor_concrete_shape(c64_tensor(vec![2, 2, 2], zs.to_vec()))
+            .unwrap();
+        let Eigh { values, vectors } = h.eigh().unwrap();
+        let v_sq = (&vectors.conj().unwrap() * &vectors).unwrap();
+        let w_tensor = trace
+            .from_tensor_concrete_shape(c64_tensor(vec![2, 2, 2], v_weights.clone()))
+            .unwrap();
+        let v_term = reduce_all(&(&v_sq * &w_tensor).unwrap());
+        let w_term = reduce_all(&values).convert(DType::C64).unwrap();
+        (h, (&v_term + &w_term).unwrap())
+    };
+    let (h, h_loss) = eigh_loss_c64(&eigh_base);
+    let dh = trace
+        .from_tensor_concrete_shape(c64_tensor(vec![2, 2, 2], eigh_dir.clone()))
+        .unwrap();
+    let h_grad = ad.grad(&h_loss, &h).unwrap();
+    let h_grad_val = eval(&h_grad);
+    let h_jvp_val = eval(&ad.jvp(&h_loss, &h, &dh).unwrap());
+    let pack = |v: &[Complex64]| v.iter().flat_map(|z| [z.re, z.im]).collect::<Vec<f64>>();
+    let unpack = |v: &[f64]| {
+        v.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[re, im]| Complex64::new(re, im))
+            .collect::<Vec<_>>()
+    };
+    let fd_eigh = finite_diff_directional_scalar(
+        |xs| get_c64_data(&eval(&eigh_loss_c64(&unpack(xs)).1))[0].re,
+        &pack(&eigh_base),
+        &pack(&eigh_dir),
+        1.0e-6,
+    );
+    let vjp_eigh: f64 = get_c64_data(&h_grad_val)
+        .iter()
+        .zip(&eigh_dir)
+        .map(|(g, d)| g.re * d.re + g.im * d.im)
+        .sum();
+    assert_close_scalar(
+        "batched c64 eigh VJP after broadcast refactor",
+        vjp_eigh,
+        fd_eigh,
+        1.0e-6,
+    );
+    assert_close_scalar(
+        "batched c64 eigh JVP after broadcast refactor",
+        get_c64_data(&h_jvp_val)[0].re,
+        fd_eigh,
+        1.0e-6,
+    );
+}
+
+#[test]
+fn single_precision_spectrum_hvps_match_eigenvector_curvature() {
+    let ad = ad_context();
+    let trace = TraceContext::new();
+    // For diag(1, 1 + gap) with symmetric off-diagonal perturbation t,
+    // the initially zero component of the first vector has squared magnitude
+    // t²/gap² + O(t⁴). SVD orders the same positive spectrum in reverse.
+    for dtype in [DType::F32, DType::C32] {
+        let matrix = |data: Vec<f32>| {
+            let shape = [2, 2, 2, 2];
+            let input = if dtype == DType::C32 {
+                let data = data
+                    .into_iter()
+                    .map(num_complex::Complex32::from)
+                    .collect::<Vec<_>>();
+                Tensor::from_vec_col_major(shape, data).unwrap()
+            } else {
+                Tensor::from_vec_col_major(shape, data).unwrap()
+            };
+            trace.from_tensor_concrete_shape(input).unwrap()
+        };
+        let gaps = [2.0_f32, 3.0, 4.0, 5.0];
+        let a = matrix(gaps.iter().flat_map(|g| [1.0, 0.0, 0.0, 1.0 + g]).collect());
+        let da = matrix([0.0, 1.0, 1.0, 0.0].repeat(4));
+        for (op, vectors, mask) in [
+            ("eigh", a.eigh().unwrap().vectors, [0.0, 1.0, 0.0, 0.0]),
+            ("svd", a.svd().unwrap().u, [1.0, 0.0, 0.0, 0.0]),
+        ] {
+            let weight = matrix(mask.repeat(4));
+            let squared = (&vectors * &vectors.conj().unwrap()).unwrap();
+            let loss = reduce_all(&(&weight * &squared).unwrap());
+            let grad = ad.grad(&loss, &a).unwrap();
+            let hvp = ad.jvp(&grad, &a, &da).unwrap();
+            let result = eval(&hvp.convert(DType::C64).unwrap());
+            assert_eq!(result.shape(), &[2, 2, 2, 2]);
+            let (blocks, rest) = get_c64_data(&result).as_chunks::<4>();
+            assert!(rest.is_empty());
+            assert_eq!(blocks.len(), gaps.len());
+            for (batch, (&gap, block)) in gaps.iter().zip(blocks).enumerate() {
+                let expected = 2.0 / f64::from(gap).powi(2);
+                let curvature = block[1] + block[2];
+                assert!(
+                    (curvature - expected).norm() < 1.0e-6,
+                    "{op} {dtype:?} batch {batch}: got {curvature}, expected {expected}"
+                );
+            }
+        }
+    }
 }

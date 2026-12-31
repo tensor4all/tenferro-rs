@@ -59,11 +59,11 @@ rocm = ["dep:t4a-hip-runtime"]
 test-hooks = []
 
 [dependencies]
-tenferro-core = { path = "../tenferro-core", version = "0.19.0", optional = true }
-tenferro-core-ops = { path = "../tenferro-core-ops", version = "0.19.0" }
-tenferro-tensor = { path = "../tenferro-tensor", version = "0.19.0", default-features = false }
-tenferro-cpu = { path = "../tenferro-cpu", version = "0.19.0", default-features = false }
-tenferro-runtime = { path = "../tenferro-runtime", version = "0.19.0", default-features = false }
+tenferro-core = { path = "../tenferro-core", version = "0.19.1", optional = true }
+tenferro-core-ops = { path = "../tenferro-core-ops", version = "0.19.1" }
+tenferro-tensor = { path = "../tenferro-tensor", version = "0.19.1", default-features = false }
+tenferro-cpu = { path = "../tenferro-cpu", version = "0.19.1", default-features = false }
+tenferro-runtime = { path = "../tenferro-runtime", version = "0.19.1", default-features = false }
 # The standalone CUDA runtime the U1 seam is built on and the kernel catalogue
 # (issue #2208); the pins live in `[workspace.dependencies]`.
 t4a-cuda-runtime = { workspace = true, optional = true }
@@ -211,11 +211,6 @@ required-features = ["cuda"]
 [[test]]
 name = "seam_fusion"
 path = "tests/seam_fusion.rs"
-required-features = ["cuda"]
-
-[[test]]
-name = "seam_vendor"
-path = "tests/seam_vendor.rs"
 required-features = ["cuda"]
 
 [[test]]
