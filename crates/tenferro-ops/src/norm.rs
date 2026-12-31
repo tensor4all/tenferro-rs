@@ -8,7 +8,9 @@ use strided_nn::row::{
 };
 use strided_nn::NormError;
 
-use crate::host::{arena_bytes, compact_slice, gather, read_operand, run_op, write_target, Arena};
+use crate::host::{
+    arena_bytes, compact_slice, element_count, gather, read_operand, run_op, write_target, Arena,
+};
 use crate::softmax::RowScalar;
 use tenferro_core::{
     engine::Workspace,
@@ -218,10 +220,7 @@ fn run_norm_typed<T: RowScalar>(
         return Err(Error::Unsupported);
     }
     let axis_len = shape[op.axis];
-    let len = shape
-        .iter()
-        .try_fold(1usize, |len, &dim| len.checked_mul(dim))
-        .ok_or(Error::Shape)?;
+    let len = element_count(&shape).ok_or(Error::Shape)?;
     if len == 0 {
         return write_target::<T>(target, |_, _, _| Ok(()));
     }

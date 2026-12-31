@@ -46,6 +46,9 @@ fn reductions_cover_axes_dtypes_and_keepdims() {
     assert_eq!(logical::<f64>(&mean1), [3.0, 4.0]);
 
     let keep = Reduce::new(ReduceKind::Sum, vec![1]).with_keepdims(true);
+    assert_eq!(keep.kind(), ReduceKind::Sum);
+    assert_eq!(keep.axes(), &[1]);
+    assert!(keep.keeps_dims());
     let kept = apply(&keep, &mut e, [&x]).unwrap();
     assert_eq!(kept.layout().dims(), &[2, 1]);
     assert_eq!(logical::<f64>(&kept), [9.0, 12.0]);
@@ -91,6 +94,8 @@ fn reductions_cover_axes_dtypes_and_keepdims() {
         .into_dyn();
     let csum32 = apply(&reduce(ReduceKind::Sum, &[0]), &mut e, [&c32]).unwrap();
     assert_eq!(logical::<Complex32>(&csum32), [Complex32::new(3.0, 3.0)]);
+    let cmean32 = apply(&reduce(ReduceKind::Mean, &[0]), &mut e, [&c32]).unwrap();
+    assert_eq!(logical::<Complex32>(&cmean32), [Complex32::new(1.5, 1.5)]);
 }
 
 #[test]
@@ -280,6 +285,74 @@ fn complex_2() -> Tensor {
 
 fn i32s() -> Tensor {
     Tensor::new([2], &[1_i32, 2]).unwrap().into_dyn()
+}
+
+#[test]
+fn empty_complex_mean_and_scalar_reduction() {
+    #[derive(Debug)]
+    struct Host;
+    impl tenferro_core::engine::Device for Host {}
+    let mut e = tenferro_core::engine::Engine::new(Host);
+    let mean = reduce(ReduceKind::Mean, &[0]);
+    let x32 = Tensor::new([0], &[] as &[Complex32]).unwrap().into_dyn();
+    let x64 = Tensor::new([0], &[] as &[Complex64]).unwrap().into_dyn();
+    let y32 = apply(&mean, &mut e, [&x32]).unwrap();
+    let y64 = apply(&mean, &mut e, [&x64]).unwrap();
+    let val32 = logical::<Complex32>(&y32)[0];
+    let val64 = logical::<Complex64>(&y64)[0];
+    assert!(val32.re.is_nan() && val32.im == 0.0);
+    assert!(val64.re.is_nan() && val64.im == 0.0);
+
+    let scalar = Tensor::new([], &[Complex32::new(2.0, 3.0)])
+        .unwrap()
+        .into_dyn();
+    let out = apply(
+        &reduce(ReduceKind::Sum, &[]),
+        &mut e,
+        [Input::from(&scalar).conj()],
+    )
+    .unwrap();
+    assert!(out.layout().dims().is_empty());
+    assert_eq!(logical::<Complex32>(&out), [Complex32::new(2.0, -3.0)]);
+
+    let x = Tensor::new([2], &[Complex32::new(1.0, 2.0), Complex32::new(3.0, 4.0)])
+        .unwrap()
+        .into_dyn();
+    let out = apply(&mean, &mut e, [Input::from(&x).conj()]).unwrap();
+    assert_eq!(logical::<Complex32>(&out), [Complex32::new(2.0, -3.0)]);
+}
+
+#[test]
+fn extrema_inference_requires_a_nonempty_reduced_axis() {
+    for kind in [ReduceKind::Max, ReduceKind::Min] {
+        let op = reduce(kind, &[0]);
+        let mut shapes = Shapes::new();
+        let n = shapes.symbolic().unwrap();
+        let mut y = Metas::default();
+        assert!(matches!(
+            op.infer(
+                &mut shapes,
+                &[Meta::new(
+                    DType::F64,
+                    Dims::from(&[Dim::new(0), Dim::new(2)][..])
+                )],
+                &mut y
+            ),
+            Err(Error::Shape)
+        ));
+        op.infer(
+            &mut shapes,
+            &[Meta::new(DType::F64, Dims::from(&[n, Dim::new(2)][..]))],
+            &mut y,
+        )
+        .unwrap();
+        assert_eq!(
+            shapes.guards()[0].kind,
+            tenferro_core::op::GuardKind::AtLeast
+        );
+        assert!(shapes.bind(&[1]).is_ok());
+        assert!(matches!(shapes.bind(&[0]), Err(Error::Shape)));
+    }
 }
 
 #[test]

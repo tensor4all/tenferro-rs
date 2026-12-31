@@ -204,38 +204,33 @@ pub(crate) fn run_op<O: tenferro_core::op::Op>(
 /// A raw, aligned slice carved from one reusable workspace byte buffer.
 pub(crate) struct Arena<'a> {
     bytes: &'a mut [MaybeUninit<u8>],
-    offset: usize,
 }
 
 impl<'a> Arena<'a> {
     pub(crate) fn new(bytes: &'a mut [MaybeUninit<u8>]) -> Self {
-        Self { bytes, offset: 0 }
+        Self { bytes }
     }
 
     /// Carves `len` elements of `T` from the arena.
     pub(crate) fn take<T>(&mut self, len: usize) -> &'a mut [MaybeUninit<T>] {
-        if len == 0 {
-            // SAFETY: an empty slice needs only a non-null aligned pointer.
+        if len == 0 || std::mem::size_of::<T>() == 0 {
+            // SAFETY: a zero-byte slice needs only a non-null aligned pointer.
             return unsafe {
                 std::slice::from_raw_parts_mut(
                     std::ptr::NonNull::<MaybeUninit<T>>::dangling().as_ptr(),
-                    0,
+                    len,
                 )
             };
         }
-        let align = std::mem::align_of::<T>();
-        self.offset = (self.offset + align - 1) & !(align - 1);
+        let remaining = std::mem::take(&mut self.bytes);
+        let padding = remaining.as_ptr().align_offset(std::mem::align_of::<T>());
         let bytes = len
             .checked_mul(std::mem::size_of::<T>())
             .expect("arena element count overflows usize");
-        let end = self
-            .offset
-            .checked_add(bytes)
-            .expect("arena size overflows usize");
-        assert!(end <= self.bytes.len(), "arena is too small");
-        let ptr = unsafe { self.bytes.as_mut_ptr().add(self.offset) }.cast::<MaybeUninit<T>>();
-        debug_assert_eq!((ptr as usize) % align, 0);
-        self.offset = end;
+        let (_, aligned) = remaining.split_at_mut(padding);
+        let (region, tail) = aligned.split_at_mut(bytes);
+        self.bytes = tail;
+        let ptr = region.as_mut_ptr().cast::<MaybeUninit<T>>();
         // SAFETY: the range is in bounds, aligned for `T`, and disjoint from
         // every earlier carve of this arena.
         unsafe { std::slice::from_raw_parts_mut(ptr, len) }
@@ -261,7 +256,16 @@ pub(crate) unsafe fn assume_init_slice<T>(slots: &[MaybeUninit<T>]) -> &[T] {
     unsafe { std::slice::from_raw_parts(slots.as_ptr().cast::<T>(), slots.len()) }
 }
 
-/// A compact host slice of `view`, when its layout is column-major and offset zero.
+/// Checked element count, including shapes with a zero after large extents.
+pub(crate) fn element_count(dims: &[usize]) -> Option<usize> {
+    if dims.contains(&0) {
+        return Some(0);
+    }
+    dims.iter()
+        .try_fold(1usize, |len, &dim| len.checked_mul(dim))
+}
+
+/// A compact host slice of `view`, when its strides are canonical column-major, starting at its offset.
 pub(crate) fn compact_slice<'a, T>(view: &RawStridedRef<'a, T>) -> Option<&'a [T]> {
     let dims = view.dims();
     let expected = strided_kernel::col_major_strides(dims);
@@ -271,9 +275,7 @@ pub(crate) fn compact_slice<'a, T>(view: &RawStridedRef<'a, T>) -> Option<&'a [T
     if dims.contains(&0) {
         return Some(&[]);
     }
-    let len = dims
-        .iter()
-        .try_fold(1usize, |len, &dim| len.checked_mul(dim))?;
+    let len = element_count(dims)?;
     let offset = usize::try_from(view.offset()).ok()?;
     let end = offset.checked_add(len)?;
     view.data().get(offset..end)

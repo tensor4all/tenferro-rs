@@ -3,7 +3,8 @@ mod common;
 use common::{logical, padded};
 use tenferro_core::{
     layout::Layout,
-    op::{apply, Error},
+    op::{apply, run_into, run_into_with_modes, Error},
+    target::{Coeff, TargetMode},
     tensor::Tensor,
 };
 use tenferro_cpu::one_route::serial;
@@ -298,4 +299,49 @@ fn norm_long_axes_and_empty_axes() {
         apply(&wrong_affine, &mut e, [&x]),
         Err(Error::Shape)
     ));
+}
+
+#[test]
+fn norm_stages_and_combines_without_writing_on_error() {
+    let mut e = engine();
+    // A unit-axis stride need not be canonical for the data to be compact.
+    let layout = tenferro_core::layout::Layout::new(&[6, 1], &[1, 42], 0).unwrap();
+    let values = [1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let x = Tensor::from_host_buffer(layout, values.to_vec().into())
+        .ok()
+        .unwrap()
+        .into_dyn();
+    let compact = Tensor::new([6, 1], &values).unwrap().into_dyn();
+    let op = Norm::layer(0, 1e-5);
+    let expected = logical::<f64>(&apply(&op, &mut e, [&compact]).unwrap());
+    let layout = tenferro_core::layout::Layout::new(&[6, 1], &[2, 42], 0).unwrap();
+    let mut dest = Tensor::from_host_buffer(layout, vec![10.0_f64; 12].into())
+        .ok()
+        .unwrap()
+        .into_dyn();
+    run_into(&op, &mut e, [&x], std::slice::from_mut(&mut dest)).unwrap();
+    assert_eq!(logical::<f64>(&dest), expected);
+    run_into_with_modes(
+        &op,
+        &mut e,
+        [&x],
+        std::slice::from_mut(&mut dest),
+        &[TargetMode::Combine {
+            alpha: Coeff::real(1.0),
+            beta: Coeff::real(1.0),
+        }],
+    )
+    .unwrap();
+    let combined: Vec<_> = expected.iter().map(|v| 2.0 * v).collect();
+    assert_eq!(logical::<f64>(&dest), combined);
+    assert!(matches!(
+        run_into(
+            &Norm::layer(2, 1e-5),
+            &mut e,
+            [&x],
+            std::slice::from_mut(&mut dest)
+        ),
+        Err(Error::Shape)
+    ));
+    assert_eq!(logical::<f64>(&dest), combined);
 }

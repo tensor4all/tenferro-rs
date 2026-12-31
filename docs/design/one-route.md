@@ -32,7 +32,7 @@ Before any call, device memory is checked once where it becomes a tensor or an o
 7. If an extent was open (O3), the actual shapes are now decided on: the guards of `infer` are evaluated for them, they are compared with all destinations, and `support` is asked again with exact shapes. This also holds for fresh outputs.
 8. The combine kernel must support every staged pair. Only then is the first destination written.
 
-Outputs are completed where they stay: first the layout, then the storage, then the elements. A warm call allocates nothing.
+Outputs are completed where they stay: first the layout, then the storage, then the elements. Warm calls aim to reuse storage; some ops still allocate shape metadata.
 
 A kernel gets its plan and its scratch together from `Execution::plan_with_workspace`. The engine lends the plan it has at hand, so nothing is counted; `Execution::plan` returns an `Arc` for a kernel that keeps the plan. A scratch request that cannot be served is `TensorError::HostAllocation` and not a panic.
 
@@ -301,7 +301,7 @@ the identity (or the elementwise square for `sum_squares`).
 weight and bias operands. Both call the pinned `strided-nn::row` kernels with
 the CPU `Exec` token. Non-compact operands are gathered into the engine's
 reusable byte scratch; the row-kernel scratch is carved from the same buffer,
-so a warm compact call allocates nothing. A host compact overwrite is native;
+but warm compact calls can still allocate shape metadata. A host compact overwrite is native;
 non-compact and combine destinations are staged by the entry and committed by
 the core combine kernel. The support inventory generated from `Op::support` is
 checked against the frozen `docs/design/one-route-stage2/capabilities.json`

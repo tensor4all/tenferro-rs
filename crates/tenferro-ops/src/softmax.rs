@@ -10,8 +10,8 @@ use strided_nn::row::{
 use strided_nn::SoftmaxError;
 
 use crate::host::{
-    arena_bytes, compact_slice, gather, gather_bool_bytes, read_operand, run_op, write_target,
-    Arena,
+    arena_bytes, compact_slice, element_count, gather, gather_bool_bytes, read_operand, run_op,
+    write_target, Arena,
 };
 use tenferro_core::{
     engine::Workspace,
@@ -235,7 +235,7 @@ fn build_group_map(extents: &[usize], strides: &[usize]) -> MapOwned {
     MapOwned::Table(table)
 }
 
-fn validate_mask_dims(x_dims: &Dims, mask_dims: &Dims) -> Result<(), Error> {
+fn validate_mask_dims(cx: &mut Shapes, x_dims: &Dims, mask_dims: &Dims) -> Result<(), Error> {
     if mask_dims.len() > x_dims.len() {
         return Err(Error::Shape);
     }
@@ -243,28 +243,31 @@ fn validate_mask_dims(x_dims: &Dims, mask_dims: &Dims) -> Result<(), Error> {
     for axis in 0..mask_dims.len() {
         let mask = mask_dims[axis];
         let x = x_dims[shift + axis];
-        if mask != x && mask != Dim::new(1) {
-            return Err(Error::Shape);
+        if mask != Dim::new(1) {
+            cx.same(mask, x)?;
         }
     }
     Ok(())
 }
 
 impl Op for Softmax {
-    fn infer(&self, _: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+    fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         let (input, mask) = match (self.masked, x) {
             (false, [input]) => (input, None),
             (true, [input, mask]) => (input, Some(mask)),
             _ => return Err(Error::Shape),
         };
-        if !matches!(input.dtype, DType::F32 | DType::F64) || self.axis >= input.dims.len() {
+        if self.axis >= input.dims.len() {
+            return Err(Error::Shape);
+        }
+        if !matches!(input.dtype, DType::F32 | DType::F64) {
             return Err(Error::Unsupported);
         }
         if let Some(mask) = mask {
             if mask.dtype != DType::Bool {
                 return Err(Error::Unsupported);
             }
-            validate_mask_dims(&input.dims, &mask.dims)?;
+            validate_mask_dims(cx, &input.dims, &mask.dims)?;
         }
         y.push(Meta::new(input.dtype, input.dims.clone()));
         Ok(())
@@ -321,10 +324,7 @@ fn run_softmax_typed<T: RowScalar>(
     if op.axis >= rank {
         return Err(Error::Shape);
     }
-    let len = shape
-        .iter()
-        .try_fold(1usize, |len, &dim| len.checked_mul(dim))
-        .ok_or(Error::Shape)?;
+    let len = element_count(&shape).ok_or(Error::Shape)?;
     if len == 0 {
         return write_target::<T>(target, |_, _, _| Ok(()));
     }

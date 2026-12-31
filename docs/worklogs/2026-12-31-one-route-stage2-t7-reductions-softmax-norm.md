@@ -30,7 +30,7 @@ normalization names of the frozen core inventory to the validated route in
   broadcast-mask policies. Non-compact inputs, masks and affine parameters are
   gathered into the engine's reusable byte scratch, carved with an internal
   aligned arena; the same buffer holds the row-kernel scratch. A warm compact
-  call allocates nothing.
+  call can still allocate shape metadata.
 - **Support table.** The support inventory is generated from `Op::support` for
   every registered name; the crate test checks the names against the frozen
   `docs/design/one-route-stage2/capabilities.json` (39 T4 names plus 17 T7

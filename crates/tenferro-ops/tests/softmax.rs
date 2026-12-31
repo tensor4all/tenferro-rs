@@ -2,7 +2,11 @@ mod common;
 
 use common::{logical, padded};
 use tenferro_core::{
-    op::{apply, Error, Input},
+    op::{
+        apply, run_into, run_into_with_modes, Dim, Dims, Error, GuardKind, Input, Meta, Metas, Op,
+        Shapes,
+    },
+    target::{Coeff, TargetMode},
     tensor::{DType, Tensor},
 };
 use tenferro_cpu::one_route::serial;
@@ -317,7 +321,7 @@ fn softmax_empty_axis_and_validation() {
     ));
     assert!(matches!(
         apply(&Softmax::plain(2), &mut e, [&x]),
-        Err(Error::Unsupported)
+        Err(Error::Shape)
     ));
     let not_bool = Tensor::new([3], &[1_i32, 0, 1]).unwrap().into_dyn();
     assert!(matches!(
@@ -343,4 +347,66 @@ fn softmax_empty_axis_and_validation() {
     let conj = apply(&Softmax::plain(1), &mut e, [Input::from(&x).conj()]).unwrap();
     assert_eq!(logical::<f64>(&conj), logical::<f64>(&plain));
     assert_eq!(x.dtype(), DType::F64);
+}
+
+#[test]
+fn symbolic_mask_broadcast_records_equality() {
+    let mut cx = Shapes::new();
+    let n = cx.symbolic().unwrap();
+    let x = Meta::new(DType::F32, Dims::from(&[n, Dim::new(3)][..]));
+    let mask = Meta::new(DType::Bool, Dims::from(&[Dim::new(2), Dim::new(1)][..]));
+    let mut y = Metas::default();
+    Softmax::masked(1)
+        .infer(&mut cx, &[x, mask], &mut y)
+        .unwrap();
+    assert_eq!(y[0].dims[0], n);
+    assert_eq!(cx.guards().len(), 1);
+    assert_eq!(cx.guards()[0].kind, GuardKind::Same);
+    assert!(cx.bind(&[2]).is_ok());
+    assert!(matches!(cx.bind(&[3]), Err(Error::Shape)));
+}
+
+#[test]
+fn softmax_stages_and_combines_without_writing_on_error() {
+    let mut e = engine();
+    // A unit-axis stride need not be canonical for the data to be compact.
+    let layout = tenferro_core::layout::Layout::new(&[6, 1], &[1, 42], 0).unwrap();
+    let values = [1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let x = Tensor::from_host_buffer(layout, values.to_vec().into())
+        .ok()
+        .unwrap()
+        .into_dyn();
+    let compact = Tensor::new([6, 1], &values).unwrap().into_dyn();
+    let op = Softmax::plain(0);
+    let expected = logical::<f64>(&apply(&op, &mut e, [&compact]).unwrap());
+    let layout = tenferro_core::layout::Layout::new(&[6, 1], &[2, 42], 0).unwrap();
+    let mut dest = Tensor::from_host_buffer(layout, vec![10.0_f64; 12].into())
+        .ok()
+        .unwrap()
+        .into_dyn();
+    run_into(&op, &mut e, [&x], std::slice::from_mut(&mut dest)).unwrap();
+    assert_eq!(logical::<f64>(&dest), expected);
+    run_into_with_modes(
+        &op,
+        &mut e,
+        [&x],
+        std::slice::from_mut(&mut dest),
+        &[TargetMode::Combine {
+            alpha: Coeff::real(1.0),
+            beta: Coeff::real(1.0),
+        }],
+    )
+    .unwrap();
+    let combined: Vec<_> = expected.iter().map(|v| 2.0 * v).collect();
+    assert_eq!(logical::<f64>(&dest), combined);
+    assert!(matches!(
+        run_into(
+            &Softmax::plain(2),
+            &mut e,
+            [&x],
+            std::slice::from_mut(&mut dest)
+        ),
+        Err(Error::Shape)
+    ));
+    assert_eq!(logical::<f64>(&dest), combined);
 }

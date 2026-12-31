@@ -9,7 +9,7 @@ use strided_kernel::{
 };
 
 use crate::host::{
-    arena_bytes, gather_conj, map_strided, read_operand, run_op, write_target, Arena,
+    arena_bytes, element_count, gather_conj, map_strided, read_operand, run_op, write_target, Arena,
 };
 use tenferro_core::{
     engine::Workspace,
@@ -238,7 +238,7 @@ impl ReduceScalar for Complex64 {
 }
 
 impl Op for Reduce {
-    fn infer(&self, _: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+    fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         let [x] = x else {
             return Err(Error::Shape);
         };
@@ -246,6 +246,11 @@ impl Op for Reduce {
             return Err(Error::Unsupported);
         }
         validate_axes(&self.axes, x.dims.len())?;
+        if matches!(self.kind, ReduceKind::Max | ReduceKind::Min) {
+            for &axis in &self.axes {
+                cx.at_least(x.dims[axis], Dim::new(1))?;
+            }
+        }
         let mut dims = Vec::with_capacity(x.dims.len());
         for axis in 0..x.dims.len() {
             if self.axes.contains(&axis) {
@@ -304,12 +309,9 @@ fn run_reduce_typed<T: ReduceScalar>(
 ) -> Result<(), Error> {
     let guard = input.map()?;
     let view = guard.host::<T>()?;
-    let dims = view.dims().to_vec();
+    let dims = view.dims();
     validate_axes(&op.axes, dims.len())?;
-    let len = dims
-        .iter()
-        .try_fold(1usize, |len, &dim| len.checked_mul(dim))
-        .ok_or(Error::Shape)?;
+    let len = element_count(dims).ok_or(Error::Shape)?;
 
     if op.axes.is_empty() {
         let src = StridedView::<T>::new(view.data(), view.dims(), view.strides(), view.offset())
@@ -337,11 +339,14 @@ fn run_reduce_typed<T: ReduceScalar>(
         return Err(Error::Shape);
     }
 
-    let count = op
-        .axes
-        .iter()
-        .try_fold(1usize, |count, &axis| count.checked_mul(dims[axis]))
-        .ok_or(Error::Shape)?;
+    let count = if op.axes.iter().any(|&axis| dims[axis] == 0) {
+        0
+    } else {
+        op.axes
+            .iter()
+            .try_fold(1usize, |count, &axis| count.checked_mul(dims[axis]))
+            .ok_or(Error::Shape)?
+    };
     if matches!(op.kind, ReduceKind::Mean) && count == 0 {
         return write_target::<T>(y, |dest, _, _| {
             for slot in dest.iter_mut() {
@@ -411,10 +416,7 @@ fn execute_reduce_plan<T: ReduceScalar>(
         .map(|axis| src_dims[axis])
         .collect();
     let kept_strides = col_major_strides(&kept);
-    let dest_total = kept
-        .iter()
-        .try_fold(1usize, |len, &dim| len.checked_mul(dim))
-        .ok_or(Error::Shape)?;
+    let dest_total = element_count(&kept).ok_or(Error::Shape)?;
     let reduce_op = match op.kind {
         ReduceKind::Sum | ReduceKind::Mean => ReduceOp::Sum,
         ReduceKind::Max => ReduceOp::Max,
