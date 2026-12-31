@@ -84,6 +84,25 @@ fn a_state_reconstructs_its_matrix_before_and_after_an_append() {
 }
 
 #[test]
+fn a_borrowed_matrix_is_gathered_only_if_it_has_gaps_or_another_order() {
+    let a = random::<f64>(3, 7, 3);
+    for (name, x, _) in views::<f64>(&[7, 3], &a.v) {
+        let mut engine = serial();
+        let before = bits(&x);
+        let qr = HouseholderQr::factor(&mut engine, &x).unwrap();
+        let used = engine.usage();
+        // The copy into the state itself is not counted.
+        let contiguous = ["compact", "offset", "conjugated"].contains(&name);
+        let gathered = if contiguous { 0 } else { 21 };
+        assert_eq!((used.packed, used.staged), (gathered, 0), "{name}");
+        assert!(bits(&x) == before, "{name}");
+        let r = qr.r(&mut engine, QrGauge::Raw).unwrap();
+        let product = qr.apply_q(&mut engine, &r, QrGauge::Raw).unwrap();
+        mats(&product)[0].near(&a, 1e-13);
+    }
+}
+
+#[test]
 fn a_state_shows_its_shape_and_not_its_elements() {
     let a = single::<f64>(&random::<f64>(1, 4, 3));
     let qr = HouseholderQr::factor(&mut serial(), &a).unwrap();
