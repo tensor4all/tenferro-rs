@@ -15,6 +15,7 @@ use tenferro_cpu::one_route::CpuExt;
 ///
 /// The hot path of every op is a rank up to eight; keeping the shape and stride
 /// metadata inline keeps a warm call free of heap allocations.
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Buf<T: Copy + Default> {
     Inline { len: usize, data: [T; 8] },
     Heap(Vec<T>),

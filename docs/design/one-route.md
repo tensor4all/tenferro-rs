@@ -282,3 +282,17 @@ are staged by the entry and committed by the core combine kernel. The support
 inventory generated from `Op::support` is checked against the frozen
 `docs/design/one-route-stage2/capabilities.json`. The 60 ns paired overhead
 harness is `crates/tenferro-ops/examples/ops_cpu_overhead_gate.rs`.
+
+## Stage 2 T6: contractions
+
+`tenferro-ops` also holds the contraction operations of the frozen core
+inventory: `DotGeneral` for arbitrary contracting and batch axes and `MatMul`
+for the rank-2 product. Both run on the host through `cpueinsum`/`tcontract`
+plans kept in the engine's plan cache, keyed by dtype, operand and destination
+layouts, conjugation, axis configuration and thread budget. A budget-one plan
+uses `FaerLimit::NONE`, matching the CPU contraction rule. The ops support
+overwrite, accumulate and scaled combine destinations natively for compact and
+strided host layouts; device targets are unsupported. The support inventory
+checks the two names against the frozen capability inventory and its
+destination policy. The plans currently execute without a caller-owned
+contraction workspace; reusing engine scratch for packed routes remains open.
