@@ -507,7 +507,8 @@ fn padded_destinations_and_non_default_options_take_the_fallback() {
     close(&q.values(), &data(&want.q));
     close(&r.values(), &data(&want.r));
 
-    // A gauge is composed by the default even for compact destinations.
+    // PositiveDiagonal gauge runs directly on compact destinations via `qr_positive_into`
+    // and falls back on padded destinations via `qr_with_options_read`.
     let gauge = QrOptions {
         gauge: QrGauge::PositiveDiagonal,
     };
@@ -527,6 +528,19 @@ fn padded_destinations_and_non_default_options_take_the_fallback() {
     .unwrap();
     close(&data(&q), &data(&want.q));
     close(&data(&r), &data(&want.r));
+
+    let (mut q_pad, mut r_pad) = (Padded::new(&[3, 2]), Padded::new(&[2, 2]));
+    b.qr_read_into(
+        TensorRead::from_tensor(&tall),
+        gauge,
+        Qr {
+            q: q_pad.write(),
+            r: r_pad.write(),
+        },
+    )
+    .unwrap();
+    close(&q_pad.values(), &data(&want.q));
+    close(&r_pad.values(), &data(&want.r));
 
     let want = b
         .triangular_solve_read(

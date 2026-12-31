@@ -10,6 +10,9 @@ mod prepared;
 mod root;
 mod span;
 
+#[cfg(kani)]
+mod kani_span;
+
 pub(crate) use element::StorageElement;
 pub use group::{AllocationGroup, DescriptorSlot, GroupError};
 pub(crate) use group::{AllocationSlot, GroupReadView, GroupTensorParts, GroupWriteView};

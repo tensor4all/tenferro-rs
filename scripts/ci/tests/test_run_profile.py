@@ -48,6 +48,33 @@ class RunProfileTests(unittest.TestCase):
             with self.subTest(manifest=relative):
                 self.assertEqual(manifest["profile"]["ci"], nested_expected)
 
+    def test_nightly_release_profile_keeps_release_semantics(self) -> None:
+        root = tomllib.loads((ROOT / "Cargo.toml").read_text())["profile"]
+        profile = root["release-nightly"]
+        self.assertEqual(profile["inherits"], "release")
+        self.assertFalse(profile["debug-assertions"])
+        self.assertFalse(profile["overflow-checks"])
+        self.assertFalse(profile["incremental"])
+        self.assertEqual(profile["strip"], "symbols")
+        # The hosted pull request profile is unchanged.
+        self.assertEqual(root["ci"]["inherits"], "test")
+
+    def test_nightly_release_profile_matches_workspace_faer_selection(self) -> None:
+        release = commands_for("workspace-faer-release")
+        ci = commands_for("workspace-faer")
+        self.assertEqual(
+            tuple(command.replace("release-nightly", "ci") for command in release),
+            ci,
+        )
+        self.assertEqual(
+            release[0],
+            "cargo nextest run --workspace --cargo-profile release-nightly --no-fail-fast",
+        )
+        self.assertEqual(
+            release[1],
+            "cargo test --doc --workspace --profile release-nightly",
+        )
+
     def test_non_incremental_local_gate_profile_is_removed(self) -> None:
         manifest = tomllib.loads((ROOT / "Cargo.toml").read_text())
         self.assertNotIn("local-gate", manifest["profile"])

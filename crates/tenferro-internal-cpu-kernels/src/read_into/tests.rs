@@ -211,3 +211,109 @@ fn replay_supports_mutable_views_and_preserves_fallback_errors() {
     .unwrap_err();
     assert!(matches!(error, Error::Validation { .. }));
 }
+
+#[test]
+fn replay_accepts_offset_and_non_contiguous_views() {
+    let lhs_data = [1.0_f64, 2.0, 3.0, 4.0];
+    let lhs = tenferro_tensor::TypedTensorView::from_slice(vec![2], vec![2], 0, &lhs_data).unwrap();
+    let rhs_data = [10.0_f64, 20.0, 30.0];
+    let rhs = tenferro_tensor::TypedTensorView::from_slice(vec![2], vec![1], 1, &rhs_data).unwrap();
+    let mut output_data = [0.0_f64; 2];
+    let output =
+        tenferro_tensor::TypedTensorViewMut::from_slice(vec![2], vec![1], 0, &mut output_data)
+            .unwrap();
+
+    run(
+        ElementwiseReadOp::Add,
+        &[
+            TensorRead::from_view(TensorView::F64(lhs)),
+            TensorRead::from_view(TensorView::F64(rhs)),
+        ],
+        TensorWrite::from_view(TensorViewMut::F64(output)),
+    )
+    .unwrap();
+    assert_eq!(output_data, [21.0, 33.0]);
+}
+
+#[test]
+fn replay_accepts_negative_stride_and_nonzero_offset() {
+    let input_data = [1.0_f64, 2.0, 3.0];
+    let input =
+        tenferro_tensor::TypedTensorView::from_slice(vec![2], vec![-1], 2, &input_data).unwrap();
+    let mut output_data = [0.0_f64; 2];
+    let output =
+        tenferro_tensor::TypedTensorViewMut::from_slice(vec![2], vec![1], 0, &mut output_data)
+            .unwrap();
+
+    run(
+        ElementwiseReadOp::Negate,
+        &[TensorRead::from_view(TensorView::F64(input))],
+        TensorWrite::from_view(TensorViewMut::F64(output)),
+    )
+    .unwrap();
+    assert_eq!(output_data, [-3.0, -2.0]);
+}
+
+#[test]
+fn one_shot_integer_division_by_zero_is_a_numerical_failure() {
+    let lhs = Tensor::from_typed::<i32>(
+        tenferro_tensor::TypedTensor::from_vec_col_major(vec![1], vec![7]).unwrap(),
+    );
+    let rhs = Tensor::from_typed::<i32>(
+        tenferro_tensor::TypedTensor::from_vec_col_major(vec![1], vec![0]).unwrap(),
+    );
+    let mut output = Tensor::from_typed::<i32>(
+        tenferro_tensor::TypedTensor::from_vec_col_major(vec![1], vec![0]).unwrap(),
+    );
+
+    let error = elementwise_read_into_with_exec(
+        ElementwiseReadOp::Divide,
+        &[TensorRead::from_tensor(&lhs), TensorRead::from_tensor(&rhs)],
+        TensorWrite::from_tensor(&mut output),
+        |_, _, _| panic!("eligible integer division must use the one-shot path"),
+        Exec::serial(),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        Error::Extension {
+            kind: tenferro_tensor::ErrorKind::NumericalFailure,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn write_view_refuses_externally_defined_payloads() {
+    use tenferro_tensor::{DynRank, ErasedHostTensor, Host, TypedTensor};
+
+    let mut output = Tensor::external(ErasedHostTensor::new(
+        TypedTensor::<f64, DynRank, Host>::from_host_vec_col_major(vec![2], vec![0.0, 0.0])
+            .unwrap(),
+    ));
+    let error = tensor_write_view(TensorWrite::from_tensor(&mut output)).unwrap_err();
+    assert!(matches!(error, Error::UnsupportedDType { .. }));
+}
+
+#[test]
+fn one_shot_refuses_an_externally_defined_output_payload() {
+    use tenferro_tensor::{DynRank, ErasedHostTensor, Host, TypedTensor};
+
+    let payload = |values: Vec<f64>| {
+        Tensor::external(ErasedHostTensor::new(
+            TypedTensor::<f64, DynRank, Host>::from_host_vec_col_major(vec![2], values).unwrap(),
+        ))
+    };
+    let input = payload(vec![1.0, 2.0]);
+    let mut output = payload(vec![0.0, 0.0]);
+
+    let error = elementwise_read_into_with_exec(
+        ElementwiseReadOp::Conj,
+        &[TensorRead::from_tensor(&input)],
+        TensorWrite::from_tensor(&mut output),
+        |_, _, _| panic!("eligible host operation unexpectedly used fallback"),
+        Exec::serial(),
+    )
+    .unwrap_err();
+    assert!(matches!(error, Error::UnsupportedDType { .. }));
+}

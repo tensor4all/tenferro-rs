@@ -46,8 +46,10 @@ GUARDED_WORKFLOW_JOBS = {
     ".github/workflows/runpod-gpu-test.yml": ("cuda-archive",),
     ".github/workflows/ci-cache-publish.yml": ("publish-cuda-archive",),
     ".github/workflows/oracle-replay-nightly.yml": ("oracle-replay",),
+    ".github/workflows/nightly-release.yml": ("release-tests",),
     ".github/workflows/docs.yml": ("build",),
     ".github/workflows/creusot-proof.yml": ("prove",),
+    ".github/workflows/weekly-forge.yml": ("workspace",),
 }
 
 

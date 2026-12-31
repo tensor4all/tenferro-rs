@@ -10,7 +10,7 @@ use num_traits::{One, Zero};
 
 use crate::options::{EighBatchPolicy, EighDriver, QrGauge, QrOptions, SvdDriver};
 use crate::provider::CompactQrResult;
-use crate::validation::validate_square_matrix;
+use crate::validation::{matrix_core_and_batch, matrix_with_batch_shape, validate_square_matrix};
 use tenferro_gpu::cuda::{download_tensor, CudaEngine};
 use tenferro_tensor::config::SliceConfig;
 use tenferro_tensor::{
@@ -1984,10 +1984,28 @@ where
 {
     const OP: &str = "lu";
 
+    let (m, n, batch_shape) = matrix_core_and_batch(input.shape(), OP)?;
+    if has_zero_dim(input.shape()) {
+        // Extraction skips empty factors. With no swaps, each nonempty P is still I_m.
+        let k = m.min(n);
+        let p_shape = matrix_with_batch_shape(m, m, batch_shape);
+        let l_shape = matrix_with_batch_shape(m, k, batch_shape);
+        let u_shape = matrix_with_batch_shape(k, n, batch_shape);
+        let (l, u) = backend.with_raw(OP, |raw| {
+            raw.tensor(input)?;
+            Ok((
+                raw.alloc_output::<T>(&l_shape)?,
+                raw.alloc_output::<T>(&u_shape)?,
+            ))
+        })?;
+        let p = upload_identity_stack::<T>(backend, &p_shape, OP)?;
+        let parity = fill_one_device_tensor::<T>(backend, batch_shape, OP)?;
+        return Ok((p, l, u, parity));
+    }
+
     let (packed_lu, pivots, parity) = lu_factor_typed(backend, input, OP)?;
-    let (m, n) = matrix_dims(OP, input.shape())?;
     let (p, l, u, _extracted_parity) =
-        build_lu_outputs_device(backend, &packed_lu, &pivots, m, n, &input.shape()[2..])?;
+        build_lu_outputs_device(backend, &packed_lu, &pivots, m, n, batch_shape)?;
     Ok((p, l, u, parity))
 }
 
