@@ -129,7 +129,7 @@ fn qr_body<T: LinalgScalar>(
     pool: &mut BufferPool,
     view: &TypedTensorView<'_, T>,
 ) -> tenferro_tensor::Result<(Tensor, Tensor)> {
-    let (q, r) = T::qr_on_exec(exec, pool, view)?;
+    let (q, r) = T::qr_on_exec(exec, pool, view, false)?;
     Ok((Tensor::from_typed(q), Tensor::from_typed(r)))
 }
 

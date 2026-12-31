@@ -2315,7 +2315,7 @@ assert_eq!(y.as_slice::<f64>()?, &[1.0, 1.0, 1.0, 1.0]);
             category: "raw CUDA interop | allocation lifecycle";
             owner_module: "tenferro_gpu::cuda::raw";
             reason: "public uninitialized device allocation entries requested by #3065 next to `Session::alloc_bytes` and `Session::alloc_output`, backed by `t4a_cuda_runtime::RawScope::alloc_uninit` without enqueuing `cuMemsetD8Async`; `UninitOutput` exposes only the raw device pointer, shape, and byte length and converts to `TypedTensor` exclusively through `unsafe fn assume_init(self)` (`MaybeUninit`-style); not a tensor operation of the three-layer grammar";
-            verification: "tenferro-gpu `src/cuda/raw/tests.rs` (host boundary validation), `UninitOutput` doctests (`compile_fail,E0521` and `compile_fail,E0308`), and `tests/seam_raw.rs` (`uninit_output_written_on_session_stream_reads_back_unchanged`, `uninit_allocations_submit_zero_memsets_and_free_when_dropped_unwritten`, `zeroed_alloc_bytes_and_alloc_output_zero_fill_and_increment_counter`)";
+            verification: "tenferro-gpu `src/cuda/raw/tests.rs` (host boundary validation), `UninitOutput` doctests (`compile_fail` and `compile_fail,E0308`), and `tests/seam_raw.rs` (`uninit_output_written_on_session_stream_reads_back_unchanged`, `uninit_allocations_submit_zero_memsets_and_free_when_dropped_unwritten`, `zeroed_alloc_bytes_and_alloc_output_zero_fill_and_increment_counter`)";
             exit_condition: "kept";
             status: retained;
         }
@@ -2632,6 +2632,20 @@ assert_eq!(y.as_slice::<f64>()?, &[1.0, 1.0, 1.0, 1.0]);
             owner_module: "tenferro_runtime::{trace, program, extension_execution_context}";
             reason: "#3345: an operation that takes a program as an argument is built by the trace and program builders and runs that program on the engine its extension command already holds; these attach, inspect and run a recorded program and are not tensor operations of the grammar";
             verification: "tenferro-runtime `tests/integration/subprogram_calls.rs`, `subprogram_prepare.rs`, `subprogram_run.rs`, `subprogram_fixed_point.rs` and the doctests of the methods";
+            exit_condition: "kept while extension operations carry sub-programs";
+            status: retained;
+        }
+        E47 {
+            symbols: [
+                "tenferro_runtime::program::Subprogram::close",
+                "tenferro_runtime::program::SemanticProgramBuilder::inline"
+            ];
+            scope: "turning a frozen program into a sub-program and applying a sub-program once while building a program (`docs/design/subprograms.md`)";
+            category: "lifecycle | builder";
+            owner_module: "tenferro_runtime::program";
+            distinct_from: "engine";
+            reason: "`inline` copies a sub-program into a builder and has nothing to do with `engine`, whose spelling is close. #3345 (approved in #2691): an AD rule turns a derivative program into the sub-program of an operation it emits, or inlines it; these build programs and are not tensor operations of the grammar";
+            verification: "tenferro-runtime `program/subprogram/tests.rs`, tenferro-ad `tests/integration/subprogram_ad.rs` and the doctests of the methods";
             exit_condition: "kept while extension operations carry sub-programs";
             status: retained;
         }

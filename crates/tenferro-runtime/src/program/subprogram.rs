@@ -9,14 +9,16 @@ use std::mem::size_of;
 use std::sync::Arc;
 
 use super::{
-    ProgramBuildError, ProgramQueryError, ProgramValueMetadata, SemanticFingerprint,
-    SemanticProgram,
+    FrozenProgram, ProgramBindings, ProgramBuildError, ProgramFinishError, ProgramImport,
+    ProgramQueryError, ProgramValueMetadata, SemanticFingerprint, SemanticProgram,
+    SemanticProgramBuilder,
 };
+use crate::trace_record::RecordedProgram;
 
 mod attach;
 
 pub use attach::SubprogramCallError;
-pub(crate) use attach::{attach_calls, AttachedCalls};
+pub(crate) use attach::{attach_calls, check_inline_inputs, AttachedCalls};
 
 fn metadata_error(source: crate::Error) -> ProgramBuildError {
     ProgramBuildError::Metadata {
@@ -91,6 +93,85 @@ impl Subprogram {
         }
     }
 
+    /// Close a frozen program, such as a derivative program, as a sub-program.
+    ///
+    /// Inputs without a tensor binding become the parameters, in program order.
+    /// Bound inputs become trailing captures and their tensors are returned
+    /// beside the sub-program.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::program::{
+    ///     CoreSemanticOp, ProgramInputSpec, SemanticProgramBuilder, Subprogram,
+    /// };
+    /// use tenferro_runtime::DType;
+    ///
+    /// let mut builder = SemanticProgramBuilder::new();
+    /// let x = builder.input(ProgramInputSpec::new(DType::F64, [3.into()]))?;
+    /// let y = builder.add_op(CoreSemanticOp::Neg, &[x])?[0];
+    /// let closed = Subprogram::close(builder.finish(&[y])?)?;
+    /// assert_eq!(closed.subprogram().parameter_count(), 1);
+    /// assert_eq!(closed.captures().len(), 0);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProgramFinishError`] when a program with bound inputs cannot be
+    /// rebuilt with those inputs last.
+    pub fn close(frozen: FrozenProgram) -> Result<RecordedProgram, ProgramFinishError> {
+        if frozen.bindings.is_empty() {
+            let parameters = frozen.program.inputs().len();
+            return Ok(RecordedProgram::new(
+                Self::new(frozen.program, parameters),
+                Vec::new(),
+            ));
+        }
+        let inputs = frozen.program.inputs();
+        let roots: Vec<_> = inputs
+            .iter()
+            .chain(frozen.program.outputs())
+            .copied()
+            .collect();
+        let mut builder = SemanticProgramBuilder::new();
+        let imported = builder
+            .import(ProgramImport {
+                program: &frozen.program,
+                bindings: Some(&frozen.bindings),
+                roots: &roots,
+                input_map: &[],
+            })
+            .map_err(|source| ProgramFinishError::SnapshotRebuild { source })?;
+        let is_bound = |index: &usize| {
+            frozen
+                .bindings
+                .tensor_ref_for_input(inputs[*index])
+                .is_some()
+        };
+        let (bound, unbound): (Vec<usize>, Vec<usize>) = (0..inputs.len()).partition(is_bound);
+        let parameters = unbound.len();
+        let order: Vec<usize> = unbound.into_iter().chain(bound).collect();
+        let (closed, _) =
+            builder.snapshot_pruned_keeping_inputs(&imported.roots()[inputs.len()..], &order)?;
+        let captures = closed.program.inputs()[parameters..]
+            .iter()
+            .filter_map(|&input| closed.bindings.tensor_for_input(input))
+            .collect();
+        Ok(RecordedProgram::new(
+            Self::new(closed.program, parameters),
+            captures,
+        ))
+    }
+
+    /// This program as a frozen program. It binds nothing: captures are inputs.
+    pub(crate) fn to_frozen(&self) -> FrozenProgram {
+        FrozenProgram {
+            bindings: ProgramBindings::freeze(self.program.owner, Vec::new()),
+            program: Arc::clone(&self.program),
+        }
+    }
+
     /// Borrow the immutable semantic program.
     ///
     /// # Examples
@@ -107,11 +188,6 @@ impl Subprogram {
     /// # Ok::<(), tenferro_runtime::Error>(())
     /// ```
     pub fn program(&self) -> &SemanticProgram {
-        &self.program
-    }
-
-    /// The closed program as the runtime prepares it.
-    pub(crate) fn shared_program(&self) -> &Arc<SemanticProgram> {
         &self.program
     }
 

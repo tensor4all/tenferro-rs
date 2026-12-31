@@ -128,7 +128,7 @@ checksum = "37b2a672a2cb129a2e41c10b1224bb368f9f37a2b16b612598138befd7b37eb5"
 
 [[package]]
 name = "cbrng"
-version = "0.19.0"
+version = "0.19.1"
 
 [[package]]
 name = "cc"
@@ -1900,7 +1900,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-ad"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "computegraph",
  "criterion",
@@ -1935,7 +1935,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-core"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "hostbuf",
  "num-complex",
@@ -1947,14 +1947,14 @@ dependencies = [
 
 [[package]]
 name = "tenferro-core-ops"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "cbrng",
 ]
 
 [[package]]
 name = "tenferro-cpu"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "cbrng",
  "colmat",
@@ -1983,7 +1983,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-cpu-basic"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "hostbuf",
  "num-complex",
@@ -1995,7 +1995,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-cpu-fused"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "criterion",
  "num-complex",
@@ -2031,7 +2031,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-gpu"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "criterion",
  "cudarc",
@@ -2057,7 +2057,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-hdf5"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "hdf5-rt",
  "num-complex",
@@ -2068,7 +2068,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-cpu-kernels"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -2082,7 +2082,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-extension-macros"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2092,7 +2092,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-ops"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "computegraph",
  "num-complex",
@@ -2104,7 +2104,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-linalg"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "colmat",
  "computegraph",
@@ -2130,7 +2130,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-mpi"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "rsmpi-rt",
  "tenferro-tensor",
@@ -2139,7 +2139,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-mpi-capi"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "tenferro-mpi",
  "tenferro-tensor",
@@ -2147,7 +2147,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-one-route-fft"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "hostbuf",
  "libloading 0.8.9",
@@ -2161,7 +2161,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-ops"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "elem-simd-math",
  "libm",
@@ -2177,7 +2177,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-runtime"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "computegraph",
  "criterion",
@@ -2218,7 +2218,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-tensor"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "criterion",
  "hostbuf",
@@ -2234,7 +2234,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-tensor-core"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "num-complex",
  "strided-view",
@@ -2244,7 +2244,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-tutorial-code"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "colmat",
  "ndarray",
@@ -2262,7 +2262,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-xla"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "computegraph",
  "libloading 0.8.9",
@@ -2335,9 +2335,9 @@ dependencies = [
 
 [[package]]
 name = "threadteam"
-version = "0.7.5"
+version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4140cc1229dddf5d47cb14f9da3d3c7152a18941318b67d9691db0a3e266862a"
+checksum = "2e0072f704f6a05502a274fd9000d8508586c76c5d8ca5ea234256cdab30cb10"
 dependencies = [
  "libc",
  "loom",

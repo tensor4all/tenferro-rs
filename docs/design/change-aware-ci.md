@@ -81,13 +81,19 @@ unresolved real or base-retarget run on the same head.
 ## Shared command profiles
 
 `scripts/ci/run_profile.py` owns immutable profiles for workspace-faer,
-macos, extensions, documentation, coverage, and CI configuration. Local and hosted execution call the same profile names.
+workspace-faer-release, macos, extensions, documentation, coverage, and CI
+configuration. Local and hosted execution call the same profile names.
 `full` is composition rather than another command list, so repeated profiles
-execute once. Hosted Rust compile/test commands use workspace `[profile.ci]`
-(`opt-level=0`, `debug=0`, `incremental=false`, `strip="symbols"`) rather than
-`--release`; local `dev`/`test` profiles stay incremental. Non-incremental CI
-avoids generating per-crate edit-loop state on ephemeral runners; it does not
-disable Cargo's reuse of unchanged dependency artifacts.
+execute once. Hosted pull-request Rust compile/test commands use workspace
+`[profile.ci]` (`opt-level=0`, `debug=0`, `incremental=false`,
+`strip="symbols"`) rather than `--release`; local `dev`/`test` profiles stay
+incremental. Non-incremental CI avoids generating per-crate edit-loop state on
+ephemeral runners; it does not disable Cargo's reuse of unchanged dependency
+artifacts. The nightly release-optimized workflow
+(`.github/workflows/nightly-release.yml`) runs the same CPU test selection as
+`workspace-faer` through `workspace-faer-release` under
+`[profile.release-nightly]`, which inherits `release` (no debug assertions or
+overflow checks) with `incremental=false` and `strip="symbols"`.
 
 On GitHub Actions, the profile runner logs the detected CPU count and explicitly
 sets Cargo build jobs (CPU count, capped at 16), nextest test concurrency, and

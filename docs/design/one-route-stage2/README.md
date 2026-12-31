@@ -88,6 +88,38 @@ is added to this ledger with the same rule.
 | `cpu/fft` and `cpu/einsum` family rows | 6 | Family crates in `tenferro-sci-rs` |
 | GPU rows (not in the CPU baseline) | 5 | GPU breadth |
 
+### Intervening main changes since the base commit
+
+Main commits after `99666418e` and up to the sync merge (`9dea992b5`) were
+checked at the merge. None adds a new-route benchmark row. Their old-crate
+tests, functions and benchmark-adjacent behavior stay with the old crates and
+close in the owning stage:
+
+| Main change | Closing stage | Reason |
+| --- | --- | --- |
+| AD: extension sub-program differentiation (#3456) | 4 | callee AD and sub-programs |
+| AD: sequential `Div` denominator derivatives (#3455), wide QR and rectangular LU AD with `Slice`/`Pad`/`Concatenate` (#3440), symbolic structural VJPs (#3464, #3465), per-op `residual_mask_for_op` (#3467), bounded VJP runtime shapes (#3469), SVD and eigh AD speedups (#3478) | 3 | AD port; old `tenferro-ad` and linalg AD rules and their tests |
+| AD: eager inline storage and allocation tests (#3452, #3451) | 3 | AD port; old eager inline-storage functions and allocation tests (`crates/tenferro-ad/src/eager.rs`, `crates/tenferro-ad/src/eager/tests.rs`, `crates/tenferro-ad/tests/eager_percall_allocs.rs`) |
+| CPU: positive-diagonal QR through `tlinalg::qr::qr_positive_into` (#3491), safe erased strided descriptor constructors (#3492) | 2 | stage 2 CPU breadth (linalg CPU rows and `tenferro-cpu` descriptors) |
+| GPU: cuTENSOR plan tracking (#3457, #3472), unused cuBLAS GEMM wrapper deletion (#3485), zero-column LU permutation (#3484), Forge doctest pin (#3490) | 5 | GPU breadth; the CPU baseline has no GPU rows |
+| Proof: compact column-major stride contract (#3489) and exact reachable bounds with Creusot/Kani byte-range trial (#3496) | 1 | no port: stage 1 owns the new-route coverage (`tenferro-core` `Layout::compact`/`Layout::new`/`span` and `crates/tenferro-core/tests/layout.rs`); the old-crate proof modules and Rust tests (`strides_tests.rs`, `reachable_tests.rs`) are not ported and stay as reference tests until the old crates retire in stage 7 |
+
+The frozen `tests.json`, `capabilities.json` and `benchmarks.json` remain at
+`99666418e` as `scripts/check-one-route-inventory.py` requires: `tests.json` is
+regenerated from the base commit, the capability op names are checked against
+the generated ops page, and the benchmark baseline is frozen there. `#3452`
+(`23b468cf`) is the merge base with `redesign/one-route` and still after the
+frozen base, so its tests are listed above rather than in `tests.json`. The release and dependency commits
+(#3470, #3487), the docs commit (#3460) and the CI-only commits (#3483, #3494:
+workflows and Python tests under `scripts/ci/tests`) add no deferred row: none
+adds an old-crate Rust test, function or benchmark row.
+
+The follow-up sync also reviewed #3501 (`d9ef9a7b7`) and #3502 (`08519cf6b`).
+#3501 documents the manual ROCm release check when no runner is registered;
+#3502 adds ROCm Slurm jobs and updates the recorder, CI tests, and documentation.
+Neither changes old-crate Rust behavior or adds a product benchmark row, so
+neither needs a deferred row or a change to the frozen inventories.
+
 ## CI coverage
 
 `scripts/one-route-ci-packages.py` lists the packages the `host` job of

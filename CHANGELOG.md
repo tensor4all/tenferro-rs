@@ -6,6 +6,68 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **CPU positive-diagonal QR through `tlinalg::qr::qr_positive_into`** (#3480,
+  #3491): `tenferro-linalg`'s CPU `qr_with_options`, `qr_with_options_read`,
+  and `qr_read_into` routes now use `tlinalg::qr::qr_positive_into` instead of
+  a second host gauge pass. Results change in the edge rows of `tlinalg`'s
+  `positive_gauge` rule (overflow keeps the unit phase and sets `R_jj = +inf`
+  instead of zeroing `Q` and `R`; non-finite complex diagonals keep the
+  real-axis phase and leave off-diagonal entries finite instead of spreading
+  `NaN`; `-0.0` canonicalizes to `+0.0`) and in the last bit of ordinary
+  complex values. CPU and CUDA differ in those edge rows until
+  `tensor4all/t4a-cuda-kernels#92` lands. `qr_read_into` / `qr_into` with
+  compact destinations also now accept negative-stride inputs via the
+  allocating fallback for both `QrGauge::Raw` and `QrGauge::PositiveDiagonal`,
+  matching the API registry contract.
+
+## [0.19.1]
+
+### Added
+
+- **AD through extension sub-programs** (#3345, #3456), in traced programs:
+  rule requests gain `subprograms()` and `subprogram_ad()`, `SubprogramAd`
+  differentiates a sub-program with the enclosing transform's rules and cache,
+  and `SemanticAdProgram::into_subprogram`, `SemanticProgramBuilder::inline`
+  and `Subprogram::close` attach or apply the result. Eager execution keeps
+  returning typed errors for operations with sub-programs.
+
+### Changed
+
+- **Linalg AD without dense selector matrices** (#3440): wide QR and
+  rectangular LU derivatives use Slice/Pad/Concatenate instead of indicator
+  matrix GEMMs, with Pad/EmbedDiag fragment shape inference.
+- **Per-operation eager AD residual retention** (#3467): `LinalgAdRule`
+  implements `residual_mask_for_op`, and QR linearization reuses the existing R
+  output.
+- **Inline untracked eager tensors** (#3452): untracked results stay inline
+  until a clone, view or trace capture needs a shared container.
+
+### Fixed
+
+- **Rectangular SVD and `pinv`** (#3441): regularized SVD complement
+  projections, overflow-free scaled Lorentzian factors, and finite-`rtol`
+  validation in every `pinv` entry point.
+- **Eager and traced second derivatives of `svd` agree** (#3449), including
+  reused primal factorizations for singular values and eigenvalues.
+- **Reverse mode over symbolic lengths** (#3465): concatenate, slice, pad and
+  dynamic update VJP rules use run-time shapes for symbolic and bounded lengths.
+- **Bounded VJP runtime shapes** (#3469): VJP shape comparison handles bounds and
+  preserves the runtime shape of bounded inputs through reshape, broadcast, and
+  reduction cotangents, including reduced singleton axes.
+- **`Div` derivatives at extreme denominators** (#3446, #3455): sequential
+  division avoids C32/F32 overflow and underflow.
+- **cuTENSOR plan handle lifecycle** (#3459): one tracked handle group per plan
+  with unified reverse-order teardown.
+- **Zero-column CPU LU** (#3440) returns the identity permutation.
+
+### Documentation and CI
+
+- Destination blocker gate and per-backend evidence (#3438), published optional
+  adapters in the release documentation (#3443), rules fetch command and
+  repository checks (#3460, #3445, #3444, #3450, #3448).
+
 ## [0.19.0]
 
 ### Breaking changes
