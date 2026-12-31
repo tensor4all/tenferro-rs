@@ -2163,8 +2163,10 @@ dependencies = [
 name = "tenferro-one-route-linalg"
 version = "0.19.1"
 dependencies = [
+ "cpueinsum",
  "hostbuf",
  "num-complex",
+ "num-traits",
  "strided-basic",
  "strided-view",
  "tcontract-exec",

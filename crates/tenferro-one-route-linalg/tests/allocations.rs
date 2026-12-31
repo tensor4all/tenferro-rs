@@ -16,8 +16,9 @@ use tenferro_core::{
 };
 use tenferro_cpu::one_route::serial;
 use tenferro_one_route_linalg::{
-    Cholesky, Eigh, Eigvalsh, FullPivLu, FullPivLuSolve, FullPivLuTruncated, HouseholderQr, Lu, Qr,
-    QrGauge, RankRevealingQr, Solve, Svd, Svdvals, TriangularSolve, Uplo, VectorGauge,
+    Cholesky, Det, Eigh, Eigvalsh, FullPivLu, FullPivLuSolve, FullPivLuTruncated, HouseholderQr,
+    Inv, Lstsq, Lu, Norm, NormOrd, Outer, Pinv, Qr, QrGauge, RankRevealingQr, Solve, Svd, Svdvals,
+    TriangularSolve, Uplo, VectorGauge,
 };
 
 thread_local! { static ALLOCATIONS: Cell<usize> = const { Cell::new(0) }; }
@@ -92,6 +93,7 @@ fn a_warm_call_allocates_only_the_list_of_its_outputs() {
         let layout = Layout::new(&[n, n], &[n as isize, 1], 0).unwrap();
         for a in [compact, strided::<C>(layout, &all.v)] {
             let b = tensor::<C>(&[n, 2], &noise::<C>(2, 2 * n));
+            let v = tensor::<C>(&[n], &noise::<C>(3, n));
             let canonical = VectorGauge::CanonicalPivot;
             let gauge = QrGauge::PositiveDiagonal;
             let svd = Svd {
@@ -120,6 +122,16 @@ fn a_warm_call_allocates_only_the_list_of_its_outputs() {
                 ("solve", warm(&Solve::default(), &[&a, &b])),
                 ("full solve", warm(&FullPivLuSolve::default(), &[&a, &b])),
                 ("triangular", warm(&TriangularSolve::default(), &[&a, &b])),
+                ("det", warm(&Det, &[&a])),
+                ("inv", warm(&Inv, &[&a])),
+                ("pinv", warm(&Pinv::default(), &[&a])),
+                ("lstsq", warm(&Lstsq, &[&a, &b])),
+                ("norm", warm(&Norm::default(), &[&a])),
+                ("columns", warm(&Norm::default().axes([0]), &[&a])),
+                ("one norm", warm(&Norm::new(NormOrd::P(1.0)), &[&a])),
+                ("two norm", warm(&Norm::new(NormOrd::P(2.0)), &[&a])),
+                ("moduli", warm(&Norm::default().axes([]), &[&a])),
+                ("outer", warm(&Outer, &[&v, &v])),
             ] {
                 assert_eq!(counts, (0, 1), "{name}, n = {n}");
             }

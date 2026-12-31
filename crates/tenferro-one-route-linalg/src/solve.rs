@@ -14,9 +14,9 @@ use tlinalg::{triangular_solve::TriangularSolveFlags, Op as Provider};
 
 use crate::{
     kernel::{
-        assume_init, batch_of, count, elements, in_place, in_place_view, overwrite_only, part,
-        provide, run, run_with_parts, run_workspace, same_batch, square, Axes, Kernel, Scalar,
-        Slots, Source,
+        assume_init, batch_of, compact_strides, count, elements, in_place, in_place_view,
+        overwrite_only, part, provide, run, run_with_parts, run_workspace, same_batch, square,
+        square_like, Axes, Kernel, Scalar, Slots, Source,
     },
     options::{Diag, MatOp, Side, Uplo},
 };
@@ -176,12 +176,7 @@ impl Kernel for Cholesky {
 impl Op for Cholesky {
     #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
-        let [a] = x else {
-            return Err(Error::Shape);
-        };
-        square(cx, a)?;
-        y.push_like(a);
-        Ok(())
+        square_like(cx, x, y)
     }
 
     #[inline]
@@ -322,14 +317,7 @@ impl Kernel for Solve {
             if values.is_empty() {
                 return Ok(());
             }
-            let mut stride = 1;
-            let strides: Axes<isize> = dims
-                .iter()
-                .map(|&dim| {
-                    let next = stride * dim as isize;
-                    std::mem::replace(&mut stride, next)
-                })
-                .collect();
+            let strides = compact_strides(&dims);
             let Some(view) = in_place_view(a) else {
                 return self.solve_copied::<T>(e, a, values, &dims, &strides);
             };
