@@ -1,6 +1,6 @@
 //! Elementwise, analytic, conversion, contraction, reduction, softmax,
-//! normalization, structural, indexing and dynamic-extent operations for the
-//! validated route.
+//! normalization, structural, indexing, dynamic-extent and random operations
+//! for the validated route.
 //!
 //! Stage 2 exposes the elementwise work as one [`Map`] operation without
 //! fusion, and the reduction, softmax and row-normalization families as
@@ -10,7 +10,9 @@
 //! and explicit [`Cast`] conversions.
 //! Conversions use the checked cast table of `strided-kernel`. Contractions are
 //! [`DotGeneral`] and rank-2 [`MatMul`] on the host `cpueinsum`/`tcontract`
-//! route.
+//! route. The counter-based random primitives are one [`Random`] operation with
+//! a [`RandomOp`] payload; they read a fixed key and write a fresh compact
+//! result.
 //!
 //! ```
 //! use tenferro_core::op::apply;
@@ -94,6 +96,7 @@ mod host;
 mod indexing;
 mod map;
 mod norm;
+mod random;
 mod reduce;
 mod softmax;
 mod structural;
@@ -108,6 +111,7 @@ pub use indexing::{
 };
 pub use map::{BinaryOp, CompareDir, FillOp, Map, MapOp, TernaryOp, UnaryOp};
 pub use norm::Norm;
+pub use random::{Random, RandomOp, RngAlgorithm};
 pub use reduce::{Reduce, ReduceKind};
 pub use softmax::Softmax;
 pub use structural::{

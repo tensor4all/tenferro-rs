@@ -97,8 +97,7 @@ are not the recommended application-facing API surface.
   vocabulary, shared primitive-rule vocabulary and metadata
 - [tenferro-ops](./tenferro_route_ops/index.html): stage 2 one-route elementwise,
   analytic, conversion, structural, indexing, dynamic-extent, contraction,
-  reduction, softmax and normalization operations
-  (unpublished)
+  reduction, softmax, normalization and random operations (unpublished)
 - [tenferro-internal-extension-macros](./tenferro_extension_macros/index.html):
   internal extension-op registration macros
 - [cbrng](./cbrng/index.html): counter-based

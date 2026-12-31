@@ -3,6 +3,36 @@ use std::collections::BTreeSet;
 use tenferro_core::op::Support;
 use tenferro_route_ops::support::{registered_names, registered_set, support_table};
 
+fn capabilities_random_names() -> BTreeSet<String> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/design/one-route-stage2/capabilities.json"
+    );
+    let text = std::fs::read_to_string(path).expect("frozen capability inventory");
+    let mut names = BTreeSet::new();
+    let mut in_cuda_table = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("\"cuda_table\":") {
+            in_cuda_table = true;
+        }
+        if in_cuda_table && trimmed.starts_with("\"op\": \"") {
+            let name = trimmed
+                .trim_start_matches("\"op\": \"")
+                .split('"')
+                .next()
+                .expect("quoted name");
+            if name.starts_with("rng_") {
+                names.insert(name.to_owned());
+            }
+        }
+        if in_cuda_table && trimmed.starts_with("\"cuda_table_count\":") {
+            break;
+        }
+    }
+    names
+}
+
 fn capabilities_text() -> String {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -77,14 +107,20 @@ fn support_table_matches_the_registered_ops_and_frozen_capabilities() {
     assert_eq!(row_names, registered_set());
 
     let names = registered_names();
-    assert_eq!(names.len(), 86, "T4, T5, T6 and T7 op count");
+    assert_eq!(names.len(), 91, "T4, T5, T6, T7 and T8 op count");
     let capabilities = capabilities_core_names();
+    let mut random_names = BTreeSet::new();
     for name in &names {
-        assert!(
-            capabilities.contains(*name),
-            "{name} is not in the frozen core capability inventory"
-        );
+        if name.starts_with("rng_") {
+            random_names.insert((*name).to_owned());
+        } else {
+            assert!(
+                capabilities.contains(*name),
+                "{name} is not in the frozen core capability inventory"
+            );
+        }
     }
+    assert_eq!(random_names, capabilities_random_names());
     for row in &rows {
         assert_eq!(row.host_compact, Support::Native, "{}", row.name);
         let native = row.family == "contraction";
