@@ -174,13 +174,24 @@ The harness and the form that waited were deleted with the decision; both are in
 
 ## Factorisations and solves on the host
 
-`tenferro-one-route-linalg` has `Svd`, `Svdvals`, `Eigh`, `Eigvalsh`, `Qr`, `RankRevealingQr`, `Lu`, `FullPivLu`, `FullPivLuTruncated`, `FullPivLuSolve`, `Cholesky`, `Solve`, `TriangularSolve` and the state `HouseholderQr`, for `f32`, `f64`, `Complex32` and `Complex64`. The numerical work and the loop over a batch belong to `tlinalg`. The crate has the shape rules, the reading of operands, and the results for matrices without elements.
+`tenferro-one-route-linalg` has `Svd`, `Svdvals`, `Eigh`, `Eigvalsh`, `Qr`, `RankRevealingQr`, `Lu`, `FullPivLu`, `FullPivLuTruncated`, `FullPivLuSolve`, `Cholesky`, `Solve`, `TriangularSolve`, `Det`, `Inv`, `Pinv`, `Lstsq`, `Norm`, `Outer` and the state `HouseholderQr`, for `f32`, `f64`, `Complex32` and `Complex64`. The numerical work and the loop over a batch belong to `tlinalg`. The crate has the shape rules, the reading of operands, and the results for matrices without elements.
 
 - **Shapes.** The first two axes are those of a matrix; all others count matrices.
 - **Operands.** The provider reads any strides that are not negative, so such an operand is not copied. One with negative strides, or a conjugate, is copied once into the scratch through strided. The pivoted QR and the Householder state read contiguous operands only and copy the others.
-- **Destinations.** Overwrite only, as the frozen contract says (`capabilities.json`). A destination with gaps is staged. A combine mode on any output is `Error::Unsupported`, before anything is written.
+- **Destinations.** Overwrite only, as the frozen contract says (`capabilities.json`). A destination with gaps is staged. A combine mode on any output is `Error::Unsupported`, before anything is written. `Outer` is the exception: its contract has the combine modes, so a combine is staged like a destination with gaps.
 - **In place.** `Solve` takes over a consumed right-hand side, and `HouseholderQr::factor` a consumed matrix (S2).
 - **Failures.** They arrive as `Error::Kernel`, which holds a `LinalgError`: no convergence, an element that is not finite, a singular matrix, an invalid argument. The engine stays usable (E5). One bad matrix of a batch fails the call.
+
+**Ops that the provider does not have.** `tlinalg` has none of `Det`, `Inv`, `Pinv`, `Lstsq`, `Norm` and `Outer`. They are built from what it has, and from strided and `cpueinsum`; no loop here contracts anything.
+
+| Op | Built from |
+| --- | --- |
+| `Det` | packed LU; `sign * exp(sum log abs(u_ii))`, so that no product of pivots overflows on the way |
+| `Inv` | `Solve` with the identity as the right-hand side, in the destination |
+| `Pinv` | thin SVD, then the product of the scaled factors through a `cpueinsum` plan that the engine keeps |
+| `Lstsq` | Householder QR, `q^H b` through the reflectors, triangular solve. `m >= n`. A negligible diagonal element of `r` is `LinalgError::Singular` |
+| `Norm` | reductions of strided; singular values for the orders 2 and -2 of a matrix |
+| `Outer` | the outer product of strided |
 
 **The Householder state (Q5).** `tlinalg` has functions on slices for it and no type. `HouseholderQr` is that type: an opaque pair of tensors, with the methods `factor`, `from_factors`, `append`, `r`, `q_columns` and `apply_q`. Its ops are private, because what the two tensors contain is the provider's choice and no caller should depend on it. Each method is one call of the public entry.
 

@@ -330,6 +330,8 @@ impl Kernel for Pinv {
                         let u = &mut *(std::ptr::from_mut(u) as *mut [T]);
                         (u, assume_init(s), assume_init(vh))
                     };
+                    // Sequential: one multiplication for each element of `u`, next to
+                    // the decomposition and the product, which are cubic.
                     for (u, s) in u.chunks_exact_mut(m * k).zip(s.chunks_exact(k)) {
                         let largest = s.iter().copied().fold(
                             T::RealElement::zero(),

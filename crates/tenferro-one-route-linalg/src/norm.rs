@@ -135,6 +135,7 @@ impl Norm {
     /// let rows = Norm::default().axes([-1]);
     /// assert_ne!(rows, Norm::default());
     /// ```
+    #[must_use = "returns the changed norm; write `let norm = norm.axes([0]);`"]
     pub fn axes(mut self, axes: impl IntoIterator<Item = isize>) -> Self {
         self.axes = Some(axes.into_iter().collect());
         self
@@ -153,6 +154,7 @@ impl Norm {
     /// assert_eq!(y.layout().dims(), [1, 1]);
     /// # Ok::<(), tenferro_core::op::Error>(())
     /// ```
+    #[must_use = "returns the changed norm; write `let norm = norm.keep_dims(true);`"]
     pub fn keep_dims(mut self, keep_dims: bool) -> Self {
         self.keep_dims = keep_dims;
         self
@@ -374,6 +376,8 @@ impl Norm {
                 }
             })?;
         }
+        // Sequential: one step for each norm, after a reduction that visits all of
+        // its elements.
         match (terms, self.ord) {
             (Terms::Square, _) => values.iter_mut().for_each(|y| *y = y.sqrt()),
             (Terms::Power(_), NormOrd::P(p)) => {

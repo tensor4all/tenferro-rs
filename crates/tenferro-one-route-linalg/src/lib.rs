@@ -6,6 +6,11 @@
 //! [`tlinalg`]; this crate has the shape rules, the reading of strided and
 //! conjugated operands, and the results for matrices without elements.
 //!
+//! [`Det`], [`Inv`], [`Pinv`], [`Lstsq`], [`Norm`] and [`Outer`] are not ops of
+//! the provider. They are built here from its factorisations, and from the
+//! reductions and products of the crates below it. [`Norm`] and [`Outer`] take
+//! other shapes than batches of matrices.
+//!
 //! ```
 //! use tenferro_core::{op::{apply, apply_outputs}, tensor::Tensor};
 //! use tenferro_one_route_linalg::{Qr, TriangularSolve, Uplo};
