@@ -37,6 +37,10 @@ mod shape_count_tests;
 mod strides;
 #[cfg(test)]
 mod strides_tests;
+// Proved reachable-offset and storage-bound arithmetic (#3482 part 2).
+mod reachable;
+#[cfg(test)]
+mod reachable_tests;
 
 pub use axis::{normalize_axes, normalize_axis, AxisVec};
 pub use error::{ErrorKind, ShapeMismatch, ValidationError, ValidationKind};
