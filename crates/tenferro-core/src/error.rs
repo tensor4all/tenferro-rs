@@ -13,6 +13,10 @@ use crate::tensor::TensorError;
 /// ```
 /// use tenferro_core::op::Error;
 /// assert_eq!(Error::Shape.to_string(), "invalid operation shape or arity");
+///
+/// // An op reports its own failures with their type.
+/// let error = Error::Kernel(Box::new(std::fmt::Error));
+/// assert!(matches!(&error, Error::Kernel(source) if source.is::<std::fmt::Error>()));
 /// ```
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -83,6 +87,12 @@ pub enum Error {
     /// An engine cannot be split into the requested lanes (E4). Nothing ran.
     #[error("invalid lanes: {0}")]
     Lanes(String),
+    /// The kernel ran and failed in a way that only its op can describe, for
+    /// example on a singular matrix. The source is the error type of the op's
+    /// crate, to downcast to. The engine stays usable (E5), and the elements of
+    /// a caller destination are initialised but unspecified (K5).
+    #[error("{0}")]
+    Kernel(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The tensor cannot be constructed or mapped.
     #[error(transparent)]
     Tensor(#[from] TensorError),

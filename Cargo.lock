@@ -2167,6 +2167,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "tenferro-one-route-linalg"
+version = "0.19.0"
+dependencies = [
+ "num-complex",
+ "strided-basic",
+ "strided-view",
+ "tcontract-exec",
+ "tenferro-core",
+ "tenferro-cpu",
+ "thiserror 2.0.21",
+ "threadteam",
+ "tinyvec",
+ "tlinalg",
+]
+
+[[package]]
 name = "tenferro-runtime"
 version = "0.19.0"
 dependencies = [
@@ -2364,8 +2380,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 [[package]]
 name = "tlinalg"
 version = "0.17.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "66e62eca57bb311d67eea2626f49d48094dbf4784015d7cc3b8d62b703864126"
+source = "git+https://github.com/tensor4all/tlinalg-rs?rev=3c516caaf7571c7a2601cc0a971958ff5e216ce2#3c516caaf7571c7a2601cc0a971958ff5e216ce2"
 dependencies = [
  "colmat",
  "num-complex",
