@@ -224,20 +224,24 @@ second path into `to_contiguous_read` is its own change, not part of this one.
 
 ## 6. Private, but not removed in this change
 
-33 items still carry `pub` while their verdict is private. For 32 of them the only reader is this
+31 items still carry `pub` while their verdict is private. For 30 of them the only reader is this
 crate's own test code — the integration suite under `crates/tenferro-gpu/tests/` (`seam_*.rs`) and, for
 three, a `#[cfg(test)]` module or the test-only `PreparedFusion::counters`. Those tests are separate
 crates and can only reach the public surface, so removing `pub` means moving or rewriting them. The
-33rd, `GpuExtensionCapability`, is `pub` only because narrowing an item nobody constructs would make it
+31st, `GpuExtensionCapability`, is `pub` only because narrowing an item nobody constructs would make it
 dead code: it needs deleting, not hiding. Both are real changes and neither belongs in an API-shape
 commit.
+
+#3479 deleted the unused cuBLAS GEMM wrapper (`GemmRequest` and `Cublas::gemm`) and its
+`tests/seam_vendor.rs` suite; `Cublas` and `Cublas::new` remain for `Cublas::dot`, and are read by
+`cuda/engine.rs` inside this crate.
 
 | family | items | reader today |
 |---|---:|---|
 | cuTENSOR plan surface: `Contraction`, `Cutensor` (+ five methods), `Operand` | 8 | `tests/seam_contraction.rs` |
 | fusion preparation: `PreparedFusion` (+ `dtype`, `key`, `launch`, `prepare`) | 5 | `tests/seam_fusion.rs`, `cuda/fusion/tests.rs` |
 | runtime measurement and tuning: `artifact_cache_hits`, `compile_attempts`, `completion_checkpoints`, `module_loads`, `pending_transfer_retirements`, `pinned_staging_allocations`, `pool_release_threshold_bytes`, `stats`, `with_config`, `copy_to`, `trim_pool`, `device_info`, `device_ordinal`, `download_bytes`, `upload_bytes` | 15 | `tests/seam_*.rs` and the test-only `PreparedFusion::counters` |
-| cuBLAS wrapper: `Cublas` (+ `gemm`, `new`), `GemmRequest` | 4 | `tests/seam_vendor.rs` |
+| cuBLAS handle: `Cublas` (+ `new`) | 2 | `cuda/engine.rs` |
 
 `artifact_cache_hits`, `module_loads` and `PreparedFusion::key` have no non-test reader at all: narrowing
 them now would make them dead code in a normal build, so they wait for the same change that gates the

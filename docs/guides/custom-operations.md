@@ -255,6 +255,13 @@ fn execute(
 A call passes every input of the sub-program, parameters then captures, and runs
 on the engine and extension caches of the calling command. Sub-programs are
 available in traced execution on CPU engines; there is no AD through them yet.
+An AD rule of such an operation finds the sub-programs in
+`request.subprograms()` and differentiates them with `request.subprogram_ad()`.
+It applies the result once with `into_subprogram` and
+`SemanticProgramBuilder::inline`, or attaches it to the operation it emits.
+`crates/tenferro-ad/tests/integration/subprogram_ad.rs` is a complete linear
+solve with its JVP and VJP.
+
 See [the design](../design/subprograms.md) for the limits.
 
 ## Accumulating into a caller-owned CPU tensor

@@ -621,12 +621,6 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-cpu/src/indexing.rs::kernel_dtype"
-right = "crates/tenferro-cpu/src/reduction.rs::kernel_dtype"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
 left = "crates/tenferro-tensor/src/storage/prepared.rs::next"
 right = "crates/tenferro-tensor/src/storage/prepared.rs::next"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
@@ -971,24 +965,6 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 kind = "body"
 left = "crates/tenferro-ad/src/semantic_transform/core_structural.rs::i128_to_i64"
 right = "crates/tenferro-ad/src/semantic_transform/core_structural.rs::usize_to_i64"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-cpu-fused/src/lib.rs::typed_bytes"
-right = "crates/tenferro-cpu/src/indexing.rs::typed_bytes"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-cpu/src/indexing.rs::typed_bytes"
-right = "crates/tenferro-cpu/src/reduction.rs::typed_bytes"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-cpu-fused/src/lib.rs::typed_bytes"
-right = "crates/tenferro-cpu/src/reduction.rs::typed_bytes"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1841,3 +1817,31 @@ left = "crates/tenferro-runtime/src/runtime/machinery/subprogram_run.rs::run_int
 right = "crates/tenferro-internal-cpu-kernels/src/elementwise.rs::run_into"
 issue = "#3454"
 reason = "Three functions share a name, not an implementation: a subprogram runner, a private elementwise helper, and the public destination entry of `tenferro-core` (K1), whose production callers arrive with the stages of #3453 after stage 1."
+
+# #3481: in-tree callers of these `#[doc(hidden)] pub unsafe fn` helpers were
+# replaced by the safe strided-view constructors. They stay in the public API of
+# the published `tenferro-cpu-basic` crate until the owner approves removing
+# them by PR number.
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-cpu-basic/src/lib.rs::erased_raw_strided_ref"
+issue = "#3481"
+reason = "Retained `#[doc(hidden)] pub unsafe fn` public API of published `tenferro-cpu-basic`; in-tree callers moved to `ErasedRawStridedRef::from_slice` in #3481. Deleting it needs owner approval by PR number."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-cpu-basic/src/lib.rs::erased_raw_strided_ptr"
+issue = "#3481"
+reason = "Retained `#[doc(hidden)] pub unsafe fn` public API of published `tenferro-cpu-basic`; in-tree callers moved to `ErasedRawStridedPtr::from_ref` over a safe `ErasedRawStridedRef` in #3481. Deleting it needs owner approval by PR number."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-cpu-basic/src/lib.rs::erased_raw_strided_mut"
+issue = "#3481"
+reason = "Retained `#[doc(hidden)] pub unsafe fn` public API of published `tenferro-cpu-basic`; in-tree callers moved to `ErasedRawStridedMut::from_slice_mut` in #3481. Deleting it needs owner approval by PR number."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-cpu-basic/src/lib.rs::erased_raw_strided_uninit_mut"
+issue = "#3481"
+reason = "Retained `#[doc(hidden)] pub unsafe fn` public API of published `tenferro-cpu-basic`; in-tree callers moved to `ErasedRawStridedUninitMut::from_uninit_slice` in #3481. Deleting it needs owner approval by PR number."

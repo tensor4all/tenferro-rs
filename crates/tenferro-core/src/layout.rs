@@ -254,6 +254,17 @@ impl Layout {
         self.contiguous
     }
 
+    /// Whether the elements of two layouts of equal extents lie in the same
+    /// order without gaps, so that the spans of both can be walked side by side.
+    /// `other` repeats no element.
+    #[inline]
+    pub(crate) fn is_dense_like(&self, other: &Self) -> bool {
+        // With equal strides neither layout repeats an element, so a span that
+        // has as many places as elements has no gap.
+        self.contiguous && other.contiguous
+            || self.end - self.start == self.count && self.strides() == other.strides()
+    }
+
     /// Returns the logical extents, one per axis.
     ///
     /// # Examples

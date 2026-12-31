@@ -8,7 +8,9 @@ use tenferro_ops::shape_extent::ShapeExtent;
 use tenferro_tensor::DType;
 
 use super::{Subprogram, SubprogramCall};
-use crate::program::{ProgramBuildError, ProgramShapeRelation, ProgramValueMetadata, ShapeGuard};
+use crate::program::{
+    ProgramBuildError, ProgramShapeRelation, ProgramValueMetadata, SemanticProgram, ShapeGuard,
+};
 use crate::shape_infer::{infer_extension_subprogram_inputs, resolve_dim_expr_from_shapes};
 
 /// Why sub-programs could not be attached to an operation.
@@ -297,6 +299,63 @@ pub(crate) fn attach_calls(
         ));
     }
     Ok(AttachedCalls { calls, guards })
+}
+
+/// Check values that replace the inputs of `callee` when it is inlined.
+///
+/// The callee's operations keep their own shape guards, so only what the
+/// declarations fix now is compared here.
+pub(crate) fn check_inline_inputs(
+    callee: &SemanticProgram,
+    inputs: &[&ProgramValueMetadata],
+) -> Result<(), ProgramBuildError> {
+    const INDEX: usize = 0;
+    for (input, (&declared, actual)) in callee.inputs().iter().zip(inputs).enumerate() {
+        let expected = callee
+            .value_metadata(declared)
+            .map_err(super::invalid_callee)?;
+        if actual.dtype() != expected.dtype() {
+            return Err(SubprogramCallError::DType {
+                index: INDEX,
+                input,
+                expected: expected.dtype(),
+                actual: actual.dtype(),
+            }
+            .into());
+        }
+        if actual.scalar_identity() != expected.scalar_identity() {
+            return Err(SubprogramCallError::ScalarIdentity {
+                index: INDEX,
+                input,
+            }
+            .into());
+        }
+        if actual.shape().len() != expected.shape().len() {
+            return Err(SubprogramCallError::Rank {
+                index: INDEX,
+                input,
+                expected: expected.shape().len(),
+                actual: actual.shape().len(),
+            }
+            .into());
+        }
+        for extents in expected.shape().iter().zip(actual.shape()) {
+            if let (
+                ShapeExtent::Exact(DimExpr::Const(expected)),
+                ShapeExtent::Exact(DimExpr::Const(actual)),
+            ) = extents
+                && expected != actual
+            {
+                return Err(SubprogramCallError::Extent {
+                    index: INDEX,
+                    expected: *expected,
+                    actual: *actual,
+                }
+                .into());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn exact_shape(meta: &ProgramValueMetadata) -> Vec<DimExpr> {

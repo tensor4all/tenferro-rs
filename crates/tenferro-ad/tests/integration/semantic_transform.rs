@@ -21,7 +21,7 @@ use tenferro_tensor::{
     DType, DotGeneralConfig, GatherConfig, PadConfig, ScatterConfig, SliceConfig, Tensor,
 };
 
-use crate::support::{cpu_runtime, RunCompiledTestExt};
+use crate::support::{cpu_runtime, run_on_cpu, RunCompiledTestExt};
 
 const FAMILY: &str = "tenferro-ad.semantic-transform-test.v1";
 
@@ -868,6 +868,95 @@ fn eager_div_c32_denominator_derivatives_avoid_squaring_extreme_values() {
         vjp.value().unwrap().as_slice::<Complex32>().unwrap(),
         &expected_vjp
     );
+}
+
+#[test]
+fn semantic_core_div_f64_extreme_denominator_both_operands_active() {
+    // With a = b and both inputs active, d/db(a / b) = -1 / b stays finite
+    // at |b| = 2^±600; squaring b would underflow or overflow.
+    let shape = [DimExpr::Const(2)];
+    let source = binary_core_program(
+        DType::F64,
+        shape.clone(),
+        DType::F64,
+        shape,
+        CoreSemanticOp::Div,
+    );
+    let ad = ad_context();
+    let small = 2.0_f64.powi(-600);
+    let large = 2.0_f64.powi(600);
+    let a = Tensor::from_vec_col_major([2], vec![small, large]).unwrap();
+    let b = Tensor::from_vec_col_major([2], vec![small, large]).unwrap();
+    let seed = Tensor::from_vec_col_major([2], vec![1.0_f64; 2]).unwrap();
+    let tangent_b = Tensor::from_vec_col_major([2], vec![2.0_f64; 2]).unwrap();
+    let jvp = ad.jvp_program(&source, &[true, true]).unwrap();
+    let vjp = ad.vjp_program(&source, &[true, true], &[true]).unwrap();
+    let runtime = cpu_runtime();
+    let compiled_jvp = GraphCompiler::new()
+        .compile_frozen_program(jvp.frozen())
+        .unwrap();
+    let jvp_outputs = run_on_cpu(&runtime, &compiled_jvp, &[&a, &b, &seed, &tangent_b]).unwrap();
+    assert_eq!(jvp_outputs.len(), 1);
+    assert_eq!(jvp_outputs[0].as_slice::<f64>().unwrap(), &[-large, -small]);
+    let compiled_vjp = GraphCompiler::new()
+        .compile_frozen_program(vjp.frozen())
+        .unwrap();
+    let vjp_outputs = run_on_cpu(&runtime, &compiled_vjp, &[&a, &b, &seed]).unwrap();
+    assert_eq!(vjp_outputs.len(), 2);
+    assert_eq!(vjp_outputs[0].as_slice::<f64>().unwrap(), &[large, small]);
+    assert_eq!(vjp_outputs[1].as_slice::<f64>().unwrap(), &[-large, -small]);
+}
+
+#[test]
+fn semantic_core_div_c64_extreme_denominator_both_operands_active() {
+    // With a = b and both inputs active, the denominator derivative is
+    // -1 / conj(b), finite at |b| = 2^±600.
+    let shape = [DimExpr::Const(2)];
+    let source = binary_core_program(
+        DType::C64,
+        shape.clone(),
+        DType::C64,
+        shape,
+        CoreSemanticOp::Div,
+    );
+    let ad = ad_context();
+    let small = Complex64::new(2.0_f64.powi(-600), 2.0_f64.powi(-600));
+    let large = Complex64::new(2.0_f64.powi(600), 2.0_f64.powi(600));
+    let a = Tensor::from_vec_col_major([2], vec![small, large]).unwrap();
+    let b = Tensor::from_vec_col_major([2], vec![small, large]).unwrap();
+    let seed = Tensor::from_vec_col_major([2], vec![Complex64::new(1.0, 0.0); 2]).unwrap();
+    let tangent_b = Tensor::from_vec_col_major([2], vec![Complex64::new(2.0, 0.0); 2]).unwrap();
+    let jvp = ad.jvp_program(&source, &[true, true]).unwrap();
+    let vjp = ad.vjp_program(&source, &[true, true], &[true]).unwrap();
+    let runtime = cpu_runtime();
+    let expected_jvp = [
+        Complex64::new(-2.0_f64.powi(599), 2.0_f64.powi(599)),
+        Complex64::new(-2.0_f64.powi(-601), 2.0_f64.powi(-601)),
+    ];
+    let compiled_jvp = GraphCompiler::new()
+        .compile_frozen_program(jvp.frozen())
+        .unwrap();
+    let jvp_outputs = run_on_cpu(&runtime, &compiled_jvp, &[&a, &b, &seed, &tangent_b]).unwrap();
+    assert_eq!(jvp_outputs.len(), 1);
+    assert_eq!(
+        jvp_outputs[0].as_slice::<Complex64>().unwrap(),
+        &expected_jvp
+    );
+    let vjp_a = [
+        Complex64::new(2.0_f64.powi(599), 2.0_f64.powi(599)),
+        Complex64::new(2.0_f64.powi(-601), 2.0_f64.powi(-601)),
+    ];
+    let vjp_b = [
+        Complex64::new(-2.0_f64.powi(599), -2.0_f64.powi(599)),
+        Complex64::new(-2.0_f64.powi(-601), -2.0_f64.powi(-601)),
+    ];
+    let compiled_vjp = GraphCompiler::new()
+        .compile_frozen_program(vjp.frozen())
+        .unwrap();
+    let vjp_outputs = run_on_cpu(&runtime, &compiled_vjp, &[&a, &b, &seed]).unwrap();
+    assert_eq!(vjp_outputs.len(), 2);
+    assert_eq!(vjp_outputs[0].as_slice::<Complex64>().unwrap(), &vjp_a);
+    assert_eq!(vjp_outputs[1].as_slice::<Complex64>().unwrap(), &vjp_b);
 }
 
 #[test]

@@ -51,6 +51,12 @@ mod linalg_internal_path_contract;
 mod oracle_replay;
 #[path = "integration/outer.rs"]
 mod outer;
+#[cfg(feature = "autodiff")]
+#[path = "integration/per_op_residual_mask.rs"]
+mod per_op_residual_mask;
+#[cfg(feature = "autodiff")]
+#[path = "integration/qr_lu_slice_pad.rs"]
+mod qr_lu_slice_pad;
 #[path = "integration/small_append_performance_contract.rs"]
 mod small_append_performance_contract;
 #[path = "integration/small_cpu_operations.rs"]

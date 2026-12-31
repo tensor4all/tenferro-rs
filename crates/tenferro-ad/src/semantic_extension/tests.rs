@@ -130,7 +130,8 @@ fn checked_request_accessors_cover_declared_metadata_and_errors() {
         residuals: &residuals,
         residual_mask: mask,
         provenance: operation.provenance(),
-        rules: &rules,
+        subprograms: &[],
+        ad: SubprogramAd::new(&rules, None),
     };
     assert_eq!(transpose.op().family_id(), FAMILY);
     assert!(std::ptr::eq(transpose.rule_set(), &rules));
@@ -174,7 +175,8 @@ fn checked_request_accessors_cover_declared_metadata_and_errors() {
         active_inputs: &active,
         residual_mask: mask,
         provenance: operation.provenance(),
-        rules: &rules,
+        subprograms: &[],
+        ad: SubprogramAd::new(&rules, None),
     };
     assert!(std::ptr::eq(direct.rule_set(), &rules));
     assert_eq!(direct.op().family_id(), FAMILY);
@@ -239,4 +241,34 @@ fn rule_set_registration_lookup_debug_and_validation_are_covered() {
     ] {
         assert!(!is_valid_family_id(invalid));
     }
+}
+
+/// The public `semantic_jvp` and `semantic_vjp` have no transform cache, an
+/// `AdContext` has one. A rule must get the same derivative of a sub-program.
+#[test]
+fn subprogram_ad_builds_the_same_derivatives_with_and_without_a_cache() {
+    let square = tenferro_runtime::TraceContext::record(&[(DType::F64, 1)], |_, inputs| {
+        Ok(vec![inputs[0].mul(&inputs[0])?])
+    })
+    .unwrap();
+    let square = square.subprogram();
+    let rules = SemanticExtensionRuleSet::new();
+    let cache = crate::transform_cache::AdTransformCache::new();
+    let cached = SubprogramAd::new(&rules, Some(&cache));
+    let uncached = SubprogramAd::new(&rules, None);
+    assert!(format!("{cached:?}").contains("cached: true"));
+    assert!(format!("{uncached:?}").contains("cached: false"));
+
+    let derivatives = |ad: SubprogramAd<'_>| {
+        [
+            ad.jvp(square, &[true]).unwrap(),
+            ad.vjp(square, &[true], &[true]).unwrap(),
+        ]
+    };
+    for (left, right) in derivatives(cached).iter().zip(&derivatives(uncached)) {
+        assert_eq!(left.frozen().program.inputs().len(), 2);
+        assert!(left.frozen().program.semantic_eq(&right.frozen().program));
+    }
+    assert_eq!(cache.stats().unwrap().entries, 2);
+    assert!(uncached.jvp(square, &[]).is_err());
 }

@@ -101,6 +101,11 @@ the active `SemanticExtensionRuleSet` through `rule_set()`, and a rule runs
 `semantic_vjp` or `semantic_jvp` on a sub-program it builds, then imports the
 result. The linalg linear fragment stays private to tenferro-linalg.
 
+The rule of an operation that itself carries a sub-program finds it in
+`subprograms()` and differentiates it with `subprogram_ad()`, which keeps the
+enclosing transform's rule set and cache (#3345). See
+[Sub-programs](../design/subprograms.md).
+
 ## Invariants
 
 - `linearize` is the primitive-local derivative-producing rule.
