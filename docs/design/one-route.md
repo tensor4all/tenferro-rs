@@ -186,7 +186,7 @@ The harness and the form that waited were deleted with the decision; both are in
 
 | Op | Built from |
 | --- | --- |
-| `Det` | packed LU; `sign * exp(sum log abs(u_ii))`, so that no product of pivots overflows on the way |
+| `Det` | packed LU; the product of the pivots with its exponent kept apart, so that no intermediate product overflows or underflows; the element itself for order one |
 | `Inv` | `Solve` with the identity as the right-hand side, in the destination |
 | `Pinv` | thin SVD, then the product of the scaled factors through a `cpueinsum` plan that the engine keeps |
 | `Lstsq` | Householder QR, `q^H b` through the reflectors, triangular solve. `m >= n`. A negligible diagonal element of `r` is `LinalgError::Singular` |

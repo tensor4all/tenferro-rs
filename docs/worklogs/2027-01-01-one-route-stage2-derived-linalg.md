@@ -10,12 +10,15 @@ Contract: [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453), sectio
 - An attempt can now make several calls of the provider. Each may ask for more workspace than the one before, so the retry repeats until none does; it used to repeat once.
 - `Outer` alone takes the combine modes, because `capabilities.json` plans them for it. The entry stages the product and combines it.
 - `Norm` takes signed axes, as the published options do.
+- `Det` multiplies the pivots and keeps the exponent of the product apart. The published `sign * exp(sum log abs(u_ii))` was tried first and rejected in review: the round trip through the logarithm turns `f32::MAX` into infinity, and the modulus of a finite complex pivot can overflow.
 
 ## Differences from the published route
 
 - `Lstsq` refuses a matrix without full column rank, by the rule of the old eager surface (`abs(r_ii) <= eps max(m, n) max abs(r_jj)`). The old concrete and traced surfaces return a solution of the size `1 / eps` instead. One route has one behaviour, and this one does not return numbers without meaning.
 - A failure of `Inv` names `inv`, not `solve`.
 - The spectral norms use singular values only. The published route repeats a failed computation with the full SVD, and uses the full SVD for the order -2.
+- `Det` returns representable values at the limits of the range, where the published route gives infinity (`[f64::MAX]`), or zero (`diag(f32::from_bits(1), 1)`). Infinite real pivots give the same values on both routes. A matrix of order one gives its element also if that is complex and infinite, where the published route gives NaN.
+- `Norm` refuses an order `p` with a magnitude below the machine epsilon or above the largest number of the real dtype. The published route computes with it: the norm of order `1e-50` of `[2]` is 1 there.
 - After a failure a destination of the caller has unspecified values (K5); the published route keeps the old ones.
 
 ## Kept as they are, for the owner to judge
@@ -38,7 +41,7 @@ New tests are in `crates/tenferro-one-route-linalg/tests/derived.rs` (D), `norm.
 
 | Old test in `tenferro-linalg` | Counterpart |
 | --- | --- |
-| `determinant_extremes_preserve_value_and_sign`, `complex_slogdet_preserves_tiny_phase_and_singular_zero` (the determinant), `batched_slogdet_tracks_pivot_parity_and_each_batch` (the determinant) | D: `extreme_determinants_keep_their_value_and_sign`, `a_complex_determinant_that_underflows_or_is_singular_is_zero`, `every_matrix_of_a_batch_has_the_parity_of_its_own_pivots` |
+| `determinant_extremes_preserve_value_and_sign`, `complex_slogdet_preserves_tiny_phase_and_singular_zero` (the determinant), `batched_slogdet_tracks_pivot_parity_and_each_batch` (the determinant) | D: `extreme_determinants_keep_their_value_and_sign`, `real_pivots_at_the_limits_keep_their_product_and_sign`, `a_complex_pivot_whose_modulus_overflows_keeps_its_phase`, `a_complex_determinant_that_underflows_or_is_singular_is_zero`, `every_matrix_of_a_batch_has_the_parity_of_its_own_pivots` |
 | `determinant_rejects_rectangular_matrices_on_every_surface`, `empty_square_eager_determinant_rejects_unsupported_dtypes_like_the_concrete_surface`, `empty_square_determinant_remains_one_and_zero` | D: `shapes_that_do_not_fit_are_refused`, `other_dtypes_and_mixed_ones_are_refused`, `matrices_without_elements_have_results_of_their_own` |
 | `det_and_slogdet_into_handle_regular_singular_complex_batched_and_empty_cases` (the determinant) | D: the determinant tests; E: `a_destination_of_the_caller_gets_the_bits_of_a_fresh_output` |
 | `determinant_inverse_and_eigenvalue_helpers_eval`, `dynamic_composites_cover_inverse_pseudoinverse_eigenvalues_and_norm`, `pseudoinverse_and_norm_eval` | D: `a_product_with_the_inverse_is_the_identity_in_every_layout`, `the_cutoff_of_a_pseudoinverse_is_relative_to_the_largest_singular_value`; N: `a_default_norm_reduces_all_axes` |
