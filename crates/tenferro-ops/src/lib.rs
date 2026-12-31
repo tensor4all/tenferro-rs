@@ -19,11 +19,84 @@
 //! # Ok::<(), tenferro_core::op::Error>(())
 //! ```
 
+/// Calls a generic helper for each built-in dtype.
+macro_rules! dispatch_dtype {
+    ($dtype:expr, $func:ident $(, $arg:expr)* $(,)?) => {
+        match $dtype {
+            DType::F32 => $func::<f32>($($arg),*),
+            DType::F64 => $func::<f64>($($arg),*),
+            DType::I32 => $func::<i32>($($arg),*),
+            DType::I64 => $func::<i64>($($arg),*),
+            DType::Bool => $func::<bool>($($arg),*),
+            DType::C32 => $func::<num_complex::Complex32>($($arg),*),
+            DType::C64 => $func::<num_complex::Complex64>($($arg),*),
+            _ => Err(Error::Unsupported),
+        }
+    };
+}
+
+/// Maps a host view and calls a generic helper with its typed descriptor.
+macro_rules! dispatch_view {
+    ($view:expr, $func:ident $(, $arg:expr)* $(,)?) => {{
+        let view = $view;
+        match view.dtype() {
+            DType::F32 => {
+                let guard = view.map()?;
+                let raw = guard.host::<f32>()?;
+                $func::<f32>(raw $(, $arg)*)
+            }
+            DType::F64 => {
+                let guard = view.map()?;
+                let raw = guard.host::<f64>()?;
+                $func::<f64>(raw $(, $arg)*)
+            }
+            DType::I32 => {
+                let guard = view.map()?;
+                let raw = guard.host::<i32>()?;
+                $func::<i32>(raw $(, $arg)*)
+            }
+            DType::I64 => {
+                let guard = view.map()?;
+                let raw = guard.host::<i64>()?;
+                $func::<i64>(raw $(, $arg)*)
+            }
+            DType::Bool => {
+                let guard = view.map()?;
+                let raw = guard.host::<bool>()?;
+                $func::<bool>(raw $(, $arg)*)
+            }
+            DType::C32 => {
+                let guard = view.map()?;
+                let raw = guard.host::<num_complex::Complex32>()?;
+                $func::<num_complex::Complex32>(raw $(, $arg)*)
+            }
+            DType::C64 => {
+                let guard = view.map()?;
+                let raw = guard.host::<num_complex::Complex64>()?;
+                $func::<num_complex::Complex64>(raw $(, $arg)*)
+            }
+            _ => Err(Error::Unsupported),
+        }
+    }};
+}
+
 mod analytic;
 pub mod cast;
+mod dynamic;
 mod host;
+mod indexing;
 mod map;
+mod structural;
 pub mod support;
 
 pub use cast::{can_convert_dtype, promote_dtype, Cast, Convert};
+pub use dynamic::{DynamicTruncate, PadToMatch};
+pub use indexing::{
+    DynamicSlice, DynamicUpdateSlice, Gather, IndexSelect, Scatter, TakeAlongAxis, TakeAxis,
+    TakeBlock, TakeCols, TakeRows,
+};
 pub use map::{BinaryOp, CompareDir, FillOp, Map, MapOp, TernaryOp, UnaryOp};
+pub use structural::{
+    BroadcastInDim, Concatenate, EmbedDiag, ExpandDims, ExtractDiag, MoveAxis, Pad, Reshape,
+    Reverse, Slice, SliceAxis, Squeeze, Stack, Transpose, Tril, Triu,
+};

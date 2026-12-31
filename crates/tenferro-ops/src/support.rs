@@ -10,7 +10,55 @@ use tenferro_core::{
 };
 
 use crate::cast::{Cast, Convert};
+use crate::dynamic::{DynamicTruncate, PadToMatch};
+use crate::indexing::{
+    DynamicSlice, DynamicUpdateSlice, Gather, IndexSelect, Scatter, TakeAlongAxis, TakeAxis,
+    TakeBlock, TakeCols, TakeRows,
+};
 use crate::map::{BinaryOp, Map, MapOp, TernaryOp};
+use crate::structural::{
+    BroadcastInDim, Concatenate, EmbedDiag, ExpandDims, ExtractDiag, MoveAxis, Pad, Reshape,
+    Reverse, Slice, SliceAxis, Squeeze, Stack, Transpose, Tril, Triu,
+};
+
+/// The structural, indexing and dynamic-extent core-op names.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_route_ops::support::STAGE2_T5_NAMES;
+/// assert_eq!(STAGE2_T5_NAMES.len(), 28);
+/// ```
+pub const STAGE2_T5_NAMES: &[&str] = &[
+    "broadcast_in_dim",
+    "concatenate",
+    "dynamic_slice",
+    "dynamic_truncate",
+    "dynamic_update_slice",
+    "embed_diag",
+    "expand_dims",
+    "extract_diag",
+    "gather",
+    "index_select",
+    "moveaxis",
+    "pad",
+    "pad_to_match",
+    "reshape",
+    "reverse",
+    "scatter",
+    "slice",
+    "slice_axis",
+    "squeeze",
+    "stack",
+    "take_along_axis",
+    "take_axis",
+    "take_block",
+    "take_cols",
+    "take_rows",
+    "transpose",
+    "tril",
+    "triu",
+];
 
 /// One row of the generated support inventory.
 ///
@@ -43,8 +91,103 @@ fn family(name: &str) -> &'static str {
             "analytic"
         }
         "convert" | "cast" => "conversion",
+        "reshape" | "transpose" | "broadcast_in_dim" | "expand_dims" | "squeeze" | "moveaxis"
+        | "slice" | "slice_axis" | "reverse" | "concatenate" | "pad" | "extract_diag"
+        | "embed_diag" | "tril" | "triu" | "stack" => "structural",
+        "gather"
+        | "scatter"
+        | "dynamic_slice"
+        | "dynamic_update_slice"
+        | "index_select"
+        | "take_axis"
+        | "take_rows"
+        | "take_cols"
+        | "take_block"
+        | "take_along_axis" => "indexing",
+        "dynamic_truncate" | "pad_to_match" => "dynamic",
         _ => "elementwise",
     }
+}
+
+fn t5_op(name: &str) -> Option<Box<dyn Op>> {
+    let op: Box<dyn Op> = match name {
+        "reshape" => Box::new(Reshape { shape: vec![2] }),
+        "transpose" => Box::new(Transpose { perm: vec![0] }),
+        "broadcast_in_dim" => Box::new(BroadcastInDim {
+            shape: vec![2],
+            dims: vec![0],
+        }),
+        "expand_dims" => Box::new(ExpandDims { axes: vec![] }),
+        "squeeze" => Box::new(Squeeze { axes: vec![] }),
+        "moveaxis" => Box::new(MoveAxis {
+            source: vec![],
+            destination: vec![],
+        }),
+        "slice" => Box::new(Slice {
+            starts: vec![0],
+            limits: vec![2],
+            strides: vec![1],
+        }),
+        "slice_axis" => Box::new(SliceAxis {
+            axis: 0,
+            start: 0,
+            end: 2,
+        }),
+        "reverse" => Box::new(Reverse { axes: vec![0] }),
+        "concatenate" => Box::new(Concatenate { axis: 0 }),
+        "pad" => Box::new(Pad {
+            edge_padding_low: vec![0],
+            edge_padding_high: vec![0],
+            interior_padding: vec![0],
+        }),
+        "extract_diag" => Box::new(ExtractDiag {
+            axis_a: 0,
+            axis_b: 1,
+        }),
+        "embed_diag" => Box::new(EmbedDiag {
+            axis_a: 0,
+            axis_b: 1,
+        }),
+        "tril" => Box::new(Tril { k: 0 }),
+        "triu" => Box::new(Triu { k: 0 }),
+        "stack" => Box::new(Stack { axis: 0 }),
+        "pad_to_match" => Box::new(PadToMatch { axis: 0 }),
+        "dynamic_truncate" => Box::new(DynamicTruncate { axis: 0 }),
+        "gather" => Box::new(Gather {
+            offset_dims: vec![],
+            collapsed_slice_dims: vec![0],
+            start_index_map: vec![0],
+            index_vector_dim: 1,
+            slice_sizes: vec![1],
+        }),
+        "scatter" => Box::new(Scatter {
+            update_window_dims: vec![],
+            inserted_window_dims: vec![0],
+            scatter_dims_to_operand_dims: vec![0],
+            index_vector_dim: 1,
+        }),
+        "dynamic_slice" => Box::new(DynamicSlice {
+            slice_sizes: vec![2],
+        }),
+        "dynamic_update_slice" => Box::new(DynamicUpdateSlice),
+        "index_select" => Box::new(IndexSelect {
+            axis: 0,
+            positions: vec![0],
+        }),
+        "take_axis" => Box::new(TakeAxis {
+            axis: 0,
+            indices: vec![0],
+        }),
+        "take_rows" => Box::new(TakeRows { rows: vec![0] }),
+        "take_cols" => Box::new(TakeCols { cols: vec![0] }),
+        "take_block" => Box::new(TakeBlock {
+            rows: vec![0],
+            cols: vec![0],
+        }),
+        "take_along_axis" => Box::new(TakeAlongAxis { axis: 0 }),
+        _ => return None,
+    };
+    Some(op)
 }
 
 fn map_inputs(op: &Map) -> Vec<Meta> {
@@ -91,7 +234,7 @@ fn target_meta<'a>(
     }
 }
 
-fn row<O: Op>(name: &'static str, op: &O, inputs: &[Meta], output: &Meta) -> SupportRow {
+fn row(name: &'static str, op: &dyn Op, inputs: &[Meta], output: &Meta) -> SupportRow {
     let compact = Layout::compact(&[2]).expect("compact layout");
     let staged = Layout::new(&[2], &[2], 0).expect("staged layout");
     let host = EngineTarget::host();
@@ -142,6 +285,13 @@ pub fn support_table() -> Vec<SupportRow> {
     let output = Meta::new(DType::F64, Dims::new(&[2]));
     rows.push(row("convert", &Convert { to: DType::F64 }, &input, &output));
     rows.push(row("cast", &Cast { to: DType::F64 }, &input, &output));
+    let t5_input = [Meta::new(DType::F64, Dims::new(&[2]))];
+    let t5_output = Meta::new(DType::F64, Dims::new(&[2]));
+    for &name in STAGE2_T5_NAMES {
+        if let Some(op) = t5_op(name) {
+            rows.push(row(name, &*op, &t5_input, &t5_output));
+        }
+    }
     rows
 }
 
@@ -151,11 +301,12 @@ pub fn support_table() -> Vec<SupportRow> {
 ///
 /// ```
 /// use tenferro_route_ops::support::registered_names;
-/// assert_eq!(registered_names().len(), 39);
+/// assert_eq!(registered_names().len(), 67);
 /// ```
 pub fn registered_names() -> Vec<&'static str> {
     let mut names: Vec<_> = Map::NAMES.to_vec();
     names.extend(["convert", "cast"]);
+    names.extend_from_slice(STAGE2_T5_NAMES);
     names
 }
 

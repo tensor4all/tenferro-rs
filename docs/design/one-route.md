@@ -282,3 +282,18 @@ are staged by the entry and committed by the core combine kernel. The support
 inventory generated from `Op::support` is checked against the frozen
 `docs/design/one-route-stage2/capabilities.json`. The 60 ns paired overhead
 harness is `crates/tenferro-ops/examples/ops_cpu_overhead_gate.rs`.
+
+## Stage 2 T5: structural, indexing and dynamic-extent operations
+
+The structural, indexing and dynamic-extent core operations of the frozen
+inventory live in `tenferro-ops`: 28 names covering reshape/transpose/moveaxis/
+expand_dims/squeeze/broadcast_in_dim/slice/slice_axis/reverse/concatenate/stack/
+pad/extract_diag/embed_diag/tril/triu, gather/scatter/dynamic_slice/
+dynamic_update_slice/index_select/take_axis/take_rows/take_cols/take_block/
+take_along_axis, and dynamic_truncate/pad_to_match. The support inventory is
+generated from `Op::support` for every registered name (67 total with T4) and
+checked against the frozen `docs/design/one-route-stage2/capabilities.json`.
+Host kernels run through `strided-kernel` plans and traversal with the CPU
+`Exec` token; `dynamic_truncate` declares a `Deferred` output and allocates once
+when the scalar size is known. The ops are native only for a host compact
+overwrite; non-compact and combine destinations are staged by the entry.
