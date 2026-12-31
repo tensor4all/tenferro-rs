@@ -23,19 +23,25 @@
 //! # Ok::<(), tenferro_core::op::Error>(())
 //! ```
 
+mod derived;
 mod error;
 mod householder;
 mod kernel;
 mod lu;
+mod norm;
 mod options;
+mod outer;
 mod qr;
 mod solve;
 mod spectral;
 
+pub use derived::{Det, Inv, Lstsq, Pinv};
 pub use error::LinalgError;
 pub use householder::HouseholderQr;
 pub use lu::{FullPivLu, FullPivLuSolve, FullPivLuTruncated, Lu};
+pub use norm::{Norm, NormOrd};
 pub use options::{Diag, MatOp, QrGauge, Side, SvdShape, Uplo, VectorGauge};
+pub use outer::Outer;
 pub use qr::{Qr, RankRevealingQr};
 pub use solve::{Cholesky, Solve, TriangularSolve};
 pub use spectral::{Eigh, Eigvalsh, Svd, Svdvals};

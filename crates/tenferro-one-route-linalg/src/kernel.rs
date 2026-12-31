@@ -5,6 +5,7 @@ use std::mem::{size_of, MaybeUninit};
 
 use crate::error::failed;
 use num_complex::{Complex32, Complex64};
+use num_traits::Float;
 use strided_view::{RawStridedMut, RawStridedRef};
 use tcontract_exec::{BatchPolicy, Exec};
 use tenferro_core::{
@@ -24,19 +25,28 @@ pub(crate) type Axes<T> = TinyVec<[T; 8]>;
 const LINE: usize = 64;
 
 /// An element type that the provider and the core both have.
-pub(crate) trait Scalar: Element + tlinalg::FaerScalar<Real = Self::RealElement> {
+pub(crate) trait Scalar:
+    Element + cpueinsum::Scalar + tlinalg::FaerScalar<Real = Self::RealElement>
+{
     /// Element type of singular values, eigenvalues and parities.
-    type RealElement: Element;
-    const ONE: Self;
+    type RealElement: Element + Float;
     fn real(self) -> Self::RealElement;
     fn is_finite(self) -> bool;
+    /// `|x|`, without an intermediate that leaves the range of the type.
+    fn modulus(self) -> Self::RealElement;
+    /// `|x|^2`.
+    fn square(self) -> Self::RealElement;
+    fn scaled(self, factor: Self::RealElement) -> Self;
+    /// `x / |x|`, and zero for zero.
+    fn sign(self) -> Self;
+    /// The nearest real element.
+    fn nearest(value: f64) -> Self::RealElement;
 }
 
 macro_rules! scalars {
-    ($($t:ty, $real:ty, $one:expr, |$x:ident| $re:expr, $finite:expr;)*) => {$(
+    ($($t:ty, $real:ty, |$x:ident| $re:expr, $finite:expr, $modulus:expr, $square:expr;)*) => {$(
         impl Scalar for $t {
             type RealElement = $real;
-            const ONE: Self = $one;
             #[inline]
             fn real(self) -> $real {
                 let $x = self;
@@ -47,14 +57,42 @@ macro_rules! scalars {
                 let $x = self;
                 $finite
             }
+            #[inline]
+            fn modulus(self) -> $real {
+                let $x = self;
+                $modulus
+            }
+            #[inline]
+            fn square(self) -> $real {
+                let $x = self;
+                $square
+            }
+            #[inline]
+            fn scaled(self, factor: $real) -> Self {
+                self * factor
+            }
+            #[inline]
+            fn sign(self) -> Self {
+                if self == Self::default() {
+                    self
+                } else {
+                    self / self.modulus()
+                }
+            }
+            #[inline]
+            fn nearest(value: f64) -> $real {
+                value as $real
+            }
         }
     )*};
 }
 scalars! {
-    f32, f32, 1.0, |x| x, f32::is_finite(x);
-    f64, f64, 1.0, |x| x, f64::is_finite(x);
-    Complex32, f32, Complex32::new(1.0, 0.0), |x| x.re, x.re.is_finite() && x.im.is_finite();
-    Complex64, f64, Complex64::new(1.0, 0.0), |x| x.re, x.re.is_finite() && x.im.is_finite();
+    f32, f32, |x| x, f32::is_finite(x), x.abs(), x * x;
+    f64, f64, |x| x, f64::is_finite(x), x.abs(), x * x;
+    Complex32, f32, |x| x.re,
+        x.re.is_finite() && x.im.is_finite(), x.norm(), x.norm_sqr();
+    Complex64, f64, |x| x.re,
+        x.re.is_finite() && x.im.is_finite(), x.norm(), x.norm_sqr();
 }
 
 /// The host kernel of an op, for one element type.
@@ -302,7 +340,8 @@ fn retry_workspace<R>(
 
 /// Runs `attempt` with `parts` carved from the byte scratch and the remaining
 /// kept bytes passed as the provider workspace. On `InsufficientWorkspace`,
-/// grows the byte scratch to `sum(parts) + needed` and retries once.
+/// grows the byte scratch to `sum(parts) + needed` and runs `attempt` again from
+/// its beginning.
 #[inline]
 pub(crate) fn run_with_parts<const N: usize, R>(
     work: &mut Workspace<'_>,
@@ -326,6 +365,8 @@ pub(crate) fn run_with_parts<const N: usize, R>(
     }
 }
 
+/// Repeats an attempt that makes one or more calls of the provider. Each of them
+/// may ask for more than the one before, so the workspace grows until none does.
 #[cold]
 #[inline(never)]
 fn retry_with_parts<const N: usize, R>(
@@ -333,18 +374,24 @@ fn retry_with_parts<const N: usize, R>(
     exec: &mut Exec<'_>,
     parts: [usize; N],
     parts_total: usize,
-    needed: usize,
+    mut needed: usize,
     mut attempt: impl FnMut(&mut Exec<'_>, [Bytes<'_>; N], Bytes<'_>) -> Result<R, AttemptError>,
 ) -> Result<R, Error> {
-    let total = parts_total
-        .checked_add(needed)
-        .ok_or(Error::Tensor(TensorError::HostAllocation))?;
-    let bytes = work.byte_scratch_at_least(total)?;
-    let (slices, workspace) = split_parts(bytes, parts);
-    match attempt(exec, slices, workspace) {
-        Ok(value) => Ok(value),
-        Err(AttemptError::Provider(error)) => Err(failed(error)),
-        Err(AttemptError::Other(error)) => Err(error),
+    loop {
+        let total = parts_total
+            .checked_add(needed)
+            .ok_or(Error::Tensor(TensorError::HostAllocation))?;
+        let bytes = work.byte_scratch_at_least(total)?;
+        let (slices, workspace) = split_parts(bytes, parts);
+        match attempt(exec, slices, workspace) {
+            Ok(value) => return Ok(value),
+            Err(AttemptError::Provider(tlinalg::Error::InsufficientWorkspace {
+                needed: more,
+                ..
+            })) if more > needed => needed = more,
+            Err(AttemptError::Provider(error)) => return Err(failed(error)),
+            Err(AttemptError::Other(error)) => return Err(error),
+        }
     }
 }
 
@@ -375,6 +422,16 @@ pub(crate) fn elements<T: Copy>(
     values
         .get_mut(..len)
         .ok_or(Error::Tensor(TensorError::HostAllocation))
+}
+
+/// The first `len` elements of a part of the scratch, all set to `value`.
+pub(crate) fn filled<T: Copy>(bytes: Bytes<'_>, len: usize, value: T) -> Result<&mut [T], Error> {
+    let values = elements::<T>(bytes, len)?;
+    values.iter_mut().for_each(|slot| {
+        slot.write(value);
+    });
+    // SAFETY: the loop wrote every element.
+    Ok(unsafe { &mut *(std::ptr::from_mut(values) as *mut [T]) })
 }
 
 /// An operand as the provider reads it: in place if it can, otherwise from a
@@ -427,6 +484,14 @@ impl<'a> Source<'a> {
         let layout = Layout::new(&dims, &strides, layout.offset());
         self.changed = Some(layout.map_err(TensorError::from)?);
         Ok(self)
+    }
+
+    /// Reads the axes in another order: axis `k` is axis `axes[k]` of now.
+    pub(crate) fn permuted(self, axes: &[usize]) -> Result<Self, Error> {
+        self.relaid(|dims, strides| {
+            *dims = axes.iter().map(|&axis| dims[axis]).collect();
+            *strides = axes.iter().map(|&axis| strides[axis]).collect();
+        })
     }
 
     /// Conjugates every element.
@@ -488,7 +553,23 @@ impl<'a> Source<'a> {
         Ok(0)
     }
 
-    #[cold]
+    /// Plans a copy that the provider may overwrite, for [`load`](Self::load).
+    #[inline]
+    pub(crate) fn plan_load<T: Scalar>(&mut self) -> Result<usize, Error> {
+        self.plan_copy::<T>()
+    }
+
+    /// How many elements a copy planned by [`plan_load`](Self::plan_load)
+    /// rearranges: none if the operand is compact as it is.
+    #[inline]
+    pub(crate) fn rearranged(&self) -> usize {
+        if self.conj || !self.layout().is_contiguous() {
+            count(self.layout())
+        } else {
+            0
+        }
+    }
+
     fn plan_copy<T: Scalar>(&mut self) -> Result<usize, Error> {
         let compact = Layout::compact(self.dims()).map_err(TensorError::from)?;
         let bytes = part::<T>(count(&compact))?;
@@ -502,15 +583,11 @@ impl<'a> Source<'a> {
         self.copied.as_ref().map_or(0, count)
     }
 
-    /// The planned read.
+    /// The elements as they are stored, without the conjugation.
     #[inline]
-    pub(crate) fn read<'s, T: Scalar>(
-        &'s self,
-        scratch: &'s mut [MaybeUninit<u8>],
-        exec: &mut Exec<'_>,
-    ) -> Result<RawStridedRef<'s, T>, Error> {
+    fn stored<'s, T: Scalar>(&'s self) -> Result<RawStridedRef<'s, T>, Error> {
         let source = self.guard.host::<T>()?;
-        let source = match &self.changed {
+        Ok(match &self.changed {
             None => source,
             // INVARIANT: `self.changed` was built by `relaid` from `self.view.layout()`,
             // preserving the exact set of reachable elements in `source.data()`.
@@ -524,10 +601,34 @@ impl<'a> Source<'a> {
                     source.offset(),
                 )
             },
-        };
+        })
+    }
+
+    /// A compact copy in the scratch, planned by
+    /// [`plan_load`](Self::plan_load), that the provider may overwrite.
+    pub(crate) fn load<'w, T: Scalar>(
+        &self,
+        scratch: Bytes<'w>,
+        exec: &mut Exec<'_>,
+    ) -> Result<&'w mut [T], Error> {
+        let compact = self.copied.as_ref().ok_or(Error::Layout)?;
+        copy(&self.stored()?, self.conj, compact, scratch, exec)
+    }
+
+    /// The planned read.
+    #[inline]
+    pub(crate) fn read<'s, T: Scalar>(
+        &'s self,
+        scratch: &'s mut [MaybeUninit<u8>],
+        exec: &mut Exec<'_>,
+    ) -> Result<RawStridedRef<'s, T>, Error> {
+        let source = self.stored()?;
         match &self.copied {
             None => Ok(source),
-            Some(compact) => copy(&source, self.conj, compact, scratch, exec),
+            Some(compact) => {
+                let values = copy(&source, self.conj, compact, scratch, exec)?;
+                Ok(compact.raw_ref(values).map_err(TensorError::from)?)
+            }
         }
     }
 
@@ -551,15 +652,28 @@ pub(crate) fn count(layout: &Layout) -> usize {
     layout.dims().iter().product()
 }
 
+/// The strides of a compact tensor. They saturate, which only a tensor without
+/// elements can reach.
+#[inline]
+pub(crate) fn compact_strides(dims: &[usize]) -> Axes<isize> {
+    let mut stride = 1_isize;
+    dims.iter()
+        .map(|&dim| {
+            let next = stride.saturating_mul(dim as isize);
+            std::mem::replace(&mut stride, next)
+        })
+        .collect()
+}
+
 /// Copies `source`, conjugated if `conj`, into the scratch.
 #[cold]
 fn copy<'s, T: Scalar>(
     source: &RawStridedRef<'_, T>,
     conj: bool,
-    compact: &'s Layout,
+    compact: &Layout,
     scratch: &'s mut [MaybeUninit<u8>],
     exec: &mut Exec<'_>,
-) -> Result<RawStridedRef<'s, T>, Error> {
+) -> Result<&'s mut [T], Error> {
     let values = elements::<T>(scratch, count(compact))?;
     {
         // INVARIANT: `compact` is `Layout::compact(dims)` and `values.len() == count(compact)`.
@@ -581,8 +695,7 @@ fn copy<'s, T: Scalar>(
     }
     // SAFETY: the copy wrote every element of the compact target, which are all
     // elements of `values`.
-    let values = unsafe { &*(std::ptr::from_mut(values) as *const [T]) };
-    Ok(compact.raw_ref(values).map_err(TensorError::from)?)
+    Ok(unsafe { &mut *(std::ptr::from_mut(values) as *mut [T]) })
 }
 
 /// The elements of a compact target, which the provider overwrites.
@@ -666,19 +779,21 @@ impl<'g, T: Element> Slots<'g, T> {
     }
 }
 
+/// The element at `index` of a batch of `n x n` identities.
+#[inline]
+pub(crate) fn identity<T: Scalar>(n: usize, index: usize) -> T {
+    if (index % (n * n)).is_multiple_of(n + 1) {
+        T::ONE
+    } else {
+        T::default()
+    }
+}
+
 impl<T: Scalar> Slots<'_, T> {
     /// Fills a batch of `n x n` matrices with the identity and finishes the
     /// target: the factors of a matrix without elements.
     pub(crate) fn write_identity(self, n: usize) {
-        let size = n * n;
-        self.write(|index| {
-            let diagonal = (index % size).is_multiple_of(n + 1);
-            if diagonal {
-                T::ONE
-            } else {
-                T::default()
-            }
-        });
+        self.write(|index| identity(n, index));
     }
 }
 
