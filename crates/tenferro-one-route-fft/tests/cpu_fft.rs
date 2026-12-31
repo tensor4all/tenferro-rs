@@ -46,6 +46,23 @@ fn c2c_through_validated_cpu_entry() {
 }
 
 #[test]
+fn a_transform_takes_scratch_only_if_its_plan_or_its_axis_needs_it() {
+    let mut engine = serial();
+    // The columns are contiguous and the plan of two elements needs nothing.
+    let columns = C2c { axis: 0, ..op() };
+    let y = apply(&columns, &mut engine, [&input()]).unwrap();
+    let c = Complex64::new;
+    let sums = [c(3.0, 1.0), c(-1.0, 1.0), c(8.0, 1.0), c(-2.0, -3.0)];
+    assert_eq!(y.map().unwrap().host::<Complex64>().unwrap().data(), &sums);
+    assert_eq!(engine.usage().scratch_bytes, 0);
+    // A row lies with gaps, so it goes through one lane of two elements.
+    let y = apply(&op(), &mut engine, [&input()]).unwrap();
+    let y = y.map().unwrap();
+    assert_eq!(y.host::<Complex64>().unwrap().data(), &EXPECTED);
+    assert_eq!(engine.usage().scratch_bytes, 2 * size_of::<Complex64>());
+}
+
+#[test]
 fn c2c_conjugates_borrowed_and_donated_operands() {
     let mut engine = serial();
     let input = input();

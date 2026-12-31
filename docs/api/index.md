@@ -96,7 +96,8 @@ are not the recommended application-facing API surface.
 - [tenferro-internal-ops](./tenferro_ops/index.html): graph operation
   vocabulary, shared primitive-rule vocabulary and metadata
 - [tenferro-ops](./tenferro_route_ops/index.html): stage 2 one-route elementwise,
-  analytic, conversion, structural, indexing and dynamic-extent operations
+  analytic, conversion, structural, indexing, dynamic-extent, contraction,
+  reduction, softmax and normalization operations
   (unpublished)
 - [tenferro-internal-extension-macros](./tenferro_extension_macros/index.html):
   internal extension-op registration macros

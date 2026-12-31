@@ -1,10 +1,16 @@
-//! Elementwise, analytic and conversion operations for the validated route.
+//! Elementwise, analytic, conversion, contraction, reduction, softmax,
+//! normalization, structural, indexing and dynamic-extent operations for the
+//! validated route.
 //!
 //! Stage 2 exposes the elementwise work as one [`Map`] operation without
-//! fusion. It covers the elementwise, analytic and scalar operations of the
-//! frozen core capability inventory, plus the checked [`Convert`] and explicit
-//! [`Cast`] conversions. Conversions use the checked cast table of
-//! `strided-kernel`.
+//! fusion, and the reduction, softmax and row-normalization families as
+//! separate primitive operations. It covers the elementwise, analytic, scalar,
+//! reduction, softmax, normalization, structural, indexing and dynamic-extent
+//! names of the frozen core capability inventory, plus the checked [`Convert`]
+//! and explicit [`Cast`] conversions.
+//! Conversions use the checked cast table of `strided-kernel`. Contractions are
+//! [`DotGeneral`] and rank-2 [`MatMul`] on the host `cpueinsum`/`tcontract`
+//! route.
 //!
 //! ```
 //! use tenferro_core::op::apply;
@@ -82,20 +88,28 @@ macro_rules! dispatch_view {
 
 mod analytic;
 pub mod cast;
+mod contraction;
 mod dynamic;
 mod host;
 mod indexing;
 mod map;
+mod norm;
+mod reduce;
+mod softmax;
 mod structural;
 pub mod support;
 
 pub use cast::{can_convert_dtype, promote_dtype, Cast, Convert};
+pub use contraction::{DotGeneral, MatMul};
 pub use dynamic::{DynamicTruncate, PadToMatch};
 pub use indexing::{
     DynamicSlice, DynamicUpdateSlice, Gather, IndexSelect, Scatter, TakeAlongAxis, TakeAxis,
     TakeBlock, TakeCols, TakeRows,
 };
 pub use map::{BinaryOp, CompareDir, FillOp, Map, MapOp, TernaryOp, UnaryOp};
+pub use norm::Norm;
+pub use reduce::{Reduce, ReduceKind};
+pub use softmax::Softmax;
 pub use structural::{
     BroadcastInDim, Concatenate, EmbedDiag, ExpandDims, ExtractDiag, MoveAxis, Pad, Reshape,
     Reverse, Slice, SliceAxis, Squeeze, Stack, Transpose, Tril, Triu,
