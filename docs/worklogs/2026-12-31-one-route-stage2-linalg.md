@@ -60,7 +60,7 @@ Measured on the same shared host, with boost on, at `d57f702f`: `f64`, n = 2, on
 
 On evo2, at `437bf944`, Cholesky at n = 2 was 96 ns above its bare call and the FFT at n = 4 51 ns (medians of ten launches; SVD at n = 2: 256 ns). This section looks for the difference on the development host, which is shared and had boost on.
 
-**How it was measured.** All steps are ops in one binary and take turns. Placement moves a result more than most of the changes: linking the same objects in another order moved the SVD by up to 40 ns, and moving the stack by 16 bytes moved the direct Cholesky op by about 20 ns. So each number is a mean over 8 random orders of the code sections, with 4 launches each ([samples](2026-12-31-one-route-linalg-steps-raw.txt)). A comparison of two single binaries showed gains of 28 ns that were not there.
+**How it was measured.** All steps are ops in one binary and take turns. Placement moves a result more than most of the changes: linking the same objects in another order moved the SVD by 35 to 60 ns, and moving the stack by 16 bytes moved the direct Cholesky op by about 20 ns. So each number is a mean over 8 random orders of the code sections, with 4 launches each ([samples](2026-12-31-one-route-linalg-steps-raw.txt)). A comparison of two single binaries showed gains of 28 ns that were not there.
 
 ns above the bare call. The `Vec` of the bare call (12) and its `Exec::serial()` (13) are subtracted where they belong.
 
