@@ -11,8 +11,8 @@ use tlinalg::{full_piv_lu::FullPivLuTruncation, Op as Provider};
 use crate::{
     error::{failed, tolerance},
     kernel::{
-        assume_init, dispatch, dtype_of, elements, matrix, matrix_like, part, provide, real,
-        scalar_like, scratch, Scalar, Slots, Source,
+        assume_init, dispatch, dtype_of, elements, matrix, part, provide, push_matrix, push_scalar,
+        real, scratch, Scalar, Slots, Source,
     },
     solve::{linear_system, right_hand_side},
 };
@@ -111,10 +111,10 @@ impl Op for Lu {
         };
         let (m, n) = matrix(a)?;
         let k = cx.min(m, n)?;
-        y.push(matrix_like(a, m, m));
-        y.push(matrix_like(a, m, k));
-        y.push(matrix_like(a, k, n));
-        y.push(scalar_like(a, real(a.dtype)?));
+        push_matrix(y, a, m, m);
+        push_matrix(y, a, m, k);
+        push_matrix(y, a, k, n);
+        push_scalar(y, a, real(a.dtype)?);
         Ok(())
     }
 
@@ -166,11 +166,11 @@ impl Op for FullPivLu {
 
 /// The outputs that both variants have, for the capacity `k` of the factors.
 fn full_piv_outputs(a: &Meta, [m, n, k]: [Dim; 3], y: &mut Metas) -> Result<(), Error> {
-    y.push(matrix_like(a, m, m));
-    y.push(matrix_like(a, m, k));
-    y.push(matrix_like(a, k, n));
-    y.push(matrix_like(a, n, n));
-    y.push(scalar_like(a, real(a.dtype)?));
+    push_matrix(y, a, m, m);
+    push_matrix(y, a, m, k);
+    push_matrix(y, a, k, n);
+    push_matrix(y, a, n, n);
+    push_scalar(y, a, real(a.dtype)?);
     Ok(())
 }
 
@@ -223,7 +223,7 @@ impl Op for FullPivLuTruncated {
             k = cx.min(k, Dim::new(limit.min(isize::MAX as usize)))?;
         }
         full_piv_outputs(a, [m, n, k], y)?;
-        y.push(scalar_like(a, DType::I64));
+        push_scalar(y, a, DType::I64);
         Ok(())
     }
 

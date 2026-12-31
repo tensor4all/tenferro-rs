@@ -9,7 +9,7 @@ use tcontract_exec::{BatchPolicy, Exec};
 use tenferro_core::{
     engine::{Execution, Workspace},
     layout::Layout,
-    op::{Dim, Dims, Error, Meta, Operand, Shapes},
+    op::{Dim, Dims, Error, Meta, Metas, Operand, Shapes},
     target::{FreshGuard, Target, WriteGuard},
     tensor::{DType, Element, HostGuard, TensorError, View},
 };
@@ -83,6 +83,7 @@ macro_rules! dispatch {
 pub(crate) use dispatch;
 
 /// The dtype of the magnitudes of `dtype`, for the dtypes this crate supports.
+#[inline]
 pub(crate) fn real(dtype: DType) -> Result<DType, Error> {
     match dtype {
         DType::F32 | DType::C32 => Ok(DType::F32),
@@ -92,6 +93,7 @@ pub(crate) fn real(dtype: DType) -> Result<DType, Error> {
 }
 
 /// The dtype of the first operand, which all operands of an op here share.
+#[inline]
 pub(crate) fn dtype_of(x: &[Operand<'_>]) -> Result<DType, Error> {
     match x {
         [Operand::Read { view, .. }, ..] => Ok(view.dtype()),
@@ -100,6 +102,7 @@ pub(crate) fn dtype_of(x: &[Operand<'_>]) -> Result<DType, Error> {
 }
 
 /// Rows and columns of a batch of matrices `[m, n, batch...]`.
+#[inline]
 pub(crate) fn matrix(x: &Meta) -> Result<(Dim, Dim), Error> {
     real(x.dtype)?;
     match x.dims[..] {
@@ -109,6 +112,7 @@ pub(crate) fn matrix(x: &Meta) -> Result<(Dim, Dim), Error> {
 }
 
 /// The order of a batch of square matrices.
+#[inline]
 pub(crate) fn square(cx: &mut Shapes, x: &Meta) -> Result<Dim, Error> {
     let (m, n) = matrix(x)?;
     cx.same(m, n)?;
@@ -116,6 +120,7 @@ pub(crate) fn square(cx: &mut Shapes, x: &Meta) -> Result<Dim, Error> {
 }
 
 /// Requires equal batch axes, given without the matrix axes.
+#[inline]
 pub(crate) fn same_batch(cx: &mut Shapes, a: &[Dim], b: &[Dim]) -> Result<(), Error> {
     if a.len() != b.len() {
         return Err(Error::Shape);
@@ -123,24 +128,32 @@ pub(crate) fn same_batch(cx: &mut Shapes, a: &[Dim], b: &[Dim]) -> Result<(), Er
     a.iter().zip(b).try_for_each(|(&a, &b)| cx.same(a, b))
 }
 
-/// `[m, n, batch...]` with the batch of the matrices `x`.
-pub(crate) fn matrix_like(x: &Meta, m: Dim, n: Dim) -> Meta {
-    let mut dims = x.dims.clone();
-    dims[0] = m;
-    dims[1] = n;
-    Meta::new(x.dtype, dims)
+/// Adds `[m, n, batch...]` with the batch of the matrices `x`.
+///
+/// The record is changed where it stays: copying one whose parts were just
+/// written costs more than the rest of the shape rule.
+#[inline]
+pub(crate) fn push_matrix(y: &mut Metas, x: &Meta, m: Dim, n: Dim) {
+    y.push_like(x);
+    if let Some(Meta { dims, .. }) = y.last_mut() {
+        dims[0] = m;
+        dims[1] = n;
+    }
 }
 
-/// `[n, batch...]` with the batch of the matrices `x`.
-pub(crate) fn vector_like(x: &Meta, n: Dim, dtype: DType) -> Meta {
-    let mut dims = Dims::from(&x.dims[1..]);
-    dims[0] = n;
-    Meta::new(dtype, dims)
+/// Adds `[n, batch...]` with the batch of the matrices `x`.
+#[inline]
+pub(crate) fn push_vector(y: &mut Metas, x: &Meta, n: Dim, dtype: DType) {
+    y.push(Meta::new(dtype, Dims::from(&x.dims[1..])));
+    if let Some(Meta { dims, .. }) = y.last_mut() {
+        dims[0] = n;
+    }
 }
 
-/// `[batch...]`, the batch of the matrices `x`.
-pub(crate) fn scalar_like(x: &Meta, dtype: DType) -> Meta {
-    Meta::new(dtype, Dims::from(&x.dims[2..]))
+/// Adds `[batch...]`, the batch of the matrices `x`.
+#[inline]
+pub(crate) fn push_scalar(y: &mut Metas, x: &Meta, dtype: DType) {
+    y.push(Meta::new(dtype, Dims::from(&x.dims[2..])));
 }
 
 /// Calls the provider with the threads of the engine and with its scratch.
@@ -159,6 +172,7 @@ pub(crate) fn provide<R>(
 }
 
 /// Bytes of one part of the scratch for `len` elements.
+#[inline]
 pub(crate) fn part<T>(len: usize) -> Result<usize, Error> {
     len.checked_mul(size_of::<T>())
         .and_then(|bytes| bytes.checked_next_multiple_of(LINE))
@@ -190,6 +204,7 @@ pub(crate) fn scratch<'w, const N: usize>(
 }
 
 /// The first `len` elements of a part of the scratch.
+#[inline]
 pub(crate) fn elements<T: Copy>(
     bytes: &mut [MaybeUninit<u8>],
     len: usize,

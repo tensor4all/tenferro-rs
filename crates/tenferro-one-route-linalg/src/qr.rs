@@ -11,7 +11,7 @@ use tlinalg::Op as Provider;
 use crate::{
     error::{failed, tolerance, LinalgError},
     kernel::{
-        dispatch, dtype_of, matrix, matrix_like, provide, scalar_like, scratch, vector_like,
+        dispatch, dtype_of, matrix, provide, push_matrix, push_scalar, push_vector, scratch,
         Scalar, Slots, Source,
     },
     options::QrGauge,
@@ -95,8 +95,8 @@ impl Op for Qr {
         };
         let (m, n) = matrix(a)?;
         let k = cx.min(m, n)?;
-        y.push(matrix_like(a, m, k));
-        y.push(matrix_like(a, k, n));
+        push_matrix(y, a, m, k);
+        push_matrix(y, a, k, n);
         Ok(())
     }
 
@@ -240,10 +240,10 @@ impl Op for RankRevealingQr {
         tolerance(PIVOTED, "rtol", self.rtol)?;
         tolerance(PIVOTED, "atol", self.atol)?;
         let k = cx.min(m, n)?;
-        y.push(matrix_like(a, m, k));
-        y.push(matrix_like(a, k, n));
-        y.push(vector_like(a, n, DType::I64));
-        y.push(scalar_like(a, DType::I64));
+        push_matrix(y, a, m, k);
+        push_matrix(y, a, k, n);
+        push_vector(y, a, n, DType::I64);
+        push_scalar(y, a, DType::I64);
         Ok(())
     }
 

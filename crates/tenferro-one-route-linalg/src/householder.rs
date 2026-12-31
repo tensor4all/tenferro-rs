@@ -25,7 +25,7 @@ use tlinalg::{
 use crate::{
     error::failed,
     kernel::{
-        count, dispatch, matrix, matrix_like, provide, same_batch, scratch, vector_like, Scalar,
+        count, dispatch, matrix, provide, push_matrix, push_vector, same_batch, scratch, Scalar,
         Slots, Source,
     },
     options::QrGauge,
@@ -279,8 +279,8 @@ fn block_columns(cx: &mut Shapes, like: &Meta, block: &Meta, rows: Dim) -> Resul
 }
 
 fn push_state(like: &Meta, [m, n, k]: [Dim; 3], y: &mut Metas) {
-    y.push(matrix_like(like, m, n));
-    y.push(vector_like(like, k, like.dtype));
+    push_matrix(y, like, m, n);
+    push_vector(y, like, k, like.dtype);
 }
 
 /// `a -> (packed, coefficients)`.
@@ -367,7 +367,8 @@ impl FromFactors {
         let ([q, r], [packed, coefficients]) = (x, y) else {
             return Err(Error::Shape);
         };
-        let (mut q, mut r) = (Source::new(q)?, Source::new(r)?);
+        let mut q = Source::new(q)?;
+        let mut r = Source::new(r)?;
         let (rows, q_cols, batch) = q.matrices()?;
         let (_, cols, _) = r.matrices()?;
         let shape = FromFactorsShape { rows, q_cols, cols };
@@ -537,7 +538,7 @@ impl Op for R {
             return Err(Error::Shape);
         };
         let [_, n, k] = state(cx, packed, coefficients)?;
-        y.push(matrix_like(packed, k, n));
+        push_matrix(y, packed, k, n);
         Ok(())
     }
 
@@ -565,7 +566,8 @@ impl QColumns {
         let ([packed, coefficients], [q]) = (x, y) else {
             return Err(Error::Shape);
         };
-        let (mut packed, mut coefficients) = (Source::new(packed)?, Source::new(coefficients)?);
+        let mut packed = Source::new(packed)?;
+        let mut coefficients = Source::new(coefficients)?;
         let (rows, cols, batch) = packed.matrices()?;
         let mut q = Slots::<T>::new(q)?;
         provide(e, |exec, mut work| {
@@ -605,7 +607,7 @@ impl Op for QColumns {
         let [m, ..] = state(cx, packed, coefficients)?;
         cx.at_least(m, Dim::new(self.end))?;
         let columns = cx.sub(Dim::new(self.end), Dim::new(self.start))?;
-        y.push(matrix_like(packed, m, columns));
+        push_matrix(y, packed, m, columns);
         Ok(())
     }
 
@@ -676,7 +678,7 @@ impl Op for ApplyQ {
         };
         let [m, _, k] = state(cx, packed, coefficients)?;
         let width = block_columns(cx, packed, block, k)?;
-        y.push(matrix_like(packed, m, width));
+        push_matrix(y, packed, m, width);
         Ok(())
     }
 

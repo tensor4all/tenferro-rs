@@ -11,7 +11,7 @@ use tlinalg::Op as Provider;
 use crate::{
     error::failed,
     kernel::{
-        dispatch, dtype_of, matrix, matrix_like, provide, real, scratch, square, vector_like,
+        dispatch, dtype_of, matrix, provide, push_matrix, push_vector, real, scratch, square,
         Scalar, Slots, Source,
     },
     options::{SvdShape, Uplo, VectorGauge},
@@ -120,9 +120,9 @@ impl Op for Svd {
             SvdShape::Thin => (k, k),
             SvdShape::Full => (m, n),
         };
-        y.push(matrix_like(a, m, left));
-        y.push(vector_like(a, k, real(a.dtype)?));
-        y.push(matrix_like(a, right, n));
+        push_matrix(y, a, m, left);
+        push_vector(y, a, k, real(a.dtype)?);
+        push_matrix(y, a, right, n);
         Ok(())
     }
 
@@ -187,7 +187,7 @@ impl Op for Svdvals {
         };
         let (m, n) = matrix(a)?;
         let k = cx.min(m, n)?;
-        y.push(vector_like(a, k, real(a.dtype)?));
+        push_vector(y, a, k, real(a.dtype)?);
         Ok(())
     }
 
@@ -286,7 +286,7 @@ impl Op for Eigh {
             return Err(Error::Shape);
         };
         let n = square(cx, a)?;
-        y.push(vector_like(a, n, real(a.dtype)?));
+        push_vector(y, a, n, real(a.dtype)?);
         y.push_like(a);
         Ok(())
     }
@@ -354,7 +354,7 @@ impl Op for Eigvalsh {
             return Err(Error::Shape);
         };
         let n = square(cx, a)?;
-        y.push(vector_like(a, n, real(a.dtype)?));
+        push_vector(y, a, n, real(a.dtype)?);
         Ok(())
     }
 

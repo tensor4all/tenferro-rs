@@ -100,7 +100,7 @@ fn dependent_columns_and_an_append_of_nothing_are_no_special_case() {
     let first = tensor::<f64>(&[3, 2], &real(&[1.0, 2.0, 3.0, 2.0, 4.0, 6.0]));
     let last = tensor::<f64>(&[3, 2], &real(&[0.0, 1.0, -1.0, 2.0, 0.5, 3.0]));
     let qr = HouseholderQr::factor(&mut engine, &first)
-        .and_then(|qr| qr.append(&mut engine, &tensor::<f64>(&[3, 0], &[])))
+        .and_then(|qr| qr.append(&mut engine, tensor::<f64>(&[3, 0], &[])))
         .and_then(|qr| qr.append(&mut engine, &last))
         .unwrap();
     let r = qr.r(&mut engine, QrGauge::Raw).unwrap();
@@ -182,8 +182,8 @@ fn empty<T: Num>() {
         }
     }
     // A product with nothing in the middle is zero.
-    let qr = HouseholderQr::factor(&mut engine, &tensor::<T>(&[3, 0], &[])).unwrap();
-    let y = qr.apply_q(&mut engine, &tensor::<T>(&[0, 2], &[]), QrGauge::Raw);
+    let qr = HouseholderQr::factor(&mut engine, tensor::<T>(&[3, 0], &[])).unwrap();
+    let y = qr.apply_q(&mut engine, tensor::<T>(&[0, 2], &[]), QrGauge::Raw);
     assert_eq!(mats(&y.unwrap())[0], Mat::from_fn(3, 2, |_, _| c(0.0, 0.0)));
 }
 
@@ -215,7 +215,7 @@ fn wrong_operands_are_refused_before_anything_runs() {
     let mut engine = serial();
     let e = &mut engine;
     let of = |dims: &[usize]| tensor::<f64>(dims, &noise::<f64>(0, dims.iter().product()));
-    let qr = HouseholderQr::factor(e, &of(&[4, 2])).unwrap();
+    let qr = HouseholderQr::factor(e, of(&[4, 2])).unwrap();
     // A range beyond the full factor, and a reversed one.
     for columns in [0..5, std::ops::Range { start: 3, end: 1 }] {
         let q = qr.q_columns(e, columns, QrGauge::Raw);
@@ -227,16 +227,16 @@ fn wrong_operands_are_refused_before_anything_runs() {
     assert!(matches!(apply_q(e, &of(&[2])), Err(Error::Shape)));
     assert!(matches!(apply_q(e, &of(&[2, 1, 1])), Err(Error::Shape)));
     assert!(matches!(apply_q(e, &single), Err(Error::Unsupported)));
-    assert!(matches!(qr.append(e, &of(&[3, 1])), Err(Error::Shape)));
+    assert!(matches!(qr.append(e, of(&[3, 1])), Err(Error::Shape)));
     assert!(matches!(qr.append(e, &single), Err(Error::Unsupported)));
     let integers = Tensor::new([2, 2], &[1_i64, 2, 3, 4]).unwrap();
     let refused = HouseholderQr::factor(e, &integers);
     assert!(matches!(refused, Err(Error::Unsupported)));
     assert!(matches!(
-        HouseholderQr::factor(e, &of(&[2])),
+        HouseholderQr::factor(e, of(&[2])),
         Err(Error::Shape)
     ));
     // More columns of `q` than the product can have.
-    let wide = HouseholderQr::from_factors(e, &of(&[2, 3]), &of(&[3, 3]));
+    let wide = HouseholderQr::from_factors(e, of(&[2, 3]), of(&[3, 3]));
     assert!(matches!(wide, Err(Error::Shape)));
 }
