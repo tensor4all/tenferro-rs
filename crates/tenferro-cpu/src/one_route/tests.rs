@@ -283,6 +283,33 @@ fn the_token_of_a_lane_ends_with_its_scope() {
 }
 
 #[test]
+fn host_combine_runs_on_the_engine_through_the_combine_op() {
+    use tenferro_core::op::{run_into_with_modes, Combine};
+    use tenferro_core::target::{Coeff, TargetMode};
+    use tenferro_core::tensor::Tensor;
+
+    let mut engine = if cfg!(miri) { serial() } else { pooled(2) };
+    let x = Tensor::new([2], &[1.0, 2.0]).unwrap().into_dyn();
+    let mut y = Tensor::new([2], &[10.0, 20.0]).unwrap().into_dyn();
+    let mode = [TargetMode::Combine {
+        alpha: Coeff::real(2.0),
+        beta: Coeff::real(3.0),
+    }];
+    run_into_with_modes(
+        &Combine,
+        &mut engine,
+        [&x],
+        std::slice::from_mut(&mut y),
+        &mode,
+    )
+    .unwrap();
+    assert_eq!(
+        y.map().unwrap().host::<f64>().unwrap().data(),
+        &[32.0, 64.0]
+    );
+}
+
+#[test]
 fn a_pool_that_cannot_be_reserved_leaves_a_serial_engine_and_a_warning() {
     if cfg!(miri) {
         return;
