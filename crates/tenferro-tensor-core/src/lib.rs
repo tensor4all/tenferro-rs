@@ -33,6 +33,10 @@ mod scalar_set;
 mod shape_count;
 #[cfg(test)]
 mod shape_count_tests;
+// Proved compact column-major stride arithmetic (#3482 part 1).
+mod strides;
+#[cfg(test)]
+mod strides_tests;
 
 pub use axis::{normalize_axes, normalize_axis, AxisVec};
 pub use error::{ErrorKind, ShapeMismatch, ValidationError, ValidationKind};
@@ -367,6 +371,12 @@ fn checked_logical_element_count(shape: &[usize]) -> Result<usize> {
 )]
 /// Return compact column-major strides for a shape.
 ///
+/// On success the output length is the rank and entry `i` is the exact product
+/// of the extents before `i` (one for `i == 0`). Failure is reported exactly
+/// when some extent exceeds `isize::MAX` or some running product (including the
+/// final multiplication) exceeds `isize::MAX`. Thin adapter over the proved
+/// `strides::checked_col_major_strides`.
+///
 /// # Examples
 ///
 /// ```rust
@@ -382,14 +392,9 @@ fn checked_logical_element_count(shape: &[usize]) -> Result<usize> {
 /// cannot be represented by the metadata arithmetic.
 pub fn col_major_strides(shape: &[usize]) -> Result<StrideVec> {
     let mut strides = StrideVec::new();
-    let mut stride = 1isize;
-    for &extent in shape {
-        strides.push(stride);
-        let extent = isize::try_from(extent).map_err(|_| ValidationError::IntegerOverflow)?;
-        stride = stride
-            .checked_mul(extent)
-            .ok_or(ValidationError::IntegerOverflow)?;
-    }
+    strides.resize(shape.len(), 0);
+    strides::checked_col_major_strides(shape, strides.as_mut_slice())
+        .ok_or(ValidationError::IntegerOverflow)?;
     Ok(strides)
 }
 

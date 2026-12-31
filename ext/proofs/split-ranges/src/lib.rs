@@ -1,9 +1,11 @@
 //! Creusot proof harness for `tenferro_tensor`'s contiguous mutable split
-//! (#2682) and `tenferro_tensor_core`'s shape count arithmetic (#3244).
+//! (#2682), `tenferro_tensor_core`'s shape count arithmetic (#3244), and its
+//! compact column-major stride arithmetic (#3482 part 1).
 //!
 //! The verified code is not a copy: this crate compiles the shipped modules
-//! `crates/tenferro-tensor/src/types/split_ranges.rs` and
-//! `crates/tenferro-tensor-core/src/shape_count.rs` directly, so the proved
+//! `crates/tenferro-tensor/src/types/split_ranges.rs`,
+//! `crates/tenferro-tensor-core/src/shape_count.rs`, and
+//! `crates/tenferro-tensor-core/src/strides.rs` directly, so the proved
 //! contracts are the ones the kernels run against. Proving the whole
 //! `tenferro-tensor` crate is not an option today because its derived
 //! `PartialEq`/`Debug` impls need `DeepModel` under `cfg(creusot)`, which is
@@ -23,9 +25,21 @@
 //! mutant without the zero precheck is rejected.
 //!
 //! Not proved: the `Result` adapters (ordinary tests in
-//! `crates/tenferro-tensor-core/src/shape_count_tests.rs`), strides, offsets
-//! and storage bounds. Next candidate: stride representability in
-//! `col_major_strides`.
+//! `crates/tenferro-tensor-core/src/shape_count_tests.rs`), offsets and storage
+//! bounds.
+//!
+//! # Verified boundary of the stride proof (#3482 part 1)
+//!
+//! Proved: `strides::checked_col_major_strides` writes `stride_prefix_product(shape, i)`
+//! at each axis and returns `Some(())` iff every extent and every left-to-right
+//! running product fits in `isize`. It returns `None` iff some extent exceeds
+//! `isize::MAX` or some non-empty prefix product exceeds `isize::MAX`, including
+//! an unrepresentable extent after a zero and an overflow before a later zero.
+//! The public `col_major_strides` adapter (`StrideVec` sizing and error mapping)
+//! is covered by ordinary tests in
+//! `crates/tenferro-tensor-core/src/strides_tests.rs`.
+//!
+//! Not proved: offsets, reachable bounds and byte-range overlap (#3482 parts 2-3).
 
 // The included module's specifications only name `creusot_std` under
 // `cfg(creusot)`; this keeps the dependency used in a plain `cargo build`.
@@ -44,3 +58,8 @@ mod split_ranges;
 #[allow(dead_code)]
 #[path = "../../../../crates/tenferro-tensor-core/src/shape_count.rs"]
 mod shape_count;
+
+// Compact column-major strides: the arithmetic behind `col_major_strides`.
+#[allow(dead_code)]
+#[path = "../../../../crates/tenferro-tensor-core/src/strides.rs"]
+mod strides;
