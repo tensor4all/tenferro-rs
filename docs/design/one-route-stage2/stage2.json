@@ -115,6 +115,12 @@
       ]
     },
     {
+      "closing_stage": 3,
+      "family": "main change since 99666418e: eager inline storage and allocation tests (#3452, #3451)",
+      "reason": "AD port; old eager inline-storage functions and allocation tests (crates/tenferro-ad/src/eager.rs, crates/tenferro-ad/src/eager/tests.rs, crates/tenferro-ad/tests/eager_percall_allocs.rs)",
+      "suites": []
+    },
+    {
       "closing_stage": 2,
       "family": "main changes since 99666418e: positive-diagonal QR (#3491) and safe erased strided descriptor constructors (#3492)",
       "reason": "stage 2 CPU breadth (linalg CPU rows and tenferro-cpu descriptors)",
@@ -127,6 +133,12 @@
       "closing_stage": 5,
       "family": "main changes since 99666418e: cuTENSOR plan tracking, unused cuBLAS GEMM wrapper deletion, zero-column LU permutation and Forge doctest pin (#3457, #3472, #3485, #3484, #3490)",
       "reason": "GPU breadth; the CPU baseline has no GPU rows",
+      "suites": []
+    },
+    {
+      "closing_stage": 1,
+      "family": "main changes since 99666418e: compact column-major stride and reachable-bounds proofs (#3489, #3496)",
+      "reason": "no port: stage 1 owns the new-route coverage (tenferro-core Layout::compact/Layout::new/span and crates/tenferro-core/tests/layout.rs); the old-crate proof modules and Rust tests (strides_tests.rs, reachable_tests.rs) are not ported and stay as reference tests until the old crates retire in stage 7",
       "suites": []
     }
   ],
