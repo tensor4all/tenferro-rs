@@ -4,7 +4,7 @@ Contract: [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453). The li
 
 ## Decisions
 
-- **The pool has four slots without a lock instead of one**, as many as the entry keeps outputs inline. With one slot, two of three blocks were taken and returned under the mutex. This is two thirds or more of the gain. The slots take 256 KiB instead of 64 KiB out of the byte limit, and a pool below 512 KiB (before: 128 KiB) uses only its locked list.
+- **The pool has four slots without a lock instead of one**, as many as the entry keeps outputs inline. With one slot, two of three blocks were taken and returned under the mutex. This is 85 to 90 % of the gain for three outputs. The slots take 256 KiB instead of 64 KiB out of the byte limit, and a pool below 512 KiB (before: 128 KiB) uses only its locked list.
 - **`apply_outputs` builds its tensors in the allocation of the result.** `Vec::push` is not used there, because it builds the 256 bytes elsewhere and copies them, which cost 5 ns for each output.
 - **The code that takes the lock is a function of its own.** Inlined, it made the FFT gate about 9 ns slower at n = 4, although it never ran.
 - Rejected: to empty a slot before looking at its block, and to put an unfit block back. It is as fast, but a block that another thread returns in between would be lost.
