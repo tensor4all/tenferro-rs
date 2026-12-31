@@ -1,22 +1,51 @@
 //! Cholesky, and the solution of linear and triangular systems.
 
+use std::mem::MaybeUninit;
+
 use strided_view::{RawStridedMut, RawStridedRef};
+use tcontract_exec::Exec;
 use tenferro_core::{
     engine::{EngineTarget, Execution},
     op::{Alias, Call, Error, Meta, Metas, Op, Operand, Shapes, Support},
     target::{Target, TargetMeta},
-    tensor::TensorError,
+    tensor::{DType, TensorError},
 };
 use tlinalg::{triangular_solve::TriangularSolveFlags, Op as Provider};
 
 use crate::{
-    error::failed,
     kernel::{
-        assume_init, count, elements, in_place, overwrite_only, part, provide, run, same_batch,
-        scratch, square, Axes, Kernel, Scalar, Slots, Source,
+        assume_init, batch_of, count, elements, in_place, in_place_view, overwrite_only, part,
+        provide, run, run_with_parts, run_workspace, same_batch, square, Axes, Kernel, Scalar,
+        Slots, Source,
     },
     options::{Diag, MatOp, Side, Uplo},
 };
+
+/// Writes the conjugate transpose of every `n x n` matrix in `lower` into `slots`.
+#[inline]
+fn adjoint_into<T: Scalar>(
+    lower: &[T],
+    slots: &mut [MaybeUninit<T>],
+    n: usize,
+    batch: usize,
+    exec: &mut Exec<'_>,
+) -> Result<(), Error> {
+    let dims = [n, n, batch];
+    let (rows, matrices) = (n as isize, (n * n) as isize);
+    let (by_row, by_column) = ([rows, 1, matrices], [1, rows, matrices]);
+    // INVARIANT: `lower.len() == slots.len() == n * n * batch`, so both
+    // `[n, n, batch]` layouts cover `0..(n * n * batch)` without aliasing.
+    // SAFETY: every reachable index lies in `lower` / `slots`.
+    let adjoint = unsafe { RawStridedRef::new_unchecked(lower, &dims, &by_row, 0) };
+    let mut upper = unsafe { RawStridedMut::new_unchecked(slots, &dims, &by_column, 0) };
+    strided_basic::replay_map_raw_uninit(
+        &mut upper,
+        &adjoint,
+        |value: T| value.conjugate(),
+        exec.token(),
+    )
+    .map_err(|error| Error::from(TensorError::from(error)))
+}
 
 /// Cholesky factor of a batch of Hermitian positive definite matrices
 /// `[n, n, batch...]`.
@@ -42,16 +71,15 @@ pub struct Cholesky {
     pub uplo: Uplo,
 }
 
-impl Kernel for Cholesky {
-    fn host<T: Scalar>(
+impl Cholesky {
+    #[cold]
+    #[inline(never)]
+    fn host_copied<T: Scalar>(
         &self,
         e: &mut Execution<'_>,
-        x: &[Operand<'_>],
-        y: &mut [Target<'_>],
+        a: &Operand<'_>,
+        factor: &mut Target<'_>,
     ) -> Result<(), Error> {
-        let ([a], [factor]) = (x, y) else {
-            return Err(Error::Shape);
-        };
         let mut a = Source::new(a)?;
         let (n, _, batch) = a.matrices()?;
         let mut factor = Slots::<T>::new(factor)?;
@@ -62,38 +90,81 @@ impl Kernel for Cholesky {
         provide(e, |exec, mut work| {
             let copied = a.plan::<T>()?;
             work.count_packed(a.copies());
-            let bytes = tlinalg::cholesky::cholesky_workspace::<T>(n, batch, exec);
             let slots = factor.slots();
             let len = slots.len();
             let lower = match self.uplo {
                 Uplo::Lower => 0,
                 Uplo::Upper => part::<T>(len)?,
             };
-            let parts = [copied, lower];
-            let ([copied, lower], workspace) = scratch(&mut work, parts, bytes.map_err(failed)?)?;
-            let a = a.read::<T>(copied, exec)?;
+            run_with_parts(
+                &mut work,
+                exec,
+                [copied, lower],
+                |exec, [copied, lower], workspace| {
+                    let a = a.read::<T>(copied, exec)?;
+                    let op = Provider::Cholesky;
+                    if self.uplo == Uplo::Lower {
+                        tlinalg::cholesky::cholesky_into(op, a, slots, workspace, exec)?;
+                        return Ok(());
+                    }
+                    let lower = elements::<T>(lower, len)?;
+                    tlinalg::cholesky::cholesky_into(op, a, lower, workspace, exec)?;
+                    // SAFETY: the provider wrote every element.
+                    let lower = unsafe { assume_init(lower) };
+                    adjoint_into(lower, slots, n, batch, exec)?;
+                    Ok(())
+                },
+            )
+        })?;
+        // SAFETY (K2): the provider, or the copy of its result, wrote every
+        // element.
+        unsafe { factor.finish() };
+        Ok(())
+    }
+}
+
+impl Kernel for Cholesky {
+    fn host<T: Scalar>(
+        &self,
+        e: &mut Execution<'_>,
+        x: &[Operand<'_>],
+        y: &mut [Target<'_>],
+    ) -> Result<(), Error> {
+        let ([a], [factor]) = (x, y) else {
+            return Err(Error::Shape);
+        };
+        let Some(view) = in_place_view(a) else {
+            return self.host_copied::<T>(e, a, factor);
+        };
+        let [n, _, batch @ ..] = view.layout().dims() else {
+            return Err(Error::Shape);
+        };
+        let (n, batch) = (*n, batch_of(batch));
+        let mut factor = Slots::<T>::new(factor)?;
+        if n == 0 || batch == 0 {
+            factor.write_none();
+            return Ok(());
+        }
+        let guard = view.map()?;
+        let raw = guard.host::<T>()?;
+        let slots = factor.slots();
+        provide(e, |exec, mut work| {
             let op = Provider::Cholesky;
             if self.uplo == Uplo::Lower {
-                return tlinalg::cholesky::cholesky_into(op, a, slots, workspace, exec)
-                    .map_err(failed);
+                return run_workspace(&mut work, exec, |exec, workspace| {
+                    tlinalg::cholesky::cholesky_into(op, raw, slots, workspace, exec)
+                });
             }
-            let lower = elements::<T>(lower, len)?;
-            tlinalg::cholesky::cholesky_into(op, a, lower, workspace, exec).map_err(failed)?;
-            // SAFETY: the provider wrote every element.
-            let lower = unsafe { assume_init(lower) };
-            let dims = [n, n, batch];
-            let (rows, matrices) = (n as isize, (n * n) as isize);
-            let (by_row, by_column) = ([rows, 1, matrices], [1, rows, matrices]);
-            let adjoint = RawStridedRef::new(lower, &dims, &by_row, 0);
-            let upper = RawStridedMut::new(slots, &dims, &by_column, 0);
-            strided_basic::replay_map_raw_uninit(
-                &mut upper.map_err(TensorError::from)?,
-                &adjoint.map_err(TensorError::from)?,
-                |value: T| value.conjugate(),
-                exec.token(),
-            )
-            .map_err(TensorError::from)?;
-            Ok(())
+            let len = slots.len();
+            let lower = part::<T>(len)?;
+            run_with_parts(&mut work, exec, [lower], |exec, [lower], workspace| {
+                let lower = elements::<T>(lower, len)?;
+                tlinalg::cholesky::cholesky_into(op, raw, lower, workspace, exec)?;
+                // SAFETY: the provider wrote every element.
+                let lower = unsafe { assume_init(lower) };
+                adjoint_into(lower, slots, n, batch, exec)?;
+                Ok(())
+            })
         })?;
         // SAFETY (K2): the provider, or the copy of its result, wrote every
         // element.
@@ -182,6 +253,42 @@ pub struct Solve {
     pub transpose: bool,
 }
 
+impl Solve {
+    #[cold]
+    #[inline(never)]
+    fn solve_copied<T: Scalar>(
+        &self,
+        e: &mut Execution<'_>,
+        a: &Operand<'_>,
+        values: &mut [T],
+        dims: &[usize],
+        strides: &[isize],
+    ) -> Result<(), Error> {
+        let mut a = Source::new(a)?;
+        provide(e, |exec, mut work| {
+            let copied = a.plan::<T>()?;
+            work.count_packed(a.copies());
+            run_with_parts(&mut work, exec, [copied], |exec, [copied], workspace| {
+                let a = a.read::<T>(copied, exec)?;
+                // INVARIANT: `dims` and `strides` describe the compact column-major
+                // buffer `values`.
+                // SAFETY: every reachable index lies in `values`.
+                let rhs = unsafe { RawStridedMut::new_unchecked(values, dims, strides, 0) };
+                tlinalg::lu::solve_into(
+                    Provider::Solve,
+                    a,
+                    None,
+                    rhs,
+                    self.transpose,
+                    workspace,
+                    exec,
+                )?;
+                Ok(())
+            })
+        })
+    }
+}
+
 impl Kernel for Solve {
     fn host<T: Scalar>(
         &self,
@@ -192,15 +299,17 @@ impl Kernel for Solve {
         let ([a, b], [x]) = (x, y) else {
             return Err(Error::Shape);
         };
-        let mut a = Source::new(a)?;
+        let a_dims = match a {
+            Operand::Read { view, .. } => view.layout().dims(),
+            Operand::InTarget { .. } => return Err(Error::Unsupported),
+        };
         // The rest of the shape is that of the matrices.
-        let mut dims: Axes<usize> = a.dims().iter().copied().collect();
+        let mut dims: Axes<usize> = a_dims.iter().copied().collect();
         dims[1] = if x.layout().dims().len() < dims.len() {
             1
         } else {
             x.layout().dims()[1]
         };
-        let (n, nrhs) = (dims[0], dims[1]);
         if let Operand::Read { view, .. } = b {
             if !view.layout().is_contiguous() {
                 e.count_packed(count(view.layout()));
@@ -210,7 +319,6 @@ impl Kernel for Solve {
             if values.is_empty() {
                 return Ok(());
             }
-            let batch = dims[2..].iter().product();
             let mut stride = 1;
             let strides: Axes<isize> = dims
                 .iter()
@@ -219,18 +327,27 @@ impl Kernel for Solve {
                     std::mem::replace(&mut stride, next)
                 })
                 .collect();
-            let values =
-                RawStridedMut::new(values, &dims, &strides, 0).map_err(TensorError::from)?;
+            let Some(view) = in_place_view(a) else {
+                return self.solve_copied::<T>(e, a, values, &dims, &strides);
+            };
+            let guard = view.map()?;
+            let raw = guard.host::<T>()?;
             provide(e, |exec, mut work| {
-                let copied = a.plan::<T>()?;
-                work.count_packed(a.copies());
-                let bytes =
-                    tlinalg::lu::lu_solve_workspace::<T>(n, nrhs, self.transpose, batch, exec);
-                let ([copied], workspace) = scratch(&mut work, [copied], bytes.map_err(failed)?)?;
-                let a = a.read::<T>(copied, exec)?;
-                let op = Provider::Solve;
-                tlinalg::lu::solve_into(op, a, None, values, self.transpose, workspace, exec)
-                    .map_err(failed)
+                run_workspace(&mut work, exec, |exec, workspace| {
+                    // INVARIANT: `dims` and `strides` describe the compact
+                    // column-major buffer `values`.
+                    // SAFETY: every reachable index lies in `values`.
+                    let rhs = unsafe { RawStridedMut::new_unchecked(values, &dims, &strides, 0) };
+                    tlinalg::lu::solve_into(
+                        Provider::Solve,
+                        raw,
+                        None,
+                        rhs,
+                        self.transpose,
+                        workspace,
+                        exec,
+                    )
+                })
             })
         })
     }
@@ -285,16 +402,16 @@ pub struct TriangularSolve {
     pub diag: Diag,
 }
 
-impl Kernel for TriangularSolve {
-    fn host<T: Scalar>(
+impl TriangularSolve {
+    #[cold]
+    #[inline(never)]
+    fn host_copied<T: Scalar>(
         &self,
         e: &mut Execution<'_>,
-        x: &[Operand<'_>],
-        y: &mut [Target<'_>],
+        a: &Operand<'_>,
+        b: &Operand<'_>,
+        x: &mut Target<'_>,
     ) -> Result<(), Error> {
-        let ([a, b], [x]) = (x, y) else {
-            return Err(Error::Shape);
-        };
         let mut a = Source::new(a)?;
         if self.op == MatOp::Adjoint {
             a = a.conjugated();
@@ -305,8 +422,6 @@ impl Kernel for TriangularSolve {
             x.write_none();
             return Ok(());
         }
-        let (n, _, batch) = a.matrices()?;
-        let (rows, columns, _) = b.matrices()?;
         let flags = TriangularSolveFlags {
             left_side: self.side == Side::Left,
             lower: self.uplo == Uplo::Lower,
@@ -316,20 +431,83 @@ impl Kernel for TriangularSolve {
         provide(e, |exec, mut work| {
             let parts = [a.plan::<T>()?, b.plan::<T>()?];
             work.count_packed(a.copies() + b.copies());
-            let bytes = tlinalg::triangular_solve::triangular_solve_workspace::<T>(
-                n, rows, columns, flags, batch, exec,
-            );
-            let ([a_copy, b_copy], workspace) = scratch(&mut work, parts, bytes.map_err(failed)?)?;
-            tlinalg::triangular_solve::triangular_solve_into(
-                Provider::TriangularSolve,
-                a.read::<T>(a_copy, exec)?,
-                b.read::<T>(b_copy, exec)?,
-                flags,
-                x.slots(),
-                workspace,
+            run_with_parts(
+                &mut work,
                 exec,
+                parts,
+                |exec, [a_copy, b_copy], workspace| {
+                    tlinalg::triangular_solve::triangular_solve_into(
+                        Provider::TriangularSolve,
+                        a.read::<T>(a_copy, exec)?,
+                        b.read::<T>(b_copy, exec)?,
+                        flags,
+                        x.slots(),
+                        workspace,
+                        exec,
+                    )?;
+                    Ok(())
+                },
             )
-            .map_err(failed)
+        })?;
+        // SAFETY (K2): the provider succeeded, so every element is written.
+        unsafe { x.finish() };
+        Ok(())
+    }
+}
+
+impl Kernel for TriangularSolve {
+    fn host<T: Scalar>(
+        &self,
+        e: &mut Execution<'_>,
+        x: &[Operand<'_>],
+        y: &mut [Target<'_>],
+    ) -> Result<(), Error> {
+        let ([a, b], [x]) = (x, y) else {
+            return Err(Error::Shape);
+        };
+        let is_complex = matches!(T::TYPE, DType::C32 | DType::C64);
+        let a_view = match *a {
+            Operand::Read { view, conj }
+                if !((conj && is_complex) ^ (self.op == MatOp::Adjoint && is_complex))
+                    && !view.layout().strides().iter().any(|&stride| stride < 0) =>
+            {
+                Some(view)
+            }
+            _ => None,
+        };
+        let (Some(a_view), Some(b_view)) = (a_view, in_place_view(b)) else {
+            return self.host_copied::<T>(e, a, b, x);
+        };
+        let [rows, columns, batch @ ..] = b_view.layout().dims() else {
+            return Err(Error::Shape);
+        };
+        let mut x = Slots::<T>::new(x)?;
+        if *rows == 0 || *columns == 0 || batch_of(batch) == 0 {
+            x.write_none();
+            return Ok(());
+        }
+        let flags = TriangularSolveFlags {
+            left_side: self.side == Side::Left,
+            lower: self.uplo == Uplo::Lower,
+            transpose_a: self.op != MatOp::None,
+            unit_diagonal: self.diag == Diag::Unit,
+        };
+        let a_guard = a_view.map()?;
+        let b_guard = b_view.map()?;
+        let a_raw = a_guard.host::<T>()?;
+        let b_raw = b_guard.host::<T>()?;
+        provide(e, |exec, mut work| {
+            run_workspace(&mut work, exec, |exec, workspace| {
+                tlinalg::triangular_solve::triangular_solve_into(
+                    Provider::TriangularSolve,
+                    a_raw,
+                    b_raw,
+                    flags,
+                    x.slots(),
+                    workspace,
+                    exec,
+                )
+            })
         })?;
         // SAFETY (K2): the provider succeeded, so every element is written.
         unsafe { x.finish() };

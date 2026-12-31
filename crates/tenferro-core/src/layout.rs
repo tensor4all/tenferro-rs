@@ -542,33 +542,68 @@ impl Layout {
     /// let layout = Layout::new(&[2], &[-1], 1).unwrap();
     /// assert_eq!(layout.raw_ref(&[1, 2]).unwrap().offset(), 1);
     /// ```
+    #[inline]
     pub fn raw_ref<'a, T>(&'a self, data: &'a [T]) -> strided_view::Result<RawStridedRef<'a, T>> {
-        RawStridedRef::new(data, self.dims(), self.strides(), self.offset)
+        if self.count != 0 && self.end > data.len() {
+            return Err(strided_view::StridedError::OffsetOverflow);
+        }
+        // INVARIANT: `Layout` validated `dims`/`strides`/`offset` at
+        // construction (`Layout::new`/`set_compact`), so every reachable index
+        // lies in `self.start..self.end` (empty when `self.count == 0`), and
+        // `self.end <= data.len()` above bounds all reachable indices.
+        // SAFETY: every index reachable by `dims`/`strides` from `offset` lies
+        // inside `data`.
+        Ok(unsafe {
+            RawStridedRef::new_unchecked(data, self.dims(), self.strides(), self.offset)
+        })
     }
 
-    /// Describes `data`, the elements of the span that starts at `start`.
+    /// Describes `data`, the elements of `self.span()`.
+    #[inline]
     pub(crate) fn raw_span_ref<'a, T>(
         &'a self,
         data: &'a [T],
-        start: usize,
     ) -> strided_view::Result<RawStridedRef<'a, T>> {
-        // `span` starts at or below the offset, and both are non-negative.
-        RawStridedRef::new(
-            data,
-            self.dims(),
-            self.strides(),
-            self.offset - start as isize,
-        )
+        if self.count != 0 && self.end - self.start > data.len() {
+            return Err(strided_view::StridedError::OffsetOverflow);
+        }
+        // INVARIANT: `Layout` validated every reachable index in
+        // `self.start..self.end` with `0 <= self.start <= self.offset`, so
+        // shifting by `self.start` places every reachable index in
+        // `0..(self.end - self.start) <= data.len()`.
+        // SAFETY: every index reachable by `dims`/`strides` from
+        // `self.offset - self.start` lies inside `data`.
+        Ok(unsafe {
+            RawStridedRef::new_unchecked(
+                data,
+                self.dims(),
+                self.strides(),
+                self.offset - self.start as isize,
+            )
+        })
     }
 
     /// The mutable counterpart of [`Self::raw_span_ref`].
+    #[inline]
     pub(crate) fn raw_span_mut<'a, T>(
         &'a self,
         data: &'a mut [T],
-        start: usize,
     ) -> strided_view::Result<RawStridedMut<'a, T>> {
-        let offset = self.offset - start as isize;
-        RawStridedMut::new(data, self.dims(), self.strides(), offset)
+        if self.count != 0 && self.end - self.start > data.len() {
+            return Err(strided_view::StridedError::OffsetOverflow);
+        }
+        // INVARIANT: as `raw_span_ref` above; callers (`HostMutGuard::raw` and
+        // `target::replay`) hold exclusive access over an injective layout.
+        // SAFETY: every index reachable by `dims`/`strides` from
+        // `self.offset - self.start` lies inside `data`.
+        Ok(unsafe {
+            RawStridedMut::new_unchecked(
+                data,
+                self.dims(),
+                self.strides(),
+                self.offset - self.start as isize,
+            )
+        })
     }
 
     /// Borrows an exclusive initialised slice as a checked mutable descriptor.
@@ -584,11 +619,22 @@ impl Layout {
     /// let layout = Layout::compact(&[2]).unwrap();
     /// assert!(layout.raw_mut(&mut [1]).is_err());
     /// ```
+    #[inline]
     pub fn raw_mut<'a, T>(
         &'a self,
         data: &'a mut [T],
     ) -> strided_view::Result<RawStridedMut<'a, T>> {
-        RawStridedMut::new(data, self.dims(), self.strides(), self.offset)
+        if self.count != 0 && self.end > data.len() {
+            return Err(strided_view::StridedError::OffsetOverflow);
+        }
+        // INVARIANT: `Layout` validated every reachable index in
+        // `self.start..self.end` at construction, and `self.end <= data.len()`
+        // when non-empty.
+        // SAFETY: every index reachable by `dims`/`strides` from `offset` lies
+        // inside `data`.
+        Ok(unsafe {
+            RawStridedMut::new_unchecked(data, self.dims(), self.strides(), self.offset)
+        })
     }
 
     /// Copies geometry from an immutable host descriptor.

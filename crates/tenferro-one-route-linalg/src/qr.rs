@@ -11,8 +11,9 @@ use tlinalg::Op as Provider;
 use crate::{
     error::{failed, tolerance, LinalgError},
     kernel::{
-        matrix, overwrite_only, provide, push_matrix, push_scalar, push_vector, run, scratch,
-        Kernel, Scalar, Slots, Source,
+        batch_of, contiguous_view, in_place_view, matrix, overwrite_only, provide, push_matrix,
+        push_scalar, push_vector, run, run_with_parts, run_workspace, Kernel, Scalar, Slots,
+        Source,
     },
     options::QrGauge,
 };
@@ -45,18 +46,17 @@ pub struct Qr {
     pub gauge: QrGauge,
 }
 
-impl Kernel for Qr {
-    fn host<T: Scalar>(
+impl Qr {
+    #[cold]
+    #[inline(never)]
+    fn host_copied<T: Scalar>(
         &self,
         e: &mut Execution<'_>,
-        x: &[Operand<'_>],
-        y: &mut [Target<'_>],
+        a: &Operand<'_>,
+        q: &mut Target<'_>,
+        r: &mut Target<'_>,
     ) -> Result<(), Error> {
-        let ([a], [q, r]) = (x, y) else {
-            return Err(Error::Shape);
-        };
         let mut a = Source::new(a)?;
-        let (m, n, batch) = a.matrices()?;
         let mut q = Slots::<T>::new(q)?;
         let mut r = Slots::<T>::new(r)?;
         if a.is_empty() {
@@ -67,17 +67,72 @@ impl Kernel for Qr {
         provide(e, |exec, mut work| {
             let copied = a.plan::<T>()?;
             work.count_packed(a.copies());
-            let bytes = tlinalg::qr::qr_workspace::<T>(m, n, batch, exec);
-            let ([copied], workspace) = scratch(&mut work, [copied], bytes.map_err(failed)?)?;
-            let a = a.read::<T>(copied, exec)?;
-            let (q, r) = (q.slots(), r.slots());
-            match self.gauge {
-                QrGauge::Raw => tlinalg::qr::qr_into(Provider::Qr, a, q, r, workspace, exec),
-                QrGauge::PositiveDiagonal => {
-                    tlinalg::qr::qr_positive_into(Provider::Qr, a, q, r, workspace, exec)
+            run_with_parts(&mut work, exec, [copied], |exec, [copied], workspace| {
+                let a = a.read::<T>(copied, exec)?;
+                match self.gauge {
+                    QrGauge::Raw => {
+                        tlinalg::qr::qr_into(Provider::Qr, a, q.slots(), r.slots(), workspace, exec)
+                    }
+                    QrGauge::PositiveDiagonal => tlinalg::qr::qr_positive_into(
+                        Provider::Qr,
+                        a,
+                        q.slots(),
+                        r.slots(),
+                        workspace,
+                        exec,
+                    ),
+                }?;
+                Ok(())
+            })
+        })?;
+        // SAFETY (K2): the provider succeeded, so every element is written.
+        unsafe {
+            q.finish();
+            r.finish();
+        }
+        Ok(())
+    }
+}
+
+impl Kernel for Qr {
+    fn host<T: Scalar>(
+        &self,
+        e: &mut Execution<'_>,
+        x: &[Operand<'_>],
+        y: &mut [Target<'_>],
+    ) -> Result<(), Error> {
+        let ([a], [q, r]) = (x, y) else {
+            return Err(Error::Shape);
+        };
+        let Some(view) = in_place_view(a) else {
+            return self.host_copied::<T>(e, a, q, r);
+        };
+        let [m, n, batch @ ..] = view.layout().dims() else {
+            return Err(Error::Shape);
+        };
+        let mut q = Slots::<T>::new(q)?;
+        let mut r = Slots::<T>::new(r)?;
+        if *m == 0 || *n == 0 || batch_of(batch) == 0 {
+            q.write_none();
+            r.write_none();
+            return Ok(());
+        }
+        let guard = view.map()?;
+        let raw = guard.host::<T>()?;
+        provide(e, |exec, mut work| {
+            run_workspace(&mut work, exec, |exec, workspace| match self.gauge {
+                QrGauge::Raw => {
+                    tlinalg::qr::qr_into(Provider::Qr, raw, q.slots(), r.slots(), workspace, exec)
                 }
-            }
-            .map_err(failed)
+                QrGauge::PositiveDiagonal => tlinalg::qr::qr_positive_into(
+                    Provider::Qr,
+                    raw,
+                    q.slots(),
+                    r.slots(),
+                    workspace,
+                    exec,
+                ),
+            })
         })?;
         // SAFETY (K2): the provider succeeded, so every element is written.
         unsafe {
@@ -162,18 +217,18 @@ impl RankRevealingQr {
         let threshold = self.atol.max(self.rtol * magnitude(0));
         Ok((0..k).take_while(|&i| magnitude(i) > threshold).count() as i64)
     }
-}
 
-impl Kernel for RankRevealingQr {
-    fn host<T: Scalar>(
+    #[cold]
+    #[inline(never)]
+    fn host_copied<T: Scalar>(
         &self,
         e: &mut Execution<'_>,
-        x: &[Operand<'_>],
-        y: &mut [Target<'_>],
+        a: &Operand<'_>,
+        q: &mut Target<'_>,
+        r: &mut Target<'_>,
+        permutation: &mut Target<'_>,
+        rank: &mut Target<'_>,
     ) -> Result<(), Error> {
-        let ([a], [q, r, permutation, rank]) = (x, y) else {
-            return Err(Error::Shape);
-        };
         let mut a = Source::new(a)?;
         let (m, n, batch) = a.matrices()?;
         let k = m.min(n);
@@ -192,26 +247,100 @@ impl Kernel for RankRevealingQr {
             // A strided operand is copied, because all of it is screened first.
             let copied = a.plan_slice::<T>()?;
             work.count_packed(a.copies());
-            let bytes = tlinalg::qr::rank_revealing_qr_workspace::<T>(m, n, batch, exec);
-            let ([copied], workspace) = scratch(&mut work, [copied], bytes.map_err(failed)?)?;
-            let a = a.read::<T>(copied, exec)?;
-            if !a.data().iter().all(|value| value.is_finite()) {
-                return Err(LinalgError::NonFinite {
-                    op: PIVOTED,
-                    role: "input",
+            run_with_parts(&mut work, exec, [copied], |exec, [copied], workspace| {
+                let a = a.read::<T>(copied, exec)?;
+                if !a.data().iter().all(|value| value.is_finite()) {
+                    return Err(Error::from(LinalgError::NonFinite {
+                        op: PIVOTED,
+                        role: "input",
+                    })
+                    .into());
                 }
-                .into());
+                tlinalg::qr::rank_revealing_qr_into(
+                    Provider::RankRevealingQr,
+                    a,
+                    q.slots(),
+                    r.slots(),
+                    permutation.slots(),
+                    workspace,
+                    exec,
+                )?;
+                Ok(())
+            })?;
+            // SAFETY: the provider wrote every element of its outputs.
+            let (q, r) = unsafe { (q.written(), r.written()) };
+            for (slot, r) in rank.slots().iter_mut().zip(r.chunks_exact(k * n)) {
+                slot.write(self.rank(r, k)?);
             }
-            tlinalg::qr::rank_revealing_qr_into(
-                Provider::RankRevealingQr,
-                a,
-                q.slots(),
-                r.slots(),
-                permutation.slots(),
-                workspace,
-                exec,
-            )
-            .map_err(failed)?;
+            if self.gauge == QrGauge::PositiveDiagonal {
+                let op = Provider::RankRevealingQr;
+                tlinalg::gauge::qr_positive_diagonal(op, q, r, m, k, n, batch, exec)
+                    .map_err(failed)?;
+            }
+            Ok(())
+        })?;
+        // SAFETY (K2): the provider succeeded, and there is one rank for each
+        // matrix, so every element is written.
+        unsafe {
+            q.finish();
+            r.finish();
+            permutation.finish();
+            rank.finish();
+        }
+        Ok(())
+    }
+}
+
+impl Kernel for RankRevealingQr {
+    fn host<T: Scalar>(
+        &self,
+        e: &mut Execution<'_>,
+        x: &[Operand<'_>],
+        y: &mut [Target<'_>],
+    ) -> Result<(), Error> {
+        let ([a], [q, r, permutation, rank]) = (x, y) else {
+            return Err(Error::Shape);
+        };
+        let Some(view) = contiguous_view(a) else {
+            return self.host_copied::<T>(e, a, q, r, permutation, rank);
+        };
+        let [m, n, batch @ ..] = view.layout().dims() else {
+            return Err(Error::Shape);
+        };
+        let (m, n, batch) = (*m, *n, batch_of(batch));
+        let k = m.min(n);
+        let mut q = Slots::<T>::new(q)?;
+        let mut r = Slots::<T>::new(r)?;
+        let mut permutation = Slots::<i64>::new(permutation)?;
+        let mut rank = Slots::<i64>::new(rank)?;
+        if m == 0 || n == 0 || batch == 0 {
+            q.write_none();
+            r.write_none();
+            permutation.write(|index| (index % n) as i64);
+            rank.write(|_| 0);
+            return Ok(());
+        }
+        let guard = view.map()?;
+        let raw = guard.host::<T>()?;
+        if !raw.data().iter().all(|value| value.is_finite()) {
+            return Err(LinalgError::NonFinite {
+                op: PIVOTED,
+                role: "input",
+            }
+            .into());
+        }
+        provide(e, |exec, mut work| {
+            run_workspace(&mut work, exec, |exec, workspace| {
+                tlinalg::qr::rank_revealing_qr_into(
+                    Provider::RankRevealingQr,
+                    raw,
+                    q.slots(),
+                    r.slots(),
+                    permutation.slots(),
+                    workspace,
+                    exec,
+                )
+            })?;
             // SAFETY: the provider wrote every element of its outputs.
             let (q, r) = unsafe { (q.written(), r.written()) };
             for (slot, r) in rank.slots().iter_mut().zip(r.chunks_exact(k * n)) {

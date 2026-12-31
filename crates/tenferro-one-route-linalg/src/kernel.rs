@@ -14,6 +14,7 @@ use tenferro_core::{
     tensor::{DType, Element, HostGuard, TensorError, View},
 };
 use tenferro_cpu::one_route::CpuExt;
+use crate::error::failed;
 use tinyvec::TinyVec;
 
 /// Extents or axes without an allocation up to rank 8.
@@ -188,6 +189,43 @@ pub(crate) fn provide<R>(
     })
 }
 
+/// Product of the trailing batch dimensions, avoiding a loop for single
+/// matrices (`[]`) and 1D batches (`[b]`).
+#[inline]
+pub(crate) fn batch_of(dims: &[usize]) -> usize {
+    match dims {
+        [] => 1,
+        [b] => *b,
+        rest => rest.iter().product(),
+    }
+}
+
+/// Returns the view when `x` can be read in place by the provider: a borrowed
+/// operand without conjugation and without negative strides.
+#[inline]
+pub(crate) fn in_place_view<'a>(x: &Operand<'a>) -> Option<View<'a>> {
+    let Operand::Read { view, conj: false } = *x else {
+        return None;
+    };
+    if view.layout().strides().iter().any(|&stride| stride < 0) {
+        return None;
+    }
+    Some(view)
+}
+
+/// Returns the view when `x` can be read directly as a contiguous column-major
+/// slice without copying.
+#[inline]
+pub(crate) fn contiguous_view<'a>(x: &Operand<'a>) -> Option<View<'a>> {
+    let Operand::Read { view, conj: false } = *x else {
+        return None;
+    };
+    if !view.layout().is_contiguous() {
+        return None;
+    }
+    Some(view)
+}
+
 /// Bytes of one part of the scratch for `len` elements.
 #[inline]
 pub(crate) fn part<T>(len: usize) -> Result<usize, Error> {
@@ -197,10 +235,122 @@ pub(crate) fn part<T>(len: usize) -> Result<usize, Error> {
 }
 
 /// A part of the scratch, not initialised.
-type Bytes<'w> = &'w mut [MaybeUninit<u8>];
+pub(crate) type Bytes<'w> = &'w mut [MaybeUninit<u8>];
 
-/// Borrows scratch in parts whose sizes come from [`part`], and the workspace
-/// of the provider behind them.
+/// Error from one provider attempt that may need a larger workspace.
+pub(crate) enum AttemptError {
+    Provider(tlinalg::Error),
+    Other(Error),
+}
+
+impl From<tlinalg::Error> for AttemptError {
+    #[inline]
+    fn from(error: tlinalg::Error) -> Self {
+        Self::Provider(error)
+    }
+}
+
+impl From<Error> for AttemptError {
+    #[inline]
+    fn from(error: Error) -> Self {
+        Self::Other(error)
+    }
+}
+
+#[inline]
+fn split_parts<const N: usize>(
+    mut bytes: Bytes<'_>,
+    parts: [usize; N],
+) -> ([Bytes<'_>; N], Bytes<'_>) {
+    let parts = parts.map(|len| {
+        let (first, others) = std::mem::take(&mut bytes).split_at_mut(len);
+        bytes = others;
+        first
+    });
+    (parts, bytes)
+}
+
+/// Runs `attempt` with the engine's kept byte scratch, without querying the
+/// provider for its workspace size first. On `InsufficientWorkspace`, grows
+/// the byte scratch to the reported size and retries once.
+#[inline]
+pub(crate) fn run_workspace<R>(
+    work: &mut Workspace<'_>,
+    exec: &mut Exec<'_>,
+    mut attempt: impl FnMut(&mut Exec<'_>, Bytes<'_>) -> tlinalg::Result<R>,
+) -> Result<R, Error> {
+    let workspace = work.byte_scratch_at_least(0)?;
+    match attempt(exec, workspace) {
+        Ok(value) => Ok(value),
+        Err(tlinalg::Error::InsufficientWorkspace { needed, .. }) => {
+            retry_workspace(work, exec, needed, attempt)
+        }
+        Err(error) => Err(failed(error)),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn retry_workspace<R>(
+    work: &mut Workspace<'_>,
+    exec: &mut Exec<'_>,
+    needed: usize,
+    mut attempt: impl FnMut(&mut Exec<'_>, Bytes<'_>) -> tlinalg::Result<R>,
+) -> Result<R, Error> {
+    let workspace = work.byte_scratch_at_least(needed)?;
+    attempt(exec, workspace).map_err(failed)
+}
+
+/// Runs `attempt` with `parts` carved from the byte scratch and the remaining
+/// kept bytes passed as the provider workspace. On `InsufficientWorkspace`,
+/// grows the byte scratch to `sum(parts) + needed` and retries once.
+#[inline]
+pub(crate) fn run_with_parts<const N: usize, R>(
+    work: &mut Workspace<'_>,
+    exec: &mut Exec<'_>,
+    parts: [usize; N],
+    mut attempt: impl FnMut(&mut Exec<'_>, [Bytes<'_>; N], Bytes<'_>) -> Result<R, AttemptError>,
+) -> Result<R, Error> {
+    let parts_total = parts
+        .iter()
+        .try_fold(0_usize, |sum, &bytes| sum.checked_add(bytes))
+        .ok_or(Error::Tensor(TensorError::HostAllocation))?;
+    let bytes = work.byte_scratch_at_least(parts_total)?;
+    let (slices, workspace) = split_parts(bytes, parts);
+    match attempt(exec, slices, workspace) {
+        Ok(value) => Ok(value),
+        Err(AttemptError::Provider(tlinalg::Error::InsufficientWorkspace { needed, .. })) => {
+            retry_with_parts(work, exec, parts, parts_total, needed, attempt)
+        }
+        Err(AttemptError::Provider(error)) => Err(failed(error)),
+        Err(AttemptError::Other(error)) => Err(error),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn retry_with_parts<const N: usize, R>(
+    work: &mut Workspace<'_>,
+    exec: &mut Exec<'_>,
+    parts: [usize; N],
+    parts_total: usize,
+    needed: usize,
+    mut attempt: impl FnMut(&mut Exec<'_>, [Bytes<'_>; N], Bytes<'_>) -> Result<R, AttemptError>,
+) -> Result<R, Error> {
+    let total = parts_total
+        .checked_add(needed)
+        .ok_or(Error::Tensor(TensorError::HostAllocation))?;
+    let bytes = work.byte_scratch_at_least(total)?;
+    let (slices, workspace) = split_parts(bytes, parts);
+    match attempt(exec, slices, workspace) {
+        Ok(value) => Ok(value),
+        Err(AttemptError::Provider(error)) => Err(failed(error)),
+        Err(AttemptError::Other(error)) => Err(error),
+    }
+}
+
+/// Borrows scratch in parts whose sizes come from [`part`], without a trailing
+/// provider workspace.
 #[inline]
 pub(crate) fn scratch<'w, const N: usize>(
     work: &'w mut Workspace<'_>,
@@ -211,13 +361,8 @@ pub(crate) fn scratch<'w, const N: usize>(
         .iter()
         .try_fold(workspace, |sum, &bytes| sum.checked_add(bytes))
         .ok_or(Error::Tensor(TensorError::HostAllocation))?;
-    let mut rest = work.byte_scratch(total)?;
-    let parts = parts.map(|bytes| {
-        let (first, others) = std::mem::take(&mut rest).split_at_mut(bytes);
-        rest = others;
-        first
-    });
-    Ok((parts, rest))
+    let bytes = work.byte_scratch(total)?;
+    Ok(split_parts(bytes, parts))
 }
 
 /// The first `len` elements of a part of the scratch.
@@ -368,14 +513,18 @@ impl<'a> Source<'a> {
         let source = self.guard.host::<T>()?;
         let source = match &self.changed {
             None => source,
-            // The same elements in another order, so the span is the same.
-            Some(layout) => RawStridedRef::new(
-                source.data(),
-                layout.dims(),
-                layout.strides(),
-                source.offset(),
-            )
-            .map_err(TensorError::from)?,
+            // INVARIANT: `self.changed` was built by `relaid` from `self.view.layout()`,
+            // preserving the exact set of reachable elements in `source.data()`.
+            // SAFETY: every index reachable by `layout` from `source.offset()` lies
+            // inside `source.data()`.
+            Some(layout) => unsafe {
+                RawStridedRef::new_unchecked(
+                    source.data(),
+                    layout.dims(),
+                    layout.strides(),
+                    source.offset(),
+                )
+            },
         };
         match &self.copied {
             None => Ok(source),
@@ -414,8 +563,11 @@ fn copy<'s, T: Scalar>(
 ) -> Result<RawStridedRef<'s, T>, Error> {
     let values = elements::<T>(scratch, count(compact))?;
     {
-        let mut target = RawStridedMut::new(&mut *values, compact.dims(), compact.strides(), 0)
-            .map_err(TensorError::from)?;
+        // INVARIANT: `compact` is `Layout::compact(dims)` and `values.len() == count(compact)`.
+        // SAFETY: every index reachable by `compact` from offset 0 lies in `values`.
+        let mut target = unsafe {
+            RawStridedMut::new_unchecked(&mut *values, compact.dims(), compact.strides(), 0)
+        };
         if conj {
             strided_basic::replay_map_raw_uninit(
                 &mut target,
