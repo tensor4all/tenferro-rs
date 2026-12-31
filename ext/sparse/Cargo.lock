@@ -1065,6 +1065,8 @@ version = "0.19.0"
 dependencies = [
  "hostbuf",
  "num-complex",
+ "num-traits",
+ "strided-basic",
  "strided-view",
  "thiserror 2.0.27",
 ]
