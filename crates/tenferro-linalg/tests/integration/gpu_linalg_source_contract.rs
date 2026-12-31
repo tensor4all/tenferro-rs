@@ -360,6 +360,24 @@ fn gpu_linalg_batched_pointer_offsets_use_checked_arithmetic_contract() {
 }
 
 #[test]
+fn gpu_zero_sized_lu_returns_identity_before_extraction() {
+    let source = linalg_source();
+    let lu = source_section(&source, "fn lu_typed", "fn lu_factor_typed");
+    let empty = source_section(lu, "if has_zero_dim(input.shape())", "lu_factor_typed(");
+    assert_before(empty, "raw.tensor(input)?;", "raw.alloc_output");
+    assert_before(
+        empty,
+        "let p = upload_identity_stack::<T>(backend, &p_shape, OP)?;",
+        "return Ok((p, l, u, parity));",
+    );
+    assert_before(
+        lu,
+        "return Ok((p, l, u, parity));",
+        "build_lu_outputs_device(",
+    );
+}
+
+#[test]
 fn gpu_zero_sized_lu_factor_parity_is_filled_on_device() {
     let source = linalg_source();
     let zero_lu = source_section(
