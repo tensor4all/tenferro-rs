@@ -18,4 +18,5 @@ tinyvec.workspace = true
 tlinalg.workspace = true
 
 [dev-dependencies]
+hostbuf.workspace = true
 threadteam.workspace = true
