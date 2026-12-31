@@ -3,12 +3,16 @@ use std::collections::BTreeSet;
 use tenferro_core::op::Support;
 use tenferro_route_ops::support::{registered_names, registered_set, support_table};
 
-fn capabilities_core_names() -> BTreeSet<String> {
+fn capabilities_text() -> String {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../docs/design/one-route-stage2/capabilities.json"
     );
-    let text = std::fs::read_to_string(path).expect("frozen capability inventory");
+    std::fs::read_to_string(path).expect("frozen capability inventory")
+}
+
+fn capabilities_core_names() -> BTreeSet<String> {
+    let text = capabilities_text();
     let mut names = BTreeSet::new();
     let mut in_core = false;
     for line in text.lines() {
@@ -31,6 +35,40 @@ fn capabilities_core_names() -> BTreeSet<String> {
     names
 }
 
+fn capability_destination_target(name: &str) -> String {
+    let text = capabilities_text();
+    let key = format!("\"{name}\": {{");
+    let start = text.find(&key).expect("destination policy row") + key.len();
+    let mut depth = 1usize;
+    let mut end = start;
+    for (offset, ch) in text[start..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = start + offset;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let block = &text[start..end];
+    let line = block
+        .lines()
+        .find(|line| line.trim_start().starts_with("\"target\":"))
+        .expect("target policy");
+    line.trim_start()
+        .trim_start_matches("\"target\":")
+        .trim()
+        .trim_start_matches('"')
+        .split('"')
+        .next()
+        .expect("quoted target")
+        .to_owned()
+}
+
 #[test]
 fn support_table_matches_the_registered_ops_and_frozen_capabilities() {
     let rows = support_table();
@@ -39,7 +77,7 @@ fn support_table_matches_the_registered_ops_and_frozen_capabilities() {
     assert_eq!(row_names, registered_set());
 
     let names = registered_names();
-    assert_eq!(names.len(), 56, "T4 and T7 op count");
+    assert_eq!(names.len(), 58, "T4, T6 and T7 op count");
     let capabilities = capabilities_core_names();
     for name in &names {
         assert!(
@@ -49,9 +87,28 @@ fn support_table_matches_the_registered_ops_and_frozen_capabilities() {
     }
     for row in &rows {
         assert_eq!(row.host_compact, Support::Native, "{}", row.name);
-        assert_eq!(row.host_staged, Support::WithTemporary, "{}", row.name);
-        assert_eq!(row.host_combine, Support::WithTemporary, "{}", row.name);
+        let native = row.family == "contraction";
+        let expected = if native {
+            Support::Native
+        } else {
+            Support::WithTemporary
+        };
+        assert_eq!(row.host_staged, expected, "{}", row.name);
+        assert_eq!(row.host_combine, expected, "{}", row.name);
         assert_eq!(row.device, Support::Unsupported, "{}", row.name);
+    }
+    for name in ["dot_general", "matmul"] {
+        let row = rows
+            .iter()
+            .find(|row| row.name == name)
+            .expect("contraction row");
+        assert_eq!(row.family, "contraction");
+        assert_eq!(row.host_staged, Support::Native, "{name}");
+        assert_eq!(row.host_combine, Support::Native, "{name}");
+        assert_eq!(
+            capability_destination_target(name),
+            "overwrite, accumulate, scaled"
+        );
     }
 }
 

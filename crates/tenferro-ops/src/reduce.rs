@@ -9,7 +9,7 @@ use strided_kernel::{
 };
 
 use crate::host::{
-    arena_bytes, element_count, gather_conj, map_strided, read_operand, run_op, write_target, Arena,
+    arena_bytes, element_count, gather_conj, map_strided, read, run_op, write_target, Arena,
 };
 use tenferro_core::{
     engine::Workspace,
@@ -286,7 +286,7 @@ impl Reduce {
         let [target] = y else {
             return Err(Error::Shape);
         };
-        let (view, conj) = read_operand(*operand)?;
+        let (view, conj) = read(*operand)?;
         match view.dtype() {
             DType::F32 => run_reduce_typed::<f32>(self, view, conj, target, exec, work),
             DType::F64 => run_reduce_typed::<f64>(self, view, conj, target, exec, work),

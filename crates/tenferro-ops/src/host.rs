@@ -15,6 +15,7 @@ use tenferro_cpu::one_route::CpuExt;
 ///
 /// The hot path of every op is a rank up to eight; keeping the shape and stride
 /// metadata inline keeps a warm call free of heap allocations.
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Buf<T: Copy + Default> {
     Inline { len: usize, data: [T; 8] },
     Heap(Vec<T>),
@@ -61,6 +62,15 @@ impl<T: Copy + Default> Buf<T> {
 
 pub(crate) fn map_strided(error: strided_view::StridedError) -> Error {
     Error::Tensor(TensorError::View(error))
+}
+
+/// Reads a borrowed operand, refusing a donated one (these ops declare no
+/// aliases).
+pub(crate) fn read<'a>(operand: Operand<'a>) -> Result<(View<'a>, bool), Error> {
+    match operand {
+        Operand::Read { view, conj } => Ok((view, conj)),
+        Operand::InTarget { .. } => Err(Error::Unsupported),
+    }
 }
 
 /// A validated operand broadcast onto the output extents.
@@ -364,12 +374,4 @@ pub(crate) fn gather_bool_bytes<'a>(
     }
     // SAFETY: `map_into` wrote every destination byte.
     Ok(unsafe { assume_init_slice(&slots[..len]) })
-}
-
-/// Reads a borrowed operand; a donated operand is refused.
-pub(crate) fn read_operand<'a>(operand: Operand<'a>) -> Result<(View<'a>, bool), Error> {
-    match operand {
-        Operand::Read { view, conj } => Ok((view, conj)),
-        Operand::InTarget { .. } => Err(Error::Unsupported),
-    }
 }

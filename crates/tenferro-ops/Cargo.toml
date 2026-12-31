@@ -12,6 +12,7 @@ publish = false
 name = "tenferro_route_ops"
 
 [dependencies]
+cpueinsum.workspace = true
 elem-simd-math.workspace = true
 libm.workspace = true
 num-complex.workspace = true

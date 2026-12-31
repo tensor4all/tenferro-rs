@@ -7,9 +7,7 @@ use num_traits::Zero;
 use strided_kernel::{Exec, StridedError, StridedView, StridedViewMut};
 
 use crate::analytic::{xlogy, AnalyticElem, PowElem};
-use crate::host::{
-    map_strided, read_operand as read, with_host_exec, write_target, Buf, OperandSpec,
-};
+use crate::host::{map_strided, read, with_host_exec, write_target, Buf, OperandSpec};
 use tenferro_core::{
     op::{Call, Dim, Dims, Error, Meta, Metas, Op, Operand, Shapes},
     target::Target,

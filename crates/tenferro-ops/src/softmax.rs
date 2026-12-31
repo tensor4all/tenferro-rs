@@ -10,7 +10,7 @@ use strided_nn::row::{
 use strided_nn::SoftmaxError;
 
 use crate::host::{
-    arena_bytes, compact_slice, element_count, gather, gather_bool_bytes, read_operand, run_op,
+    arena_bytes, compact_slice, element_count, gather, gather_bool_bytes, read, run_op,
     write_target, Arena,
 };
 use tenferro_core::{
@@ -296,9 +296,9 @@ impl Softmax {
         let [target] = y else {
             return Err(Error::Shape);
         };
-        let (view, _) = read_operand(input)?;
+        let (view, _) = read(input)?;
         let mask_view = match mask {
-            Some(mask) => Some(read_operand(mask)?.0),
+            Some(mask) => Some(read(mask)?.0),
             None => None,
         };
         match view.dtype() {

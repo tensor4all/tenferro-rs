@@ -10,6 +10,7 @@ use tenferro_core::{
 };
 
 use crate::cast::{Cast, Convert};
+use crate::contraction::{DotGeneral, MatMul};
 use crate::map::{BinaryOp, Map, MapOp, TernaryOp};
 use crate::norm::Norm;
 use crate::reduce::Reduce;
@@ -59,6 +60,7 @@ fn family(name: &str) -> &'static str {
         | "reduce_prod_keepdims" => "reduction",
         "softmax" | "log_softmax" | "masked_softmax" | "masked_log_softmax" => "softmax",
         "layer_norm" | "rms_norm" => "normalization",
+        "dot_general" | "matmul" => "contraction",
         _ => "elementwise",
     }
 }
@@ -160,7 +162,7 @@ fn inferred_output<O: Op>(op: &O, inputs: &[Meta]) -> Meta {
 /// ```
 pub fn support_table() -> Vec<SupportRow> {
     let mut rows = Vec::with_capacity(
-        Map::NAMES.len() + 2 + Reduce::NAMES.len() + Softmax::NAMES.len() + Norm::NAMES.len(),
+        Map::NAMES.len() + 4 + Reduce::NAMES.len() + Softmax::NAMES.len() + Norm::NAMES.len(),
     );
     for &name in Map::NAMES {
         let Some(op) = Map::named(name) else {
@@ -174,6 +176,20 @@ pub fn support_table() -> Vec<SupportRow> {
     let output = Meta::new(DType::F64, Dims::new(&[2]));
     rows.push(row("convert", &Convert { to: DType::F64 }, &input, &output));
     rows.push(row("cast", &Cast { to: DType::F64 }, &input, &output));
+    let matrix = Dims::new(&[2, 2]);
+    let matrix_inputs = [
+        Meta::new(DType::F64, matrix.clone()),
+        Meta::new(DType::F64, matrix.clone()),
+    ];
+    let matrix_output = Meta::new(DType::F64, matrix);
+    let dot_general = DotGeneral::new(&[1], &[0], &[], &[]);
+    rows.push(row(
+        "dot_general",
+        &dot_general,
+        &matrix_inputs,
+        &matrix_output,
+    ));
+    rows.push(row("matmul", &MatMul, &matrix_inputs, &matrix_output));
     let reduce_input = [Meta::new(DType::F64, Dims::new(&[2, 3]))];
     for &name in Reduce::NAMES {
         let Some(op) = Reduce::named(name) else {
@@ -214,11 +230,11 @@ pub fn support_table() -> Vec<SupportRow> {
 ///
 /// ```
 /// use tenferro_route_ops::support::registered_names;
-/// assert_eq!(registered_names().len(), 56);
+/// assert_eq!(registered_names().len(), 58);
 /// ```
 pub fn registered_names() -> Vec<&'static str> {
     let mut names: Vec<_> = Map::NAMES.to_vec();
-    names.extend(["convert", "cast"]);
+    names.extend(["convert", "cast", "dot_general", "matmul"]);
     names.extend_from_slice(Reduce::NAMES);
     names.extend_from_slice(Softmax::NAMES);
     names.extend_from_slice(Norm::NAMES);

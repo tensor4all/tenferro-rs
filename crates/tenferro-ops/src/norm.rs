@@ -9,7 +9,7 @@ use strided_nn::row::{
 use strided_nn::NormError;
 
 use crate::host::{
-    arena_bytes, compact_slice, element_count, gather, read_operand, run_op, write_target, Arena,
+    arena_bytes, compact_slice, element_count, gather, read, run_op, write_target, Arena,
 };
 use crate::softmax::RowScalar;
 use tenferro_core::{
@@ -178,17 +178,17 @@ impl Norm {
         let [target] = y else {
             return Err(Error::Shape);
         };
-        let (view, _) = read_operand(x[0])?;
+        let (view, _) = read(x[0])?;
         let mut index = 1;
         let weight = if self.weight {
-            let (view, _) = read_operand(x[index])?;
+            let (view, _) = read(x[index])?;
             index += 1;
             Some(view)
         } else {
             None
         };
         let bias = if self.bias {
-            let (view, _) = read_operand(x[index])?;
+            let (view, _) = read(x[index])?;
             Some(view)
         } else {
             None
