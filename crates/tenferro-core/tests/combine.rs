@@ -122,6 +122,56 @@ fn every_arithmetic_dtype_and_layout_matches_direct_arithmetic() {
     );
 }
 
+/// Every destination layout of `operands`, with each operand: equal strides,
+/// both contiguous, and different orders.
+#[test]
+fn dense_destinations_in_any_order_match_direct_arithmetic() {
+    let c = |re: f64, im: f64| Complex64::new(re, im);
+    let x = [1.0, -2.0, 3.0, 4.0, -5.0, 6.0].map(|v| c(v, v + 1.0));
+    let old = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0].map(|v| c(v, -v));
+    let mut engine = Engine::new(Host);
+    for (alpha, beta) in [
+        (c(1.0, 0.0), c(0.0, 0.0)),
+        (c(2.0, 0.5), c(0.0, 0.0)),
+        (c(1.0, 0.0), c(1.0, 0.0)),
+        (c(2.0, 0.5), c(-0.5, 0.5)),
+    ] {
+        let mode = [TargetMode::Combine {
+            alpha: Coeff::complex(alpha.re, alpha.im),
+            beta: Coeff::complex(beta.re, beta.im),
+        }];
+        for operand in &operands(&x) {
+            for mut y in operands(&old) {
+                let want: Vec<_> = (0..6).map(|i| alpha * x[i] + beta * old[i]).collect();
+                run_into_with_modes(&Combine, &mut engine, [operand], from_mut(&mut y), &mode)
+                    .unwrap();
+                assert_eq!(logical::<Complex64>(&y), want);
+
+                let input = Input::from(operand).conj();
+                run_into(&Combine, &mut engine, [input], from_mut(&mut y)).unwrap();
+                assert_eq!(logical::<Complex64>(&y), x.map(|x| x.conj()));
+            }
+        }
+    }
+}
+
+/// `1 * (inf + 0i)` is `inf + NaN i`; a copy must not multiply.
+#[test]
+fn a_copy_keeps_values_that_are_not_finite() {
+    let mut engine = Engine::new(Host);
+    let x = Tensor::new([1], &[Complex64::new(f64::INFINITY, 0.0)]).unwrap();
+    let mut y = Tensor::new([1], &[Complex64::new(1.0, 1.0)])
+        .unwrap()
+        .into_dyn();
+    let mode = [TargetMode::Combine {
+        alpha: Coeff::real(1.0),
+        beta: Coeff::real(0.0),
+    }];
+    let x = x.into_dyn();
+    run_into_with_modes(&Combine, &mut engine, [&x], from_mut(&mut y), &mode).unwrap();
+    assert_eq!(logical::<Complex64>(&y), logical::<Complex64>(&x));
+}
+
 #[test]
 fn beta_zero_does_not_read_a_nan_destination() {
     let mut engine = Engine::new(Host);

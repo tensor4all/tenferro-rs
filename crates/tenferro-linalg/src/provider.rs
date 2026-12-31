@@ -572,8 +572,10 @@ pub trait LinalgBackend: Engine {
 
     /// Compute public QR outputs `(Q, R)` from a tensor read target with options.
     ///
-    /// Device backends override this hook to keep gauge processing in the input
-    /// placement. The default is appropriate for host backends.
+    /// Backends override this hook to fold gauge handling into the factorization
+    /// (for example CPU via `tlinalg::qr::qr_positive_into`) or keep it in the
+    /// input placement (device backends). The default applies the host gauge
+    /// after [`LinalgBackend::qr_read`].
     ///
     /// # Examples
     ///

@@ -74,6 +74,7 @@ impl Scratch {
         }
     }
 
+    #[inline]
     pub(crate) fn bytes(
         &mut self,
         usage: &mut Usage,
@@ -81,14 +82,7 @@ impl Scratch {
     ) -> Result<&mut [MaybeUninit<u8>], Error> {
         let lines = len.div_ceil(BYTE_ALIGN);
         if self.bytes.len() < lines {
-            // A new buffer, because the old contents mean nothing and growing
-            // in place would copy them.
-            let mut grown = Vec::new();
-            grown
-                .try_reserve_exact(lines)
-                .map_err(|_| TensorError::HostAllocation)?;
-            grown.resize_with(lines, MaybeUninit::uninit);
-            self.bytes = grown;
+            self.grow_bytes(lines)?;
         }
         usage.scratch_bytes = len.max(usage.scratch_bytes);
         let base = self.bytes.as_mut_ptr().cast::<MaybeUninit<u8>>();
@@ -97,5 +91,18 @@ impl Scratch {
         // any of them and has alignment one, and the result borrows `self`
         // exclusively, so nothing else reaches the buffer meanwhile (S6).
         Ok(unsafe { slice::from_raw_parts_mut(base, len) })
+    }
+
+    /// Makes a new buffer, because the old contents mean nothing and growing in
+    /// place would copy them.
+    #[cold]
+    fn grow_bytes(&mut self, lines: usize) -> Result<(), Error> {
+        let mut grown = Vec::new();
+        grown
+            .try_reserve_exact(lines)
+            .map_err(|_| TensorError::HostAllocation)?;
+        grown.resize_with(lines, MaybeUninit::uninit);
+        self.bytes = grown;
+        Ok(())
     }
 }

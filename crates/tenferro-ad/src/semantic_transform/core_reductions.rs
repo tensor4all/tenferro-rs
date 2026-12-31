@@ -137,24 +137,22 @@ pub(super) fn broadcast_reduction_output<E: AdEmitter>(
     input: E::Value,
     axes: &[usize],
 ) -> Result<E::Value, SemanticAdTransformError> {
-    let input_shape = exact_value_shape(
+    let input_shape = value_shape_plan(
         builder,
         input,
         SemanticTransformRole::Vjp,
         "nonlinear reduction input",
     )?;
-    let kept_dims = (0..input_shape.len())
+    let kept_dims = (0..input_shape.shape.len())
         .filter(|axis| !axes.contains(axis))
         .collect();
-    let mut inputs = vec![output];
-    let shape = builder.translate_input_shape_payload(&input_shape, &mut inputs);
-    Ok(builder.add_op(
-        CoreSemanticOp::BroadcastInDim {
-            shape,
-            dims: kept_dims,
-        },
-        &inputs,
-    )?[0])
+    Ok(broadcast_value_in_dim_to_shape(
+        builder,
+        output,
+        &input_shape,
+        kept_dims,
+        input,
+    )?)
 }
 
 fn reduce_prod_derivative_coefficient<E: AdEmitter>(

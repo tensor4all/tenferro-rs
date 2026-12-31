@@ -3,7 +3,8 @@
 //! CPU-owned one-shot elementwise read-into replay.
 
 use strided_kernel::{
-    erased_map_into, erased_zip_into, ErasedMapOp, ErasedZipOp, Exec, KernelDType,
+    erased_map_into, erased_zip_into, ErasedMapOp, ErasedRawStridedMut, ErasedRawStridedPtr,
+    ErasedRawStridedRef, ErasedZipOp, Exec, KernelDType, KernelStorageElement,
 };
 use tenferro_tensor::backend::{validate_read_into_destination, ElementwiseReadOp};
 use tenferro_tensor::{
@@ -13,7 +14,6 @@ use tenferro_tensor::{
 use tinyvec::TinyVec;
 
 use crate::Error;
-use tenferro_cpu_basic::{erased_raw_strided_mut, erased_raw_strided_ptr};
 
 fn validate_elementwise_output_disjoint(
     op: ElementwiseReadOp,
@@ -143,20 +143,7 @@ fn tensor_write_view(out: TensorWrite<'_>) -> crate::Result<TensorViewMut<'_>> {
     }
 }
 
-fn typed_bytes<T>(data: &[T]) -> &[u8] {
-    // SAFETY: u8 has alignment one and the returned bytes retain the shared
-    // lifetime of the typed source slice.
-    unsafe { std::slice::from_raw_parts(data.as_ptr().cast(), std::mem::size_of_val(data)) }
-}
-
-fn typed_bytes_mut<T>(data: &mut [T]) -> &mut [u8] {
-    let len = std::mem::size_of_val(data);
-    // SAFETY: u8 has alignment one and the returned bytes retain the unique
-    // lifetime of the typed destination slice.
-    unsafe { std::slice::from_raw_parts_mut(data.as_mut_ptr().cast(), len) }
-}
-
-fn execute_one_shot_map<T: 'static>(
+fn execute_one_shot_map<T: 'static + KernelStorageElement>(
     dtype: KernelDType,
     op: ErasedMapOp,
     input: TypedTensorView<'_, T>,
@@ -164,43 +151,23 @@ fn execute_one_shot_map<T: 'static>(
     exec: Exec<'_>,
 ) -> crate::Result<()> {
     let input_data = input.host_storage()?;
-    // INVARIANT: dtype and layout come from the same validated typed view, and
-    // its host storage remains borrowed until replay returns.
-    // SAFETY: input_data supplies the pointer and exact byte length; the view
-    // owns the matching shape, signed strides, and in-bounds offset.
-    let input_descriptor = unsafe {
-        erased_raw_strided_ptr(
-            dtype,
-            typed_bytes(input_data),
-            input.shape(),
-            input.strides(),
-            input.offset(),
-        )
-    }
-    .map_err(|error| Error::backend_source("elementwise_read_into", error))?;
+    let input_ref =
+        ErasedRawStridedRef::from_slice(input_data, input.shape(), input.strides(), input.offset())
+            .map_err(|error| Error::backend_source("elementwise_read_into", error))?;
+    let input_descriptor = ErasedRawStridedPtr::from_ref(&input_ref);
 
     let out_dims = TinyVec::<[usize; 8]>::from(out.shape());
     let out_strides = TinyVec::<[isize; 8]>::from(out.strides());
     let out_offset = out.offset();
     let out_data = out.host_storage_mut()?;
-    // INVARIANT: the copied output layout describes this uniquely borrowed
-    // host storage, already validated as disjoint from every input.
-    // SAFETY: the host-storage borrow and validated layout satisfy the adapter contract.
-    let mut out_descriptor = unsafe {
-        erased_raw_strided_mut(
-            dtype,
-            typed_bytes_mut(out_data),
-            &out_dims,
-            &out_strides,
-            out_offset,
-        )
-    }
-    .map_err(|error| Error::backend_source("elementwise_read_into", error))?;
+    let mut out_descriptor =
+        ErasedRawStridedMut::from_slice_mut(out_data, &out_dims, &out_strides, out_offset)
+            .map_err(|error| Error::backend_source("elementwise_read_into", error))?;
     erased_map_into(dtype, op, &mut out_descriptor, &input_descriptor, exec)
         .map_err(|error| Error::backend_source("elementwise_read_into", error))
 }
 
-fn execute_one_shot_zip<T: 'static>(
+fn execute_one_shot_zip<T: 'static + KernelStorageElement>(
     dtype: KernelDType,
     tensor_dtype: DType,
     op: ErasedZipOp,
@@ -210,53 +177,23 @@ fn execute_one_shot_zip<T: 'static>(
     exec: Exec<'_>,
 ) -> crate::Result<()> {
     let lhs_data = lhs.host_storage()?;
-    // INVARIANT: dtype and layout come from the same validated typed view, and
-    // its host storage remains borrowed until replay returns.
-    // SAFETY: lhs_data supplies the pointer and exact byte length; the view
-    // owns the matching shape, signed strides, and in-bounds offset.
-    let lhs_descriptor = unsafe {
-        erased_raw_strided_ptr(
-            dtype,
-            typed_bytes(lhs_data),
-            lhs.shape(),
-            lhs.strides(),
-            lhs.offset(),
-        )
-    }
-    .map_err(|error| Error::backend_source("elementwise_read_into", error))?;
+    let lhs_ref =
+        ErasedRawStridedRef::from_slice(lhs_data, lhs.shape(), lhs.strides(), lhs.offset())
+            .map_err(|error| Error::backend_source("elementwise_read_into", error))?;
+    let lhs_descriptor = ErasedRawStridedPtr::from_ref(&lhs_ref);
     let rhs_data = rhs.host_storage()?;
-    // INVARIANT: dtype and layout come from the same validated typed view, and
-    // its host storage remains borrowed until replay returns.
-    // SAFETY: rhs_data supplies the pointer and exact byte length; the view
-    // owns the matching shape, signed strides, and in-bounds offset.
-    let rhs_descriptor = unsafe {
-        erased_raw_strided_ptr(
-            dtype,
-            typed_bytes(rhs_data),
-            rhs.shape(),
-            rhs.strides(),
-            rhs.offset(),
-        )
-    }
-    .map_err(|error| Error::backend_source("elementwise_read_into", error))?;
+    let rhs_ref =
+        ErasedRawStridedRef::from_slice(rhs_data, rhs.shape(), rhs.strides(), rhs.offset())
+            .map_err(|error| Error::backend_source("elementwise_read_into", error))?;
+    let rhs_descriptor = ErasedRawStridedPtr::from_ref(&rhs_ref);
 
     let out_dims = TinyVec::<[usize; 8]>::from(out.shape());
     let out_strides = TinyVec::<[isize; 8]>::from(out.strides());
     let out_offset = out.offset();
     let out_data = out.host_storage_mut()?;
-    // INVARIANT: the copied output layout describes this uniquely borrowed
-    // host storage, already validated as disjoint from every input.
-    // SAFETY: the host-storage borrow and validated layout satisfy the adapter contract.
-    let mut out_descriptor = unsafe {
-        erased_raw_strided_mut(
-            dtype,
-            typed_bytes_mut(out_data),
-            &out_dims,
-            &out_strides,
-            out_offset,
-        )
-    }
-    .map_err(|error| Error::backend_source("elementwise_read_into", error))?;
+    let mut out_descriptor =
+        ErasedRawStridedMut::from_slice_mut(out_data, &out_dims, &out_strides, out_offset)
+            .map_err(|error| Error::backend_source("elementwise_read_into", error))?;
     erased_zip_into(
         dtype,
         op,

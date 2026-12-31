@@ -9,9 +9,9 @@ use tenferro_runtime::program::{
 };
 use tenferro_runtime::{CacheStats, Error, ErrorPhase, Result};
 
-use crate::semantic_extension::SemanticExtensionRuleSet;
+use crate::semantic_extension::{SemanticExtensionRuleSet, SubprogramAd};
 use crate::semantic_transform::{
-    semantic_jvp, semantic_vjp, SemanticAdProgram, SemanticAdTransformError,
+    semantic_jvp_in, semantic_vjp_in, SemanticAdProgram, SemanticAdTransformError,
 };
 
 const DEFAULT_AD_TRANSFORM_CACHE_ENTRIES: usize = 128;
@@ -246,7 +246,8 @@ impl AdTransformCache {
                 .with_input_prefix_bindings_from(input)
                 .map_err(SemanticAdTransformError::from);
         }
-        let transformed = semantic_jvp(input, active_inputs, rules)?;
+        let transformed =
+            semantic_jvp_in(input, active_inputs, SubprogramAd::new(rules, Some(self)))?;
         self.put_semantic(key, input, Arc::new(transformed.clone()))
             .map_err(SemanticAdTransformError::Cache)?;
         Ok(transformed)
@@ -269,7 +270,12 @@ impl AdTransformCache {
                 .with_input_prefix_bindings_from(input)
                 .map_err(SemanticAdTransformError::from);
         }
-        let transformed = semantic_vjp(input, active_inputs, active_outputs, rules)?;
+        let transformed = semantic_vjp_in(
+            input,
+            active_inputs,
+            active_outputs,
+            SubprogramAd::new(rules, Some(self)),
+        )?;
         self.put_semantic(key, input, Arc::new(transformed.clone()))
             .map_err(SemanticAdTransformError::Cache)?;
         Ok(transformed)

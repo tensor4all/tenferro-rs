@@ -1,39 +1,9 @@
 use crate::{
-    checked_logical_element_count, checked_product, col_major_strides, validate_permutation,
-    DynRank, Rank, Result, ShapeMismatch, ShapeVec, SliceSpec, StrideVec, TensorRank,
-    ValidationError,
+    checked_logical_element_count, checked_product, col_major_strides, reachable,
+    validate_permutation, DynRank, Rank, Result, ShapeMismatch, ShapeVec, SliceSpec, StrideVec,
+    TensorRank, ValidationError,
 };
 use strided_view::is_injective_layout;
-
-pub(crate) fn reachable_offset_range(
-    shape: &[usize],
-    strides: &[isize],
-    offset: isize,
-) -> Result<Option<(isize, isize)>> {
-    if shape.contains(&0) {
-        return Ok(None);
-    }
-
-    let mut min = offset;
-    let mut max = offset;
-    for (&extent, &stride) in shape.iter().zip(strides) {
-        let last = isize::try_from(extent.saturating_sub(1))
-            .map_err(|_| ValidationError::IntegerOverflow)?;
-        let delta = last
-            .checked_mul(stride)
-            .ok_or(ValidationError::IntegerOverflow)?;
-        if delta < 0 {
-            min = min
-                .checked_add(delta)
-                .ok_or(ValidationError::IntegerOverflow)?;
-        } else {
-            max = max
-                .checked_add(delta)
-                .ok_or(ValidationError::IntegerOverflow)?;
-        }
-    }
-    Ok(Some((min, max)))
-}
 
 pub(crate) fn validate_reachable_bounds(
     shape: &[usize],
@@ -48,29 +18,10 @@ pub(crate) fn validate_reachable_bounds(
         });
     }
 
-    match reachable_offset_range(shape, strides, offset)? {
-        Some((min, max)) => {
-            if min < 0 {
-                return Err(ValidationError::ViewOutOfBounds);
-            }
-            let max = usize::try_from(max).map_err(|_| ValidationError::IntegerOverflow)?;
-            if max < buffer_len {
-                Ok(())
-            } else {
-                Err(ValidationError::ViewOutOfBounds)
-            }
-        }
-        None => {
-            if offset < 0 {
-                return Err(ValidationError::ViewOutOfBounds);
-            }
-            let offset = usize::try_from(offset).map_err(|_| ValidationError::IntegerOverflow)?;
-            if offset <= buffer_len {
-                Ok(())
-            } else {
-                Err(ValidationError::ViewOutOfBounds)
-            }
-        }
+    match reachable::validate_reachable_bounds(shape, strides, offset, buffer_len) {
+        None => Err(ValidationError::IntegerOverflow),
+        Some(true) => Ok(()),
+        Some(false) => Err(ValidationError::ViewOutOfBounds),
     }
 }
 

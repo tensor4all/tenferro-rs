@@ -37,7 +37,12 @@ class ScalarProfileTests(unittest.TestCase):
             self.assertEqual(found, {old, new})
 
     def test_profile_controls_both_builds_and_assembly_lookup(self) -> None:
-        for options, profile, directory in (([], "release", "release"), (["--debug"], "dev", "debug"), (["--profile", "ci"], "ci", "ci")):
+        for options, profile, directory in (
+            ([], "release", "release"),
+            (["--debug"], "dev", "debug"),
+            (["--profile", "ci"], "ci", "ci"),
+            (["--profile", "release-nightly"], "release-nightly", "release-nightly"),
+        ):
             with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 deps = root / "target" / directory / "deps"

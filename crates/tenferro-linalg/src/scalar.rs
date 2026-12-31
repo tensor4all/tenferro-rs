@@ -101,6 +101,7 @@ pub(crate) mod private {
             exec: &mut Exec<'_>,
             buffers: &mut BufferPool,
             view: &TypedTensorView<'_, Self>,
+            positive: bool,
         ) -> tenferro_tensor::Result<(TypedTensor<Self>, TypedTensor<Self>)>
         where
             Self: super::LinalgScalar + Sized;
@@ -177,8 +178,9 @@ pub(crate) mod private {
                     exec: &mut Exec<'_>,
                     buffers: &mut BufferPool,
                     view: &TypedTensorView<'_, Self>,
+                    positive: bool,
                 ) -> tenferro_tensor::Result<(TypedTensor<Self>, TypedTensor<Self>)> {
-                    crate::cpu::linalg::faer_linalg::qr_typed(exec, buffers, view)
+                    crate::cpu::linalg::faer_linalg::qr_typed(exec, buffers, view, positive)
                 }
                 fn eigh_on_exec(
                     exec: &mut Exec<'_>,
