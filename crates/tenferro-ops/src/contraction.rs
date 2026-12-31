@@ -9,7 +9,7 @@ use cpueinsum::tcontract::{FaerLimit, PlanConfig};
 use cpueinsum::{BinaryPlan, SliceAccumulationSource};
 use num_complex::{Complex32, Complex64};
 
-use crate::host::{with_host_exec, Buf};
+use crate::host::{read, with_host_exec, Buf};
 use tenferro_core::{
     engine::{EngineTarget, Execution, Placement},
     layout::Layout,
@@ -116,10 +116,6 @@ const MATMUL_AXES: Axes<'static> = Axes {
     rhs_batch: &[],
 };
 
-fn supported_dtype(dtype: DType) -> bool {
-    matches!(dtype, DType::F32 | DType::F64 | DType::C32 | DType::C64)
-}
-
 fn contract_dtype(dtype: DType) -> Result<ContractDType, Error> {
     match dtype {
         DType::F32 => Ok(ContractDType::F32),
@@ -167,7 +163,7 @@ fn infer_dot(cx: &mut Shapes, x: &[Meta], y: &mut Metas, axes: &Axes<'_>) -> Res
     let [lhs, rhs] = x else {
         return Err(Error::Shape);
     };
-    if !supported_dtype(lhs.dtype) || rhs.dtype != lhs.dtype {
+    if contract_dtype(lhs.dtype).is_err() || rhs.dtype != lhs.dtype {
         return Err(Error::Unsupported);
     }
     validate_axes(axes, lhs.dims.len(), rhs.dims.len())?;
@@ -201,7 +197,10 @@ fn contraction_support(target: &EngineTarget, x: &[Meta], y: &[TargetMeta<'_>]) 
     if !target.is_host() || x.len() != 2 || y.len() != 1 {
         return Support::Unsupported;
     }
-    if !supported_dtype(x[0].dtype) || x[1].dtype != x[0].dtype || y[0].meta.dtype != x[0].dtype {
+    if contract_dtype(x[0].dtype).is_err()
+        || x[1].dtype != x[0].dtype
+        || y[0].meta.dtype != x[0].dtype
+    {
         return Support::Unsupported;
     }
     if y.iter().all(|meta| meta.placement == Placement::Host) {
@@ -381,13 +380,6 @@ macro_rules! contraction_complex {
 
 contraction_complex!(Complex32, f32);
 contraction_complex!(Complex64, f64);
-
-fn read<'a>(operand: Operand<'a>) -> Result<(View<'a>, bool), Error> {
-    match operand {
-        Operand::Read { view, conj } => Ok((view, conj)),
-        Operand::InTarget { .. } => Err(Error::Unsupported),
-    }
-}
 
 fn run_contraction<O: Op>(op: &O, axes: Axes<'_>, call: Call<'_>) -> Result<(), Error> {
     let (mut e, x, y) = call.open(op)?;

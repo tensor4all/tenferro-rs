@@ -5,9 +5,9 @@ use std::mem::MaybeUninit;
 use strided_kernel::{Exec, KernelStorageElement, RawStridedRef, StridedView};
 use tenferro_core::{
     engine::Execution,
-    op::Error,
+    op::{Error, Operand},
     target::Target,
-    tensor::{Element, TensorError},
+    tensor::{Element, TensorError, View},
 };
 use tenferro_cpu::one_route::CpuExt;
 
@@ -62,6 +62,15 @@ impl<T: Copy + Default> Buf<T> {
 
 pub(crate) fn map_strided(error: strided_view::StridedError) -> Error {
     Error::Tensor(TensorError::View(error))
+}
+
+/// Reads a borrowed operand, refusing a donated one (these ops declare no
+/// aliases).
+pub(crate) fn read<'a>(operand: Operand<'a>) -> Result<(View<'a>, bool), Error> {
+    match operand {
+        Operand::Read { view, conj } => Ok((view, conj)),
+        Operand::InTarget { .. } => Err(Error::Unsupported),
+    }
 }
 
 /// A validated operand broadcast onto the output extents.
