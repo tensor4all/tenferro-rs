@@ -88,7 +88,7 @@ fn fastest(mut call: impl FnMut()) -> f64 {
 fn main() {
     let x: Tensor = Tensor::new([2, 2], &[1.0_f64; 4]).unwrap().into_dyn();
     let mut engine = Engine::new(Host);
-    println!("outputs infer support run done into blocks");
+    println!("outputs infer support run done into");
     for outputs in 1..=4 {
         let mut stage = |stop| {
             let op = Probe { outputs, stop };
@@ -108,16 +108,7 @@ fn main() {
         let mut y = apply_outputs(&op, &mut engine, [&x]).unwrap();
         let into = fastest(|| run_into(&op, &mut engine, [black_box(&x)], &mut y).unwrap());
 
-        // As many blocks of a shared pool, taken and returned.
-        let pool = engine.host_pool().clone();
-        let blocks = fastest(|| {
-            let block = || Tensor::new_in([4], &[0.0_f64; 4], &pool).unwrap();
-            let held: [_; 4] = std::array::from_fn(|index| (index < outputs).then(block));
-            drop(black_box(held));
-        });
-        drop(pool);
-
         let [infer, support, run, done] = stages;
-        println!("{outputs} {infer:.1} {support:.1} {run:.1} {done:.1} {into:.1} {blocks:.1}");
+        println!("{outputs} {infer:.1} {support:.1} {run:.1} {done:.1} {into:.1}");
     }
 }
