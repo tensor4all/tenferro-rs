@@ -47,6 +47,7 @@ stack. `tenferro-xla` is a peer executor over compiled static programs, not an
 | `tenferro-linalg` | Linear algebra traced APIs, eager helpers, extension runtime, and optional linalg AD rules |
 | `tenferro-one-route-fft` | Stage 1 of the [one-route redesign](../design/one-route.md): the C2C FFT op and its CPU overhead harness; unpublished |
 | `tenferro-one-route-linalg` | Stage 2 of the [one-route redesign](../design/one-route.md): SVD, `eigh`, QR and its Householder state, LU, Cholesky and the solves on the host, through `tlinalg`; unpublished |
+| `tenferro-ops` | Stage 2 of the one-route redesign: `Map` elementwise/analytic/scalar operations and checked/explicit dtype conversions; unpublished |
 | `tenferro-mpi` | Optional blocking point-to-point MPI transport adapter; `default = []`, with mutually exclusive `system` and `runtime` backends |
 | `tenferro-mpi-capi` | C entry points (cdylib) that attach `tenferro-mpi`'s transport to a communicator a host (MPI.jl, mpi4py) already owns, through native MPI handles; unpublished |
 | `tenferro-hdf5` | Optional HDF5 payload adapter behind the `hdf5` feature; published on crates.io at 0.19.0 |
@@ -184,12 +185,14 @@ tenferro-mpi              -> tenferro-tensor
 ```
 
 That list covers the published crates. The unpublished crates of the one-route
-redesign have these dependencies. That of the FFT has an optional one on
-`tenferro-gpu`, enabled by its `cuda` feature:
+redesign have these dependencies, and `tenferro-one-route-fft` has an optional
+one on `tenferro-gpu`, enabled by its `cuda` feature:
 
 ```text
 tenferro-one-route-fft    -> tenferro-core, tenferro-cpu
 tenferro-one-route-linalg -> tenferro-core, tenferro-cpu
+tenferro-ops              -> tenferro-core, tenferro-cpu,
+                              strided-basic, strided-kernel, strided-view
 ```
 
 Additional internal dependencies:

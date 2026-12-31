@@ -460,4 +460,25 @@
 </g>
 </g>
 </g>
+<!-- tenferro&#45;cpu&#45;&gt;tenferro&#45;ops -->
+<g id="edge90" class="edge">
+<title>tenferro&#45;cpu&#45;&gt;tenferro&#45;ops</title>
+<path fill="none" stroke="#546e7a" d="M680,-256C680,-268 680,-212 680,-212 680,-212 951.9,-212 951.9,-212"/>
+<polygon fill="#546e7a" stroke="#546e7a" points="951.9,-214.8 959.9,-212 951.9,-209.2 951.9,-214.8"/>
+</g>
+<!-- tenferro&#45;ops&#45;&gt;tenferro&#45;tutorial&#45;code -->
+<g id="edge91" class="edge">
+<title>tenferro&#45;ops&#45;&gt;tenferro&#45;tutorial&#45;code</title>
+<path fill="none" stroke="#546e7a" d="M1005,-194C1005,-150 1005,-34 1005,-34 1005,-34 824.1,-34 824.1,-34"/>
+<polygon fill="#546e7a" stroke="#546e7a" points="824.1,-31.2 816.1,-34 824.1,-36.8 824.1,-31.2"/>
+</g>
+<!-- tenferro&#45;ops -->
+<g id="node90" class="node">
+<title>tenferro&#45;ops</title>
+<g id="a_node90"><a xlink:href="index.html#tenferro-ops" xlink:title="tenferro&#45;ops" target="_parent">
+<path fill="#e0f2fe" stroke="black" d="M1038,-230C1038,-230 972,-230 972,-230 966,-230 960,-224 960,-218 960,-218 960,-206 960,-206 960,-200 966,-194 972,-194 972,-194 1038,-194 1038,-194 1044,-194 1050,-200 1050,-206 1050,-206 1050,-218 1050,-218 1050,-224 1044,-230 1038,-230"/>
+<text text-anchor="middle" x="1005" y="-208.9" font-family="IBM Plex Sans" font-size="12.00">tenferro&#45;ops</text>
+</a>
+</g>
+</g>
 </svg>

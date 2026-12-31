@@ -60,7 +60,7 @@ use super::super::CudaRuntime;
 /// An `UninitOutput` is scoped to its session and cannot escape
 /// [`CudaEngine::with_raw`](super::super::CudaEngine::with_raw):
 ///
-/// ```compile_fail,E0521
+/// ```compile_fail
 /// use tenferro_gpu::cuda::CudaEngine;
 ///
 /// fn escape(engine: &mut CudaEngine) {

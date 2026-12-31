@@ -1,8 +1,10 @@
-use std::mem::size_of_val;
 use std::sync::Arc;
 
 use num_complex::{Complex32, Complex64};
-use strided_kernel::{col_major_strides, reduce, ErasedReducePlan, Exec, KernelDType, ReduceOp};
+use strided_kernel::{
+    col_major_strides, reduce, ErasedRawStridedPtr, ErasedRawStridedRef, ErasedRawStridedUninitMut,
+    ErasedReducePlan, Exec, KernelDType, KernelStorageElement, ReduceOp,
+};
 
 use super::{typed_view, typed_view_from_view, PooledUninitOutput};
 use crate::buffer_pool::BufferPool;
@@ -146,28 +148,6 @@ fn reduction_read_empty_axes_noop(
     }
 
     materialize_tensor_read(buffers, op, input.clone(), exec).map(Some)
-}
-
-fn kernel_dtype(dtype: DType) -> KernelDType {
-    match dtype {
-        DType::F32 => KernelDType::F32,
-        DType::F64 => KernelDType::F64,
-        DType::I32 => KernelDType::I32,
-        DType::I64 => KernelDType::I64,
-        DType::Bool => KernelDType::Bool,
-        DType::C32 => KernelDType::C32,
-        DType::C64 => KernelDType::C64,
-        // INVARIANT: `KernelDType` is the fixed compiled-kernel vocabulary, and
-        // callers reach this after rejecting unsupported dtypes. An externally
-        // defined scalar has no entry in it.
-        DType::External(_) => unreachable!("KernelDType covers the preset scalars"),
-    }
-}
-
-fn typed_bytes<T>(data: &[T]) -> &[u8] {
-    // SAFETY: `data` is an aligned typed slice. The returned byte slice has
-    // the same lifetime and exact byte length, and is read-only.
-    unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), size_of_val(data)) }
 }
 
 fn reduction_output_shape(input_shape: &[usize], axes: &[usize]) -> ShapeVec {
@@ -1352,7 +1332,7 @@ fn typed_reduce_erased<T>(
     exec: Exec<'_>,
 ) -> crate::Result<TypedTensor<T>>
 where
-    T: Copy + Clone + TensorScalar,
+    T: Copy + Clone + TensorScalar + KernelStorageElement,
 {
     typed_reduce_erased_with(None, input, axes, op, label, exec)
 }
@@ -1366,7 +1346,7 @@ fn typed_reduce_erased_with<T>(
     exec: Exec<'_>,
 ) -> crate::Result<TypedTensor<T>>
 where
-    T: Copy + Clone + TensorScalar,
+    T: Copy + Clone + TensorScalar + KernelStorageElement,
 {
     validate_reduced_axes(label, input.shape(), axes, op)?;
     if axes.is_empty() {
@@ -1379,7 +1359,7 @@ where
     let output_len =
         tenferro_tensor::validate::checked_shape_product(label, "output shape", &output_shape)?;
     let output_strides = col_major_strides(&output_shape);
-    let dtype = kernel_dtype(T::dtype());
+    let dtype = T::DTYPE;
     // The host type is the placement evidence; only the layout is described here.
     let input_view = strided_kernel::StridedView::<T>::new(
         input.as_host_slice(),
@@ -1399,40 +1379,25 @@ where
         axes,
     )
     .map_err(|err| crate::Error::backend_source(label, err))?;
-    let source = unsafe {
-        // SAFETY: this operation supplies initialized typed bytes with
-        // alignment and dtype matching the descriptor; validated dimensions,
-        // strides, and offset keep every reachable source element in bounds
-        // for the retained borrow.
-        crate::erased_raw_strided_ref(
-            dtype,
-            typed_bytes(input_view.data()),
-            input_view.dims(),
-            input_view.strides(),
-            input_view.offset(),
-        )
-    }
+    let source = ErasedRawStridedRef::from_slice(
+        input_view.data(),
+        input_view.dims(),
+        input_view.strides(),
+        input_view.offset(),
+    )
     .map_err(|err| crate::Error::backend_source(label, err))?;
     // The destination starts as `MaybeUninit<T>`: no `T` is claimed to exist
     // until the full-overwrite plan below has written every element.
     let mut output: Vec<std::mem::MaybeUninit<T>> = Vec::with_capacity(output_len);
     output.resize_with(output_len, std::mem::MaybeUninit::uninit);
-    // SAFETY: `MaybeUninit<T>` has the size and alignment of `T`, so the slice
-    // covers exactly `output_len` elements of uninitialized byte storage.
-    let output_bytes = unsafe {
-        std::slice::from_raw_parts_mut(
-            output.as_mut_ptr().cast::<std::mem::MaybeUninit<u8>>(),
-            output_len * std::mem::size_of::<T>(),
-        )
-    };
-    let mut dest = unsafe {
-        // SAFETY: the storage is exclusively owned, aligned for `T` and sized
-        // for the validated column-major output; the following kernel
-        // overwrites every reachable element before typed exposure.
-        crate::erased_raw_strided_uninit_mut(dtype, output_bytes, &output_shape, &output_strides, 0)
-    }
+    let mut dest = ErasedRawStridedUninitMut::from_uninit_slice(
+        &mut output,
+        &output_shape,
+        &output_strides,
+        0,
+    )
     .map_err(|err| crate::Error::backend_source(label, err))?;
-    let source_ptr = strided_kernel::ErasedRawStridedPtr::from_ref(&source);
+    let source_ptr = ErasedRawStridedPtr::from_ref(&source);
     plan.execute_uninit(&mut dest, &source_ptr, exec)
         .map_err(|err| crate::Error::backend_source(label, err))?;
 
@@ -1458,7 +1423,12 @@ fn typed_reduce_view_erased<T, TR>(
     exec: Exec<'_>,
 ) -> crate::Result<TypedTensor<T>>
 where
-    T: Copy + Clone + TensorScalar + crate::buffer_pool::PoolScalar + 'static,
+    T: Copy
+        + Clone
+        + TensorScalar
+        + crate::buffer_pool::PoolScalar
+        + KernelStorageElement
+        + 'static,
     TR: TensorRank,
 {
     typed_reduce_view_erased_with(None, buffers, input, axes, op, label, exec)
@@ -1474,7 +1444,12 @@ fn typed_reduce_view_erased_with<T, TR>(
     exec: Exec<'_>,
 ) -> crate::Result<TypedTensor<T>>
 where
-    T: Copy + Clone + TensorScalar + crate::buffer_pool::PoolScalar + 'static,
+    T: Copy
+        + Clone
+        + TensorScalar
+        + crate::buffer_pool::PoolScalar
+        + KernelStorageElement
+        + 'static,
     TR: TensorRank,
 {
     validate_reduced_axes(label, input.shape(), axes, op)?;
@@ -1487,7 +1462,7 @@ where
 
     let output_shape = reduction_output_shape(input.shape(), axes);
     let output_strides = col_major_strides(&output_shape);
-    let dtype = kernel_dtype(T::dtype());
+    let dtype = T::DTYPE;
     let input_view = typed_view_from_view(label, input)?;
     let plan = reduce_plan(
         plans,
@@ -1500,36 +1475,22 @@ where
         axes,
     )
     .map_err(|err| crate::Error::backend_source(label, err))?;
-    let source = unsafe {
-        // SAFETY: this operation supplies initialized typed bytes with
-        // alignment and dtype matching the descriptor; validated dimensions,
-        // strides, and offset keep every reachable source element in bounds
-        // for the retained borrow.
-        crate::erased_raw_strided_ref(
-            dtype,
-            typed_bytes(input_view.data()),
-            input_view.dims(),
-            input_view.strides(),
-            input_view.offset(),
-        )
-    }
+    let source = ErasedRawStridedRef::from_slice(
+        input_view.data(),
+        input_view.dims(),
+        input_view.strides(),
+        input_view.offset(),
+    )
     .map_err(|err| crate::Error::backend_source(label, err))?;
     let mut output = PooledUninitOutput::<T>::new(buffers, &output_shape)?;
-    let mut dest = unsafe {
-        // SAFETY: the output guard exclusively owns aligned storage whose
-        // byte layout agrees with dtype; validated dimensions, strides, and
-        // offset keep every destination in bounds, and the following kernel
-        // overwrites every reachable element before typed exposure.
-        crate::erased_raw_strided_uninit_mut(
-            dtype,
-            output.as_uninit_bytes_mut(),
-            &output_shape,
-            &output_strides,
-            0,
-        )
-    }
+    let mut dest = ErasedRawStridedUninitMut::from_uninit_slice(
+        output.as_uninit_slice_mut(),
+        &output_shape,
+        &output_strides,
+        0,
+    )
     .map_err(|err| crate::Error::backend_source(label, err))?;
-    let source_ptr = strided_kernel::ErasedRawStridedPtr::from_ref(&source);
+    let source_ptr = ErasedRawStridedPtr::from_ref(&source);
     plan.execute_uninit(&mut dest, &source_ptr, exec)
         .map_err(|err| crate::Error::backend_source(label, err))?;
 
@@ -1549,7 +1510,7 @@ pub(crate) fn typed_reduce_sum<T>(
     exec: Exec<'_>,
 ) -> crate::Result<TypedTensor<T>>
 where
-    T: Copy + Clone + Send + Sync + TensorScalar,
+    T: Copy + Clone + Send + Sync + TensorScalar + KernelStorageElement,
 {
     typed_reduce_erased_with(plans, input, axes, ReduceOp::Sum, "reduce_sum", exec)
 }
@@ -1561,7 +1522,7 @@ fn typed_reduce_sum_wrapping<T>(
     exec: Exec<'_>,
 ) -> crate::Result<TypedTensor<T>>
 where
-    T: WrappingReductionElem + TensorScalar,
+    T: WrappingReductionElem + TensorScalar + KernelStorageElement,
 {
     // INVARIANT: the pinned strided-kernel `ErasedReduceScalar` implementation
     // for i32/i64 uses `wrapping_add`; the CPU overflow regression test pins
@@ -1580,7 +1541,7 @@ pub(crate) fn typed_reduce_prod<T>(
     exec: Exec<'_>,
 ) -> crate::Result<TypedTensor<T>>
 where
-    T: Copy + Clone + Send + Sync + TensorScalar,
+    T: Copy + Clone + Send + Sync + TensorScalar + KernelStorageElement,
 {
     typed_reduce_erased(input, axes, ReduceOp::Product, "reduce_prod", exec)
 }
@@ -1591,7 +1552,7 @@ fn typed_reduce_prod_wrapping<T>(
     exec: Exec<'_>,
 ) -> crate::Result<TypedTensor<T>>
 where
-    T: WrappingReductionElem + TensorScalar,
+    T: WrappingReductionElem + TensorScalar + KernelStorageElement,
 {
     // INVARIANT: the pinned strided-kernel `ErasedReduceScalar` implementation
     // for i32/i64 uses `wrapping_mul`; the CPU overflow regression test pins

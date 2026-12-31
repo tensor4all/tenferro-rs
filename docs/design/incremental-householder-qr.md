@@ -257,11 +257,14 @@ upper region, Q reflectors below the diagonal where defined, zeroes padding,
 and emits `min(m,n)` coefficients with semantic zeros for padded reflector
 positions. It never forms `Q * R` for a full QR.
 
-The backend contract includes a narrow `qr_with_options_read` hook. Its default
-preserves the CPU `qr_read` plus host-gauge path; CUDA overrides both owned and
-read hooks with the shared device gauge kernel. Concrete owned, `TensorRead`,
-and typed QR-with-options surfaces dispatch through these hooks and never apply
-the host gauge to backend-resident outputs.
+The backend contract includes a narrow `qr_with_options_read` hook. Its trait
+default applies the host gauge after `qr_read` for backends that do not
+override it; `CpuEngine` overrides both `qr_with_options` and
+`qr_with_options_read` to route `QrGauge::PositiveDiagonal` directly through
+`tlinalg::qr::qr_positive_into`, and CUDA overrides both owned and read hooks
+with the shared device gauge kernel. Concrete owned, `TensorRead`, and typed
+QR-with-options surfaces dispatch through these hooks and never apply the host
+gauge to backend-resident outputs.
 
 All CUDA work runs inside the scoped `CudaExecSession::with_raw` or typed
 CubeCL session appropriate to the call. Workspace and stream-retention behavior

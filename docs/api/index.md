@@ -44,10 +44,11 @@ These are workspace members whose system bindings are opt-in features; a default
 build contains no MPI or HDF5 edge.
 
 - [tenferro-mpi](./tenferro_mpi/index.html): blocking point-to-point MPI
-  transport for host tensors, with `system` and `runtime` backends
+  transport for host tensors, with `system` and `runtime` backends (published
+  on crates.io at 0.19.0)
 - [tenferro-mpi-capi](./tenferro_mpi_capi/index.html): C entry points that attach the
-  transport to a communicator an MPI.jl or mpi4py host already owns (unpublished; empty
-  without its `runtime` feature)
+  transport to a communicator an MPI.jl or mpi4py host already owns (not published
+  on crates.io; empty without its `runtime` feature)
 - [tenferro-hdf5](./tenferro_hdf5/index.html): HDF5 payload adapter behind the
   `hdf5` feature (published on crates.io at 0.19.0)
 
@@ -96,6 +97,8 @@ are not the recommended application-facing API surface.
   elementwise CPU adapter
 - [tenferro-internal-ops](./tenferro_ops/index.html): graph operation
   vocabulary, shared primitive-rule vocabulary and metadata
+- [tenferro-ops](./tenferro_route_ops/index.html): stage 2 one-route elementwise,
+  analytic and conversion operations (unpublished)
 - [tenferro-internal-extension-macros](./tenferro_extension_macros/index.html):
   internal extension-op registration macros
 - [cbrng](./cbrng/index.html): counter-based

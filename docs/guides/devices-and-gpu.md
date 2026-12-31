@@ -28,10 +28,17 @@ two-operand `einsum` through rocBLAS GEMM on host slices. It is the GEMM fallbac
 `tenferro-einsum` ([tensor4all/tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs)): that needs the ROCm engine of M1/M2.
 The device tests of both routes (`tenferro-linalg/tests/rocm_fft.rs`, `rocm_contract.rs`) are
 `#[ignore]`d in the GPU-less lanes and run on a real AMD device by
-`python3 scripts/ci/run_profile.py rocm-device` (workflow `CI ROCm device`, dispatched on the
-AMD host evo, gfx1150). Its `rocm-device-record` artifact (`record.json`: head SHA, device, the
-ROCm libraries the loader opened, the nextest summary) is the per-release evidence the release
-check reads (issue #3014).
+`python3 scripts/ci/run_profile.py rocm-device`. The Slurm procedure for the measurement
+machines is `scripts/ci/rocm_device.sbatch <full-sha>`: it makes a clean clone at a commit on
+`main`, a release tag or `redesign/one-route`, checks the gfx target (`gfx1150` evo or
+`gfx1151` EVO-X2) and the required ROCm libraries, runs the profile, and keeps `record.json`
+with the log. A missing library stops the job instead of skipping tests. The record carries
+the head SHA, clean-clone and worktree state, gfx target, build-env guard result, per-test
+results, nextest summary and the ROCm libraries the loader opened; it is the per-release
+evidence the release check reads (issue #3014). `CI ROCm device` (`CI_rocm.yml`, dispatched
+when a `rocm-gfx1150` runner is registered) remains equivalent. Before/after timings of the
+ROCm path use the separate `scripts/ci/rocm_device_timing.sbatch`, which builds both commits
+in one job and alternates the runs.
 
 Probe before constructing an engine. `tenferro_gpu::cuda::gpu_available()`
 answers whether a CUDA device is usable without reaching the driver's entry

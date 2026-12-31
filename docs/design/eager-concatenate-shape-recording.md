@@ -47,9 +47,10 @@ boundary.
 This is valid because an `EagerTensor` value has a fixed concrete shape for its
 lifetime. The exact reshape extents intentionally enter the semantic program
 fingerprint, while both transform and prepared-derivative cache keys also carry
-bound metadata. Concatenate VJP needs concrete concatenated-axis extents to
-slice the cotangent, so the eager derivative graph is inherently
-shape-specialized at that operation. The implementation must update the stale
+bound metadata. With concrete concatenated-axis extents the concatenate VJP
+is one literal `Slice` of the cotangent for each input, so the eager derivative
+graph is shape-specialized at that operation. (Over symbolic extents the VJP
+reads the lengths at run time and gathers instead, #3464.) The implementation must update the stale
 `analyze_deferred_semantic_trace` comment: concrete leaf extents remain binding
 data, but explicit operation parameters such as this reshape are valid semantic
 identity.

@@ -17,6 +17,11 @@
 # weekly `stack-version-check` workflow, never per PR.
 
 [[exception]]
+package = "t4a-private-gemm-x86"
+reason = "Lock 0.1.34, crates.io 0.1.35. The 0.1.35 release is on HOLD (p1079.1): the 7-cell evo2 re-measure must be accepted first. Keep 0.1.34 until the hold is lifted; delete this entry when the lock moves to 0.1.35."
+issue = "https://github.com/tensor4all/tenferro-rs/pull/3470"
+
+[[exception]]
 package = "t4a-gemm"
 reason = "Lock 0.21.0, crates.io 0.22.x. colmat 0.37.0 (latest) requires t4a-gemm ^0.21 and t4a-gemm-common ^0.21, so this waits for the next colmat release. Delete this entry when colmat moves to 0.22."
 issue = "https://github.com/tensor4all/tenferro-rs/issues/3264"

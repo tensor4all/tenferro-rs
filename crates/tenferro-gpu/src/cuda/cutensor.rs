@@ -565,12 +565,123 @@ const MAX_RETIRING_PLANS: usize = SMALL_DEVICE_CACHED_PLANS;
 /// also keeps the `i32` label counter in `dot_modes` from overflowing.
 pub(crate) const MAX_TENSOR_MODES: usize = i32::MAX as usize;
 
+/// One native cuTENSOR handle released during plan teardown.
+enum NativeHandle {
+    Plan(ct::cutensorPlan_t),
+    Preference(ct::cutensorPlanPreference_t),
+    Operation(ct::cutensorOperationDescriptor_t),
+    Descriptor(ct::cutensorTensorDescriptor_t),
+}
+
+/// Native cuTENSOR handles belonging to one plan (in progress or cached).
+struct PlanHandles {
+    descriptors: [ct::cutensorTensorDescriptor_t; 4],
+    operation: ct::cutensorOperationDescriptor_t,
+    preference: ct::cutensorPlanPreference_t,
+    plan: ct::cutensorPlan_t,
+}
+
+impl PlanHandles {
+    fn empty() -> PlanHandles {
+        PlanHandles {
+            descriptors: [std::ptr::null_mut(); 4],
+            operation: std::ptr::null_mut(),
+            preference: std::ptr::null_mut(),
+            plan: std::ptr::null_mut(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.plan.is_null()
+            && self.preference.is_null()
+            && self.operation.is_null()
+            && self.descriptors.iter().all(|handle| handle.is_null())
+    }
+
+    /// Record a descriptor the library just created.
+    fn set_descriptor(&mut self, index: usize, handle: ct::cutensorTensorDescriptor_t) {
+        self.descriptors[index] = handle;
+        live::record();
+    }
+
+    /// Record the operation descriptor the library just created.
+    fn set_operation(&mut self, handle: ct::cutensorOperationDescriptor_t) {
+        self.operation = handle;
+        live::record();
+    }
+
+    /// Record the plan preference the library just created.
+    fn set_preference(&mut self, handle: ct::cutensorPlanPreference_t) {
+        self.preference = handle;
+        live::record();
+    }
+
+    /// Record the plan the library just created.
+    fn set_plan(&mut self, handle: ct::cutensorPlan_t) {
+        self.plan = handle;
+        live::record();
+    }
+
+    /// Destroy every non-null handle in reverse dependency order (`plan`, `preference`,
+    /// `operation`, then each tensor descriptor), clearing each slot and retiring it in the
+    /// thread-local handle counters.
+    fn destroy_with(&mut self, mut destroy: impl FnMut(NativeHandle)) {
+        let plan = std::mem::replace(&mut self.plan, std::ptr::null_mut());
+        if !plan.is_null() {
+            destroy(NativeHandle::Plan(plan));
+            live::retire();
+        }
+        let preference = std::mem::replace(&mut self.preference, std::ptr::null_mut());
+        if !preference.is_null() {
+            destroy(NativeHandle::Preference(preference));
+            live::retire();
+        }
+        let operation = std::mem::replace(&mut self.operation, std::ptr::null_mut());
+        if !operation.is_null() {
+            destroy(NativeHandle::Operation(operation));
+            live::retire();
+        }
+        for slot in &mut self.descriptors {
+            let descriptor = std::mem::replace(slot, std::ptr::null_mut());
+            if !descriptor.is_null() {
+                destroy(NativeHandle::Descriptor(descriptor));
+                live::retire();
+            }
+        }
+    }
+
+    /// Destroy every non-null handle inside `runtime`'s CUDA context using `vtable`.
+    ///
+    /// # Safety
+    ///
+    /// Every non-null handle must belong to `runtime`'s CUDA context and have no queued GPU work
+    /// still reading it.
+    unsafe fn destroy_on_runtime(&mut self, runtime: &CudaRuntime, vtable: &Vtable) {
+        if self.is_empty() {
+            return;
+        }
+        drop(runtime.with_raw_locked(Vec::new(), |_raw| {
+            self.destroy_with(|handle| match handle {
+                NativeHandle::Plan(plan) => {
+                    let _ = (vtable.destroy_plan)(plan);
+                }
+                NativeHandle::Preference(preference) => {
+                    let _ = (vtable.destroy_plan_preference)(preference);
+                }
+                NativeHandle::Operation(operation) => {
+                    let _ = (vtable.destroy_operation_descriptor)(operation);
+                }
+                NativeHandle::Descriptor(descriptor) => {
+                    let _ = (vtable.destroy_tensor_descriptor)(descriptor);
+                }
+            });
+        }));
+    }
+}
+
 /// A cached plan and the workspace it was planned with.
 struct CachedPlan {
-    descriptors: [ct::cutensorTensorDescriptor_t; 4],
-    plan: ct::cutensorPlan_t,
-    preference: ct::cutensorPlanPreference_t,
-    operation: ct::cutensorOperationDescriptor_t,
+    handles: PlanHandles,
     /// The bytes each call borrows ([`workspace::run_with_workspace`]) and passes to the library
     /// as its workspace size: the plan's `CUTENSOR_PLAN_REQUIRED_WORKSPACE` for a contraction
     /// whose library reported it, otherwise the limit the plan was created with
@@ -610,174 +721,166 @@ impl PermuteFailure {
 
 /// Native handles that a plan under construction owns, and that leak if the build stops.
 ///
-/// Every handle is recorded as soon as the library returned it, so a refusal at any later
+/// Every handle is recorded as soon as the library returns it, so a refusal at any later
 /// stage — the next descriptor, the operation, the preference, the workspace estimate, the plan
 /// itself, or a plan cache that cannot evict — destroys exactly the handles that already
-/// exist. An armed guard hands them to the plan cache instead.
-struct PlanBuild {
-    runtime: CudaRuntime,
-    vtable: Vtable,
-    descriptors: [ct::cutensorTensorDescriptor_t; 4],
-    operation: ct::cutensorOperationDescriptor_t,
-    preference: ct::cutensorPlanPreference_t,
-    plan: ct::cutensorPlan_t,
-    armed: bool,
+/// exist. Calling [`PlanBuild::into_cached`] disarms the guard and hands them to the plan cache
+/// instead.
+#[must_use = "bind the plan build guard and commit it with `into_cached`; dropping it destroys acquired native handles"]
+struct PlanBuild<F: FnOnce(&mut PlanHandles)> {
+    handles: PlanHandles,
+    teardown: Option<F>,
 }
 
-impl PlanBuild {
-    fn new(runtime: &CudaRuntime, vtable: &Vtable) -> PlanBuild {
+impl<F: FnOnce(&mut PlanHandles)> PlanBuild<F> {
+    fn with_teardown(teardown: F) -> PlanBuild<F> {
         PlanBuild {
-            runtime: runtime.clone(),
-            vtable: *vtable,
-            descriptors: [std::ptr::null_mut(); 4],
-            operation: std::ptr::null_mut(),
-            preference: std::ptr::null_mut(),
-            plan: std::ptr::null_mut(),
-            armed: false,
+            handles: PlanHandles::empty(),
+            teardown: Some(teardown),
         }
     }
 
     /// Record a descriptor the library just created.
     fn set_descriptor(&mut self, index: usize, handle: ct::cutensorTensorDescriptor_t) {
-        self.descriptors[index] = handle;
-        live::record();
+        self.handles.set_descriptor(index, handle);
     }
 
     /// Record the operation descriptor the library just created.
     fn set_operation(&mut self, handle: ct::cutensorOperationDescriptor_t) {
-        self.operation = handle;
-        live::record();
+        self.handles.set_operation(handle);
     }
 
     /// Record the plan preference the library just created.
     fn set_preference(&mut self, handle: ct::cutensorPlanPreference_t) {
-        self.preference = handle;
-        live::record();
+        self.handles.set_preference(handle);
     }
 
     /// Record the plan the library just created.
     fn set_plan(&mut self, handle: ct::cutensorPlan_t) {
-        self.plan = handle;
-        live::record();
+        self.handles.set_plan(handle);
+    }
+
+    /// Record a successful creation before the enclosing raw scope can fail to seal.
+    fn record_plan_creation(
+        &mut self,
+        status: ct::cutensorStatus_t,
+        plan: ct::cutensorPlan_t,
+        op: &'static str,
+    ) -> Result<(), GpuError> {
+        check(status, op, "cutensorCreatePlan")?;
+        self.set_plan(plan);
+        Ok(())
     }
 
     /// Hand the handles to the plan cache, so dropping the guard does not destroy them.
     fn into_cached(mut self, workspace_bytes: u64) -> CachedPlan {
-        self.armed = true;
+        self.teardown = None;
         CachedPlan {
-            descriptors: self.descriptors,
-            plan: self.plan,
-            preference: self.preference,
-            operation: self.operation,
+            handles: std::mem::replace(&mut self.handles, PlanHandles::empty()),
             workspace_bytes,
         }
     }
 }
 
-impl Drop for PlanBuild {
+impl<F: FnOnce(&mut PlanHandles)> Drop for PlanBuild<F> {
     fn drop(&mut self) {
-        if self.armed {
-            return;
-        }
-        let descriptors = self.descriptors;
-        let (plan, preference, operation) = (self.plan, self.preference, self.operation);
-        let vtable = self.vtable;
-        // SAFETY: the raw scope activates the context these handles belong to, and a handle is
-        // only ever recorded after the library returned it; nothing has run against this plan,
-        // so destroying it without draining the stream is the order a refused build leaves.
-        unsafe {
-            drop(self.runtime.with_raw_locked(Vec::new(), |_raw| {
-                if !plan.is_null() {
-                    let _ = (vtable.destroy_plan)(plan);
-                    live::retire();
-                }
-                if !preference.is_null() {
-                    let _ = (vtable.destroy_plan_preference)(preference);
-                    live::retire();
-                }
-                if !operation.is_null() {
-                    let _ = (vtable.destroy_operation_descriptor)(operation);
-                    live::retire();
-                }
-                for descriptor in descriptors {
-                    if !descriptor.is_null() {
-                        let _ = (vtable.destroy_tensor_descriptor)(descriptor);
-                        live::retire();
-                    }
-                }
-            }));
+        if let Some(teardown) = self.teardown.take() {
+            teardown(&mut self.handles);
         }
     }
 }
 
-/// Counters that make a leaked plan handle visible to a test.
-///
-/// A plan builds once per shape, so two relaxed atomic adds per handle cost nothing measurable
-/// and are the only way a test can tell "the failure path destroyed its handles" from "the
-/// failure path left them behind" — the driver cannot report a leaked descriptor.
-mod live {
-    use std::sync::atomic::{AtomicU64, Ordering};
+/// Create a [`PlanBuild`] whose drop path destroys every acquired handle inside `runtime`'s CUDA
+/// context using `vtable`.
+fn plan_build(runtime: &CudaRuntime, vtable: &Vtable) -> PlanBuild<impl FnOnce(&mut PlanHandles)> {
+    let runtime = runtime.clone();
+    let vtable = *vtable;
+    PlanBuild::with_teardown(move |handles| {
+        // SAFETY: the raw scope activates the context these handles belong to, and a handle is
+        // only ever recorded after the library returned it; nothing has run against an
+        // uncommitted plan, so destroying it without draining the stream is the order a refused
+        // build leaves.
+        unsafe {
+            handles.destroy_on_runtime(&runtime, &vtable);
+        }
+    })
+}
 
-    static CREATED: AtomicU64 = AtomicU64::new(0);
-    static RETIRED: AtomicU64 = AtomicU64::new(0);
+/// Thread-local counters that make a leaked plan handle visible to a test.
+///
+/// Counters are thread-local rather than process-wide so concurrent tests in the same `cargo test`
+/// process do not pollute each other's `(created, retired)` deltas (#3457). Outside tests both
+/// hooks compile to no-ops.
+mod live {
+    #[cfg(test)]
+    use std::cell::Cell;
+
+    #[cfg(test)]
+    thread_local! {
+        static CREATED: Cell<u64> = const { Cell::new(0) };
+        static RETIRED: Cell<u64> = const { Cell::new(0) };
+    }
 
     /// One handle the library created.
     pub(super) fn record() {
-        CREATED.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        CREATED.with(|count| count.set(count.get() + 1));
     }
 
     /// One handle that was destroyed.
     pub(super) fn retire() {
-        RETIRED.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        RETIRED.with(|count| count.set(count.get() + 1));
     }
 
-    /// Handles created so far in this process.
+    /// Handles created so far on this thread.
     #[cfg(test)]
     pub(super) fn created() -> u64 {
-        CREATED.load(Ordering::Relaxed)
+        CREATED.with(Cell::get)
     }
 
-    /// Handles destroyed so far in this process.
+    /// Handles destroyed so far on this thread.
     #[cfg(test)]
     pub(super) fn retired() -> u64 {
-        RETIRED.load(Ordering::Relaxed)
+        RETIRED.with(Cell::get)
     }
 }
 
-/// Handles created and destroyed so far, for the leak test.
+/// Handles created and destroyed so far on this thread, for leak tests.
 #[cfg(test)]
 pub(crate) fn plan_handles() -> (u64, u64) {
     (live::created(), live::retired())
 }
 
-/// Make the next plan build of `op` fail right after `stage` handles exist (**crate-private**).
+/// Make the next plan build on this thread fail right after `stage` handles exist
+/// (**crate-private**).
 ///
 /// The only reachable failure mode a test can arrange without a broken driver is a refused
-/// ``cutensorCreateTensorDescriptor``; every later stage needs the vendor to refuse a request it
-/// accepts, so it is injected here instead. The arm disarms itself once used.
+/// `cutensorCreateTensorDescriptor`; every later stage needs the vendor to refuse a request it
+/// accepts, so it is injected here instead. The arm is thread-local and disarms itself once used.
 #[cfg(test)]
 pub(crate) fn arm_plan_build_failure(stage: u64) {
-    FAIL_AT.store(stage, std::sync::atomic::Ordering::Relaxed);
+    FAIL_AT.with(|armed| armed.set(stage));
 }
 
 #[cfg(test)]
-static FAIL_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+thread_local! {
+    static FAIL_AT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static NO_RECOMMENDATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
-/// Make the next contraction plan build treat its `CUTENSOR_WORKSPACE_DEFAULT` estimate as
-/// refused (**crate-private**), so the no-recommendation fallback can be exercised on a device
-/// whose library always answers. The arm disarms itself once used.
+/// Make the next contraction plan build on this thread treat its `CUTENSOR_WORKSPACE_DEFAULT`
+/// estimate as refused (**crate-private**), so the no-recommendation fallback can be exercised on
+/// a device whose library always answers. The arm is thread-local and disarms itself once used.
 #[cfg(test)]
 pub(crate) fn arm_no_recommendation() {
-    NO_RECOMMENDATION.store(true, std::sync::atomic::Ordering::Relaxed);
+    NO_RECOMMENDATION.with(|armed| armed.set(true));
 }
 
-#[cfg(test)]
-static NO_RECOMMENDATION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Whether a test armed [`arm_no_recommendation`]; always `false` outside tests.
+/// Whether a test armed [`arm_no_recommendation`] on this thread; always `false` outside tests.
 fn take_no_recommendation() -> bool {
     #[cfg(test)]
-    return NO_RECOMMENDATION.swap(false, std::sync::atomic::Ordering::Relaxed);
+    return NO_RECOMMENDATION.with(|armed| armed.replace(false));
     #[cfg(not(test))]
     false
 }
@@ -832,19 +935,18 @@ impl workspace::WorkspacePool for RuntimePool<'_> {
     }
 }
 
-/// Fail this plan build if a test armed it for this stage; a no-op in a release build.
+/// Fail this plan build if a test armed it for this stage on this thread; a no-op outside tests.
 #[allow(unused_variables)]
 fn plan_build_failure(op: &'static str, stage: u64) -> Result<(), GpuError> {
     #[cfg(test)]
-    if FAIL_AT
-        .compare_exchange(
-            stage,
-            0,
-            std::sync::atomic::Ordering::Relaxed,
-            std::sync::atomic::Ordering::Relaxed,
-        )
-        .is_ok()
-    {
+    if FAIL_AT.with(|armed| {
+        if armed.get() == stage {
+            armed.set(0);
+            true
+        } else {
+            false
+        }
+    }) {
         return Err(GpuError::unsupported(
             op,
             format!("injected plan-build failure after stage {stage}"),
@@ -1200,7 +1302,7 @@ impl Cutensor {
             self.insert_plan(signature.clone(), plan)?;
         }
         let cached = self.plans.get(&signature).expect("plan inserted above");
-        let plan = cached.plan;
+        let plan = cached.handles.plan;
         let workspace_bytes = cached.workspace_bytes;
         self.workspace_bytes = workspace_bytes;
         if descriptor.c.is_none() && beta != (0.0, 0.0) {
@@ -1263,7 +1365,7 @@ impl Cutensor {
                 .map_err(PermuteFailure::Unusable)?;
         }
         let cached = self.plans.get(&signature).expect("plan inserted above");
-        let plan = cached.plan;
+        let plan = cached.handles.plan;
         let handle = self.handle;
         let alpha = Contraction::coefficient(request.dtype, (1.0, 0.0))
             .map_err(PermuteFailure::Unusable)?;
@@ -1465,7 +1567,7 @@ impl Cutensor {
         let data_type = data_type_of(request.dtype)?;
         let compute = self.compute_descriptor(request.dtype)?;
         let vtable = &self.vtable;
-        let mut build = PlanBuild::new(&self.runtime, vtable);
+        let mut build = plan_build(&self.runtime, vtable);
         let resources = vec![
             RawResource::Buffer(request.input.buffer),
             RawResource::Buffer(request.output.buffer),
@@ -1506,10 +1608,10 @@ impl Cutensor {
                             (vtable.create_permutation)(
                                 handle,
                                 &mut operation,
-                                build.descriptors[0],
+                                build.handles.descriptors[0],
                                 request.input.modes.as_ptr(),
                                 ct::cutensorOperator_t::CUTENSOR_OP_IDENTITY,
-                                build.descriptors[1],
+                                build.handles.descriptors[1],
                                 request.output.modes.as_ptr(),
                                 compute,
                             ),
@@ -1530,12 +1632,13 @@ impl Cutensor {
                             "cutensorCreatePlanPreference",
                         )?;
                         build.set_preference(preference);
+                        plan_build_failure("permute", 4)?;
                         let mut workspace_bytes = 0u64;
                         check(
                             (vtable.estimate_workspace_size)(
                                 handle,
-                                build.operation,
-                                build.preference,
+                                build.handles.operation,
+                                build.handles.preference,
                                 ct::cutensorWorksizePreference_t::CUTENSOR_WORKSPACE_DEFAULT,
                                 &mut workspace_bytes,
                             ),
@@ -1556,25 +1659,24 @@ impl Cutensor {
             // no workspace pointer, so the estimate is only what the plan is allowed to plan
             // with (the same limit the benchmark's cuTENSOR arm passes); nothing is allocated or
             // registered for it here.
-            let status = unsafe {
+            unsafe {
                 self.runtime
                     .with_raw_locked(Vec::new(), |_raw| {
-                        (vtable.create_plan)(
+                        let status = (vtable.create_plan)(
                             handle,
                             &mut plan,
-                            build.operation,
-                            build.preference,
+                            build.handles.operation,
+                            build.handles.preference,
                             workspace_bytes,
-                        )
+                        );
+                        build.record_plan_creation(status, plan, "permute")
                     })
                     .map_err(|error| GpuError::Unavailable {
                         detail: error.to_string(),
                     })?
-            };
-            check(status, "permute", "cutensorCreatePlan")?;
-            build.set_plan(plan);
+            }?;
         }
-        plan_build_failure("permute", 4)?;
+        plan_build_failure("permute", 5)?;
         Ok(build.into_cached(workspace_bytes))
     }
 
@@ -1596,7 +1698,7 @@ impl Cutensor {
             descriptor.c,
             Some(descriptor.d),
         ];
-        let mut build = PlanBuild::new(&self.runtime, vtable);
+        let mut build = plan_build(&self.runtime, vtable);
         // The memory the runtime allocator and the device can supply now, read before the raw
         // scope takes the submission lock (`runtime.stats()` needs it too). Under both the
         // default `vmm` (`CachingAllocator`) and `TENFERRO_CUDA_ALLOCATOR=pool` (`CUmemoryPool`),
@@ -1636,7 +1738,7 @@ impl Cutensor {
                             )?;
                             build.set_descriptor(index, descriptor);
                         }
-                        let [desc_a, desc_b, desc_c, desc_d] = build.descriptors;
+                        let [desc_a, desc_b, desc_c, desc_d] = build.handles.descriptors;
                         let mode = |operand: &OperandLayout<'_>| operand.modes.as_ptr();
                         // A contraction without an addend passes the destination as C: both
                         // cuTENSOR and the BLAS family guarantee that a zero `beta` never reads
@@ -1690,8 +1792,8 @@ impl Cutensor {
                         let mut recommended = 0u64;
                         let status = (vtable.estimate_workspace_size)(
                             handle,
-                            build.operation,
-                            build.preference,
+                            build.handles.operation,
+                            build.handles.preference,
                             ct::cutensorWorksizePreference_t::CUTENSOR_WORKSPACE_DEFAULT,
                             &mut recommended,
                         );
@@ -1711,8 +1813,8 @@ impl Cutensor {
                                 check(
                                     (vtable.estimate_workspace_size)(
                                         handle,
-                                        build.operation,
-                                        build.preference,
+                                        build.handles.operation,
+                                        build.handles.preference,
                                         ct::cutensorWorksizePreference_t::CUTENSOR_WORKSPACE_MIN,
                                         &mut minimum,
                                     ),
@@ -1743,23 +1845,22 @@ impl Cutensor {
             // SAFETY: the handle and the operation descriptor are live, and the limit is at
             // least the library's minimum whenever it is below the recommendation. Creating a
             // plan reads no workspace: each call borrows the plan's requirement afterwards.
-            let status = unsafe {
+            unsafe {
                 self.runtime
                     .with_raw_locked(Vec::new(), |_raw| {
-                        (vtable.create_plan)(
+                        let status = (vtable.create_plan)(
                             handle,
                             &mut plan,
-                            build.operation,
-                            build.preference,
+                            build.handles.operation,
+                            build.handles.preference,
                             limit_bytes,
-                        )
+                        );
+                        build.record_plan_creation(status, plan, "contract")
                     })
                     .map_err(|error| GpuError::Unavailable {
                         detail: error.to_string(),
                     })?
-            };
-            check(status, "contract", "cutensorCreatePlan")?;
-            build.set_plan(plan);
+            }?;
             // The limit was an estimate made before the plan chose its kernel; the created plan
             // reports what it needs, and each call borrows that (#3030).
             let mut required = 0u64;
@@ -1829,20 +1930,13 @@ impl Cutensor {
 
 impl Cutensor {
     /// Destroy one plan's native resources, including the descriptors it owns.
-    fn destroy_plan(&self, cached: CachedPlan) {
+    fn destroy_plan(&self, mut cached: CachedPlan) {
         // SAFETY: the raw scope activates the context the plan belongs to, and the caller proved
         // nothing still reads it.
         unsafe {
-            drop(self.runtime.with_raw_locked(Vec::new(), |_raw| {
-                let _ = (self.vtable.destroy_plan)(cached.plan);
-                let _ = (self.vtable.destroy_plan_preference)(cached.preference);
-                let _ = (self.vtable.destroy_operation_descriptor)(cached.operation);
-                for descriptor in cached.descriptors {
-                    if !descriptor.is_null() {
-                        let _ = (self.vtable.destroy_tensor_descriptor)(descriptor);
-                    }
-                }
-            }));
+            cached
+                .handles
+                .destroy_on_runtime(&self.runtime, &self.vtable);
         }
     }
 }
