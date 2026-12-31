@@ -108,7 +108,25 @@ impl Cpu {
     /// Lends the token for all threads of this engine. It is the only way to
     /// them, and it is a callback because the token of a lane ends with the
     /// lane.
+    ///
+    /// The token has 200 bytes, and to copy one that was just written takes
+    /// longer than the rest of the call. So the common engine makes it as the
+    /// argument of `f`, apart from the others, and `f` is compiled into its
+    /// caller.
+    #[inline]
     fn with_token<R>(&mut self, f: impl FnOnce(Exec<'_>) -> Result<R, Error>) -> Result<R, Error> {
+        if let Threads::Serial = self.0 {
+            return f(Exec::serial());
+        }
+        self.with_shared_token(f)
+    }
+
+    /// [`with_token`](Self::with_token) for the threads of a pool.
+    #[inline(never)]
+    fn with_shared_token<R>(
+        &mut self,
+        f: impl FnOnce(Exec<'_>) -> Result<R, Error>,
+    ) -> Result<R, Error> {
         match &mut self.0 {
             Threads::Serial => f(Exec::serial()),
             Threads::Team(team) => {
@@ -188,6 +206,7 @@ impl CpuExt for Execution<'_> {
         self.device()
     }
 
+    #[inline]
     fn with_exec<R>(
         &mut self,
         kernel: impl FnOnce(Exec<'_>, Workspace<'_>) -> Result<R, Error>,

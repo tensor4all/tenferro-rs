@@ -199,9 +199,10 @@ pub fn apply_outputs<'x, I>(
 where
     I: IntoIterator<Item: Into<Input<'x>>>,
 {
-    let mut outputs = Outputs::new();
+    // The outputs are built in the allocation of the result.
+    let mut outputs = Vec::new();
     invoke(op, engine, &mut collect(inputs), Request::All, &mut outputs)?;
-    Ok(outputs.into_vec())
+    Ok(outputs)
 }
 
 /// Runs an op into the caller's tensors, which it overwrites.
@@ -289,6 +290,8 @@ type Outputs = InlineVec<Tensor, 4>;
 /// Where the entry builds the outputs that it allocates. They are large, so
 /// each one is completed where it stays.
 trait Places {
+    /// Makes room for `count` outputs.
+    fn reserve(&mut self, _count: usize) {}
     /// Adds an output without extents and storage.
     fn add(&mut self, dtype: DType) -> &mut Tensor;
     /// All outputs that were added.
@@ -299,6 +302,30 @@ impl Places for Outputs {
     #[inline]
     fn add(&mut self, dtype: DType) -> &mut Tensor {
         self.push_with(|| Tensor::vacant(dtype))
+    }
+
+    #[inline]
+    fn all(&mut self) -> &mut [Tensor] {
+        self
+    }
+}
+
+/// The result of [`Request::All`].
+impl Places for Vec<Tensor> {
+    #[inline]
+    fn reserve(&mut self, count: usize) {
+        self.reserve_exact(count);
+    }
+
+    #[inline]
+    fn add(&mut self, dtype: DType) -> &mut Tensor {
+        let index = self.len();
+        self.reserve(1);
+        // `push` would build the tensor elsewhere and copy it.
+        self.spare_capacity_mut()[0].write(Tensor::vacant(dtype));
+        // SAFETY: the element at `index` was just written, within the capacity.
+        unsafe { self.set_len(index + 1) };
+        &mut self[index]
     }
 
     #[inline]
@@ -389,6 +416,7 @@ fn invoke<O: Op>(
         }
         Request::One if y.len() != 1 => return Err(Error::Shape),
         Request::One | Request::All => {
+            places.reserve(y.len());
             for meta in y.iter() {
                 vacant(places, meta)?;
             }

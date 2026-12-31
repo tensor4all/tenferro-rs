@@ -1,0 +1,56 @@
+use super::*;
+
+/// Takes blocks of `sizes` bytes together and returns them in this order.
+fn use_together(pool: &mut HostPool, sizes: &[usize]) {
+    let take = |&bytes: &usize| Native::uninit_mut(DType::Bool, bytes, pool).unwrap();
+    let blocks: Vec<_> = sizes.iter().map(take).collect();
+    drop(blocks);
+}
+
+/// Sizes of the blocks in the list, which only the lock gives access to.
+fn listed(pool: &HostPool) -> Vec<usize> {
+    let idle = pool.shared().lock();
+    idle.blocks.iter().map(|b| b.layout.size()).collect()
+}
+
+#[test]
+fn blocks_of_one_call_wait_in_the_slots_and_further_ones_in_the_list() {
+    let mut pool = HostPool::new(1 << 20);
+    for _ in 0..3 {
+        use_together(&mut pool, &[32, 16, 320, 64, 100]);
+        assert_eq!(listed(&pool), [100]);
+        let expected = PoolStats {
+            idle_blocks: 5,
+            idle_bytes: 532,
+            allocations: 5,
+        };
+        assert_eq!(pool.stats(), expected);
+    }
+    pool.clear();
+    assert_eq!((pool.stats().idle_blocks, pool.stats().idle_bytes), (0, 0));
+}
+
+#[test]
+fn blocks_in_use_displace_those_of_other_sizes_from_the_slots() {
+    let mut pool = HostPool::new(1 << 20);
+    use_together(&mut pool, &[32; 4]);
+    for _ in 0..2 {
+        use_together(&mut pool, &[1000, 4000, 16_000]);
+    }
+    assert_eq!(listed(&pool), [32; 3]);
+    assert_eq!(pool.stats().allocations, 7);
+}
+
+#[test]
+fn a_block_too_large_for_a_slot_displaces_none() {
+    let mut pool = HostPool::new(1 << 20);
+    for _ in 0..2 {
+        use_together(&mut pool, &[32, SLOT_BYTES + 1]);
+        assert_eq!(listed(&pool), [SLOT_BYTES + 1]);
+    }
+    assert_eq!(pool.stats().allocations, 2);
+    // A pool that the slots could fill keeps everything in the list.
+    let mut small = HostPool::new(2 * ALL_SLOTS_BYTES - 1);
+    use_together(&mut small, &[32, 32]);
+    assert_eq!(listed(&small), [32, 32]);
+}
