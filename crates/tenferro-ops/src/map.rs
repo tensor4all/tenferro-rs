@@ -7,7 +7,7 @@ use num_traits::Zero;
 use strided_kernel::{Exec, StridedError, StridedView, StridedViewMut};
 
 use crate::analytic::{xlogy, AnalyticElem, PowElem};
-use crate::host::{map_strided, with_host_exec, write_target, Buf, OperandSpec};
+use crate::host::{map_strided, read, with_host_exec, write_target, Buf, OperandSpec};
 use tenferro_core::{
     op::{Call, Dim, Dims, Error, Meta, Metas, Op, Operand, Shapes},
     target::Target,
@@ -541,13 +541,6 @@ impl Op for Map {
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         let (mut e, x, y) = call.open(self)?;
         with_host_exec(&mut e, |exec| self.run_host(x, y, exec))
-    }
-}
-
-fn read<'a>(operand: Operand<'a>) -> Result<(View<'a>, bool), Error> {
-    match operand {
-        Operand::Read { view, conj } => Ok((view, conj)),
-        Operand::InTarget { .. } => Err(Error::Unsupported),
     }
 }
 

@@ -13,6 +13,9 @@ Contract: [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453). The li
 - **Axes are fused only above 64 elements.** See the table below.
 - **`with_exec` calls the kernel directly on a serial engine.** The token of `threadteam` has 200 bytes. The kernel was called from three places, one for each kind of engine, so it was not inlined and got a copy of a token that had just been written. One call after a `match` was no better, because the `match` makes the same copy. An engine with a pool still pays for it.
 - The byte scratch is borrowed inline, and the code that makes it larger is a function of its own.
+- **`load` copies a contiguous operand without a token**, for the same reason. It made a serial token for the traversal, which such an operand does not need, and the copy of it was the largest single cost of a transform of four elements.
+- **The FFT asks for no scratch if its plan needs none.** Rejected: to return early inside the core. That made a request with elements 4 ns slower on the small core.
+- Rejected for now: a slot of the pool that belongs to one thread and needs no locked instruction. It is about 5 ns faster at n = 4, but takes about 150 lines of `unsafe` code, and `run_into` with one output became slower (82 to 92 ns on the fast core).
 
 ## Where the time goes
 
@@ -57,6 +60,30 @@ To fuse the axes inside the replay costs as much as the plan. It pays off only f
 
 The 13 ns that #3500 measured for its scratch are not in the core: they include its own split into parts.
 
+### FFT of four elements after #3504
+
+On evo2, #3504 had 63.3 and 63.0 ns at n = 4. The values here are from another host, a Core i9-13900HX that is shared and has boost off, so they are much larger and only their ratio counts. Medians in ns above bare `rustfft`, before (`852e15354`) and after (`9646e64d9`), six runs each, all valid:
+
+| | Small core | Fast core |
+| --- | --- | --- |
+| n = 4 | 194.7, 160.8 | 103.3, 80.6 |
+| n = 64 | 187.2, 160.4 | 80.7, 67.8 |
+| n = 1024, mostly noise | 449.9, 387.6 | 3.9, -3.1 |
+
+What each step adds, medians of four runs. The rows for copy and plan come from a probe that is not in the repository, the others from the two breakdown examples:
+
+| Step | Small core | Fast core |
+| --- | --- | --- |
+| Validation and inference | 59.8, 64.4 | 46.0, 44.9 |
+| Whole entry with one output | 205.9, 208.3 | 128.9, 129.6 |
+| `load` of four elements | 28.4, 5.6 | 18.7, 2.3 |
+| Lease of the plan | 12.5, 14.5 | 5.0, 4.7 |
+| `with_exec` | 8.0, 7.9 | 5.5, 5.3 |
+| Byte scratch | 2.7, 2.5 | 1.4, 1.4 |
+| Typed scratch, with elements | 5.8, 5.8 | 0.5, 0.8 |
+
+Only `load` and the call of the FFT changed. The other differences are within the spread of the runs, except for the lease on the small core, whose code is the same.
+
 ## Verification conclusions and constraints
 
 - **The gates are not decided here.** They need evo2 without load.
@@ -72,4 +99,4 @@ The 13 ns that #3500 measured for its scratch are not in the core: they include 
 - **Its Cholesky, n = 2, shows no gain** (limit 60 ns). Fast core: 73, 61 and 83 ns before, 81, 80 and 65 ns after. The copies of the token are gone from its machine code, but one build differs from the next by as much as they cost.
 - Five and more outputs still allocate their records in each call.
 
-[Samples](2026-12-31-one-route-entry-several-outputs-raw.txt) of the final runs. The breakdown of the entry is from `d9b3daac3`, the rest from `8c3b9531e`.
+[Samples](2026-12-31-one-route-entry-several-outputs-raw.txt) of the final runs. The breakdown of the entry is from `d9b3daac3`, the rest from `8c3b9531e`. The last section has those of the step after #3504.

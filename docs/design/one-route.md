@@ -36,7 +36,7 @@ Outputs are completed where they stay: first the layout, then the storage, then 
 
 A kernel gets its plan and its scratch together from `Execution::plan_with_workspace`. The engine lends the plan it has at hand, so nothing is counted; `Execution::plan` returns an `Arc` for a kernel that keeps the plan. A scratch request that cannot be served is `TensorError::HostAllocation` and not a panic.
 
-**Host copies.** `load`, `Combine` and the staged results use one element loop. Elements in the same order on both sides are walked directly, on an engine with a pool up to 4096 of them. Other layouts go through a one-shot replay of `strided-basic`. No call compiles a plan, because it would be used once.
+**Host copies.** `load`, `Combine` and the staged results use one element loop. Elements in the same order on both sides are walked directly, on an engine with a pool up to 4096 of them. A `load` copies a contiguous operand of any size without a token for the threads. Other layouts go through a one-shot replay of `strided-basic`. No call compiles a plan, because it would be used once.
 
 ## CPU threads, scratch and lanes
 
@@ -302,3 +302,19 @@ are staged by the entry and committed by the core combine kernel. The support
 inventory generated from `Op::support` is checked against the frozen
 `docs/design/one-route-stage2/capabilities.json`. The 60 ns paired overhead
 harness is `crates/tenferro-ops/examples/ops_cpu_overhead_gate.rs`.
+
+## Stage 2 T6: contractions
+
+`tenferro-ops` also holds the contraction operations of the frozen core
+inventory: `DotGeneral` for arbitrary contracting and batch axes and `MatMul`
+for the rank-2 product. Both run on the host through `cpueinsum`/`tcontract`
+plans kept in the engine's plan cache, keyed by dtype, operand and destination
+layouts, conjugation, axis configuration and thread budget. A budget-one plan
+uses `FaerLimit::NONE`, matching the CPU contraction rule. The ops support
+overwrite, accumulate and scaled combine destinations natively for compact and
+strided host layouts; device targets are unsupported. The support inventory
+checks the two names against the frozen capability inventory and its
+destination policy. The paired 60 ns overhead harness is
+`crates/tenferro-ops/examples/contraction_cpu_overhead_gate.rs`. The plans
+currently execute without a caller-owned contraction workspace; reusing engine
+scratch for packed routes remains open.

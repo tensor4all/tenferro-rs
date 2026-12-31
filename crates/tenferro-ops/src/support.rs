@@ -10,6 +10,7 @@ use tenferro_core::{
 };
 
 use crate::cast::{Cast, Convert};
+use crate::contraction::{DotGeneral, MatMul};
 use crate::map::{BinaryOp, Map, MapOp, TernaryOp};
 
 /// One row of the generated support inventory.
@@ -43,6 +44,7 @@ fn family(name: &str) -> &'static str {
             "analytic"
         }
         "convert" | "cast" => "conversion",
+        "dot_general" | "matmul" => "contraction",
         _ => "elementwise",
     }
 }
@@ -92,8 +94,14 @@ fn target_meta<'a>(
 }
 
 fn row<O: Op>(name: &'static str, op: &O, inputs: &[Meta], output: &Meta) -> SupportRow {
-    let compact = Layout::compact(&[2]).expect("compact layout");
-    let staged = Layout::new(&[2], &[2], 0).expect("staged layout");
+    let extents: Vec<usize> = output
+        .dims
+        .iter()
+        .map(|dim| dim.concrete().expect("support table uses concrete dims"))
+        .collect();
+    let compact = Layout::compact(&extents).expect("compact layout");
+    let staged_strides: Vec<isize> = compact.strides().iter().map(|stride| stride * 2).collect();
+    let staged = Layout::new(&extents, &staged_strides, 0).expect("staged layout");
     let host = EngineTarget::host();
     let device = EngineTarget::device(Domain::new());
     let overwrite = TargetMode::Overwrite;
@@ -129,7 +137,7 @@ fn row<O: Op>(name: &'static str, op: &O, inputs: &[Meta], output: &Meta) -> Sup
 /// assert_eq!(row.host_compact, Support::Native);
 /// ```
 pub fn support_table() -> Vec<SupportRow> {
-    let mut rows = Vec::with_capacity(Map::NAMES.len() + 2);
+    let mut rows = Vec::with_capacity(Map::NAMES.len() + 4);
     for &name in Map::NAMES {
         let Some(op) = Map::named(name) else {
             continue;
@@ -142,6 +150,20 @@ pub fn support_table() -> Vec<SupportRow> {
     let output = Meta::new(DType::F64, Dims::new(&[2]));
     rows.push(row("convert", &Convert { to: DType::F64 }, &input, &output));
     rows.push(row("cast", &Cast { to: DType::F64 }, &input, &output));
+    let matrix = Dims::new(&[2, 2]);
+    let matrix_inputs = [
+        Meta::new(DType::F64, matrix.clone()),
+        Meta::new(DType::F64, matrix.clone()),
+    ];
+    let matrix_output = Meta::new(DType::F64, matrix);
+    let dot_general = DotGeneral::new(&[1], &[0], &[], &[]);
+    rows.push(row(
+        "dot_general",
+        &dot_general,
+        &matrix_inputs,
+        &matrix_output,
+    ));
+    rows.push(row("matmul", &MatMul, &matrix_inputs, &matrix_output));
     rows
 }
 
@@ -151,11 +173,11 @@ pub fn support_table() -> Vec<SupportRow> {
 ///
 /// ```
 /// use tenferro_route_ops::support::registered_names;
-/// assert_eq!(registered_names().len(), 39);
+/// assert_eq!(registered_names().len(), 41);
 /// ```
 pub fn registered_names() -> Vec<&'static str> {
     let mut names: Vec<_> = Map::NAMES.to_vec();
-    names.extend(["convert", "cast"]);
+    names.extend(["convert", "cast", "dot_general", "matmul"]);
     names
 }
 
