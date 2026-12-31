@@ -90,14 +90,29 @@ Complete this phase before changing manifests or making any other release edit.
    describes). The release itself reuses the tagged SHA's CI results and spends
    no new GPU gate; a change with neither record is validated on the local A100
    before the tag is cut.
-9. Confirm the ROCm device tests passed on the release commit: dispatch
-   `.github/workflows/CI_rocm.yml` (`CI ROCm device`, self-hosted runner label
-   `rocm-gfx1150`, the AMD host evo) on that SHA, then read the `record.json` of its
+9. Confirm the ROCm device tests passed on the release commit. The primary accepted
+   record is the one written by `scripts/ci/rocm_device.sbatch` on the AMD measurement
+   machine (gfx1150 evo or gfx1151 EVO-X2, one job at a time): the job runs
+   `scripts/ci/run_profile.py rocm-device` in a clean clone at the release commit and
+   keeps `record.json` with `run.log` in `<work-root>/results/<sha>/`. When
+   `.github/workflows/CI_rocm.yml` (`CI ROCm device`) has a registered `rocm-gfx1150`
+   runner, dispatching it on the release SHA and reading the `record.json` of its
    `rocm-device-record` artifact
-   (`gh run download <run-id> -R tensor4all/tenferro-rs -n rocm-device-record`). It must
-   show `"head_sha"` equal to the release commit, `"passed": true` and the nextest
-   summary line; name that run ID in the release PR. A red run, a missing record or a
-   record for another SHA blocks the release (issue #3014).
+   (`gh run download <run-id> -R tensor4all/tenferro-rs -n rocm-device-record`) is
+   equivalent; no runner currently carries that label, so the workflow cannot start.
+   **When no runner carries `rocm-gfx1150`, the accepted alternative is a hand run on
+   the gfx1150 host (evo)** in a clean clone at the tagged commit: run
+   `python3 scripts/ci/check_build_env.py --workflow CI_rocm.yml --job rocm-device`
+   and `python3 scripts/ci/run_profile.py rocm-device`, and record the result in the
+   release PR. Either record must show `"head_sha"` equal to the release commit,
+   `"passed": true`, the nextest summary line (every selected test run and passed,
+   none skipped), the gfx device (`"gfx_target"` equal to `gfx1150` or `gfx1151`), the
+   per-test results, a clean clone/worktree (`"clean_clone": true` for a Slurm record,
+   `"worktree_dirty": false`, and `git status` clean before and after the run), and
+   `"check_build_env"` with `"passed": true`, `"errors": []` and its `"lane"`
+   (`check-build-env: PASS`); name the record path, Slurm job ID, workflow run ID or
+   the hand-run record in the release PR. A red run, a missing record, a dirty
+   worktree or a record for another SHA blocks the release (issues #3014, #3473).
 
 ## Phase 1 — Version-Bump PR To Main
 

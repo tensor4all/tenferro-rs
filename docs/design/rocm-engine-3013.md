@@ -61,7 +61,7 @@ with the reason it is the decision.
 | Run-time vendor selection | `tenferro_linalg::gpu_provider` (#2844) | capability layer only |
 | `GpuBackendKind::Rocm` | `tenferro-tensor/src/memory.rs` | placement vocabulary only |
 | Backend-neutral GPU seam (`Backend`, `Buffer<B>`, `GpuError`) | `tenferro-gpu/src/gpu/mod.rs` | written for a second vendor; used by CUDA and Metal |
-| Real-device lane | `.github/workflows/CI_rocm.yml`, profile `rocm-device` (#3014) | `workflow_dispatch` on the gfx1150 runner; release gate |
+| Real-device lane | `.github/workflows/CI_rocm.yml`, profile `rocm-device`, and `scripts/ci/rocm_device.sbatch` (#3014) | `workflow_dispatch` on the gfx1150 runner, or the Slurm script on gfx1150 evo / gfx1151 EVO-X2; release gate |
 
 ## 3. Module layout
 
@@ -302,8 +302,9 @@ updated by the slice that adds the feature.
   `TENFERRO_REQUIRE_ROCM=1` (Q5), so `rocm_available()` panics and the run exits
   non-zero.
 
-**Tests on the AMD device** (`CI_rocm.yml`, profile `rocm-device`, gfx1150 runner,
-`workflow_dispatch`): `rocm-device` runs the `tenferro-gpu` skeleton device tests
+**Tests on the AMD device** (`CI_rocm.yml` profile `rocm-device` on a gfx1150 runner, or
+`scripts/ci/rocm_device.sbatch` on gfx1150 evo / gfx1151 EVO-X2): `rocm-device` runs the
+`tenferro-gpu` skeleton device tests
 (`tests/rocm_engine.rs`, slice 1) together with the `tenferro-linalg` host-slice
 integration tests (`tests/rocm_fft.rs`, `tests/rocm_contract.rs`). Each implementation
 slice extends the `run_profile.py` `rocm-device` command to the affected crates'

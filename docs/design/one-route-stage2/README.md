@@ -114,6 +114,12 @@ frozen base, so its tests are listed above rather than in `tests.json`. The rele
 workflows and Python tests under `scripts/ci/tests`) add no deferred row: none
 adds an old-crate Rust test, function or benchmark row.
 
+The follow-up sync also reviewed #3501 (`d9ef9a7b7`) and #3502 (`08519cf6b`).
+#3501 documents the manual ROCm release check when no runner is registered;
+#3502 adds ROCm Slurm jobs and updates the recorder, CI tests, and documentation.
+Neither changes old-crate Rust behavior or adds a product benchmark row, so
+neither needs a deferred row or a change to the frozen inventories.
+
 ## CI coverage
 
 `scripts/one-route-ci-packages.py` lists the packages the `host` job of
