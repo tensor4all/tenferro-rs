@@ -208,9 +208,9 @@ fn import_and_grow<T: Num>() {
     );
     let blocks = [random::<T>(51, 4, 1), random::<T>(52, 4, 3)];
     let mut a = q.dot(&r);
-    let mut qr = HouseholderQr::from_factors(&mut engine, &one(&q), &one(&r)).unwrap();
+    let mut qr = HouseholderQr::from_factors(&mut engine, one(&q), one(&r)).unwrap();
     for block in &blocks {
-        qr = qr.append(&mut engine, &one(block)).unwrap();
+        qr = qr.append(&mut engine, one(block)).unwrap();
         a.n += block.n;
         a.v.extend(&block.v);
         check::<T>(&mut engine, &qr, std::slice::from_ref(&a));
