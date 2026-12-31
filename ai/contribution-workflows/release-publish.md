@@ -90,14 +90,25 @@ Complete this phase before changing manifests or making any other release edit.
    describes). The release itself reuses the tagged SHA's CI results and spends
    no new GPU gate; a change with neither record is validated on the local A100
    before the tag is cut.
-9. Confirm the ROCm device tests passed on the release commit: dispatch
-   `.github/workflows/CI_rocm.yml` (`CI ROCm device`, self-hosted runner label
-   `rocm-gfx1150`, the AMD host evo) on that SHA, then read the `record.json` of its
-   `rocm-device-record` artifact
-   (`gh run download <run-id> -R tensor4all/tenferro-rs -n rocm-device-record`). It must
-   show `"head_sha"` equal to the release commit, `"passed": true` and the nextest
-   summary line; name that run ID in the release PR. A red run, a missing record or a
-   record for another SHA blocks the release (issue #3014).
+9. Confirm the ROCm device tests passed on the release commit.
+   `.github/workflows/CI_rocm.yml` (`CI ROCm device`) is manual-only
+   (`workflow_dispatch`) and keeps the self-hosted runner label `rocm-gfx1150`
+   (the AMD host evo, gfx1150) for when a runner is registered; no runner
+   currently carries that label, so the workflow cannot start. When a runner is
+   registered, dispatch it on the release SHA, then read the `record.json` of
+   its `rocm-device-record` artifact
+   (`gh run download <run-id> -R tensor4all/tenferro-rs -n rocm-device-record`).
+   **When no runner carries `rocm-gfx1150`, the accepted alternative is a hand
+   run on the gfx1150 host (evo)** in a clean clone at the tagged commit:
+   run `python3 scripts/ci/check_build_env.py --workflow CI_rocm.yml --job rocm-device`
+   and `python3 scripts/ci/run_profile.py rocm-device`, and record the result in
+   the release PR. Either record must show `"head_sha"` equal to the release
+   commit, `"passed": true`, the nextest summary line (every selected test run
+   and passed, none skipped), the gfx1150 device, a clean clone/worktree
+   (`"worktree_dirty": false` and `git status` clean before and after the run),
+   and `check-build-env: PASS`; name the run ID or the hand-run record in the
+   release PR. A red run, a missing record, a dirty worktree or a record for
+   another SHA blocks the release (issue #3014).
 
 ## Phase 1 — Version-Bump PR To Main
 
