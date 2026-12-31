@@ -1,11 +1,13 @@
 //! Creusot proof harness for `tenferro_tensor`'s contiguous mutable split
-//! (#2682), `tenferro_tensor_core`'s shape count arithmetic (#3244), and its
-//! compact column-major stride arithmetic (#3482 part 1).
+//! (#2682), `tenferro_tensor_core`'s shape count arithmetic (#3244), its
+//! compact column-major stride arithmetic (#3482 part 1), and its reachable
+//! offset and storage-bound arithmetic (#3482 part 2).
 //!
 //! The verified code is not a copy: this crate compiles the shipped modules
 //! `crates/tenferro-tensor/src/types/split_ranges.rs`,
-//! `crates/tenferro-tensor-core/src/shape_count.rs`, and
-//! `crates/tenferro-tensor-core/src/strides.rs` directly, so the proved
+//! `crates/tenferro-tensor-core/src/shape_count.rs`,
+//! `crates/tenferro-tensor-core/src/strides.rs`, and
+//! `crates/tenferro-tensor-core/src/reachable.rs` directly, so the proved
 //! contracts are the ones the kernels run against. Proving the whole
 //! `tenferro-tensor` crate is not an option today because its derived
 //! `PartialEq`/`Debug` impls need `DeepModel` under `cfg(creusot)`, which is
@@ -39,7 +41,21 @@
 //! is covered by ordinary tests in
 //! `crates/tenferro-tensor-core/src/strides_tests.rs`.
 //!
-//! Not proved: offsets, reachable bounds and byte-range overlap (#3482 parts 2-3).
+//! # Verified boundary of the reachable-bounds proof (#3482 part 2)
+//!
+//! Proved: `reachable::reachable_offset_range` returns no range for an empty
+//! view (checked before any arithmetic), otherwise on success its endpoints
+//! are the exact minimum and maximum reachable offsets over valid indices, and
+//! failure is reported exactly when a checked conversion, product or addition
+//! cannot be represented in `isize`. `reachable::validate_reachable_bounds`
+//! requires `0 <= offset <= buffer_len` for empty views and
+//! `0 <= min <= max < buffer_len` for nonempty views, with overflow reported
+//! before the bound decision.
+//!
+//! Not proved: the `Result` adapters and the rank check before zipping in
+//! `layout.rs` (ordinary tests in
+//! `crates/tenferro-tensor-core/src/reachable_tests.rs`), and byte-range
+//! overlap (#3482 part 3).
 
 // The included module's specifications only name `creusot_std` under
 // `cfg(creusot)`; this keeps the dependency used in a plain `cargo build`.
@@ -63,3 +79,9 @@ mod shape_count;
 #[allow(dead_code)]
 #[path = "../../../../crates/tenferro-tensor-core/src/strides.rs"]
 mod strides;
+
+// Reachable offsets and storage bounds: the arithmetic behind layout
+// validation.
+#[allow(dead_code)]
+#[path = "../../../../crates/tenferro-tensor-core/src/reachable.rs"]
+mod reachable;

@@ -21,6 +21,7 @@ on:
       - "crates/tenferro-tensor/src/types/split_ranges.rs"
       - "crates/tenferro-tensor-core/src/shape_count.rs"
       - "crates/tenferro-tensor-core/src/strides.rs"
+      - "crates/tenferro-tensor-core/src/reachable.rs"
       - "crates/tenferro-tensor-core/src/lib.rs"
       - "ext/proofs/split-ranges/**"
       - ".github/workflows/creusot-proof.yml"
