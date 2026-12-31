@@ -600,6 +600,8 @@ unsafe fn assume_init_mut<T>(values: &mut [MaybeUninit<T>]) -> &mut [T] {
 /// A place for one element: initialised, or not yet.
 pub(crate) trait Slot<T>: Copy + Send + Sync {
     fn put(&mut self, value: T);
+    /// Puts a slice of equal length.
+    fn copy(slots: &mut [Self], values: &[T]);
 }
 
 impl<T: Element> Slot<T> for T {
@@ -607,12 +609,22 @@ impl<T: Element> Slot<T> for T {
     fn put(&mut self, value: T) {
         *self = value;
     }
+
+    #[inline]
+    fn copy(slots: &mut [Self], values: &[T]) {
+        slots.copy_from_slice(values);
+    }
 }
 
 impl<T: Element> Slot<T> for MaybeUninit<T> {
     #[inline]
     fn put(&mut self, value: T) {
         self.write(value);
+    }
+
+    #[inline]
+    fn copy(slots: &mut [Self], values: &[T]) {
+        slots.write_copy_of_slice(values);
     }
 }
 
@@ -639,6 +651,13 @@ impl<'a, T: Element> Source<'a, T> {
         let values = x.tensor().readable_span::<T>()?;
         Ok(Self { layout, values })
     }
+
+    /// Whether one loop over both spans is right and fast enough. The spans then
+    /// have equal lengths.
+    #[inline]
+    fn is_direct(&self, y: &Layout, exec: &Exec<'_>) -> bool {
+        (exec.is_serial() || self.values.len() <= DIRECT) && self.layout.is_dense_like(y)
+    }
 }
 
 /// Calls `update(&mut y[i], x[i])` for each logical index `i`. `out` is the span
@@ -655,13 +674,28 @@ pub(crate) fn zip<T: Element, S: Copy + Send + Sync>(
     exec: Exec<'_>,
     update: impl Fn(&mut S, T) + Send + Sync,
 ) -> Result<(), Error> {
-    if (exec.is_serial() || x.values.len() <= DIRECT) && x.layout.is_dense_like(y) {
+    if x.is_direct(y, &exec) {
         for (slot, &value) in out.iter_mut().zip(x.values) {
             update(slot, value);
         }
         return Ok(());
     }
     replay(x, out, y, exec, update)
+}
+
+/// [`zip`] that puts each element as it is.
+#[inline]
+fn copy<T: Element, S: Slot<T>>(
+    x: Source<'_, T>,
+    out: &mut [S],
+    y: &Layout,
+    exec: Exec<'_>,
+) -> Result<(), Error> {
+    if x.is_direct(y, &exec) {
+        S::copy(out, x.values);
+        return Ok(());
+    }
+    replay(x, out, y, exec, |slot: &mut S, value: T| slot.put(value))
 }
 
 /// [`zip`] for layouts that differ, or for several threads.
@@ -712,7 +746,7 @@ pub(crate) fn gather<T: Element, S: Slot<T>>(
             slot.put(value.conjugate())
         })
     } else {
-        zip(x, out, y, exec, |slot: &mut S, value: T| slot.put(value))
+        copy(x, out, y, exec)
     }
 }
 
@@ -752,6 +786,14 @@ impl<T: Element> FreshGuard<'_, T> {
     #[inline]
     pub fn as_mut_slice(&mut self) -> &mut [MaybeUninit<T>] {
         self.values
+    }
+
+    /// Writes `x[i]` to each element `i` and finishes the target.
+    #[inline]
+    pub(crate) fn copy_source(self, x: Source<'_, T>, exec: Exec<'_>) -> Result<(), Error> {
+        copy(x, self.values, self.layout, exec)?;
+        self.state.finish();
+        Ok(())
     }
 
     /// Writes `value(x[i])` to each element `i` and finishes the target.
@@ -935,6 +977,14 @@ impl<T: Element> WriteGuard<'_, T> {
     #[inline]
     pub fn layout(&self) -> &Layout {
         self.layout
+    }
+
+    /// Writes `x[i]` to each element `i` and finishes the target.
+    #[inline]
+    pub(crate) fn copy_source(self, x: Source<'_, T>, exec: Exec<'_>) -> Result<(), Error> {
+        copy(x, self.values, self.layout, exec)?;
+        self.state.finish();
+        Ok(())
     }
 
     /// Calls `update(&mut y[i], x[i])` for each element `i` and finishes the
