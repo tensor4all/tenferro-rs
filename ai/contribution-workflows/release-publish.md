@@ -90,14 +90,21 @@ Complete this phase before changing manifests or making any other release edit.
    describes). The release itself reuses the tagged SHA's CI results and spends
    no new GPU gate; a change with neither record is validated on the local A100
    before the tag is cut.
-9. Confirm the ROCm device tests passed on the release commit: dispatch
-   `.github/workflows/CI_rocm.yml` (`CI ROCm device`, self-hosted runner label
-   `rocm-gfx1150`, the AMD host evo) on that SHA, then read the `record.json` of its
-   `rocm-device-record` artifact
-   (`gh run download <run-id> -R tensor4all/tenferro-rs -n rocm-device-record`). It must
-   show `"head_sha"` equal to the release commit, `"passed": true` and the nextest
-   summary line; name that run ID in the release PR. A red run, a missing record or a
-   record for another SHA blocks the release (issue #3014).
+9. Confirm the ROCm device tests passed on the release commit. The accepted record is
+   the one written by `scripts/ci/rocm_device.sbatch` on the AMD measurement machine
+   (gfx1150 evo or gfx1151 EVO-X2, one job at a time): the job runs
+   `scripts/ci/run_profile.py rocm-device` in a clean clone at the release commit and
+   keeps `record.json` with `run.log` in `<work-root>/results/<sha>/`. It must show
+   `"head_sha"` equal to the release commit, `"clean_clone": true`,
+   `"worktree_dirty": false`, `"check_build_env": {"passed": true, ...}`,
+   `"gfx_target"` equal to `gfx1150` or `gfx1151`, the per-test results and nextest
+   summary line with every test passed and 0 skipped, and `"passed": true`. A hand run
+   on evo at the tagged commit with the same recorded fields is accepted when
+   `.github/workflows/CI_rocm.yml` has no registered runner; dispatching that workflow
+   (`CI ROCm device`, label `rocm-gfx1150`) remains equivalent when a runner exists.
+   Name the record path, Slurm job ID or workflow run ID in the release PR. A red run,
+   a missing record or a record for another SHA blocks the release (issues #3014,
+   #3473).
 
 ## Phase 1 — Version-Bump PR To Main
 

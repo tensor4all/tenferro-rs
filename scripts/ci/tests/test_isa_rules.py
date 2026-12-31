@@ -29,6 +29,8 @@ GUARDED_ENTRY_POINTS = (
     "scripts/ci/check_dtype_symbols.py",
     "scripts/ci/run_profile.py",
     "scripts/ci/local_gpu_gate.py",
+    "scripts/ci/rocm_device.sbatch",
+    "scripts/ci/rocm_device_timing.sbatch",
     "scripts/bench-cpu.sh",
     "scripts/bench-pairwise-contraction.sh",
     "scripts/run-session-route-performance-gate.sh",
