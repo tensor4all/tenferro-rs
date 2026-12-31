@@ -154,6 +154,10 @@
     }
   },
   "issue": 3453,
+  "main_changes_without_deferred_rows": {
+    "#3501 (d9ef9a7b7)": "Documents the manual ROCm release check when no runner is registered; no old-crate Rust behavior or product benchmark row changes.",
+    "#3502 (08519cf6b)": "Adds ROCm Slurm jobs and updates the recorder, CI tests, and documentation; no old-crate Rust behavior or product benchmark row changes."
+  },
   "schema_version": 1,
   "scope": {
     "core_ops": 86,
