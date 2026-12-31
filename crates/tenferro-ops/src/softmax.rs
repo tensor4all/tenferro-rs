@@ -10,8 +10,8 @@ use strided_nn::row::{
 use strided_nn::SoftmaxError;
 
 use crate::host::{
-    arena_bytes, compact_slice, gather, gather_bool_bytes, read_operand, with_host_workspace,
-    write_target, Arena,
+    arena_bytes, compact_slice, gather, gather_bool_bytes, read_operand, run_op, write_target,
+    Arena,
 };
 use tenferro_core::{
     engine::Workspace,
@@ -271,13 +271,14 @@ impl Op for Softmax {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        with_host_workspace(&mut e, |exec, work| self.run_host(x, y, exec, work))
+        run_op(self, call, |x, y, exec, work| {
+            self.run_softmax(x, y, exec, work)
+        })
     }
 }
 
 impl Softmax {
-    fn run_host(
+    fn run_softmax(
         &self,
         x: &[Operand<'_>],
         y: &mut [Target<'_>],
@@ -348,25 +349,23 @@ fn run_softmax_typed<T: RowScalar>(
     };
     let x_compact = compact_slice(&view);
     let mask_compact = mask_view.as_ref().and_then(compact_slice);
-    let mask_len = mask_view.as_ref().map_or(0, |view| {
-        view.dims().iter().product::<usize>()
-    });
+    let mask_len = mask_view
+        .as_ref()
+        .map_or(0, |view| view.dims().iter().product::<usize>());
     let spec = SoftmaxRow { log: op.log };
-    let row_scratch_len = softmax_row_scratch_len::<T>(
-        spec,
-        axis_shape,
-        SoftmaxEntry::Forward,
-        exec.budget().get(),
-    );
+    let row_scratch_len =
+        softmax_row_scratch_len::<T>(spec, axis_shape, SoftmaxEntry::Forward, exec.budget().get());
     let total_bytes = arena_bytes::<T>(if x_compact.is_none() { len } else { 0 })
-        .saturating_add(arena_bytes::<u8>(if mask_compact.is_none() && mask_view.is_some() {
-            mask_len
-        } else {
-            0
-        }))
+        .saturating_add(arena_bytes::<u8>(
+            if mask_compact.is_none() && mask_view.is_some() {
+                mask_len
+            } else {
+                0
+            },
+        ))
         .saturating_add(arena_bytes::<T>(row_scratch_len));
     let mut owned = Vec::<u128>::new();
-    let mut empty = [MaybeUninit::<u8>::uninit(); 0];
+    let mut empty: [MaybeUninit<u8>; 0] = [];
     let bytes: &mut [MaybeUninit<u8>] = if total_bytes == 0 {
         &mut empty[..]
     } else {
@@ -422,15 +421,7 @@ fn run_softmax_typed<T: RowScalar>(
         if dest.len() != len {
             return Err(Error::Shape);
         }
-        softmax_row_forward(
-            spec,
-            axis_shape,
-            x_slice,
-            mask_arg,
-            dest,
-            row_scratch,
-            exec,
-        )
-        .map_err(map_softmax_error)
+        softmax_row_forward(spec, axis_shape, x_slice, mask_arg, dest, row_scratch, exec)
+            .map_err(map_softmax_error)
     })
 }

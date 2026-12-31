@@ -81,7 +81,6 @@ fn apply_reports_shape_dtype_and_arity_errors_before_writing() {
     ));
 }
 
-
 #[test]
 fn symbolic_inference_matches_concrete_inference_for_row_and_reduction_ops() {
     let mut shapes = Shapes::new();

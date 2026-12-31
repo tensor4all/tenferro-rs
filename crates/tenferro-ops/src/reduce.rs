@@ -9,7 +9,7 @@ use strided_kernel::{
 };
 
 use crate::host::{
-    arena_bytes, gather_conj, map_strided, read_operand, with_host_workspace, write_target, Arena,
+    arena_bytes, gather_conj, map_strided, read_operand, run_op, write_target, Arena,
 };
 use tenferro_core::{
     engine::Workspace,
@@ -261,13 +261,14 @@ impl Op for Reduce {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        with_host_workspace(&mut e, |exec, work| self.run_host(x, y, exec, work))
+        run_op(self, call, |x, y, exec, work| {
+            self.run_reduce(x, y, exec, work)
+        })
     }
 }
 
 impl Reduce {
-    fn run_host(
+    fn run_reduce(
         &self,
         x: &[Operand<'_>],
         y: &mut [Target<'_>],
@@ -439,15 +440,20 @@ fn execute_reduce_plan<T: ReduceScalar>(
         if dest.len() != dest_total {
             return Err(Error::Shape);
         }
-        let mut destination =
-            ErasedRawStridedUninitMut::from_uninit_slice::<T>(dest, &kept, kept_strides.as_slice(), 0)
-                .map_err(map_strided)?;
+        let mut destination = ErasedRawStridedUninitMut::from_uninit_slice::<T>(
+            dest,
+            &kept,
+            kept_strides.as_slice(),
+            0,
+        )
+        .map_err(map_strided)?;
         plan.execute_uninit(&mut destination, &source_ptr, exec)
             .map_err(map_strided)?;
         if mean {
             // SAFETY: `execute_uninit` wrote every destination element.
-            let values =
-                unsafe { std::slice::from_raw_parts_mut(dest.as_mut_ptr().cast::<T>(), dest.len()) };
+            let values = unsafe {
+                std::slice::from_raw_parts_mut(dest.as_mut_ptr().cast::<T>(), dest.len())
+            };
             for value in values {
                 *value = value.div_count(count);
             }

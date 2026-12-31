@@ -8,9 +8,7 @@ use strided_nn::row::{
 };
 use strided_nn::NormError;
 
-use crate::host::{
-    arena_bytes, compact_slice, gather, read_operand, with_host_workspace, write_target, Arena,
-};
+use crate::host::{arena_bytes, compact_slice, gather, read_operand, run_op, write_target, Arena};
 use crate::softmax::RowScalar;
 use tenferro_core::{
     engine::Workspace,
@@ -113,9 +111,9 @@ impl Norm {
 
 fn map_norm_error(error: NormError) -> Error {
     match error {
-        NormError::EmptyWidth
-        | NormError::UnevenRows { .. }
-        | NormError::LengthMismatch { .. } => Error::Shape,
+        NormError::EmptyWidth | NormError::UnevenRows { .. } | NormError::LengthMismatch { .. } => {
+            Error::Shape
+        }
         NormError::ScratchTooSmall { .. } | NormError::SizeOverflow { .. } => Error::Unsupported,
     }
 }
@@ -157,13 +155,14 @@ impl Op for Norm {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        with_host_workspace(&mut e, |exec, work| self.run_host(x, y, exec, work))
+        run_op(self, call, |x, y, exec, work| {
+            self.run_norm(x, y, exec, work)
+        })
     }
 }
 
 impl Norm {
-    fn run_host(
+    fn run_norm(
         &self,
         x: &[Operand<'_>],
         y: &mut [Target<'_>],
@@ -258,7 +257,10 @@ fn run_norm_typed<T: RowScalar>(
         Some(guard) => Some(guard.host::<T>()?),
         None => None,
     };
-    for view in [weight_view.as_ref(), bias_view.as_ref()].into_iter().flatten() {
+    for view in [weight_view.as_ref(), bias_view.as_ref()]
+        .into_iter()
+        .flatten()
+    {
         if view.dims() != [axis_len] {
             return Err(Error::Shape);
         }
@@ -267,12 +269,8 @@ fn run_norm_typed<T: RowScalar>(
     let weight_compact = weight_view.as_ref().and_then(compact_slice);
     let bias_compact = bias_view.as_ref().and_then(compact_slice);
     let spec = NormRow { center: op.center };
-    let row_scratch_len = norm_row_scratch_len::<T>(
-        spec,
-        axis_shape,
-        NormEntry::Forward,
-        exec.budget().get(),
-    );
+    let row_scratch_len =
+        norm_row_scratch_len::<T>(spec, axis_shape, NormEntry::Forward, exec.budget().get());
     let mut total_bytes = arena_bytes::<T>(if x_compact.is_none() { len } else { 0 });
     if weight_view.is_some() && weight_compact.is_none() {
         total_bytes = total_bytes.saturating_add(arena_bytes::<T>(axis_len));
@@ -282,7 +280,7 @@ fn run_norm_typed<T: RowScalar>(
     }
     total_bytes = total_bytes.saturating_add(arena_bytes::<T>(row_scratch_len));
     let mut owned = Vec::<u128>::new();
-    let mut empty = [MaybeUninit::<u8>::uninit(); 0];
+    let mut empty: [MaybeUninit<u8>; 0] = [];
     let bytes: &mut [MaybeUninit<u8>] = if total_bytes == 0 {
         &mut empty[..]
     } else {

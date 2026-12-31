@@ -134,9 +134,7 @@ fn softmax_exact_small_inputs_and_variants() {
     let mx = Tensor::new([3], &[1.0_f64, 1.0, f64::NAN])
         .unwrap()
         .into_dyn();
-    let mask = Tensor::new([3], &[true, true, false])
-        .unwrap()
-        .into_dyn();
+    let mask = Tensor::new([3], &[true, true, false]).unwrap().into_dyn();
     let my = apply(&Softmax::masked(0), &mut e, [&mx, &mask]).unwrap();
     assert_eq!(logical::<f64>(&my), [0.5, 0.5, 0.0]);
     let mly = apply(&Softmax::masked_log(0), &mut e, [&mx, &mask]).unwrap();

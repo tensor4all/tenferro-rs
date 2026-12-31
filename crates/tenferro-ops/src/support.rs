@@ -46,9 +46,17 @@ fn family(name: &str) -> &'static str {
             "analytic"
         }
         "convert" | "cast" => "conversion",
-        "reduce_sum" | "reduce_max" | "reduce_min" | "reduce_prod" | "reduce_sum_squares"
-        | "reduce_mean" | "reduce_sum_keepdims" | "reduce_mean_keepdims"
-        | "reduce_max_keepdims" | "reduce_min_keepdims" | "reduce_prod_keepdims" => "reduction",
+        "reduce_sum"
+        | "reduce_max"
+        | "reduce_min"
+        | "reduce_prod"
+        | "reduce_sum_squares"
+        | "reduce_mean"
+        | "reduce_sum_keepdims"
+        | "reduce_mean_keepdims"
+        | "reduce_max_keepdims"
+        | "reduce_min_keepdims"
+        | "reduce_prod_keepdims" => "reduction",
         "softmax" | "log_softmax" | "masked_softmax" | "masked_log_softmax" => "softmax",
         "layer_norm" | "rms_norm" => "normalization",
         _ => "elementwise",
@@ -152,11 +160,7 @@ fn inferred_output<O: Op>(op: &O, inputs: &[Meta]) -> Meta {
 /// ```
 pub fn support_table() -> Vec<SupportRow> {
     let mut rows = Vec::with_capacity(
-        Map::NAMES.len()
-            + 2
-            + Reduce::NAMES.len()
-            + Softmax::NAMES.len()
-            + Norm::NAMES.len(),
+        Map::NAMES.len() + 2 + Reduce::NAMES.len() + Softmax::NAMES.len() + Norm::NAMES.len(),
     );
     for &name in Map::NAMES {
         let Some(op) = Map::named(name) else {

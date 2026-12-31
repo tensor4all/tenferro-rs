@@ -101,13 +101,10 @@ fn norm_forward_matches_reference_on_every_axis_and_affine_combination() {
         let xv = data(len, 0.3);
         let wv = data(n, 1.7);
         let bv = data(n, -0.4);
-        let x = Tensor::from_host_buffer(
-            Layout::compact(shape).unwrap(),
-            xv.clone().into(),
-        )
-        .ok()
-        .unwrap()
-        .into_dyn();
+        let x = Tensor::from_host_buffer(Layout::compact(shape).unwrap(), xv.clone().into())
+            .ok()
+            .unwrap()
+            .into_dyn();
         let w = Tensor::new([n], &wv).unwrap().into_dyn();
         let b = Tensor::new([n], &bv).unwrap().into_dyn();
         for center in [true, false] {
@@ -148,13 +145,10 @@ fn norm_f32_matches_f64_reference() {
         let x64 = data(len, 0.9);
         let x32: Vec<f32> = x64.iter().map(|&v| v as f32).collect();
         let rounded: Vec<f64> = x32.iter().map(|&v| f64::from(v)).collect();
-        let x = Tensor::from_host_buffer(
-            Layout::compact(shape).unwrap(),
-            x32.clone().into(),
-        )
-        .ok()
-        .unwrap()
-        .into_dyn();
+        let x = Tensor::from_host_buffer(Layout::compact(shape).unwrap(), x32.clone().into())
+            .ok()
+            .unwrap()
+            .into_dyn();
         for center in [true, false] {
             let norm = if center {
                 Norm::layer(axis, 1e-5)
@@ -240,13 +234,10 @@ fn norm_long_axes_and_empty_axes() {
     for (shape, axis) in [(vec![2_usize, 5_000], 0), (vec![2, 5_000], 1)] {
         let len: usize = shape.iter().product();
         let xv = data(len, 0.4);
-        let x = Tensor::from_host_buffer(
-            Layout::compact(&shape).unwrap(),
-            xv.clone().into(),
-        )
-        .ok()
-        .unwrap()
-        .into_dyn();
+        let x = Tensor::from_host_buffer(Layout::compact(&shape).unwrap(), xv.clone().into())
+            .ok()
+            .unwrap()
+            .into_dyn();
         for center in [true, false] {
             let norm = if center {
                 Norm::layer(axis, 1e-5)

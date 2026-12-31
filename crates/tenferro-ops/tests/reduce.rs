@@ -76,12 +76,9 @@ fn reductions_cover_axes_dtypes_and_keepdims() {
     let iprod64 = apply(&reduce(ReduceKind::Prod, &[0]), &mut e, [&i64s]).unwrap();
     assert_eq!(logical::<i64>(&iprod64), [-2]);
 
-    let complex = Tensor::new(
-        [2],
-        &[Complex64::new(1.0, 1.0), Complex64::new(2.0, 2.0)],
-    )
-    .unwrap()
-    .into_dyn();
+    let complex = Tensor::new([2], &[Complex64::new(1.0, 1.0), Complex64::new(2.0, 2.0)])
+        .unwrap()
+        .into_dyn();
     let csum = apply(&reduce(ReduceKind::Sum, &[0]), &mut e, [&complex]).unwrap();
     assert_eq!(logical::<Complex64>(&csum), [Complex64::new(3.0, 3.0)]);
     let cprod = apply(&reduce(ReduceKind::Prod, &[0]), &mut e, [&complex]).unwrap();
@@ -89,12 +86,9 @@ fn reductions_cover_axes_dtypes_and_keepdims() {
     let cmean = apply(&reduce(ReduceKind::Mean, &[0]), &mut e, [&complex]).unwrap();
     assert_eq!(logical::<Complex64>(&cmean), [Complex64::new(1.5, 1.5)]);
 
-    let c32 = Tensor::new(
-        [2],
-        &[Complex32::new(1.0, 1.0), Complex32::new(2.0, 2.0)],
-    )
-    .unwrap()
-    .into_dyn();
+    let c32 = Tensor::new([2], &[Complex32::new(1.0, 1.0), Complex32::new(2.0, 2.0)])
+        .unwrap()
+        .into_dyn();
     let csum32 = apply(&reduce(ReduceKind::Sum, &[0]), &mut e, [&c32]).unwrap();
     assert_eq!(logical::<Complex32>(&csum32), [Complex32::new(3.0, 3.0)]);
 }
@@ -140,19 +134,11 @@ fn reduction_zero_axes_identities_and_empty_folds() {
         let out = apply(&reduce(kind, &[]), &mut e, [&x]).unwrap();
         assert_eq!(out.layout().dims(), &[2, 3]);
         assert_eq!(logical::<f64>(&out), logical::<f64>(&x));
-        let kept = apply(
-            &reduce(kind, &[]).with_keepdims(true),
-            &mut e,
-            [&x],
-        )
-        .unwrap();
+        let kept = apply(&reduce(kind, &[]).with_keepdims(true), &mut e, [&x]).unwrap();
         assert_eq!(kept.layout().dims(), &[2, 3]);
     }
     let squares = apply(&reduce(ReduceKind::SumSquares, &[]), &mut e, [&x]).unwrap();
-    assert_eq!(
-        logical::<f64>(&squares),
-        [1.0, 4.0, 9.0, 16.0, 25.0, 36.0]
-    );
+    assert_eq!(logical::<f64>(&squares), [1.0, 4.0, 9.0, 16.0, 25.0, 36.0]);
 }
 
 #[test]
@@ -229,13 +215,11 @@ fn reduction_destinations_stage_combine_and_refuse_bad_shapes() {
         .into_dyn();
     let op = reduce(ReduceKind::Sum, &[0]);
 
-    let mut staged = Tensor::from_host_buffer(
-        Layout::new(&[3], &[2], 0).unwrap(),
-        vec![0.0_f64; 6].into(),
-    )
-    .ok()
-    .unwrap()
-    .into_dyn();
+    let mut staged =
+        Tensor::from_host_buffer(Layout::new(&[3], &[2], 0).unwrap(), vec![0.0_f64; 6].into())
+            .ok()
+            .unwrap()
+            .into_dyn();
     run_into(&op, &mut e, [&x], std::slice::from_mut(&mut staged)).unwrap();
     assert_eq!(logical::<f64>(&staged), [3.0, 7.0, 11.0]);
 
@@ -289,12 +273,9 @@ fn reduction_destinations_stage_combine_and_refuse_bad_shapes() {
 }
 
 fn complex_2() -> Tensor {
-    Tensor::new(
-        [2],
-        &[Complex64::new(1.0, 0.0), Complex64::new(2.0, 0.0)],
-    )
-    .unwrap()
-    .into_dyn()
+    Tensor::new([2], &[Complex64::new(1.0, 0.0), Complex64::new(2.0, 0.0)])
+        .unwrap()
+        .into_dyn()
 }
 
 fn i32s() -> Tensor {
