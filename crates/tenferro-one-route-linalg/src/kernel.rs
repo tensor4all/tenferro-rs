@@ -176,6 +176,17 @@ pub(crate) fn square(cx: &mut Shapes, x: &Meta) -> Result<Dim, Error> {
     Ok(m)
 }
 
+/// The shape rule of an op from square matrices to matrices of the same shape.
+#[inline]
+pub(crate) fn square_like(cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+    let [a] = x else {
+        return Err(Error::Shape);
+    };
+    square(cx, a)?;
+    y.push_like(a);
+    Ok(())
+}
+
 /// Requires equal batch axes, given without the matrix axes.
 #[inline]
 pub(crate) fn same_batch(cx: &mut Shapes, a: &[Dim], b: &[Dim]) -> Result<(), Error> {

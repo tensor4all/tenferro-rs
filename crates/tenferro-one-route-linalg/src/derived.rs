@@ -27,8 +27,8 @@ use crate::{
     error::LinalgError,
     kernel::{
         assume_init, compact_strides, elements, filled, identity, matrix, overwrite_only, part,
-        provide, push_matrix, push_scalar, run, run_with_parts, same_batch, square, AttemptError,
-        Kernel, Scalar, Slots, Source,
+        provide, push_matrix, push_scalar, run, run_with_parts, same_batch, square, square_like,
+        AttemptError, Kernel, Scalar, Slots, Source,
     },
 };
 
@@ -196,12 +196,7 @@ impl Kernel for Inv {
 impl Op for Inv {
     #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
-        let [a] = x else {
-            return Err(Error::Shape);
-        };
-        square(cx, a)?;
-        y.push_like(a);
-        Ok(())
+        square_like(cx, x, y)
     }
 
     #[inline]

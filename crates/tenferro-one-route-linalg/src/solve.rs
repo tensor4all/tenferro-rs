@@ -16,7 +16,7 @@ use crate::{
     kernel::{
         assume_init, batch_of, compact_strides, count, elements, in_place, in_place_view,
         overwrite_only, part, provide, run, run_with_parts, run_workspace, same_batch, square,
-        Axes, Kernel, Scalar, Slots, Source,
+        square_like, Axes, Kernel, Scalar, Slots, Source,
     },
     options::{Diag, MatOp, Side, Uplo},
 };
@@ -176,12 +176,7 @@ impl Kernel for Cholesky {
 impl Op for Cholesky {
     #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
-        let [a] = x else {
-            return Err(Error::Shape);
-        };
-        square(cx, a)?;
-        y.push_like(a);
-        Ok(())
+        square_like(cx, x, y)
     }
 
     #[inline]

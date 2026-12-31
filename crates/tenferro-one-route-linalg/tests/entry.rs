@@ -13,9 +13,9 @@ use tenferro_core::{
 };
 use tenferro_cpu::one_route::{engine, serial, CpuEngineExt};
 use tenferro_one_route_linalg::{
-    Cholesky, Eigh, Eigvalsh, FullPivLu, FullPivLuSolve, FullPivLuTruncated, HouseholderQr, Lu,
-    MatOp, Qr, QrGauge, RankRevealingQr, Solve, Svd, SvdShape, Svdvals, TriangularSolve, Uplo,
-    VectorGauge,
+    Cholesky, Det, Eigh, Eigvalsh, FullPivLu, FullPivLuSolve, FullPivLuTruncated, HouseholderQr,
+    Inv, Lstsq, Lu, MatOp, Norm, NormOrd, Outer, Pinv, Qr, QrGauge, RankRevealingQr, Solve, Svd,
+    SvdShape, Svdvals, TriangularSolve, Uplo, VectorGauge,
 };
 
 /// Calls `$check(op, inputs)` for every op, in more than one variant where the
@@ -92,6 +92,15 @@ macro_rules! every_op {
             },
             &[h, b],
         );
+        $check(&Det, &[a]);
+        $check(&Inv, &[a]);
+        $check(&Pinv::default(), &[a]);
+        $check(&Lstsq, &[a, b]);
+        $check(&Norm::default().axes([0, 1]), &[a]);
+        $check(&Norm::new(NormOrd::P(2.0)).axes([1, 0]), &[a]);
+        $check(&Norm::new(NormOrd::Inf).axes([2, 0]), &[a]);
+        $check(&Norm::new(NormOrd::P(3.0)).axes([-1]), &[a]);
+        $check(&Norm::default().axes([]), &[a]);
     }};
 }
 
@@ -248,6 +257,12 @@ fn one_larger_matrix_gives_the_same_factors_with_threads() {
     check(&|engine| apply_outputs(&Qr::default(), engine, [&a]).unwrap());
     check(&|engine| apply_outputs(&Lu, engine, [&a]).unwrap());
     check(&|engine| apply_outputs(&Svdvals, engine, [&a]).unwrap());
+    check(&|engine| apply_outputs(&Inv, engine, [&a]).unwrap());
+    check(&|engine| apply_outputs(&Pinv::default(), engine, [&a]).unwrap());
+    check(&|engine| apply_outputs(&Lstsq, engine, [&a, &a]).unwrap());
+    check(&|engine| apply_outputs(&Norm::default(), engine, [&a]).unwrap());
+    let v = tensor::<f64>(&[300], &noise::<f64>(2, 300));
+    check(&|engine| apply_outputs(&Outer, engine, [&v, &v]).unwrap());
 }
 
 #[test]
@@ -470,6 +485,16 @@ fn in_place_operand_matches_copied_operand_across_ops_and_run_into() {
             true
         );
         check_unary!(Lu, a_compact, a_padded, a_reversed, true);
+        check_unary!(Det, a_compact, a_padded, a_reversed, true);
+        check_unary!(Inv, a_compact, a_padded, a_reversed, true);
+        check_unary!(Pinv::default(), a_compact, a_padded, a_reversed, true);
+        check_unary!(
+            Norm::new(NormOrd::P(-2.0)).axes([0, 1]),
+            a_compact,
+            a_padded,
+            a_reversed,
+            true
+        );
         check_unary!(FullPivLu, a_compact, a_padded, a_reversed, true);
         check_unary!(
             FullPivLuTruncated {
@@ -482,7 +507,19 @@ fn in_place_operand_matches_copied_operand_across_ops_and_run_into() {
             true
         );
 
-        // Binary ops: Solve, FullPivLuSolve, TriangularSolve.
+        // Binary ops: Lstsq, Solve, FullPivLuSolve, TriangularSolve.
+        compare(
+            &|e, rev| {
+                let (a, b) = if rev {
+                    (&a_reversed, &b_reversed)
+                } else {
+                    (&a_padded, &b_padded)
+                };
+                apply_outputs(&Lstsq, e, [a, b]).unwrap()
+            },
+            &|e| apply_outputs(&Lstsq, e, [&a_compact, &b_compact]).unwrap(),
+            true,
+        );
         for op in [Solve { transpose: false }, Solve { transpose: true }] {
             compare(
                 &|e, rev| {

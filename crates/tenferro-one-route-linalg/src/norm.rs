@@ -55,7 +55,9 @@ pub enum NormOrd {
 /// is that of the rows. Without any axis every element is a vector of its own,
 /// so the result is `|x|` for every order.
 ///
-/// A NaN among the elements gives NaN. Powers are summed as they are, so they
+/// A NaN among the elements gives NaN, except that [`NormOrd::Zero`] counts it
+/// and that a matrix with one has no singular values, which is a
+/// [`LinalgError`](crate::LinalgError). Powers are summed as they are, so they
 /// can overflow although the norm itself would not. The largest and the smallest
 /// of no elements do not exist, which is
 /// [`Error::Shape`](tenferro_core::op::Error::Shape).
