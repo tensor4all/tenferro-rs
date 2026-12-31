@@ -2,7 +2,7 @@
 
 use std::{fmt, mem::MaybeUninit, num::NonZeroU64, ptr};
 
-use strided_basic::{replay_map_raw_fused, Exec};
+use strided_basic::{replay_map_raw, replay_map_raw_fused, Exec};
 
 use crate::{
     engine::Placement,
@@ -632,6 +632,9 @@ impl<T: Element> Slot<T> for MaybeUninit<T> {
 /// threads.
 const DIRECT: usize = 4096;
 
+/// Up to this many elements a traversal takes the axes as they are.
+const FUSE: usize = 64;
+
 /// The elements that [`zip`] reads.
 #[derive(Clone, Copy)]
 pub(crate) struct Source<'a, T> {
@@ -714,9 +717,14 @@ fn replay<T: Element, S: Copy + Send + Sync>(
     let mut dst = y
         .raw_span_mut(out, y.span().start)
         .map_err(TensorError::from)?;
-    // Without a plan: it would be used once.
-    replay_map_raw_fused(&mut dst, &src, update, exec).map_err(TensorError::from)?;
-    Ok(())
+    // Neither makes a plan, which would be used once. To fuse the axes costs
+    // about as much as to copy a hundred elements.
+    let replayed = if y.element_count() <= FUSE {
+        replay_map_raw(&mut dst, &src, update, exec)
+    } else {
+        replay_map_raw_fused(&mut dst, &src, update, exec)
+    };
+    Ok(replayed.map_err(TensorError::from)?)
 }
 
 /// Puts every logical element of `x` into `out`, in column-major order.
