@@ -11,6 +11,12 @@ Contract: [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453). Base b
 - **C — Do not re-validate a `Layout` when constructing `RawStridedRef`/`RawStridedMut`.** `Layout::raw_ref`, `raw_mut`, `raw_span_ref`, and `raw_span_mut` check only the backing slice length (`self.count != 0 && self.end > data.len()`, or `self.end - self.start > data.len()`) and construct `RawStridedRef`/`RawStridedMut` via `new_unchecked`, preserving identical error and empty-layout semantics because `Layout::new`/`set_compact` already validated rank, dimensions, strides, and reachable index bounds. The same applies to internal `Source::read`, `copy`, `adjoint_into`, and `Solve` descriptors.
 - **D intentionally omitted.** Caching or memoising the last call on the engine (`Op` equality / hidden state) is outside this change.
 
+## Public surface
+
+- **Only one new public item:** `Workspace::byte_scratch_at_least` (`pub fn` in `tenferro-core::engine`, crate `publish = false`). It is a documented `pub fn`, not `#[doc(hidden)]`, because `scripts/ci/check_hidden_pub.py --check` rejects new hidden `pub` items and the check must pass. The owner accepted it ($mJ-8MfaJ, 2027-01-01) on the ground that `tenferro-core` is not published.
+- **Other new items are not public:** `Layout::checked_span_offset` is a private `fn`; `Scratch::bytes_at_least` is `pub(crate)`; the new `tenferro-one-route-linalg` helpers `batch_of`, `in_place_view`, `contiguous_view`, `Bytes`, `AttemptError`, `run_workspace`, and `run_with_parts` are `pub(crate)`. `Layout::raw_ref` and `Layout::raw_mut` are pre-existing `pub` methods whose bodies changed. No public item is added to any published crate (`tenferro-cpu`) or to `tenferro-one-route-linalg`.
+- **Promotion requirement:** `Workspace::byte_scratch_at_least` MUST be removed or made private when `tenferro-core` is promoted to main (and before any publish). Any new `pub(crate)` helper that is promoted to `pub` at that time carries the same requirement.
+
 ## Verification conclusions and constraints
 
 - **Attribution basis (evo-w10, core cycles on evo, mean over 8 link layouts, n = 2 SVD / Cholesky ns above bare `tlinalg`):** A = 59 / 27 ns, B = 58 / 12 ns, C = 6 / 4 ns, A+B+C together = 102 / 49 ns (projecting SVD ~265 ns vs 200 ns limit and Cholesky ~49 ns vs 60 ns limit on evo2).
