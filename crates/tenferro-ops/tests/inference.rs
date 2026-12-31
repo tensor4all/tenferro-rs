@@ -5,7 +5,7 @@ use tenferro_core::{
     tensor::{DType, Tensor},
 };
 use tenferro_cpu::one_route::serial;
-use tenferro_ops::{BinaryOp, Map, UnaryOp};
+use tenferro_route_ops::{BinaryOp, Map, UnaryOp};
 
 #[test]
 fn symbolic_inference_matches_concrete_inference_for_elementwise_ops() {

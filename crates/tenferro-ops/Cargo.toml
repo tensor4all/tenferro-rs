@@ -6,6 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[lib]
+# `tenferro-internal-ops` keeps the published legacy `tenferro_ops` lib name
+# until stage 7 deletes it; keep this crate's rustdoc output distinct.
+name = "tenferro_route_ops"
+
 [dependencies]
 elem-simd-math.workspace = true
 libm.workspace = true

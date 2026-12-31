@@ -6,9 +6,11 @@ operations of the frozen core inventory to the validated route.
 
 ## Decisions
 
-- **Crate.** The new unpublished crate is `tenferro-ops` (lib `tenferro_ops`),
-  matching the crate table in section 12 and `scripts/one-route-ci-packages.py`.
-  It depends on `tenferro-core`, `tenferro-cpu`, `strided-kernel`,
+- **Crate.** The new unpublished crate is `tenferro-ops` (lib
+  `tenferro_route_ops`; the legacy `tenferro-internal-ops` still owns the
+  `tenferro_ops` lib name until stage 7 deletes it), matching the crate table in
+  section 12 and `scripts/one-route-ci-packages.py`. It depends on
+  `tenferro-core`, `tenferro-cpu`, `strided-kernel`,
   `strided-basic`, `strided-view`, `num-complex`, `num-traits`, `libm` and
   `elem-simd-math`.
 - **`Map` without fusion.** All elementwise and analytic operations are one

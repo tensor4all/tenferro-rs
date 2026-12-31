@@ -21,7 +21,7 @@ fn builtin(dtype: DType) -> bool {
 ///
 /// ```
 /// use tenferro_core::tensor::DType;
-/// use tenferro_ops::cast::promote_dtype;
+/// use tenferro_route_ops::cast::promote_dtype;
 /// assert_eq!(promote_dtype(DType::I32, DType::F32), Some(DType::F64));
 /// assert_eq!(promote_dtype(DType::F32, DType::C32), Some(DType::C32));
 /// ```
@@ -53,7 +53,7 @@ pub fn promote_dtype(lhs: DType, rhs: DType) -> Option<DType> {
 ///
 /// ```
 /// use tenferro_core::tensor::DType;
-/// use tenferro_ops::cast::can_convert_dtype;
+/// use tenferro_route_ops::cast::can_convert_dtype;
 /// assert!(can_convert_dtype(DType::F32, DType::F64));
 /// assert!(!can_convert_dtype(DType::F64, DType::I32));
 /// ```
@@ -69,7 +69,7 @@ pub fn can_convert_dtype(from: DType, to: DType) -> bool {
 /// use tenferro_core::op::apply;
 /// use tenferro_core::tensor::{DType, Tensor};
 /// use tenferro_cpu::one_route::serial;
-/// use tenferro_ops::Convert;
+/// use tenferro_route_ops::Convert;
 ///
 /// let x = Tensor::new([2], &[1.0_f64, 2.0])?;
 /// let y = apply(&Convert { to: DType::C64 }, &mut serial(), [&x])?;
@@ -94,7 +94,7 @@ pub struct Convert {
 /// use tenferro_core::op::apply;
 /// use tenferro_core::tensor::{DType, Tensor};
 /// use tenferro_cpu::one_route::serial;
-/// use tenferro_ops::Cast;
+/// use tenferro_route_ops::Cast;
 ///
 /// let x = Tensor::new([2], &[1.5_f64, -2.0])?;
 /// let y = apply(&Cast { to: DType::I32 }, &mut serial(), [&x])?;
@@ -114,7 +114,7 @@ impl Convert {
     ///
     /// ```
     /// use tenferro_core::tensor::DType;
-    /// use tenferro_ops::Convert;
+    /// use tenferro_route_ops::Convert;
     /// assert_eq!(Convert::new(DType::F64).to, DType::F64);
     /// ```
     pub const fn new(to: DType) -> Self {
@@ -129,7 +129,7 @@ impl Cast {
     ///
     /// ```
     /// use tenferro_core::tensor::DType;
-    /// use tenferro_ops::Cast;
+    /// use tenferro_route_ops::Cast;
     /// assert_eq!(Cast::new(DType::I32).to, DType::I32);
     /// ```
     pub const fn new(to: DType) -> Self {

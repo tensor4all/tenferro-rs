@@ -8,8 +8,8 @@ use tenferro_core::{
     tensor::{DType, Tensor},
 };
 use tenferro_cpu::one_route::serial;
-use tenferro_ops::cast::can_convert_dtype;
-use tenferro_ops::{Cast, Convert};
+use tenferro_route_ops::cast::can_convert_dtype;
+use tenferro_route_ops::{Cast, Convert};
 
 fn engine() -> tenferro_core::engine::Engine {
     serial()

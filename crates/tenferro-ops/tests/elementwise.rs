@@ -9,7 +9,7 @@ use tenferro_core::{
     tensor::{DType, Tensor},
 };
 use tenferro_cpu::one_route::serial;
-use tenferro_ops::{BinaryOp, CompareDir, FillOp, Map, TernaryOp, UnaryOp};
+use tenferro_route_ops::{BinaryOp, CompareDir, FillOp, Map, TernaryOp, UnaryOp};
 
 fn engine() -> tenferro_core::engine::Engine {
     serial()

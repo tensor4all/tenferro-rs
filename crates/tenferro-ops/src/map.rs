@@ -19,7 +19,7 @@ use tenferro_core::{
 /// # Examples
 ///
 /// ```
-/// use tenferro_ops::CompareDir;
+/// use tenferro_route_ops::CompareDir;
 /// assert_ne!(CompareDir::Eq, CompareDir::Lt);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +41,7 @@ pub enum CompareDir {
 /// # Examples
 ///
 /// ```
-/// use tenferro_ops::UnaryOp;
+/// use tenferro_route_ops::UnaryOp;
 /// assert_ne!(UnaryOp::Exp, UnaryOp::Neg);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +93,7 @@ pub enum UnaryOp {
 /// # Examples
 ///
 /// ```
-/// use tenferro_ops::{BinaryOp, CompareDir};
+/// use tenferro_route_ops::{BinaryOp, CompareDir};
 /// assert_eq!(BinaryOp::Compare(CompareDir::Eq), BinaryOp::Compare(CompareDir::Eq));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,7 +125,7 @@ pub enum BinaryOp {
 /// # Examples
 ///
 /// ```
-/// use tenferro_ops::TernaryOp;
+/// use tenferro_route_ops::TernaryOp;
 /// assert_ne!(TernaryOp::Clamp, TernaryOp::WhereSelect);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,7 +141,7 @@ pub enum TernaryOp {
 /// # Examples
 ///
 /// ```
-/// use tenferro_ops::FillOp;
+/// use tenferro_route_ops::FillOp;
 /// assert_ne!(FillOp::Zeros, FillOp::Ones);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,7 +160,7 @@ pub enum FillOp {
 /// # Examples
 ///
 /// ```
-/// use tenferro_ops::{Map, UnaryOp};
+/// use tenferro_route_ops::{Map, UnaryOp};
 /// let map = Map::unary(UnaryOp::Exp);
 /// assert!(format!("{map:?}").contains("Exp"));
 /// ```
@@ -188,7 +188,7 @@ pub enum MapOp {
 /// use tenferro_core::op::apply;
 /// use tenferro_cpu::one_route::serial;
 /// use tenferro_core::tensor::Tensor;
-/// use tenferro_ops::{Map, UnaryOp};
+/// use tenferro_route_ops::{Map, UnaryOp};
 ///
 /// let x = Tensor::new([2], &[1.0_f64, 2.0])?;
 /// let y = apply(&Map::unary(UnaryOp::Neg), &mut serial(), [&x])?;
@@ -257,7 +257,7 @@ impl Map {
     /// # Examples
     ///
     /// ```
-    /// use tenferro_ops::{Map, UnaryOp};
+    /// use tenferro_route_ops::{Map, UnaryOp};
     /// assert_eq!(Map::named("exp"), Some(Map::unary(UnaryOp::Exp)));
     /// assert_eq!(Map::named("not_an_op"), None);
     /// ```

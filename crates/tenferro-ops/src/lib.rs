@@ -10,7 +10,7 @@
 //! use tenferro_core::op::apply;
 //! use tenferro_core::tensor::Tensor;
 //! use tenferro_cpu::one_route::serial;
-//! use tenferro_ops::{BinaryOp, Map};
+//! use tenferro_route_ops::{BinaryOp, Map};
 //!
 //! let x = Tensor::new([2], &[1.0_f64, 2.0])?;
 //! let y = Tensor::new([2], &[3.0_f64, 4.0])?;

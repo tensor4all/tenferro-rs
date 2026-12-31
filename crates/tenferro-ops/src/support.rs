@@ -17,7 +17,7 @@ use crate::map::{BinaryOp, Map, MapOp, TernaryOp};
 /// # Examples
 ///
 /// ```
-/// use tenferro_ops::support::support_table;
+/// use tenferro_route_ops::support::support_table;
 /// assert!(!support_table().is_empty());
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,7 +121,7 @@ fn row<O: Op>(name: &'static str, op: &O, inputs: &[Meta], output: &Meta) -> Sup
 ///
 /// ```
 /// use tenferro_core::op::Support;
-/// use tenferro_ops::support::support_table;
+/// use tenferro_route_ops::support::support_table;
 /// let row = support_table()
 ///     .into_iter()
 ///     .find(|row| row.name == "exp")
@@ -150,7 +150,7 @@ pub fn support_table() -> Vec<SupportRow> {
 /// # Examples
 ///
 /// ```
-/// use tenferro_ops::support::registered_names;
+/// use tenferro_route_ops::support::registered_names;
 /// assert_eq!(registered_names().len(), 39);
 /// ```
 pub fn registered_names() -> Vec<&'static str> {
@@ -164,7 +164,7 @@ pub fn registered_names() -> Vec<&'static str> {
 /// # Examples
 ///
 /// ```
-/// use tenferro_ops::support::registered_names;
+/// use tenferro_route_ops::support::registered_names;
 /// assert!(registered_names().contains(&"exp"));
 /// ```
 pub fn registered_set() -> std::collections::BTreeSet<&'static str> {

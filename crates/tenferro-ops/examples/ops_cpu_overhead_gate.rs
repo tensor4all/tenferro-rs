@@ -25,7 +25,7 @@ use std::{
 use strided_kernel::{map_into, Exec, StridedView, StridedViewMut};
 use tenferro_core::{op::apply, tensor::Tensor};
 use tenferro_cpu::one_route::serial;
-use tenferro_ops::{Map, UnaryOp};
+use tenferro_route_ops::{Map, UnaryOp};
 
 struct CountingAlloc;
 static ALLOCS: AtomicUsize = AtomicUsize::new(0);

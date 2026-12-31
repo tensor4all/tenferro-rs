@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use tenferro_core::op::Support;
-use tenferro_ops::support::{registered_names, registered_set, support_table};
+use tenferro_route_ops::support::{registered_names, registered_set, support_table};
 
 fn capabilities_core_names() -> BTreeSet<String> {
     let path = concat!(
@@ -57,7 +57,7 @@ fn support_table_matches_the_registered_ops_and_frozen_capabilities() {
 
 #[test]
 fn named_map_builds_every_map_operation() {
-    use tenferro_ops::Map;
+    use tenferro_route_ops::Map;
     for &name in Map::NAMES {
         assert!(Map::named(name).is_some(), "{name}");
     }

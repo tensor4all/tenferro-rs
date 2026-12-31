@@ -7,7 +7,7 @@ use tenferro_core::{
     tensor::Tensor,
 };
 use tenferro_cpu::one_route::serial;
-use tenferro_ops::{BinaryOp, Map, UnaryOp};
+use tenferro_route_ops::{BinaryOp, Map, UnaryOp};
 
 fn engine() -> tenferro_core::engine::Engine {
     serial()

@@ -94,6 +94,8 @@ are not the recommended application-facing API surface.
   elementwise CPU adapter
 - [tenferro-internal-ops](./tenferro_ops/index.html): graph operation
   vocabulary, shared primitive-rule vocabulary and metadata
+- [tenferro-ops](./tenferro_route_ops/index.html): stage 2 one-route elementwise,
+  analytic and conversion operations (unpublished)
 - [tenferro-internal-extension-macros](./tenferro_extension_macros/index.html):
   internal extension-op registration macros
 - [cbrng](./cbrng/index.html): counter-based
