@@ -12,6 +12,7 @@ publish = false
 name = "tenferro_route_ops"
 
 [dependencies]
+cbrng = { path = "../cbrng", version = "0.19.0" }
 elem-simd-math.workspace = true
 libm.workspace = true
 num-complex.workspace = true

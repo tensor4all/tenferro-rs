@@ -11,6 +11,23 @@ use tenferro_core::{
 
 use crate::cast::{Cast, Convert};
 use crate::map::{BinaryOp, Map, MapOp, TernaryOp};
+use crate::random::{RngAlgorithm, RngFoldIn, RngInteger, RngNormal, RngSplit, RngUniform};
+
+/// The random core-op names ported by T8.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_route_ops::support::STAGE2_T8_NAMES;
+/// assert_eq!(STAGE2_T8_NAMES.len(), 5);
+/// ```
+pub const STAGE2_T8_NAMES: &[&str] = &[
+    "rng_fold_in",
+    "rng_integer",
+    "rng_normal",
+    "rng_split",
+    "rng_uniform",
+];
 
 /// One row of the generated support inventory.
 ///
@@ -43,6 +60,7 @@ fn family(name: &str) -> &'static str {
             "analytic"
         }
         "convert" | "cast" => "conversion",
+        "rng_split" | "rng_fold_in" | "rng_uniform" | "rng_normal" | "rng_integer" => "random",
         _ => "elementwise",
     }
 }
@@ -91,9 +109,16 @@ fn target_meta<'a>(
     }
 }
 
-fn row<O: Op>(name: &'static str, op: &O, inputs: &[Meta], output: &Meta) -> SupportRow {
-    let compact = Layout::compact(&[2]).expect("compact layout");
-    let staged = Layout::new(&[2], &[2], 0).expect("staged layout");
+fn row(name: &'static str, op: &dyn Op, inputs: &[Meta], output: &Meta) -> SupportRow {
+    let dims: Vec<usize> = output
+        .dims
+        .iter()
+        .map(|dim| dim.concrete().unwrap_or(1))
+        .collect();
+    let compact = Layout::compact(&dims).expect("compact layout");
+    let compact_strides = strided_kernel::col_major_strides(&dims);
+    let staged_strides: Vec<isize> = compact_strides.iter().map(|&stride| stride * 2).collect();
+    let staged = Layout::new(&dims, &staged_strides, 0).expect("staged layout");
     let host = EngineTarget::host();
     let device = EngineTarget::device(Domain::new());
     let overwrite = TargetMode::Overwrite;
@@ -129,7 +154,7 @@ fn row<O: Op>(name: &'static str, op: &O, inputs: &[Meta], output: &Meta) -> Sup
 /// assert_eq!(row.host_compact, Support::Native);
 /// ```
 pub fn support_table() -> Vec<SupportRow> {
-    let mut rows = Vec::with_capacity(Map::NAMES.len() + 2);
+    let mut rows = Vec::with_capacity(Map::NAMES.len() + 2 + STAGE2_T8_NAMES.len());
     for &name in Map::NAMES {
         let Some(op) = Map::named(name) else {
             continue;
@@ -142,7 +167,47 @@ pub fn support_table() -> Vec<SupportRow> {
     let output = Meta::new(DType::F64, Dims::new(&[2]));
     rows.push(row("convert", &Convert { to: DType::F64 }, &input, &output));
     rows.push(row("cast", &Cast { to: DType::F64 }, &input, &output));
+    let key = Meta::new(DType::I32, Dims::new(&[2]));
+    let bound = Meta::new(DType::I32, Dims::new(&[]));
+    for &name in STAGE2_T8_NAMES {
+        let Some(op) = t8_op(name) else {
+            continue;
+        };
+        let (inputs, output) = match name {
+            "rng_split" => (
+                vec![key.clone()],
+                Meta::new(DType::I32, Dims::new(&[1, 2])),
+            ),
+            "rng_fold_in" => (
+                vec![key.clone(), bound.clone()],
+                Meta::new(DType::I32, Dims::new(&[2])),
+            ),
+            "rng_uniform" | "rng_normal" => (
+                vec![key.clone()],
+                Meta::new(DType::F64, Dims::new(&[2])),
+            ),
+            "rng_integer" => (
+                vec![key.clone(), bound.clone(), bound.clone()],
+                Meta::new(DType::I32, Dims::new(&[2])),
+            ),
+            _ => unreachable!(),
+        };
+        rows.push(row(name, &*op, &inputs, &output));
+    }
     rows
+}
+
+fn t8_op(name: &str) -> Option<Box<dyn Op>> {
+    let algorithm = RngAlgorithm::Philox4x32_10;
+    let op: Box<dyn Op> = match name {
+        "rng_split" => Box::new(RngSplit::new(algorithm, [1, 2])),
+        "rng_fold_in" => Box::new(RngFoldIn::new(algorithm)),
+        "rng_uniform" => Box::new(RngUniform::new(algorithm, DType::F64, [2])),
+        "rng_normal" => Box::new(RngNormal::new(algorithm, DType::F64, [2])),
+        "rng_integer" => Box::new(RngInteger::new(algorithm, DType::I32, [2])),
+        _ => return None,
+    };
+    Some(op)
 }
 
 /// The set of old core-op names registered by this crate.
@@ -151,11 +216,12 @@ pub fn support_table() -> Vec<SupportRow> {
 ///
 /// ```
 /// use tenferro_route_ops::support::registered_names;
-/// assert_eq!(registered_names().len(), 39);
+/// assert_eq!(registered_names().len(), 44);
 /// ```
 pub fn registered_names() -> Vec<&'static str> {
     let mut names: Vec<_> = Map::NAMES.to_vec();
     names.extend(["convert", "cast"]);
+    names.extend(STAGE2_T8_NAMES);
     names
 }
 

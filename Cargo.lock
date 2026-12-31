@@ -2163,6 +2163,7 @@ dependencies = [
 name = "tenferro-ops"
 version = "0.19.0"
 dependencies = [
+ "cbrng",
  "elem-simd-math",
  "libm",
  "num-complex",

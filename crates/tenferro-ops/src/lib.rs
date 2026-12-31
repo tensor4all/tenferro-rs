@@ -23,7 +23,11 @@ mod analytic;
 pub mod cast;
 mod host;
 mod map;
+mod random;
 pub mod support;
 
 pub use cast::{can_convert_dtype, promote_dtype, Cast, Convert};
 pub use map::{BinaryOp, CompareDir, FillOp, Map, MapOp, TernaryOp, UnaryOp};
+pub use random::{
+    RngAlgorithm, RngFoldIn, RngInteger, RngNormal, RngSplit, RngUniform,
+};
