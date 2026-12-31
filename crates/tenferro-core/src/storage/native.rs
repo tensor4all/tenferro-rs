@@ -177,7 +177,7 @@ impl HostPool {
         unsafe {
             match shared.take_slot(|block| block.serves(bytes)) {
                 Some(block) => Some(block),
-                None => shared.take_idle(bytes, shared.lock()),
+                None => shared.lock_and_take_idle(bytes),
             }
         }
     }
@@ -239,6 +239,19 @@ impl Shared {
             }
         }
         (blocks, bytes)
+    }
+
+    /// [`take_idle`](Self::take_idle) for a caller without the lock. It is
+    /// apart, because the code of the lock slows down the calls around it that
+    /// do not need it.
+    ///
+    /// # Safety
+    /// As for [`take_slot`](Self::take_slot).
+    #[cold]
+    #[inline(never)]
+    unsafe fn lock_and_take_idle(&self, bytes: usize) -> Option<Counted<Block>> {
+        // SAFETY: the conditions are those of this function.
+        unsafe { self.take_idle(bytes, self.lock()) }
     }
 
     /// Serves a request that no slot could serve from the list.
