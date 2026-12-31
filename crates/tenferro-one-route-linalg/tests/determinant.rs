@@ -299,7 +299,7 @@ fn random_products<T: Num>(n: usize, count: usize, seen: &mut Seen) {
         {
             let least = if digits == 53 { two(-1022) } else { two(-126) };
             match x.abs() {
-                x if x == 0.0 => seen.zero += 1,
+                0.0 => seen.zero += 1,
                 x if x < least => seen.subnormal += 1,
                 f64::INFINITY => seen.infinite += 1,
                 _ => seen.normal += 1,

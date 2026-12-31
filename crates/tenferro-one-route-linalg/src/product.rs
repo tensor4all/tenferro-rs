@@ -221,20 +221,23 @@ fn add_product(y: &mut [u64], x: &[u64], factor: u64, shift: usize, subtract: bo
     let factor = u128::from(factor) << (shift % 64);
     // `y - p` is `!(!y + p)`.
     let flip = if subtract { u64::MAX } else { 0 };
-    let above = std::iter::repeat(extension(x));
+    let above = extension(x);
     for (k, digit) in [factor as u64, (factor >> 64) as u64]
         .into_iter()
         .enumerate()
         .filter(|&(_, digit)| digit != 0)
     {
         let mut carry = 0;
-        let limbs = x.iter().copied().chain(above.clone());
-        for (y, x) in y[shift / 64 + k..].iter_mut().zip(limbs) {
+        let mut add = |y: &mut u64, x: u64| {
             // At most `(2^64 - 1)^2 + 2 (2^64 - 1) = 2^128 - 1`.
             let sum = u128::from(x) * u128::from(digit) + u128::from(*y ^ flip) + carry;
             *y = sum as u64 ^ flip;
             carry = sum >> 64;
-        }
+        };
+        let y = &mut y[shift / 64 + k..];
+        let (low, high) = y.split_at_mut(x.len().min(y.len()));
+        low.iter_mut().zip(x).for_each(|(y, &x)| add(y, x));
+        high.iter_mut().for_each(|y| add(y, above));
     }
 }
 
