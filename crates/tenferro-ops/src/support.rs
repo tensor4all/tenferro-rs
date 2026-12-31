@@ -3,15 +3,19 @@
 use tenferro_core::{
     engine::{EngineTarget, Placement},
     layout::Layout,
-    op::{Dims, Meta, Op, Support},
+    op::{Dims, Meta, Metas, Op, Shapes, Support},
     storage::Domain,
     target::{Coeff, TargetMeta, TargetMode},
     tensor::DType,
 };
 
 use crate::cast::{Cast, Convert};
+use crate::contraction::{DotGeneral, MatMul};
 use crate::map::{BinaryOp, Map, MapOp, TernaryOp};
+use crate::norm::Norm;
 use crate::random::{Random, RngAlgorithm};
+use crate::reduce::Reduce;
+use crate::softmax::Softmax;
 
 /// The random core-op names ported by T8.
 ///
@@ -60,6 +64,20 @@ fn family(name: &str) -> &'static str {
             "analytic"
         }
         "convert" | "cast" => "conversion",
+        "reduce_sum"
+        | "reduce_max"
+        | "reduce_min"
+        | "reduce_prod"
+        | "reduce_sum_squares"
+        | "reduce_mean"
+        | "reduce_sum_keepdims"
+        | "reduce_mean_keepdims"
+        | "reduce_max_keepdims"
+        | "reduce_min_keepdims"
+        | "reduce_prod_keepdims" => "reduction",
+        "softmax" | "log_softmax" | "masked_softmax" | "masked_log_softmax" => "softmax",
+        "layer_norm" | "rms_norm" => "normalization",
+        "dot_general" | "matmul" => "contraction",
         "rng_split" | "rng_fold_in" | "rng_uniform" | "rng_normal" | "rng_integer" => "random",
         _ => "elementwise",
     }
@@ -113,11 +131,10 @@ fn row(name: &'static str, op: &dyn Op, inputs: &[Meta], output: &Meta) -> Suppo
     let dims: Vec<usize> = output
         .dims
         .iter()
-        .map(|dim| dim.concrete().unwrap_or(1))
+        .map(|dim| dim.concrete().expect("concrete support shape"))
         .collect();
     let compact = Layout::compact(&dims).expect("compact layout");
-    let compact_strides = strided_kernel::col_major_strides(&dims);
-    let staged_strides: Vec<isize> = compact_strides.iter().map(|&stride| stride * 2).collect();
+    let staged_strides: Vec<isize> = compact.strides().iter().map(|&stride| stride * 2).collect();
     let staged = Layout::new(&dims, &staged_strides, 0).expect("staged layout");
     let host = EngineTarget::host();
     let device = EngineTarget::device(Domain::new());
@@ -140,6 +157,14 @@ fn row(name: &'static str, op: &dyn Op, inputs: &[Meta], output: &Meta) -> Suppo
     }
 }
 
+fn inferred_output<O: Op>(op: &O, inputs: &[Meta]) -> Meta {
+    let mut shapes = Shapes::new();
+    let mut outputs = Metas::new();
+    op.infer(&mut shapes, inputs, &mut outputs)
+        .expect("support op infers");
+    outputs[0].clone()
+}
+
 /// Builds the support inventory for every op registered by this crate.
 ///
 /// # Examples
@@ -154,7 +179,14 @@ fn row(name: &'static str, op: &dyn Op, inputs: &[Meta], output: &Meta) -> Suppo
 /// assert_eq!(row.host_compact, Support::Native);
 /// ```
 pub fn support_table() -> Vec<SupportRow> {
-    let mut rows = Vec::with_capacity(Map::NAMES.len() + 2 + STAGE2_T8_NAMES.len());
+    let mut rows = Vec::with_capacity(
+        Map::NAMES.len()
+            + 4
+            + Reduce::NAMES.len()
+            + Softmax::NAMES.len()
+            + Norm::NAMES.len()
+            + STAGE2_T8_NAMES.len(),
+    );
     for &name in Map::NAMES {
         let Some(op) = Map::named(name) else {
             continue;
@@ -167,6 +199,51 @@ pub fn support_table() -> Vec<SupportRow> {
     let output = Meta::new(DType::F64, Dims::new(&[2]));
     rows.push(row("convert", &Convert { to: DType::F64 }, &input, &output));
     rows.push(row("cast", &Cast { to: DType::F64 }, &input, &output));
+    let matrix = Dims::new(&[2, 2]);
+    let matrix_inputs = [
+        Meta::new(DType::F64, matrix.clone()),
+        Meta::new(DType::F64, matrix.clone()),
+    ];
+    let matrix_output = Meta::new(DType::F64, matrix);
+    let dot_general = DotGeneral::new(&[1], &[0], &[], &[]);
+    rows.push(row(
+        "dot_general",
+        &dot_general,
+        &matrix_inputs,
+        &matrix_output,
+    ));
+    rows.push(row("matmul", &MatMul, &matrix_inputs, &matrix_output));
+    let reduce_input = [Meta::new(DType::F64, Dims::new(&[2, 3]))];
+    for &name in Reduce::NAMES {
+        let Some(op) = Reduce::named(name) else {
+            continue;
+        };
+        let output = inferred_output(&op, &reduce_input);
+        rows.push(row(name, &op, &reduce_input, &output));
+    }
+    for &name in Softmax::NAMES {
+        let Some(op) = Softmax::named(name) else {
+            continue;
+        };
+        let inputs = if op.is_masked() {
+            vec![
+                Meta::new(DType::F64, Dims::new(&[2, 3])),
+                Meta::new(DType::Bool, Dims::new(&[3])),
+            ]
+        } else {
+            vec![Meta::new(DType::F64, Dims::new(&[2, 3]))]
+        };
+        let output = inferred_output(&op, &inputs);
+        rows.push(row(name, &op, &inputs, &output));
+    }
+    let norm_input = [Meta::new(DType::F64, Dims::new(&[2, 3]))];
+    for &name in Norm::NAMES {
+        let Some(op) = Norm::named(name) else {
+            continue;
+        };
+        let output = inferred_output(&op, &norm_input);
+        rows.push(row(name, &op, &norm_input, &output));
+    }
     let key = Meta::new(DType::I32, Dims::new(&[2]));
     let bound = Meta::new(DType::I32, Dims::new(&[]));
     for &name in STAGE2_T8_NAMES {
@@ -212,11 +289,14 @@ fn t8_op(name: &str) -> Option<Box<dyn Op>> {
 ///
 /// ```
 /// use tenferro_route_ops::support::registered_names;
-/// assert_eq!(registered_names().len(), 44);
+/// assert_eq!(registered_names().len(), 63);
 /// ```
 pub fn registered_names() -> Vec<&'static str> {
     let mut names: Vec<_> = Map::NAMES.to_vec();
-    names.extend(["convert", "cast"]);
+    names.extend(["convert", "cast", "dot_general", "matmul"]);
+    names.extend_from_slice(Reduce::NAMES);
+    names.extend_from_slice(Softmax::NAMES);
+    names.extend_from_slice(Norm::NAMES);
     names.extend(STAGE2_T8_NAMES);
     names
 }

@@ -469,6 +469,50 @@ fn load_initialises_fresh_caller_and_donated_targets_and_conjugates() {
 }
 
 #[test]
+fn load_takes_a_contiguous_operand_from_inside_its_storage_and_an_empty_one() {
+    use num_complex::Complex64;
+    use tenferro_core::op::{run_into, Input};
+    let c = Complex64::new;
+    let data = [c(1.0, 1.0), c(2.0, 2.0), c(3.0, 3.0), c(4.0, 4.0)];
+    let matrix = Tensor::new([2, 2], &data).unwrap();
+    let column = matrix.slice(1, 1..2, 1).unwrap();
+    assert!(column.layout().is_contiguous() && !column.layout().is_compact());
+    let straight = [data[2], data[3]].map(|v| v + 1.0);
+    let conjugated = [data[2], data[3]].map(|v| v.conj() + 1.0);
+    let read = |t: &Tensor| {
+        let t = t.map().unwrap();
+        t.host::<Complex64>().unwrap().data().to_vec()
+    };
+
+    let mut engine = Engine::new(Host);
+    let empty = Tensor::new([0, 3], &[] as &[Complex64]).unwrap();
+    for conj in [false, true] {
+        let input = || match conj {
+            true => Input::from(&empty).conj(),
+            false => Input::from(&empty),
+        };
+        let y = apply(&AddOne, &mut engine, [input()]).unwrap();
+        assert_eq!((y.layout().dims(), read(&y)), (&[0, 3][..], vec![]));
+    }
+    // The kernel asked for no elements of scratch, so nothing is kept.
+    assert_eq!(engine.cache_usage().scratch_bytes, 0);
+    assert_eq!(engine.usage().scratch_bytes, 0);
+
+    let mut y = [apply(&AddOne, &mut engine, [&column]).unwrap()];
+    assert_eq!(read(&y[0]), straight);
+    run_into(&AddOne, &mut engine, [Input::from(&column).conj()], &mut y).unwrap();
+    assert_eq!(read(&y[0]), conjugated);
+    run_into(&AddOne, &mut engine, [&column], &mut y).unwrap();
+    assert_eq!(read(&y[0]), straight);
+    let fresh = apply(&AddOne, &mut engine, [Input::from(&column).conj()]).unwrap();
+    assert_eq!(read(&fresh), conjugated);
+    // Elements of another type are refused before anything is written.
+    let real = Tensor::new([2, 1], &[1.0, 2.0]).unwrap();
+    assert!(run_into(&AddOne, &mut engine, [&real], &mut y).is_err());
+    assert_eq!(read(&y[0]), straight);
+}
+
+#[test]
 fn a_view_is_an_operand_of_a_nested_call() {
     fn takes(view: View<'_>) -> Result<Tensor, Error> {
         apply(&Scale::by(3), &mut Engine::new(Host), [view])

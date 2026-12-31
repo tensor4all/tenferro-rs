@@ -198,9 +198,12 @@ impl C2c {
             }
             let lane_len = if inner == 1 { 0 } else { n };
             let zero = Complex::new(T::zero(), T::zero());
-            let (lane, scratch) = work
-                .scratch(lane_len + plan.scratch_len, zero)?
-                .split_at_mut(lane_len);
+            // Short plans need none, and then the engine looks for no buffer.
+            let scratch = match lane_len + plan.scratch_len {
+                0 => &mut [],
+                len => work.scratch(len, zero)?,
+            };
+            let (lane, scratch) = scratch.split_at_mut(lane_len);
             if inner == 1 {
                 // The batch is contiguous: the plan takes all transforms.
                 plan.fft.process_with_scratch(values, scratch);

@@ -1,13 +1,16 @@
-//! Elementwise, analytic, conversion and random operations for the validated
-//! route.
+//! Elementwise, analytic, conversion, contraction, reduction, softmax,
+//! normalization and random operations for the validated route.
 //!
 //! Stage 2 exposes the elementwise work as one [`Map`] operation without
-//! fusion. It covers the elementwise, analytic and scalar operations of the
-//! frozen core capability inventory, plus the checked [`Convert`] and explicit
-//! [`Cast`] conversions. Conversions use the checked cast table of
-//! `strided-kernel`. The counter-based random primitives are one [`Random`]
-//! operation with a [`RandomOp`] payload; they read a fixed key and write a
-//! fresh compact result.
+//! fusion, and the reduction, softmax and row-normalization families as
+//! separate primitive operations. It covers the elementwise, analytic, scalar,
+//! reduction, softmax and normalization names of the frozen core capability
+//! inventory, plus the checked [`Convert`] and explicit [`Cast`] conversions.
+//! Conversions use the checked cast table of `strided-kernel`. Contractions are
+//! [`DotGeneral`] and rank-2 [`MatMul`] on the host `cpueinsum`/`tcontract`
+//! route. The counter-based random primitives are one [`Random`] operation with
+//! a [`RandomOp`] payload; they read a fixed key and write a fresh compact
+//! result.
 //!
 //! ```
 //! use tenferro_core::op::apply;
@@ -24,11 +27,19 @@
 
 mod analytic;
 pub mod cast;
+mod contraction;
 mod host;
 mod map;
+mod norm;
 mod random;
+mod reduce;
+mod softmax;
 pub mod support;
 
 pub use cast::{can_convert_dtype, promote_dtype, Cast, Convert};
+pub use contraction::{DotGeneral, MatMul};
 pub use map::{BinaryOp, CompareDir, FillOp, Map, MapOp, TernaryOp, UnaryOp};
+pub use norm::Norm;
 pub use random::{Random, RandomOp, RngAlgorithm};
+pub use reduce::{Reduce, ReduceKind};
+pub use softmax::Softmax;
