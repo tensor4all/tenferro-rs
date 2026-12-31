@@ -1,0 +1,21 @@
+[package]
+name = "tenferro-ops"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+elem-simd-math.workspace = true
+libm.workspace = true
+num-complex.workspace = true
+num-traits.workspace = true
+strided-basic.workspace = true
+strided-kernel.workspace = true
+strided-view.workspace = true
+tenferro-core = { path = "../tenferro-core" }
+tenferro-cpu = { path = "../tenferro-cpu" }
+
+[dev-dependencies]
+threadteam.workspace = true
