@@ -10,6 +10,8 @@ use std::{
     sync::Arc,
 };
 
+use strided_basic::Exec;
+
 use crate::{
     combine,
     erased::Erased,
@@ -401,6 +403,85 @@ pub trait Device: Any {
     fn copy_from(&mut self, source: &mut dyn Device, x: View<'_>) -> Result<Tensor, Error> {
         let _ = (source, x);
         Err(Error::Unsupported)
+    }
+
+    /// Runs the host combine kernel with this backend's execution token (E1, K4).
+    ///
+    /// The default lends the serial token, so a backend without a CPU pool runs
+    /// on the calling thread. A backend that owns a pool lends its team here, as
+    /// [`Execution::with_exec`] does for kernels.
+    ///
+    /// # Errors
+    /// Returns the errors of the combine kernel, such as [`Error::Shape`] or a
+    /// coefficient the output dtype cannot represent, and the backend's error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::engine::{Device, Engine};
+    /// struct Host;
+    /// impl Device for Host {}
+    /// let mut engine = Engine::new(Host);
+    /// assert!(engine.recover().is_ok());
+    /// ```
+    fn host_combine(
+        &mut self,
+        x: View<'_>,
+        conj: bool,
+        y: &mut Target<'_>,
+        mode: TargetMode,
+    ) -> Result<(), Error> {
+        combine::host(x, conj, y, mode, Exec::serial())
+    }
+
+    /// Runs the shared host combine kernel with a caller-supplied execution
+    /// token (K4), for a backend that lends its own.
+    ///
+    /// # Errors
+    /// Returns the errors of the combine kernel, such as [`Error::Shape`] or a
+    /// coefficient the output dtype cannot represent.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strided_basic::Exec;
+    /// use tenferro_core::{
+    ///     engine::{Device, Engine},
+    ///     op::{apply, Call, Error, Meta, Metas, Op, Operand, Shapes},
+    ///     target::TargetMode,
+    ///     tensor::Tensor,
+    /// };
+    /// struct Host;
+    /// impl Device for Host {}
+    /// #[derive(Debug)]
+    /// struct Copy;
+    /// impl Op for Copy {
+    ///     fn infer(&self, _: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+    ///         y.push(x[0].clone());
+    ///         Ok(())
+    ///     }
+    ///     fn run(&self, call: Call<'_>) -> Result<(), Error> {
+    ///         let (_, x, y) = call.open(self)?;
+    ///         let ([Operand::Read { view, conj }], [y]) = (x, y) else { return Err(Error::Shape) };
+    ///         Host::combine_host(*view, *conj, y, TargetMode::Overwrite, Exec::serial())
+    ///     }
+    /// }
+    /// let x = Tensor::new([2], &[1.0, 2.0])?;
+    /// let y = apply(&Copy, &mut Engine::new(Host), [&x])?;
+    /// assert_eq!(y.map()?.host::<f64>()?.data(), &[1.0, 2.0]);
+    /// # Ok::<(), Error>(())
+    /// ```
+    fn combine_host(
+        x: View<'_>,
+        conj: bool,
+        y: &mut Target<'_>,
+        mode: TargetMode,
+        exec: Exec<'_>,
+    ) -> Result<(), Error>
+    where
+        Self: Sized,
+    {
+        combine::host(x, conj, y, mode, exec)
     }
 
     /// Proves the completion of all work that can reach quarantined memory and
@@ -911,7 +992,7 @@ impl Engine {
         mode: TargetMode,
     ) -> Result<(), Error> {
         if self.target.is_host() {
-            return combine::host(x, conj, y, mode);
+            return self.on_device(|device| device.host_combine(x, conj, y, mode));
         }
         let conj = conj && matches!(x.dtype(), DType::C32 | DType::C64);
         let token = self.token(y)?;
