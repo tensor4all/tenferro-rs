@@ -3,7 +3,7 @@
 use tenferro_core::{
     engine::{EngineTarget, Placement},
     layout::Layout,
-    op::{Dims, Meta, Op, Support},
+    op::{Dims, Meta, Metas, Op, Shapes, Support},
     storage::Domain,
     target::{Coeff, TargetMeta, TargetMode},
     tensor::DType,
@@ -11,6 +11,9 @@ use tenferro_core::{
 
 use crate::cast::{Cast, Convert};
 use crate::map::{BinaryOp, Map, MapOp, TernaryOp};
+use crate::norm::Norm;
+use crate::reduce::Reduce;
+use crate::softmax::Softmax;
 
 /// One row of the generated support inventory.
 ///
@@ -43,6 +46,11 @@ fn family(name: &str) -> &'static str {
             "analytic"
         }
         "convert" | "cast" => "conversion",
+        "reduce_sum" | "reduce_max" | "reduce_min" | "reduce_prod" | "reduce_sum_squares"
+        | "reduce_mean" | "reduce_sum_keepdims" | "reduce_mean_keepdims"
+        | "reduce_max_keepdims" | "reduce_min_keepdims" | "reduce_prod_keepdims" => "reduction",
+        "softmax" | "log_softmax" | "masked_softmax" | "masked_log_softmax" => "softmax",
+        "layer_norm" | "rms_norm" => "normalization",
         _ => "elementwise",
     }
 }
@@ -92,8 +100,14 @@ fn target_meta<'a>(
 }
 
 fn row<O: Op>(name: &'static str, op: &O, inputs: &[Meta], output: &Meta) -> SupportRow {
-    let compact = Layout::compact(&[2]).expect("compact layout");
-    let staged = Layout::new(&[2], &[2], 0).expect("staged layout");
+    let dims: Vec<usize> = output
+        .dims
+        .iter()
+        .map(|dim| dim.concrete().expect("concrete support shape"))
+        .collect();
+    let compact = Layout::compact(&dims).expect("compact layout");
+    let staged_strides: Vec<isize> = compact.strides().iter().map(|&stride| stride * 2).collect();
+    let staged = Layout::new(&dims, &staged_strides, 0).expect("staged layout");
     let host = EngineTarget::host();
     let device = EngineTarget::device(Domain::new());
     let overwrite = TargetMode::Overwrite;
@@ -115,6 +129,14 @@ fn row<O: Op>(name: &'static str, op: &O, inputs: &[Meta], output: &Meta) -> Sup
     }
 }
 
+fn inferred_output<O: Op>(op: &O, inputs: &[Meta]) -> Meta {
+    let mut shapes = Shapes::new();
+    let mut outputs = Metas::new();
+    op.infer(&mut shapes, inputs, &mut outputs)
+        .expect("support op infers");
+    outputs[0].clone()
+}
+
 /// Builds the support inventory for every op registered by this crate.
 ///
 /// # Examples
@@ -129,7 +151,13 @@ fn row<O: Op>(name: &'static str, op: &O, inputs: &[Meta], output: &Meta) -> Sup
 /// assert_eq!(row.host_compact, Support::Native);
 /// ```
 pub fn support_table() -> Vec<SupportRow> {
-    let mut rows = Vec::with_capacity(Map::NAMES.len() + 2);
+    let mut rows = Vec::with_capacity(
+        Map::NAMES.len()
+            + 2
+            + Reduce::NAMES.len()
+            + Softmax::NAMES.len()
+            + Norm::NAMES.len(),
+    );
     for &name in Map::NAMES {
         let Some(op) = Map::named(name) else {
             continue;
@@ -142,6 +170,37 @@ pub fn support_table() -> Vec<SupportRow> {
     let output = Meta::new(DType::F64, Dims::new(&[2]));
     rows.push(row("convert", &Convert { to: DType::F64 }, &input, &output));
     rows.push(row("cast", &Cast { to: DType::F64 }, &input, &output));
+    let reduce_input = [Meta::new(DType::F64, Dims::new(&[2, 3]))];
+    for &name in Reduce::NAMES {
+        let Some(op) = Reduce::named(name) else {
+            continue;
+        };
+        let output = inferred_output(&op, &reduce_input);
+        rows.push(row(name, &op, &reduce_input, &output));
+    }
+    for &name in Softmax::NAMES {
+        let Some(op) = Softmax::named(name) else {
+            continue;
+        };
+        let inputs = if op.is_masked() {
+            vec![
+                Meta::new(DType::F64, Dims::new(&[2, 3])),
+                Meta::new(DType::Bool, Dims::new(&[3])),
+            ]
+        } else {
+            vec![Meta::new(DType::F64, Dims::new(&[2, 3]))]
+        };
+        let output = inferred_output(&op, &inputs);
+        rows.push(row(name, &op, &inputs, &output));
+    }
+    let norm_input = [Meta::new(DType::F64, Dims::new(&[2, 3]))];
+    for &name in Norm::NAMES {
+        let Some(op) = Norm::named(name) else {
+            continue;
+        };
+        let output = inferred_output(&op, &norm_input);
+        rows.push(row(name, &op, &norm_input, &output));
+    }
     rows
 }
 
@@ -151,11 +210,14 @@ pub fn support_table() -> Vec<SupportRow> {
 ///
 /// ```
 /// use tenferro_route_ops::support::registered_names;
-/// assert_eq!(registered_names().len(), 39);
+/// assert_eq!(registered_names().len(), 56);
 /// ```
 pub fn registered_names() -> Vec<&'static str> {
     let mut names: Vec<_> = Map::NAMES.to_vec();
     names.extend(["convert", "cast"]);
+    names.extend_from_slice(Reduce::NAMES);
+    names.extend_from_slice(Softmax::NAMES);
+    names.extend_from_slice(Norm::NAMES);
     names
 }
 

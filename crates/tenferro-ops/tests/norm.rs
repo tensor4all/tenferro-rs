@@ -1,0 +1,310 @@
+mod common;
+
+use common::{logical, padded};
+use tenferro_core::{
+    layout::Layout,
+    op::{apply, Error},
+    tensor::Tensor,
+};
+use tenferro_cpu::one_route::serial;
+use tenferro_route_ops::Norm;
+
+fn engine() -> tenferro_core::engine::Engine {
+    serial()
+}
+
+/// Scalar f64 reference forward over `[inner, axis_len, outer]`.
+fn ref_forward(
+    shape: &[usize],
+    axis: usize,
+    x: &[f64],
+    w: Option<&[f64]>,
+    b: Option<&[f64]>,
+    eps: f64,
+    center: bool,
+) -> Vec<f64> {
+    let inner: usize = shape[..axis].iter().product();
+    let n = shape[axis];
+    let outer: usize = shape[axis + 1..].iter().product();
+    let mut y = vec![0.0; x.len()];
+    for o in 0..outer {
+        for i in 0..inner {
+            let idx = |j: usize| i + inner * (j + n * o);
+            let mean = if center {
+                (0..n).map(|j| x[idx(j)]).sum::<f64>() / n as f64
+            } else {
+                0.0
+            };
+            let var = (0..n).map(|j| (x[idx(j)] - mean).powi(2)).sum::<f64>() / n as f64;
+            let inv = 1.0 / (var + eps).sqrt();
+            for j in 0..n {
+                let mut v = (x[idx(j)] - mean) * inv;
+                if let Some(w) = w {
+                    v *= w[j];
+                }
+                if let Some(b) = b {
+                    v += b[j];
+                }
+                y[idx(j)] = v;
+            }
+        }
+    }
+    y
+}
+
+fn data(len: usize, seed: f64) -> Vec<f64> {
+    (0..len)
+        .map(|k| ((k as f64 * 0.37 + seed).sin() * 2.0) + 0.1 * k as f64 / len as f64)
+        .collect()
+}
+
+fn assert_close(got: &[f64], want: &[f64], tol: f64, what: &str) {
+    assert_eq!(got.len(), want.len(), "{what}: length");
+    for (k, (g, w)) in got.iter().zip(want).enumerate() {
+        assert!(
+            (g - w).abs() <= tol * (1.0 + w.abs()),
+            "{what}[{k}]: got {g}, want {w}"
+        );
+    }
+}
+
+fn apply_norm(
+    e: &mut tenferro_core::engine::Engine,
+    norm: Norm,
+    x: &Tensor,
+    w: Option<&Tensor>,
+    b: Option<&Tensor>,
+) -> Tensor {
+    match (w, b) {
+        (Some(w), Some(b)) => apply(&norm.with_affine(true, true), e, [x, w, b]).unwrap(),
+        (Some(w), None) => apply(&norm.with_affine(true, false), e, [x, w]).unwrap(),
+        (None, Some(b)) => apply(&norm.with_affine(false, true), e, [x, b]).unwrap(),
+        (None, None) => apply(&norm, e, [x]).unwrap(),
+    }
+}
+
+const SHAPES: &[(&[usize], usize)] = &[
+    (&[7, 5], 0),
+    (&[7, 5], 1),
+    (&[3, 9, 4], 1),
+    (&[3, 4, 2], 0),
+    (&[33, 2, 3], 2),
+    (&[1, 6], 1),
+];
+
+#[test]
+fn norm_forward_matches_reference_on_every_axis_and_affine_combination() {
+    let mut e = engine();
+    for &(shape, axis) in SHAPES {
+        let len: usize = shape.iter().product();
+        let n = shape[axis];
+        let xv = data(len, 0.3);
+        let wv = data(n, 1.7);
+        let bv = data(n, -0.4);
+        let x = Tensor::from_host_buffer(
+            Layout::compact(shape).unwrap(),
+            xv.clone().into(),
+        )
+        .ok()
+        .unwrap()
+        .into_dyn();
+        let w = Tensor::new([n], &wv).unwrap().into_dyn();
+        let b = Tensor::new([n], &bv).unwrap().into_dyn();
+        for center in [true, false] {
+            let base = if center {
+                Norm::layer(axis, 1e-5)
+            } else {
+                Norm::rms(axis, 1e-5)
+            };
+            for (wo, bo) in [
+                (None, None),
+                (Some(&w), None),
+                (None, Some(&b)),
+                (Some(&w), Some(&b)),
+            ] {
+                let out = apply_norm(&mut e, base, &x, wo, bo);
+                let want = ref_forward(
+                    shape,
+                    axis,
+                    &xv,
+                    wo.map(|_| wv.as_slice()),
+                    bo.map(|_| bv.as_slice()),
+                    1e-5,
+                    center,
+                );
+                let what = format!("{shape:?} axis {axis} center {center}");
+                assert_eq!(out.layout().dims(), shape);
+                assert_close(&logical::<f64>(&out), &want, 1e-12, &what);
+            }
+        }
+    }
+}
+
+#[test]
+fn norm_f32_matches_f64_reference() {
+    let mut e = engine();
+    for &(shape, axis) in SHAPES {
+        let len: usize = shape.iter().product();
+        let x64 = data(len, 0.9);
+        let x32: Vec<f32> = x64.iter().map(|&v| v as f32).collect();
+        let rounded: Vec<f64> = x32.iter().map(|&v| f64::from(v)).collect();
+        let x = Tensor::from_host_buffer(
+            Layout::compact(shape).unwrap(),
+            x32.clone().into(),
+        )
+        .ok()
+        .unwrap()
+        .into_dyn();
+        for center in [true, false] {
+            let norm = if center {
+                Norm::layer(axis, 1e-5)
+            } else {
+                Norm::rms(axis, 1e-5)
+            };
+            let out = apply(&norm, &mut e, [&x]).unwrap();
+            let want = ref_forward(shape, axis, &rounded, None, None, 1e-5, center);
+            let got: Vec<f64> = logical::<f32>(&out).into_iter().map(f64::from).collect();
+            assert_close(&got, &want, 1e-5, "f32 forward");
+        }
+    }
+}
+
+#[test]
+fn norm_reads_non_contiguous_views_and_affine_parameters() {
+    let mut e = engine();
+    let xv = [1.0_f64, -2.0, 3.0, 0.5, -1.0, 2.0];
+    let compact = Tensor::new([2, 3], &xv).unwrap().into_dyn();
+    let gap_x = padded(&xv, 99.0);
+    for axis in [0, 1] {
+        let n = if axis == 0 { 2 } else { 3 };
+        let wv: Vec<f64> = (0..n).map(|j| 1.5 - j as f64 * 0.75).collect();
+        let bv: Vec<f64> = (0..n).map(|j| 0.25 + j as f64 * 0.5).collect();
+        let w = Tensor::from_host_buffer(Layout::compact(&[n]).unwrap(), wv.clone().into())
+            .ok()
+            .unwrap()
+            .into_dyn();
+        let b = Tensor::from_host_buffer(Layout::compact(&[n]).unwrap(), bv.clone().into())
+            .ok()
+            .unwrap()
+            .into_dyn();
+        let w_rev = Tensor::from_host_buffer(
+            Layout::new(&[n], &[-1], (n - 1) as isize).unwrap(),
+            wv.iter().rev().copied().collect::<Vec<_>>().into(),
+        )
+        .ok()
+        .unwrap()
+        .into_dyn();
+        let b_rev = Tensor::from_host_buffer(
+            Layout::new(&[n], &[-1], (n - 1) as isize).unwrap(),
+            bv.iter().rev().copied().collect::<Vec<_>>().into(),
+        )
+        .ok()
+        .unwrap()
+        .into_dyn();
+        for center in [true, false] {
+            let norm = if center {
+                Norm::layer(axis, 1e-5)
+            } else {
+                Norm::rms(axis, 1e-5)
+            };
+            let want = apply_norm(&mut e, norm, &compact, Some(&w), Some(&b));
+            let got = apply_norm(&mut e, norm, &gap_x, Some(&w_rev), Some(&b_rev));
+            assert_eq!(logical::<f64>(&got), logical::<f64>(&want));
+        }
+    }
+
+    let base = Tensor::new([3, 2], &[1.0_f64, 3.0, 5.0, 2.0, 4.0, 6.0])
+        .unwrap()
+        .into_dyn();
+    let transposed = base.t().into_dyn();
+    let compact_t = Tensor::new([2, 3], &[1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0])
+        .unwrap()
+        .into_dyn();
+    for axis in [0, 1] {
+        for center in [true, false] {
+            let norm = if center {
+                Norm::layer(axis, 1e-5)
+            } else {
+                Norm::rms(axis, 1e-5)
+            };
+            let want = apply(&norm, &mut e, [&compact_t]).unwrap();
+            let got = apply(&norm, &mut e, [&transposed]).unwrap();
+            assert_eq!(logical::<f64>(&got), logical::<f64>(&want));
+        }
+    }
+}
+
+#[test]
+fn norm_long_axes_and_empty_axes() {
+    let mut e = engine();
+    for (shape, axis) in [(vec![2_usize, 5_000], 0), (vec![2, 5_000], 1)] {
+        let len: usize = shape.iter().product();
+        let xv = data(len, 0.4);
+        let x = Tensor::from_host_buffer(
+            Layout::compact(&shape).unwrap(),
+            xv.clone().into(),
+        )
+        .ok()
+        .unwrap()
+        .into_dyn();
+        for center in [true, false] {
+            let norm = if center {
+                Norm::layer(axis, 1e-5)
+            } else {
+                Norm::rms(axis, 1e-5)
+            };
+            let out = apply(&norm, &mut e, [&x]).unwrap();
+            let want = ref_forward(&shape, axis, &xv, None, None, 1e-5, center);
+            assert_close(&logical::<f64>(&out), &want, 1e-11, "long norm");
+        }
+    }
+
+    let empty = Tensor::from_host_buffer(
+        Layout::new(&[0, 3], &[3, 1], 0).unwrap(),
+        Vec::<f64>::new().into(),
+    )
+    .ok()
+    .unwrap()
+    .into_dyn();
+    let out = apply(&Norm::layer(0, 1e-5), &mut e, [&empty]).unwrap();
+    assert_eq!(out.layout().dims(), &[0, 3]);
+    assert!(logical::<f64>(&out).is_empty());
+
+    let x = Tensor::new([2, 3], &[1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0])
+        .unwrap()
+        .into_dyn();
+    assert!(matches!(
+        apply(&Norm::layer(0, -1.0), &mut e, [&x]),
+        Err(Error::Unsupported)
+    ));
+    assert!(matches!(
+        apply(&Norm::layer(0, f64::NAN), &mut e, [&x]),
+        Err(Error::Unsupported)
+    ));
+    assert!(matches!(
+        apply(&Norm::layer(2, 1e-5), &mut e, [&x]),
+        Err(Error::Shape)
+    ));
+    let ints = Tensor::new([2, 3], &[1_i32, 2, 3, 4, 5, 6])
+        .unwrap()
+        .into_dyn();
+    assert!(matches!(
+        apply(&Norm::layer(0, 1e-5), &mut e, [&ints]),
+        Err(Error::Unsupported)
+    ));
+    let short = Tensor::new([3], &[1.0_f64, 2.0, 3.0]).unwrap().into_dyn();
+    let wrong_affine = Norm::layer(0, 1e-5).with_affine(true, false);
+    assert!(matches!(
+        apply(&wrong_affine, &mut e, [&x, &short]),
+        Err(Error::Shape)
+    ));
+    let wrong_dtype = Tensor::new([2], &[1_i32, 2]).unwrap().into_dyn();
+    assert!(matches!(
+        apply(&wrong_affine, &mut e, [&x, &wrong_dtype]),
+        Err(Error::Unsupported)
+    ));
+    assert!(matches!(
+        apply(&wrong_affine, &mut e, [&x]),
+        Err(Error::Shape)
+    ));
+}

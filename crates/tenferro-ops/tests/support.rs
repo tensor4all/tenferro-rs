@@ -39,7 +39,7 @@ fn support_table_matches_the_registered_ops_and_frozen_capabilities() {
     assert_eq!(row_names, registered_set());
 
     let names = registered_names();
-    assert_eq!(names.len(), 39, "T4 op count");
+    assert_eq!(names.len(), 56, "T4 and T7 op count");
     let capabilities = capabilities_core_names();
     for name in &names {
         assert!(
