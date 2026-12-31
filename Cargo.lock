@@ -1502,8 +1502,7 @@ checksum = "fe895eb47f22e2ddd4dabc02bce419d2e643c8e3b585c78158b349195bc24d82"
 [[package]]
 name = "strided-basic"
 version = "0.19.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e69c0eb9f3784f4a3996150d903c715647e5e0c84350bdf796e89b5ab3fd78e"
+source = "git+https://github.com/tensor4all/strided-rs?rev=05e1942ea5cf83d552a81499f5bfec75841e7a39#05e1942ea5cf83d552a81499f5bfec75841e7a39"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1517,8 +1516,7 @@ dependencies = [
 [[package]]
 name = "strided-fused"
 version = "0.19.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb800c056e0ab4f15401aae439b700c90ca5acdc6f9fb660ea9f9097892dc6be"
+source = "git+https://github.com/tensor4all/strided-rs?rev=05e1942ea5cf83d552a81499f5bfec75841e7a39#05e1942ea5cf83d552a81499f5bfec75841e7a39"
 dependencies = [
  "elem-simd-math",
  "num-complex",
@@ -1529,8 +1527,7 @@ dependencies = [
 [[package]]
 name = "strided-kernel"
 version = "0.19.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df0141205d700c808220df4bc66d2335857934eea9b04c49cb1729d7061191e1"
+source = "git+https://github.com/tensor4all/strided-rs?rev=05e1942ea5cf83d552a81499f5bfec75841e7a39#05e1942ea5cf83d552a81499f5bfec75841e7a39"
 dependencies = [
  "num-complex",
  "strided-basic",
@@ -1540,8 +1537,7 @@ dependencies = [
 [[package]]
 name = "strided-nn"
 version = "0.19.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "342b1da454db47a379f9e66531c3068e8f0099815dfe667ea572d9bf0de0fbe3"
+source = "git+https://github.com/tensor4all/strided-rs?rev=05e1942ea5cf83d552a81499f5bfec75841e7a39#05e1942ea5cf83d552a81499f5bfec75841e7a39"
 dependencies = [
  "elem-simd-math",
  "pulp",
@@ -1552,8 +1548,7 @@ dependencies = [
 [[package]]
 name = "strided-perm"
 version = "0.19.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a48b0c68713ee23105e0e7ab46322f755b0600d76eff14eb11cb59d861469b2b"
+source = "git+https://github.com/tensor4all/strided-rs?rev=05e1942ea5cf83d552a81499f5bfec75841e7a39#05e1942ea5cf83d552a81499f5bfec75841e7a39"
 dependencies = [
  "strided-view",
  "thiserror 1.0.69",
@@ -1564,8 +1559,7 @@ dependencies = [
 [[package]]
 name = "strided-traits"
 version = "0.19.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6cbbe917edd32834f5ad5e5773d96690eccc2f38a75d035859027e4b874b3ea2"
+source = "git+https://github.com/tensor4all/strided-rs?rev=05e1942ea5cf83d552a81499f5bfec75841e7a39#05e1942ea5cf83d552a81499f5bfec75841e7a39"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1574,8 +1568,7 @@ dependencies = [
 [[package]]
 name = "strided-view"
 version = "0.19.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1cc6eaab7284ad2532204d9c700ff062d7ac87695c9d518d0356bf8876cab736"
+source = "git+https://github.com/tensor4all/strided-rs?rev=05e1942ea5cf83d552a81499f5bfec75841e7a39#05e1942ea5cf83d552a81499f5bfec75841e7a39"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -2164,6 +2157,21 @@ dependencies = [
  "tenferro-cpu",
  "tenferro-gpu",
  "threadteam",
+]
+
+[[package]]
+name = "tenferro-ops"
+version = "0.19.1"
+dependencies = [
+ "elem-simd-math",
+ "libm",
+ "num-complex",
+ "num-traits",
+ "strided-basic",
+ "strided-kernel",
+ "strided-view",
+ "tenferro-core",
+ "tenferro-cpu",
 ]
 
 [[package]]

@@ -15,6 +15,7 @@ members = [
     "crates/tenferro-ad",
     "crates/tenferro-internal-extension-macros",
     "crates/tenferro-core-ops",
+    "crates/tenferro-ops",
     "crates/cbrng",
     "crates/tenferro-internal-ops",
     "crates/tenferro-linalg",
@@ -174,6 +175,18 @@ incremental = true
 inherits = "test"
 incremental = false
 strip = "symbols"
+
+# Stage 2 uses the checked cast table merged in tensor4all/strided-rs#655,
+# which is not yet on crates.io. Patch the registry copy for the whole
+# workspace so every strided crate resolves from the one source at the same
+# revision; remove when the strided release with #655 is published; never into main
+[patch.crates-io]
+strided-view = { git = "https://github.com/tensor4all/strided-rs", rev = "05e1942ea5cf83d552a81499f5bfec75841e7a39" } # remove when the strided release with #655 is published; never into main
+strided-perm = { git = "https://github.com/tensor4all/strided-rs", rev = "05e1942ea5cf83d552a81499f5bfec75841e7a39" } # remove when the strided release with #655 is published; never into main
+strided-basic = { git = "https://github.com/tensor4all/strided-rs", rev = "05e1942ea5cf83d552a81499f5bfec75841e7a39" } # remove when the strided release with #655 is published; never into main
+strided-nn = { git = "https://github.com/tensor4all/strided-rs", rev = "05e1942ea5cf83d552a81499f5bfec75841e7a39" } # remove when the strided release with #655 is published; never into main
+strided-fused = { git = "https://github.com/tensor4all/strided-rs", rev = "05e1942ea5cf83d552a81499f5bfec75841e7a39" } # remove when the strided release with #655 is published; never into main
+strided-kernel = { git = "https://github.com/tensor4all/strided-rs", rev = "05e1942ea5cf83d552a81499f5bfec75841e7a39" } # remove when the strided release with #655 is published; never into main
 
 # Nightly release-optimized CPU tests (`.github/workflows/nightly-release.yml`).
 # Keep release semantics (no debug assertions, no overflow checks) while
