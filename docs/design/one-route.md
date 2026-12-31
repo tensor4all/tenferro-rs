@@ -32,7 +32,7 @@ Before any call, device memory is checked once where it becomes a tensor or an o
 7. If an extent was open (O3), the actual shapes are now decided on: the guards of `infer` are evaluated for them, they are compared with all destinations, and `support` is asked again with exact shapes. This also holds for fresh outputs.
 8. The combine kernel must support every staged pair. Only then is the first destination written.
 
-Outputs are completed where they stay: first the layout, then the storage, then the elements. A warm call allocates nothing.
+Outputs are completed where they stay: first the layout, then the storage, then the elements. Warm calls aim to reuse storage; some ops still allocate shape metadata.
 
 A kernel gets its plan and its scratch together from `Execution::plan_with_workspace`. The engine lends the plan it has at hand, so nothing is counted; `Execution::plan` returns an `Arc` for a kernel that keeps the plan. A scratch request that cannot be served is `TensorError::HostAllocation` and not a panic.
 
@@ -303,6 +303,45 @@ inventory generated from `Op::support` is checked against the frozen
 `docs/design/one-route-stage2/capabilities.json`. The 60 ns paired overhead
 harness is `crates/tenferro-ops/examples/ops_cpu_overhead_gate.rs`.
 
+## Stage 2 T5: structural, indexing and dynamic-extent operations
+
+The structural, indexing and dynamic-extent core operations of the frozen
+inventory live in `tenferro-ops`: 28 names covering reshape/transpose/moveaxis/
+expand_dims/squeeze/broadcast_in_dim/slice/slice_axis/reverse/concatenate/stack/
+pad/extract_diag/embed_diag/tril/triu, gather/scatter/dynamic_slice/
+dynamic_update_slice/index_select/take_axis/take_rows/take_cols/take_block/
+take_along_axis, and dynamic_truncate/pad_to_match. The support inventory is
+generated from `Op::support` for every registered name (86 total with T4, T6 and T7) and
+checked against the frozen `docs/design/one-route-stage2/capabilities.json`.
+Host kernels run through `strided-kernel` plans and traversal with the CPU
+`Exec` token; `dynamic_truncate` declares a `Deferred` output and allocates once
+when the scalar size is known. The ops are native only for a host compact
+overwrite; non-compact and combine destinations are staged by the entry.
+
+## Stage 2 T7: reductions, softmax and norm rows
+
+`tenferro-ops` also holds the 17 reduction, softmax and row-normalization names
+of the frozen core inventory. `Reduce` covers `reduce_sum`, `reduce_max`,
+`reduce_min`, `reduce_prod`, `reduce_sum_squares`, `reduce_mean` and the five
+`reduce_*_keepdims` names with an explicit axis list and a `keepdims` flag.
+Axis reductions use `strided-basic`'s `ErasedReducePlan` with the same dtype and
+empty-domain rules as the old CPU path: integer sum/product wrap, `max`/`min`
+propagate NaN and refuse a zero-length reduced axis, `sum_squares` accepts real
+floats only, and `mean` of an empty reduced axis is NaN. An empty axis list is
+the identity (or the elementwise square for `sum_squares`).
+
+`Softmax` covers `softmax`, `log_softmax`, `masked_softmax` and
+`masked_log_softmax`; `Norm` covers `layer_norm` and `rms_norm` with optional
+weight and bias operands. Both call the pinned `strided-nn::row` kernels with
+the CPU `Exec` token. Non-compact operands are gathered into the engine's
+reusable byte scratch; the row-kernel scratch is carved from the same buffer,
+but warm compact calls can still allocate shape metadata. A host compact overwrite is native;
+non-compact and combine destinations are staged by the entry and committed by
+the core combine kernel. The support inventory generated from `Op::support` is
+checked against the frozen `docs/design/one-route-stage2/capabilities.json`
+(86 names with T4, T5 and T6). The old CPU behaviour and tolerances are ported unchanged;
+the owner's separate softmax-row work (#3474/#3476) is not part of this step.
+
 ## Stage 2 T6: contractions
 
 `tenferro-ops` also holds the contraction operations of the frozen core
@@ -318,3 +357,17 @@ destination policy. The paired 60 ns overhead harness is
 `crates/tenferro-ops/examples/contraction_cpu_overhead_gate.rs`. The plans
 currently execute without a caller-owned contraction workspace; reusing engine
 scratch for packed routes remains open.
+
+## Stage 2 T8: random operations
+
+`tenferro-ops` registers the five old core random primitives (`rng_split`,
+`rng_fold_in`, `rng_uniform`, `rng_normal`, `rng_integer`) from the frozen
+capability inventory. Each operation is a pure function of the algorithm
+(`cbrng::RngAlgorithm`), the `I32[2]` key and the logical column-major element
+index, using the scalar `cbrng` sample transforms for `F32`, `F64`, `C32`,
+`C64`, `I32` and `I64` outputs. Keys are read through their strides and never
+written; invalid keys, bounds and empty integer ranges are refused before the
+target is written. The support inventory is generated from `Op::support` and
+its random rows are checked against the frozen
+`docs/design/one-route-stage2/capabilities.json`. Host compact overwrite is
+native; non-compact and combine destinations are staged by the entry.

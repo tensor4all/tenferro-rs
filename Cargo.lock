@@ -2180,6 +2180,7 @@ dependencies = [
 name = "tenferro-ops"
 version = "0.19.1"
 dependencies = [
+ "cbrng",
  "cpueinsum",
  "elem-simd-math",
  "libm",
@@ -2187,6 +2188,7 @@ dependencies = [
  "num-traits",
  "strided-basic",
  "strided-kernel",
+ "strided-nn",
  "strided-view",
  "tenferro-core",
  "tenferro-cpu",

@@ -2,14 +2,16 @@
 
 use std::mem::MaybeUninit;
 
-use strided_kernel::{Exec, KernelStorageElement, RawStridedRef, StridedView};
+use strided_kernel::{Exec, KernelStorageElement, RawStridedRef, StridedView, StridedViewMut};
 use tenferro_core::{
-    engine::Execution,
-    op::{Error, Operand},
+    engine::{Execution, Workspace},
+    op::{Error, Input, Operand},
     target::Target,
-    tensor::{Element, TensorError, View},
+    tensor::{Element, Tensor, TensorError, View},
 };
 use tenferro_cpu::one_route::CpuExt;
+
+use crate::map::{Map, UnaryOp};
 
 /// Small buffer with an inline capacity of eight axes.
 ///
@@ -182,4 +184,339 @@ pub(crate) fn with_host_exec(
         return e.with_exec(|exec, _| kernel(exec));
     }
     kernel(Exec::serial())
+}
+
+/// A validated host operand, conjugated through the elementwise `Map` when
+/// the call asks for it.
+pub(crate) enum Prepared<'a> {
+    Borrowed(View<'a>),
+    Owned(Box<Tensor>),
+}
+
+impl Prepared<'_> {
+    pub(crate) fn view(&self) -> View<'_> {
+        match self {
+            Self::Borrowed(view) => *view,
+            Self::Owned(tensor) => tensor.view(),
+        }
+    }
+}
+
+/// Extracts a readable operand, materialising its conjugate for complex dtypes.
+pub(crate) fn prepare<'a>(
+    e: &mut Execution<'_>,
+    operand: Operand<'a>,
+) -> Result<Prepared<'a>, Error> {
+    match operand {
+        Operand::Read { view, conj: false } => Ok(Prepared::Borrowed(view)),
+        Operand::Read { view, conj: true } => {
+            let tensor = e.apply(&Map::unary(UnaryOp::Conj), [Input::from(view)])?;
+            Ok(Prepared::Owned(Box::new(tensor)))
+        }
+        Operand::InTarget { .. } => Err(Error::Unsupported),
+    }
+}
+
+/// Normalizes a signed existing axis.
+pub(crate) fn normalize_axis(axis: isize, rank: usize) -> Result<usize, Error> {
+    let normalized = if axis < 0 {
+        rank.checked_sub(axis.unsigned_abs())
+    } else {
+        usize::try_from(axis).ok()
+    };
+    match normalized {
+        Some(axis) if axis < rank => Ok(axis),
+        _ => Err(Error::Shape),
+    }
+}
+
+/// Normalizes a signed axis inserted into a result of rank `rank + 1`.
+pub(crate) fn normalize_insert_axis(axis: isize, rank: usize) -> Result<usize, Error> {
+    let insert_rank = rank.checked_add(1).ok_or(Error::Shape)?;
+    let normalized = if axis >= 0 {
+        usize::try_from(axis).map_err(|_| Error::Shape)?
+    } else {
+        insert_rank
+            .checked_sub(axis.unsigned_abs())
+            .ok_or(Error::Shape)?
+    };
+    if normalized > rank {
+        return Err(Error::Shape);
+    }
+    Ok(normalized)
+}
+
+/// Normalizes a signed permutation of `rank` axes.
+pub(crate) fn normalize_permutation(perm: &[isize], rank: usize) -> Result<Vec<usize>, Error> {
+    if perm.len() != rank {
+        return Err(Error::Shape);
+    }
+    let mut seen = vec![false; rank];
+    let mut out = Vec::with_capacity(rank);
+    for &axis in perm {
+        let axis = normalize_axis(axis, rank)?;
+        if std::mem::replace(&mut seen[axis], true) {
+            return Err(Error::Shape);
+        }
+        out.push(axis);
+    }
+    Ok(out)
+}
+
+/// A checked shape product.
+pub(crate) fn checked_product(dims: &[usize]) -> Result<usize, Error> {
+    if dims.contains(&0) {
+        return Ok(0);
+    }
+    dims.iter()
+        .try_fold(1usize, |count, &dim| count.checked_mul(dim))
+        .ok_or(Error::Shape)
+}
+
+/// Erased borrowed descriptor for one typed host view.
+pub(crate) fn erased_ref<'a, T: KernelStorageElement>(
+    view: &'a RawStridedRef<'a, T>,
+) -> Result<strided_kernel::ErasedRawStridedRef<'a>, Error> {
+    strided_kernel::ErasedRawStridedRef::from_slice::<T>(
+        view.data(),
+        view.dims(),
+        view.strides(),
+        view.offset(),
+    )
+    .map_err(map_strided)
+}
+
+/// Copies a source view into a compact target in logical column-major order.
+pub(crate) fn copy_flat_into_target<T: KernelStorageElement + Element>(
+    data: &[T],
+    dims: &[usize],
+    strides: &[isize],
+    offset: isize,
+    y: &mut Target<'_>,
+    exec: Exec<'_>,
+) -> Result<(), Error> {
+    if !y.layout().is_compact() {
+        return Err(Error::Layout);
+    }
+    let dst_strides = strided_kernel::col_major_strides(dims);
+    write_target::<T>(y, |dest, _, _| {
+        let mut dst = StridedViewMut::<MaybeUninit<T>>::new(dest, dims, &dst_strides, 0)
+            .map_err(map_strided)?;
+        let src = StridedView::<T>::new(data, dims, strides, offset).map_err(map_strided)?;
+        strided_kernel::copy_into_uninit(&mut dst, &src, exec).map_err(map_strided)
+    })
+}
+
+/// Copies a transformed source view whose extents are the output extents.
+pub(crate) fn copy_view_into_target<T: KernelStorageElement + Element>(
+    data: &[T],
+    dims: &[usize],
+    strides: &[isize],
+    offset: isize,
+    y: &mut Target<'_>,
+    exec: Exec<'_>,
+    element_map: bool,
+) -> Result<(), Error> {
+    write_target::<T>(y, |dest, out_dims, out_strides| {
+        let mut dst = StridedViewMut::<MaybeUninit<T>>::new(dest, out_dims, out_strides, 0)
+            .map_err(map_strided)?;
+        let src = StridedView::<T>::new(data, dims, strides, offset).map_err(map_strided)?;
+        if element_map {
+            strided_kernel::map_into(&mut dst, &src, MaybeUninit::new, exec).map_err(map_strided)
+        } else {
+            strided_kernel::copy_into_uninit(&mut dst, &src, exec).map_err(map_strided)
+        }
+    })
+}
+
+/// Runs a host kernel with the CPU token and its reusable scratch, or with the
+/// serial token and no workspace for a generic host device.
+pub(crate) fn with_host_workspace<R>(
+    e: &mut Execution<'_>,
+    kernel: impl FnOnce(Exec<'_>, Option<&mut Workspace<'_>>) -> Result<R, Error>,
+) -> Result<R, Error> {
+    if e.cpu().is_some() {
+        return e.with_exec(|exec, mut work| kernel(exec, Some(&mut work)));
+    }
+    kernel(Exec::serial(), None)
+}
+
+/// Opens a validated call and runs a host kernel with the CPU workspace.
+pub(crate) fn run_op<O: tenferro_core::op::Op>(
+    op: &O,
+    call: tenferro_core::op::Call<'_>,
+    kernel: impl FnOnce(
+        &[Operand<'_>],
+        &mut [Target<'_>],
+        Exec<'_>,
+        Option<&mut Workspace<'_>>,
+    ) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let (mut e, x, y) = call.open(op)?;
+    with_host_workspace(&mut e, |exec, work| kernel(x, y, exec, work))
+}
+
+/// A raw, aligned slice carved from one reusable workspace byte buffer.
+pub(crate) struct Arena<'a> {
+    bytes: &'a mut [MaybeUninit<u8>],
+}
+
+impl<'a> Arena<'a> {
+    pub(crate) fn new(bytes: &'a mut [MaybeUninit<u8>]) -> Self {
+        Self { bytes }
+    }
+
+    /// Carves `len` elements of `T` from the arena.
+    pub(crate) fn take<T>(&mut self, len: usize) -> &'a mut [MaybeUninit<T>] {
+        if len == 0 || std::mem::size_of::<T>() == 0 {
+            // SAFETY: a zero-byte slice needs only a non-null aligned pointer.
+            return unsafe {
+                std::slice::from_raw_parts_mut(
+                    std::ptr::NonNull::<MaybeUninit<T>>::dangling().as_ptr(),
+                    len,
+                )
+            };
+        }
+        let remaining = std::mem::take(&mut self.bytes);
+        let padding = remaining.as_ptr().align_offset(std::mem::align_of::<T>());
+        let bytes = len
+            .checked_mul(std::mem::size_of::<T>())
+            .expect("arena element count overflows usize");
+        let (_, aligned) = remaining.split_at_mut(padding);
+        let (region, tail) = aligned.split_at_mut(bytes);
+        self.bytes = tail;
+        let ptr = region.as_mut_ptr().cast::<MaybeUninit<T>>();
+        // SAFETY: the range is in bounds, aligned for `T`, and disjoint from
+        // every earlier carve of this arena.
+        unsafe { std::slice::from_raw_parts_mut(ptr, len) }
+    }
+}
+
+/// Conservative byte count for one arena region (alignment slack included).
+pub(crate) fn arena_bytes<T>(len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    len.checked_mul(std::mem::size_of::<T>())
+        .and_then(|bytes| bytes.checked_add(16))
+        .unwrap_or(usize::MAX)
+}
+
+/// Turns a fully written slot slice into a shared slice.
+///
+/// # Safety
+/// The caller must have initialized every slot.
+pub(crate) unsafe fn assume_init_slice<T>(slots: &[MaybeUninit<T>]) -> &[T] {
+    // SAFETY: the caller wrote every slot and `MaybeUninit<T>` has the layout of `T`.
+    unsafe { std::slice::from_raw_parts(slots.as_ptr().cast::<T>(), slots.len()) }
+}
+
+/// Checked element count, including shapes with a zero after large extents.
+pub(crate) fn element_count(dims: &[usize]) -> Option<usize> {
+    if dims.contains(&0) {
+        return Some(0);
+    }
+    dims.iter()
+        .try_fold(1usize, |len, &dim| len.checked_mul(dim))
+}
+
+/// A compact host slice of `view`, when its strides are canonical column-major, starting at its offset.
+pub(crate) fn compact_slice<'a, T>(view: &RawStridedRef<'a, T>) -> Option<&'a [T]> {
+    let dims = view.dims();
+    let expected = strided_kernel::col_major_strides(dims);
+    if view.strides() != expected.as_slice() {
+        return None;
+    }
+    if dims.contains(&0) {
+        return Some(&[]);
+    }
+    let len = element_count(dims)?;
+    let offset = usize::try_from(view.offset()).ok()?;
+    let end = offset.checked_add(len)?;
+    view.data().get(offset..end)
+}
+
+/// Gathers a host view into a compact column-major slot buffer.
+pub(crate) fn gather<'a, T: KernelStorageElement + Copy + Send + Sync>(
+    view: &RawStridedRef<'_, T>,
+    slots: &'a mut [MaybeUninit<T>],
+    exec: Exec<'_>,
+) -> Result<&'a [T], Error> {
+    let len = slots.len();
+    let src = StridedView::<T>::new(view.data(), view.dims(), view.strides(), view.offset())
+        .map_err(map_strided)?;
+    let strides = strided_kernel::col_major_strides(view.dims());
+    {
+        let mut dst = StridedViewMut::<MaybeUninit<T>>::new(
+            &mut slots[..],
+            view.dims(),
+            strides.as_slice(),
+            0,
+        )
+        .map_err(map_strided)?;
+        strided_kernel::map_into(&mut dst, &src, |value| MaybeUninit::new(value), exec)
+            .map_err(map_strided)?;
+    }
+    // SAFETY: `map_into` wrote every destination element.
+    Ok(unsafe { assume_init_slice(&slots[..len]) })
+}
+
+/// Gathers a host view applying `conj`.
+pub(crate) fn gather_conj<'a, T: KernelStorageElement + Element + Copy + Send + Sync>(
+    view: &RawStridedRef<'_, T>,
+    slots: &'a mut [MaybeUninit<T>],
+    exec: Exec<'_>,
+) -> Result<&'a [T], Error> {
+    let len = slots.len();
+    let src = StridedView::<T>::new(view.data(), view.dims(), view.strides(), view.offset())
+        .map_err(map_strided)?;
+    let strides = strided_kernel::col_major_strides(view.dims());
+    {
+        let mut dst = StridedViewMut::<MaybeUninit<T>>::new(
+            &mut slots[..],
+            view.dims(),
+            strides.as_slice(),
+            0,
+        )
+        .map_err(map_strided)?;
+        strided_kernel::map_into(
+            &mut dst,
+            &src,
+            |value: T| MaybeUninit::new(value.conjugate()),
+            exec,
+        )
+        .map_err(map_strided)?;
+    }
+    // SAFETY: `map_into` wrote every destination element.
+    Ok(unsafe { assume_init_slice(&slots[..len]) })
+}
+
+/// Gathers a `bool` host view into a compact byte buffer.
+pub(crate) fn gather_bool_bytes<'a>(
+    view: &RawStridedRef<'_, bool>,
+    slots: &'a mut [MaybeUninit<u8>],
+    exec: Exec<'_>,
+) -> Result<&'a [u8], Error> {
+    let len = slots.len();
+    let src = StridedView::<bool>::new(view.data(), view.dims(), view.strides(), view.offset())
+        .map_err(map_strided)?;
+    let strides = strided_kernel::col_major_strides(view.dims());
+    {
+        let mut dst = StridedViewMut::<MaybeUninit<u8>>::new(
+            &mut slots[..],
+            view.dims(),
+            strides.as_slice(),
+            0,
+        )
+        .map_err(map_strided)?;
+        strided_kernel::map_into(
+            &mut dst,
+            &src,
+            |value| MaybeUninit::new(u8::from(value)),
+            exec,
+        )
+        .map_err(map_strided)?;
+    }
+    // SAFETY: `map_into` wrote every destination byte.
+    Ok(unsafe { assume_init_slice(&slots[..len]) })
 }
