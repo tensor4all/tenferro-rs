@@ -213,7 +213,7 @@ impl ReduceScalar for i64 {
 
 impl ReduceScalar for Complex32 {
     fn nan() -> Self {
-        Complex32::new(f32::NAN, f32::NAN)
+        Complex32::new(f32::NAN, 0.0)
     }
     fn square(self) -> Self {
         self * self
@@ -226,7 +226,7 @@ impl ReduceScalar for Complex32 {
 
 impl ReduceScalar for Complex64 {
     fn nan() -> Self {
-        Complex64::new(f64::NAN, f64::NAN)
+        Complex64::new(f64::NAN, 0.0)
     }
     fn square(self) -> Self {
         self * self

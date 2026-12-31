@@ -244,6 +244,9 @@ impl<'a> Arena<'a> {
 
 /// Conservative byte count for one arena region (alignment slack included).
 pub(crate) fn arena_bytes<T>(len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
     len.checked_mul(std::mem::size_of::<T>())
         .and_then(|bytes| bytes.checked_add(16))
         .unwrap_or(usize::MAX)
