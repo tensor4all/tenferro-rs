@@ -1102,11 +1102,17 @@ fn softmax_row_long_tiled_f32_preserves_small_terms() {
 
 #[test]
 fn softmax_row_tiled_f32_vjp_widens_cancelling_sums() {
-    // Inner dimension 2 makes this take the tiled VJP path. Cotangents cancel when summed
-    // sequentially in f32 (2^24 + 1 - 2^24 loses the 1); the f64 reduction keeps it.
+    // Column-major [2, 4] gives each tiled axis-1 row a stride of two.
+    // At 2^24 the f32 spacing is 2, so ties-to-even rounds 2^24 + 1 back
+    // to 2^24. Subtracting 2^24 leaves 0 in f32 but exactly 1 in f64.
     let shape = vec![2, 4];
-    let row_dy = [16_777_216.0_f32, 1.0, -16_777_216.0, 0.0];
-    let dy: Vec<f32> = row_dy.iter().copied().chain(row_dy).collect();
+    let big = 16_777_216.0_f32;
+    let dy = vec![big, big, 1.0, 1.0, -big, -big, 0.0, 0.0];
+    for i in 0..shape[0] {
+        let row = dy[i..].iter().step_by(shape[0]).copied();
+        assert_eq!(row.clone().fold(0.0_f32, |s, v| s + v), 0.0);
+        assert_eq!(row.map(f64::from).sum::<f64>(), 1.0);
+    }
     let dy_t = Tensor::from_vec_col_major(shape.clone(), dy.clone()).unwrap();
     let mask = Tensor::from_vec_col_major(shape.clone(), vec![true; 8]).unwrap();
     let mut engine = cpu_engine(1).unwrap();
@@ -1136,21 +1142,73 @@ fn softmax_row_tiled_f32_vjp_widens_cancelling_sums() {
                 log,
             );
             let actual = dx.as_slice::<f32>().unwrap();
+            // The large gradients (e.g. 2^22 - 1/16) cannot be represented in f32.
+            // Require exact rounding, and check the small gradients against f64 directly.
             for (i, (&g, &w)) in actual.iter().zip(&expected).enumerate() {
-                assert!(
-                    (f64::from(g) - w).abs() < 1e-7,
-                    "tiled f32 vjp log={log} masked={masked} index {i}: {g} vs {w}"
+                assert_eq!(
+                    g, w as f32,
+                    "tiled f32 vjp log={log} masked={masked} index {i}"
                 );
+                if dy[i].abs() <= 1.0 {
+                    assert!(
+                        (f64::from(g) - w).abs() < 1e-7,
+                        "tiled f32 vjp log={log} masked={masked} index {i}: {g} vs {w}"
+                    );
+                }
             }
-            // The last entry of each row is the one that underflowed to zero before the fix.
-            assert!(
-                (f64::from(actual[7]) - expected[7]).abs() < 1e-7,
-                "tiled f32 vjp log={log} masked={masked} last gradient: {} vs {}",
-                actual[7],
-                expected[7]
-            );
         }
     }
+}
+
+#[test]
+fn softmax_row_log_vjp_f32_narrows_only_after_subtraction() {
+    // The row sum 2^24 + 1 would round down in f32, erasing the 1/4
+    // correction from every gradient. Exercise both delegated layouts.
+    let mut pool = BufferPool::new();
+    for inner in [1, 2] {
+        let shape = [inner, 4];
+        let y = vec![0.25_f32.ln(); 4 * inner];
+        let mut dy = vec![4_194_304.0_f32; 4 * inner];
+        dy[..inner].fill(4_194_305.0);
+        let dx =
+            super::softmax_row_vjp_typed(&mut pool, &shape, 1, &y, &dy, None, true, Exec::serial())
+                .unwrap();
+        let dx = dx.as_slice::<f32>().unwrap();
+        assert_eq!(&dx[..inner], &[0.75; 2][..inner]);
+        assert_eq!(&dx[inner..], &[-0.25; 6][..3 * inner]);
+    }
+}
+
+#[test]
+fn softmax_row_vjp_preserves_provider_error_and_recycles_buffers() {
+    let mut pool = BufferPool::new();
+    let err = super::softmax_row_vjp_typed(
+        &mut pool,
+        &[2, 4],
+        1,
+        &[0.25_f64; 8],
+        &[1.0; 7],
+        None,
+        false,
+        Exec::serial(),
+    )
+    .expect_err("short cotangent must reach the tiled VJP length check");
+    let Error::BackendSource { op, source } = err else {
+        panic!("expected a VJP backend source, got {err:?}");
+    };
+    assert_eq!(op, "softmax_row_vjp");
+    assert_eq!(
+        source.downcast_ref::<SoftmaxError>(),
+        Some(&SoftmaxError::ShapeMismatch {
+            expected: 8,
+            got: 7
+        })
+    );
+    assert_eq!(
+        pool.len(),
+        2,
+        "scratch and uninitialized output must return to the pool"
+    );
 }
 
 #[test]
