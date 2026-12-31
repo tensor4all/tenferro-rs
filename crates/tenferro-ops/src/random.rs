@@ -246,12 +246,8 @@ fn run_split(
     }
     with_host_exec(e, |_exec: Exec<'_>| {
         write_samples::<i32>(target, |index| {
-            let pair = keys[(index / 2) as usize];
-            if index.is_multiple_of(2) {
-                pair[0] as i32
-            } else {
-                pair[1] as i32
-            }
+            let i = index as usize;
+            keys[i % n][i / n] as i32
         })
     })
 }

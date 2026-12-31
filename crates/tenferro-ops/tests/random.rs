@@ -10,7 +10,7 @@ use tenferro_core::{
     target::{Coeff, TargetMode},
     tensor::{DType, Tensor},
 };
-use tenferro_cpu::one_route::serial;
+use tenferro_cpu::one_route::{engine, serial, CpuEngineExt};
 use tenferro_route_ops::{Random, RngAlgorithm};
 
 /// The fixed key of every table: `[0x0123_4567, 0x89AB_CDEF]`.
@@ -29,12 +29,51 @@ fn scalar_i64(value: i64) -> Tensor {
     Tensor::new([], &[value]).unwrap().into_dyn()
 }
 
+fn scalar(dtype: DType, value: i64) -> Tensor {
+    match dtype {
+        DType::I32 => scalar_i32(value as i32),
+        DType::I64 => scalar_i64(value),
+        _ => panic!("not an integer dtype"),
+    }
+}
+
 fn f32_bits(values: &[f32]) -> Vec<u32> {
     values.iter().map(|value| value.to_bits()).collect()
 }
 
 fn f64_bits(values: &[f64]) -> Vec<u64> {
     values.iter().map(|value| value.to_bits()).collect()
+}
+
+/// Every element of a tensor as raw bits in column-major logical order.
+fn raw_words(tensor: &Tensor) -> Vec<u64> {
+    match tensor.dtype() {
+        DType::F32 => logical::<f32>(tensor)
+            .iter()
+            .map(|value| u64::from(value.to_bits()))
+            .collect(),
+        DType::F64 => logical::<f64>(tensor)
+            .iter()
+            .map(|value| value.to_bits())
+            .collect(),
+        DType::C32 => logical::<Complex32>(tensor)
+            .iter()
+            .flat_map(|value| [u64::from(value.re.to_bits()), u64::from(value.im.to_bits())])
+            .collect(),
+        DType::C64 => logical::<Complex64>(tensor)
+            .iter()
+            .flat_map(|value| [value.re.to_bits(), value.im.to_bits()])
+            .collect(),
+        DType::I32 => logical::<i32>(tensor)
+            .iter()
+            .map(|&value| u64::from(value as u32))
+            .collect(),
+        DType::I64 => logical::<i64>(tensor)
+            .iter()
+            .map(|&value| value as u64)
+            .collect(),
+        dtype => panic!("no raw-word reader for {dtype:?}"),
+    }
 }
 
 fn uniform(
@@ -216,13 +255,23 @@ fn fixed_key_gives_the_frozen_philox_samples() {
         logical::<i32>(&split),
         [
             -223_837_016,
-            1_136_239_549,
             1_843_510_132,
-            -1_563_556_064,
             -1_451_443_687,
+            1_136_239_549,
+            -1_563_556_064,
             876_845_032,
         ],
     );
+    let mut expected = [[0u32; 2]; 3];
+    cbrng::Philox4x32_10::split(KEY_WORDS, 3, &mut expected);
+    for (j, key) in expected.iter().enumerate() {
+        let row = split.slice(0, j..j + 1, 1).unwrap();
+        assert_eq!(
+            logical::<i32>(&row),
+            [key[0] as i32, key[1] as i32],
+            "row {j}",
+        );
+    }
     assert_eq!(
         logical::<i32>(&fold_in(&mut engine, algorithm, scalar_i32(7))),
         [1_192_402_935, -184_409_967],
@@ -337,17 +386,28 @@ fn fixed_key_gives_the_frozen_threefry_samples() {
         [-433_513_692_232, -212_237_620_218, -585_343_621_929],
     );
 
+    let split = split(&mut engine, algorithm, &[3, 2]);
     assert_eq!(
-        logical::<i32>(&split(&mut engine, algorithm, &[3, 2])),
+        logical::<i32>(&split),
         [
             1_300_777_217,
-            -603_040_873,
             1_732_957_046,
-            53_132_507,
             1_004_234_386,
+            -603_040_873,
+            53_132_507,
             1_809_863_715,
         ],
     );
+    let mut expected = [[0u32; 2]; 3];
+    cbrng::Threefry2x32_20::split(KEY_WORDS, 3, &mut expected);
+    for (j, key) in expected.iter().enumerate() {
+        let row = split.slice(0, j..j + 1, 1).unwrap();
+        assert_eq!(
+            logical::<i32>(&row),
+            [key[0] as i32, key[1] as i32],
+            "row {j}",
+        );
+    }
     assert_eq!(
         logical::<i32>(&fold_in(&mut engine, algorithm, scalar_i32(7))),
         [-206_690_797, 716_131_499],
@@ -580,4 +640,421 @@ fn inference_reports_the_attribute_shape_and_checks_operands() {
         ),
         Err(Error::Shape)
     ));
+}
+
+#[test]
+fn refused_integer_bounds_leave_a_run_into_destination_byte_unchanged() {
+    let mut engine = serial();
+    let key = key_tensor();
+    for algorithm in RngAlgorithm::ALL {
+        let op = Random::integer(algorithm, DType::I32, [4]);
+        let sentinel = [101_i32, -102, 103, -104, 105, -106, 107];
+        for (lo, hi) in [(5, 5), (6, 5)] {
+            let layout = Layout::new(&[4], &[2], 0).unwrap();
+            let mut dest = Tensor::from_host_buffer(layout, sentinel.to_vec().into())
+                .ok()
+                .unwrap()
+                .into_dyn();
+            let before = dest.map().unwrap().host::<i32>().unwrap().data().to_vec();
+            let result = run_into(
+                &op,
+                &mut engine,
+                [&key, &scalar_i32(lo), &scalar_i32(hi)],
+                from_mut(&mut dest),
+            );
+            assert!(
+                matches!(result, Err(Error::Shape)),
+                "{algorithm:?} I32 {lo}..{hi}",
+            );
+            assert_eq!(
+                dest.map().unwrap().host::<i32>().unwrap().data(),
+                before.as_slice(),
+                "destination changed for {algorithm:?} I32 {lo}..{hi}",
+            );
+        }
+
+        let op = Random::integer(algorithm, DType::I64, [4]);
+        let sentinel = [101_i64, -102, 103, -104, 105, -106, 107];
+        for (lo, hi) in [(5, 5), (6, 5)] {
+            let layout = Layout::new(&[4], &[2], 0).unwrap();
+            let mut dest = Tensor::from_host_buffer(layout, sentinel.to_vec().into())
+                .ok()
+                .unwrap()
+                .into_dyn();
+            let before = dest.map().unwrap().host::<i64>().unwrap().data().to_vec();
+            let result = run_into(
+                &op,
+                &mut engine,
+                [&key, &scalar_i64(lo), &scalar_i64(hi)],
+                from_mut(&mut dest),
+            );
+            assert!(
+                matches!(result, Err(Error::Shape)),
+                "{algorithm:?} I64 {lo}..{hi}",
+            );
+            assert_eq!(
+                dest.map().unwrap().host::<i64>().unwrap().data(),
+                before.as_slice(),
+                "destination changed for {algorithm:?} I64 {lo}..{hi}",
+            );
+        }
+    }
+}
+
+#[test]
+fn zero_size_outputs_are_empty_and_validation_still_runs() {
+    let mut engine = serial();
+    for algorithm in RngAlgorithm::ALL {
+        for dtype in [DType::F32, DType::F64, DType::C32, DType::C64] {
+            for shape in [&[0usize][..], &[2, 0][..], &[0, 2][..]] {
+                for tensor in [
+                    uniform(&mut engine, algorithm, dtype, shape),
+                    normal(&mut engine, algorithm, dtype, shape),
+                ] {
+                    assert_eq!(tensor.dtype(), dtype);
+                    assert_eq!(tensor.layout().dims(), shape);
+                    assert!(
+                        raw_words(&tensor).is_empty(),
+                        "{algorithm:?} {dtype:?} {shape:?}",
+                    );
+                }
+            }
+        }
+        for dtype in [DType::I32, DType::I64] {
+            for shape in [&[0usize][..], &[2, 0][..], &[0, 2][..]] {
+                let tensor = integers(
+                    &mut engine,
+                    algorithm,
+                    dtype,
+                    shape,
+                    scalar(dtype, -3),
+                    scalar(dtype, 5),
+                );
+                assert_eq!(tensor.dtype(), dtype);
+                assert_eq!(tensor.layout().dims(), shape);
+                assert!(
+                    raw_words(&tensor).is_empty(),
+                    "{algorithm:?} {dtype:?} {shape:?}",
+                );
+            }
+        }
+        let tensor = split(&mut engine, algorithm, &[0, 2]);
+        assert_eq!(tensor.dtype(), DType::I32);
+        assert_eq!(tensor.layout().dims(), &[0, 2]);
+        assert!(raw_words(&tensor).is_empty(), "{algorithm:?}");
+    }
+    let key = key_tensor();
+    for algorithm in RngAlgorithm::ALL {
+        for dtype in [DType::I32, DType::I64] {
+            for (lo, hi) in [(-2, -2), (3, 2)] {
+                let result = apply(
+                    &Random::integer(algorithm, dtype, [0]),
+                    &mut engine,
+                    [&key, &scalar(dtype, lo), &scalar(dtype, hi)],
+                );
+                assert!(
+                    matches!(result, Err(Error::Shape)),
+                    "{algorithm:?} {dtype:?} {lo}..{hi}",
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn rank_zero_outputs_match_the_first_element_of_the_one_dimensional_stream() {
+    let mut engine = serial();
+    for algorithm in RngAlgorithm::ALL {
+        for dtype in [DType::F32, DType::F64, DType::C32, DType::C64] {
+            for (scalar_output, stream_output) in [
+                (
+                    uniform(&mut engine, algorithm, dtype, &[]),
+                    uniform(&mut engine, algorithm, dtype, &[1]),
+                ),
+                (
+                    normal(&mut engine, algorithm, dtype, &[]),
+                    normal(&mut engine, algorithm, dtype, &[1]),
+                ),
+            ] {
+                assert_eq!(scalar_output.dtype(), dtype);
+                assert!(scalar_output.layout().dims().is_empty());
+                assert_eq!(
+                    raw_words(&scalar_output),
+                    raw_words(&stream_output),
+                    "{algorithm:?} {dtype:?}",
+                );
+            }
+        }
+        for dtype in [DType::I32, DType::I64] {
+            let scalar_output = integers(
+                &mut engine,
+                algorithm,
+                dtype,
+                &[],
+                scalar(dtype, -5),
+                scalar(dtype, 7),
+            );
+            let stream_output = integers(
+                &mut engine,
+                algorithm,
+                dtype,
+                &[1],
+                scalar(dtype, -5),
+                scalar(dtype, 7),
+            );
+            assert_eq!(scalar_output.dtype(), dtype);
+            assert!(scalar_output.layout().dims().is_empty());
+            assert_eq!(
+                raw_words(&scalar_output),
+                raw_words(&stream_output),
+                "{algorithm:?} {dtype:?}",
+            );
+        }
+    }
+}
+
+#[test]
+fn pooled_engine_results_are_bit_identical_to_serial() {
+    if cfg!(miri) {
+        return;
+    }
+    let pool = tenferro_cpu::threadteam::Pool::builder()
+        .threads(2)
+        .build()
+        .unwrap();
+    let mut pooled = engine(pool);
+    assert_eq!(pooled.threads(), 2);
+    let mut serial_engine = serial();
+    for algorithm in RngAlgorithm::ALL {
+        for dtype in [DType::F32, DType::F64, DType::C32, DType::C64] {
+            for shape in [&[2usize, 3][..], &[7][..]] {
+                assert_eq!(
+                    raw_words(&uniform(&mut pooled, algorithm, dtype, shape)),
+                    raw_words(&uniform(&mut serial_engine, algorithm, dtype, shape)),
+                    "uniform {algorithm:?} {dtype:?} {shape:?}",
+                );
+                assert_eq!(
+                    raw_words(&normal(&mut pooled, algorithm, dtype, shape)),
+                    raw_words(&normal(&mut serial_engine, algorithm, dtype, shape)),
+                    "normal {algorithm:?} {dtype:?} {shape:?}",
+                );
+            }
+        }
+        for dtype in [DType::I32, DType::I64] {
+            let shape = &[2usize, 3][..];
+            let pooled_values = integers(
+                &mut pooled,
+                algorithm,
+                dtype,
+                shape,
+                scalar(dtype, -7),
+                scalar(dtype, 9),
+            );
+            let serial_values = integers(
+                &mut serial_engine,
+                algorithm,
+                dtype,
+                shape,
+                scalar(dtype, -7),
+                scalar(dtype, 9),
+            );
+            assert_eq!(
+                raw_words(&pooled_values),
+                raw_words(&serial_values),
+                "integer {algorithm:?} {dtype:?}",
+            );
+        }
+        assert_eq!(
+            raw_words(&split(&mut pooled, algorithm, &[3, 2])),
+            raw_words(&split(&mut serial_engine, algorithm, &[3, 2])),
+            "split {algorithm:?}",
+        );
+        assert_eq!(
+            raw_words(&fold_in(&mut pooled, algorithm, scalar_i32(7))),
+            raw_words(&fold_in(&mut serial_engine, algorithm, scalar_i32(7))),
+            "fold_in {algorithm:?}",
+        );
+    }
+}
+
+#[test]
+fn uniform_samples_stay_in_the_unit_interval() {
+    let mut engine = serial();
+    const N: usize = 1024;
+    for algorithm in RngAlgorithm::ALL {
+        for dtype in [DType::F32, DType::F64, DType::C32, DType::C64] {
+            match dtype {
+                DType::F32 => {
+                    let values = logical::<f32>(&uniform(&mut engine, algorithm, dtype, &[N]));
+                    assert!(
+                        values.iter().all(|&x| (0.0..1.0).contains(&x)),
+                        "{algorithm:?} {dtype:?}",
+                    );
+                }
+                DType::F64 => {
+                    let values = logical::<f64>(&uniform(&mut engine, algorithm, dtype, &[N]));
+                    assert!(
+                        values.iter().all(|&x| (0.0..1.0).contains(&x)),
+                        "{algorithm:?} {dtype:?}",
+                    );
+                }
+                DType::C32 => {
+                    let values =
+                        logical::<Complex32>(&uniform(&mut engine, algorithm, dtype, &[N]));
+                    assert!(
+                        values
+                            .iter()
+                            .all(|z| (0.0..1.0).contains(&z.re) && (0.0..1.0).contains(&z.im)),
+                        "{algorithm:?} {dtype:?}",
+                    );
+                }
+                DType::C64 => {
+                    let values =
+                        logical::<Complex64>(&uniform(&mut engine, algorithm, dtype, &[N]));
+                    assert!(
+                        values
+                            .iter()
+                            .all(|z| (0.0..1.0).contains(&z.re) && (0.0..1.0).contains(&z.im)),
+                        "{algorithm:?} {dtype:?}",
+                    );
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
+#[test]
+fn normal_samples_are_finite_with_reasonable_moments() {
+    let mut engine = serial();
+    const N: usize = 4096;
+    for algorithm in RngAlgorithm::ALL {
+        for dtype in [DType::F32, DType::F64, DType::C32, DType::C64] {
+            match dtype {
+                DType::F32 => {
+                    let values = logical::<f32>(&normal(&mut engine, algorithm, dtype, &[N]));
+                    assert!(values.iter().all(|x| x.is_finite()));
+                    let values: Vec<f64> = values.into_iter().map(f64::from).collect();
+                    let mean = values.iter().sum::<f64>() / N as f64;
+                    let variance =
+                        values.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / N as f64;
+                    assert!(mean.abs() < 0.1, "mean {mean} for {algorithm:?} {dtype:?}");
+                    assert!(
+                        (0.8..1.2).contains(&variance),
+                        "variance {variance} for {algorithm:?} {dtype:?}",
+                    );
+                }
+                DType::F64 => {
+                    let values = logical::<f64>(&normal(&mut engine, algorithm, dtype, &[N]));
+                    assert!(values.iter().all(|x| x.is_finite()));
+                    let mean = values.iter().sum::<f64>() / N as f64;
+                    let variance =
+                        values.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / N as f64;
+                    assert!(mean.abs() < 0.1, "mean {mean} for {algorithm:?} {dtype:?}");
+                    assert!(
+                        (0.8..1.2).contains(&variance),
+                        "variance {variance} for {algorithm:?} {dtype:?}",
+                    );
+                }
+                DType::C32 => {
+                    let values = logical::<Complex32>(&normal(&mut engine, algorithm, dtype, &[N]));
+                    assert!(
+                        values.iter().all(|z| z.re.is_finite() && z.im.is_finite()),
+                        "{algorithm:?} {dtype:?}",
+                    );
+                }
+                DType::C64 => {
+                    let values = logical::<Complex64>(&normal(&mut engine, algorithm, dtype, &[N]));
+                    assert!(
+                        values.iter().all(|z| z.re.is_finite() && z.im.is_finite()),
+                        "{algorithm:?} {dtype:?}",
+                    );
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
+#[test]
+fn integer_samples_stay_in_their_half_open_range() {
+    let mut engine = serial();
+    const N: usize = 1024;
+    for algorithm in RngAlgorithm::ALL {
+        for dtype in [DType::I32, DType::I64] {
+            match dtype {
+                DType::I32 => {
+                    let values = logical::<i32>(&integers(
+                        &mut engine,
+                        algorithm,
+                        dtype,
+                        &[N],
+                        scalar_i32(-5),
+                        scalar_i32(7),
+                    ));
+                    assert!(
+                        values.iter().all(|&v| (-5..7).contains(&v)),
+                        "{algorithm:?} {dtype:?}",
+                    );
+                    let values = logical::<i32>(&integers(
+                        &mut engine,
+                        algorithm,
+                        dtype,
+                        &[N],
+                        scalar_i32(-5),
+                        scalar_i32(-4),
+                    ));
+                    assert!(values.iter().all(|&v| v == -5), "{algorithm:?} {dtype:?}",);
+                    let values = logical::<i32>(&integers(
+                        &mut engine,
+                        algorithm,
+                        dtype,
+                        &[N],
+                        scalar_i32(i32::MIN),
+                        scalar_i32(i32::MAX),
+                    ));
+                    assert!(
+                        values.iter().all(|&v| v < i32::MAX),
+                        "{algorithm:?} {dtype:?}",
+                    );
+                }
+                DType::I64 => {
+                    let values = logical::<i64>(&integers(
+                        &mut engine,
+                        algorithm,
+                        dtype,
+                        &[N],
+                        scalar_i64(-5),
+                        scalar_i64(7),
+                    ));
+                    assert!(
+                        values.iter().all(|&v| (-5..7).contains(&v)),
+                        "{algorithm:?} {dtype:?}",
+                    );
+                    let values = logical::<i64>(&integers(
+                        &mut engine,
+                        algorithm,
+                        dtype,
+                        &[N],
+                        scalar_i64(-5),
+                        scalar_i64(-4),
+                    ));
+                    assert!(values.iter().all(|&v| v == -5), "{algorithm:?} {dtype:?}",);
+                    let values = logical::<i64>(&integers(
+                        &mut engine,
+                        algorithm,
+                        dtype,
+                        &[N],
+                        scalar_i64(i64::MIN),
+                        scalar_i64(i64::MAX),
+                    ));
+                    assert!(
+                        values.iter().all(|&v| v < i64::MAX),
+                        "{algorithm:?} {dtype:?}",
+                    );
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
 }
