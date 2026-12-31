@@ -13,8 +13,9 @@ use tlinalg::Op as Provider;
 use crate::{
     error::failed,
     kernel::{
-        batch_of, in_place_view, matrix, overwrite_only, provide, push_matrix, push_vector, real,
-        run, run_with_parts, run_workspace, square, Kernel, Scalar, Slots, Source,
+        batch_of, in_place_view, matrix, min_extent, overwrite_only, provide, push_matrix,
+        push_vector, real, run, run_with_parts, run_workspace, square, Kernel, Scalar, Slots,
+        Source,
     },
     options::{SvdShape, Uplo, VectorGauge},
 };
@@ -179,7 +180,7 @@ impl Op for Svd {
         if self.shape == SvdShape::Full && self.gauge != VectorGauge::Raw {
             return Err(Error::Unsupported);
         }
-        let k = cx.min(m, n)?;
+        let k = min_extent(cx, m, n)?;
         let (left, right) = match self.shape {
             SvdShape::Thin => (k, k),
             SvdShape::Full => (m, n),
@@ -288,7 +289,7 @@ impl Op for Svdvals {
             return Err(Error::Shape);
         };
         let (m, n) = matrix(a)?;
-        let k = cx.min(m, n)?;
+        let k = min_extent(cx, m, n)?;
         push_vector(y, a, k, real(a.dtype)?);
         Ok(())
     }

@@ -11,9 +11,9 @@ use tlinalg::{full_piv_lu::FullPivLuTruncation, Op as Provider};
 use crate::{
     error::tolerance,
     kernel::{
-        assume_init, batch_of, elements, in_place_view, matrix, overwrite_only, part, provide,
-        push_matrix, push_scalar, real, run, run_with_parts, run_workspace, Kernel, Scalar, Slots,
-        Source,
+        assume_init, batch_of, elements, in_place_view, matrix, min_extent, overwrite_only, part,
+        provide, push_matrix, push_scalar, real, run, run_with_parts, run_workspace, Kernel,
+        Scalar, Slots, Source,
     },
     solve::{linear_system, right_hand_side},
 };
@@ -179,7 +179,7 @@ impl Op for Lu {
             return Err(Error::Shape);
         };
         let (m, n) = matrix(a)?;
-        let k = cx.min(m, n)?;
+        let k = min_extent(cx, m, n)?;
         push_matrix(y, a, m, m);
         push_matrix(y, a, m, k);
         push_matrix(y, a, k, n);
@@ -240,7 +240,7 @@ impl Op for FullPivLu {
             return Err(Error::Shape);
         };
         let (m, n) = matrix(a)?;
-        let k = cx.min(m, n)?;
+        let k = min_extent(cx, m, n)?;
         full_piv_outputs(a, [m, n, k], y)
     }
 
@@ -326,7 +326,7 @@ impl Op for FullPivLuTruncated {
         const OP: &str = "full_piv_lu_truncated";
         tolerance(OP, "abs_tol", self.abs_tol.unwrap_or(0.0))?;
         tolerance(OP, "rel_tol", self.rel_tol.unwrap_or(0.0))?;
-        let mut k = cx.min(m, n)?;
+        let mut k = min_extent(cx, m, n)?;
         if let Some(limit) = self.max_rank {
             k = cx.min(k, Dim::new(limit.min(isize::MAX as usize)))?;
         }

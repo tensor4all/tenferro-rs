@@ -147,16 +147,28 @@ pub(crate) fn same_batch(cx: &mut Shapes, a: &[Dim], b: &[Dim]) -> Result<(), Er
     a.iter().zip(b).try_for_each(|(&a, &b)| cx.same(a, b))
 }
 
+/// The smaller extent of a matrix. Equal extents need no question to `cx`,
+/// which is a call into the core.
+#[inline]
+pub(crate) fn min_extent(cx: &mut Shapes, m: Dim, n: Dim) -> Result<Dim, Error> {
+    if m == n && m.concrete().is_some() {
+        return Ok(m);
+    }
+    cx.min(m, n)
+}
+
 /// Adds `[m, n, batch...]` with the batch of the matrices `x`.
 ///
 /// The record is changed where it stays: copying one whose parts were just
-/// written costs more than the rest of the shape rule.
+/// written costs more than the rest of the shape rule. Extents that `x` has
+/// already are not written again.
 #[inline]
 pub(crate) fn push_matrix(y: &mut Metas, x: &Meta, m: Dim, n: Dim) {
     y.push_like(x);
-    if let Some(Meta { dims, .. }) = y.last_mut() {
-        dims[0] = m;
-        dims[1] = n;
+    if x.dims[..2] != [m, n] {
+        if let Some(Meta { dims, .. }) = y.last_mut() {
+            dims[..2].copy_from_slice(&[m, n]);
+        }
     }
 }
 
@@ -164,8 +176,10 @@ pub(crate) fn push_matrix(y: &mut Metas, x: &Meta, m: Dim, n: Dim) {
 #[inline]
 pub(crate) fn push_vector(y: &mut Metas, x: &Meta, n: Dim, dtype: DType) {
     y.push(Meta::new(dtype, Dims::from(&x.dims[1..])));
-    if let Some(Meta { dims, .. }) = y.last_mut() {
-        dims[0] = n;
+    if x.dims[1] != n {
+        if let Some(Meta { dims, .. }) = y.last_mut() {
+            dims[0] = n;
+        }
     }
 }
 
@@ -344,9 +358,7 @@ fn retry_with_parts<const N: usize, R>(
     needed: usize,
     mut attempt: impl FnMut(&mut Exec<'_>, [Bytes<'_>; N], Bytes<'_>) -> Result<R, AttemptError>,
 ) -> Result<R, Error> {
-    let total = parts_total
-        .checked_add(needed)
-        .ok_or_else(no_memory)?;
+    let total = parts_total.checked_add(needed).ok_or_else(no_memory)?;
     let bytes = work.byte_scratch_at_least(total)?;
     let (slices, workspace) = split_parts(bytes, parts);
     match attempt(exec, slices, workspace) {
@@ -380,9 +392,7 @@ pub(crate) fn elements<T: Copy>(
 ) -> Result<&mut [MaybeUninit<T>], Error> {
     // SAFETY: `MaybeUninit<T>` accepts any bytes, and it has no destructor.
     let (_, values, _) = unsafe { bytes.align_to_mut::<MaybeUninit<T>>() };
-    values
-        .get_mut(..len)
-        .ok_or_else(no_memory)
+    values.get_mut(..len).ok_or_else(no_memory)
 }
 
 /// An operand as the provider reads it: in place if it can, otherwise from a

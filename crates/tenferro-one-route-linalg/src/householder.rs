@@ -25,8 +25,8 @@ use tlinalg::{
 use crate::{
     error::failed,
     kernel::{
-        count, in_place, matrix, overwrite_only, provide, push_matrix, push_vector, run,
-        run_with_parts, run_workspace, same_batch, scratch, Kernel, Scalar, Slots, Source,
+        count, in_place, matrix, min_extent, overwrite_only, provide, push_matrix, push_vector,
+        run, run_with_parts, run_workspace, same_batch, scratch, Kernel, Scalar, Slots, Source,
     },
     options::QrGauge,
 };
@@ -267,7 +267,7 @@ impl HouseholderQr {
 /// `m`, `n` and `k` of a state.
 fn state(cx: &mut Shapes, packed: &Meta, coefficients: &Meta) -> Result<[Dim; 3], Error> {
     let (m, n) = matrix(packed)?;
-    let k = cx.min(m, n)?;
+    let k = min_extent(cx, m, n)?;
     if packed.dtype != coefficients.dtype || coefficients.dims.is_empty() {
         return Err(Error::Shape);
     }
@@ -349,7 +349,7 @@ impl Op for Factor {
             return Err(Error::Shape);
         };
         let (m, n) = matrix(a)?;
-        let k = cx.min(m, n)?;
+        let k = min_extent(cx, m, n)?;
         push_state(a, [m, n, k], y);
         Ok(())
     }
@@ -427,7 +427,7 @@ impl Op for FromFactors {
         };
         let (m, l) = matrix(q)?;
         let n = block_columns(cx, q, r, l)?;
-        let k = cx.min(m, n)?;
+        let k = min_extent(cx, m, n)?;
         cx.at_least(k, l)?;
         push_state(q, [m, n, k], y);
         Ok(())
@@ -513,7 +513,7 @@ impl Op for Append {
         let [m, n, _] = state(cx, packed, coefficients)?;
         let more = block_columns(cx, packed, block, m)?;
         let n = cx.add(n, more)?;
-        let k = cx.min(m, n)?;
+        let k = min_extent(cx, m, n)?;
         push_state(packed, [m, n, k], y);
         Ok(())
     }
