@@ -729,13 +729,8 @@ fn replay<T: Element, S: Copy + Send + Sync>(
     exec: Exec<'_>,
     update: impl Fn(&mut S, T) + Send + Sync,
 ) -> Result<(), Error> {
-    let src = x
-        .layout
-        .raw_span_ref(x.values, x.layout.span().start)
-        .map_err(TensorError::from)?;
-    let mut dst = y
-        .raw_span_mut(out, y.span().start)
-        .map_err(TensorError::from)?;
+    let src = x.layout.raw_span_ref(x.values).map_err(TensorError::from)?;
+    let mut dst = y.raw_span_mut(out).map_err(TensorError::from)?;
     // Neither makes a plan, which would be used once. To fuse the axes costs
     // about as much as to copy a hundred elements.
     let replayed = if y.element_count() <= FUSE {

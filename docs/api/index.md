@@ -83,6 +83,8 @@ are not the recommended application-facing API surface.
   tensor, storage, layout, target and validated entry primitives
 - [tenferro-one-route-fft](./tenferro_one_route_fft/index.html): stage 1
   host complex FFT test-support operation
+- [tenferro-one-route-linalg](./tenferro_one_route_linalg/index.html): stage 2
+  factorisations and solves of the one-route redesign, on the host
 - [tenferro-tensor-core](./tenferro_tensor_core/index.html): host-only tensor
   data model, dtype tags, scalar traits, rank metadata, and metadata-only views
 - [tenferro-core-ops](./tenferro_core_ops/index.html): internal primitive

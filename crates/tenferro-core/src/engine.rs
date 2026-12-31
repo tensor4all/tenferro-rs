@@ -1587,6 +1587,34 @@ impl Workspace<'_> {
         self.scratch.bytes(self.usage, len)
     }
 
+    /// Borrows the kept byte scratch, growing it only when it holds fewer than
+    /// `min_len` bytes.
+    ///
+    /// Unlike [`byte_scratch`](Self::byte_scratch), the returned slice exposes
+    /// the whole kept buffer (a multiple of 64 bytes, at least `min_len`), so
+    /// a provider that validates its own workspace can try the kept buffer
+    /// first and grow only on `InsufficientWorkspace`.
+    ///
+    /// # Errors
+    /// Returns [`TensorError::HostAllocation`](crate::tensor::TensorError::HostAllocation)
+    /// if the request cannot be served.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::{engine::Workspace, op::Error};
+    /// fn kept(work: &mut Workspace<'_>) -> Result<usize, Error> {
+    ///     Ok(work.byte_scratch_at_least(0)?.len())
+    /// }
+    /// ```
+    #[inline]
+    pub fn byte_scratch_at_least(
+        &mut self,
+        min_len: usize,
+    ) -> Result<&mut [MaybeUninit<u8>], Error> {
+        self.scratch.bytes_at_least(self.usage, min_len)
+    }
+
     /// As [`Execution::count_packed`].
     ///
     /// # Examples

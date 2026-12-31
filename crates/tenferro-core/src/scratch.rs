@@ -93,6 +93,30 @@ impl Scratch {
         Ok(unsafe { slice::from_raw_parts_mut(base, len) })
     }
 
+    /// Borrows the whole kept byte scratch, growing it only when it holds fewer
+    /// than `min_len` bytes, and keeps `usage.scratch_bytes` up to date.
+    #[inline]
+    pub(crate) fn bytes_at_least(
+        &mut self,
+        usage: &mut Usage,
+        min_len: usize,
+    ) -> Result<&mut [MaybeUninit<u8>], Error> {
+        let lines = min_len.div_ceil(BYTE_ALIGN);
+        if self.bytes.len() < lines {
+            self.grow_bytes(lines)?;
+        }
+        let len = self.bytes.len() * BYTE_ALIGN;
+        usage.scratch_bytes = len.max(usage.scratch_bytes);
+        let base = self.bytes.as_mut_ptr().cast::<MaybeUninit<u8>>();
+        // INVARIANT: `self.bytes` stores `MaybeUninit<Line>` where
+        // `size_of::<Line>() == BYTE_ALIGN`, so `len == size_of_val(&*self.bytes)`.
+        // SAFETY: the buffer holds `len` contiguous bytes of one allocation,
+        // `MaybeUninit<u8>` is valid for any of them and has alignment one, and
+        // the result borrows `self` exclusively, so nothing else reaches the
+        // buffer meanwhile (S6).
+        Ok(unsafe { slice::from_raw_parts_mut(base, len) })
+    }
+
     /// Makes a new buffer, because the old contents mean nothing and growing in
     /// place would copy them.
     #[cold]

@@ -1,0 +1,160 @@
+Samples for "Where Cholesky and the FFT differ". Development host (Ryzen AI 9 HX 470, shared, boost on).
+before = 437bf944, after = the state of this change. The number after the dot is the random order of the code sections.
+
+Absolute ns of each step, all steps in turns, one line for each launch:
+before chol=296.9 entry=75.0 +map=84.5 +exec=97.6 +scratch=106.3 +provider=287.8 provSer=284.9 execSer=99.1 fft=74.2 fftload=61.7 cholbare=224.8 cholkept=202.7 cholquery=12.9 fftbare=16.8 serial=13.0 alloc=11.8 svd=1434.7 svddirect=1378.2 svdrule=1412.5 svdbare=1208.2
+after chol=287.6 entry=69.5 +map=75.0 +exec=98.7 +scratch=95.7 +provider=294.0 provSer=287.6 execSer=94.7 fft=74.8 fftload=62.2 cholbare=223.6 cholkept=206.7 cholquery=12.9 fftbare=17.0 serial=13.7 alloc=12.0 svd=1474.5 svddirect=1394.2 svdrule=1405.5 svdbare=1210.5
+before chol=291.9 entry=70.2 +map=76.3 +exec=96.3 +scratch=98.0 +provider=290.5 provSer=293.7 execSer=99.5 fft=71.3 fftload=59.0 cholbare=215.2 cholkept=218.3 cholquery=12.9 fftbare=16.8 serial=12.7 alloc=12.0 svd=1457.1 svddirect=1398.9 svdrule=1470.3 svdbare=1224.5
+after chol=285.6 entry=69.9 +map=75.0 +exec=98.7 +scratch=95.9 +provider=294.8 provSer=287.9 execSer=94.8 fft=73.5 fftload=62.1 cholbare=247.2 cholkept=223.8 cholquery=12.9 fftbare=16.9 serial=14.2 alloc=12.0 svd=1454.4 svddirect=1402.7 svdrule=1412.1 svdbare=1225.7
+before chol=289.6 entry=67.4 +map=73.5 +exec=93.5 +scratch=93.7 +provider=301.3 provSer=306.8 execSer=92.9 fft=72.9 fftload=63.1 cholbare=231.9 cholkept=226.2 cholquery=12.9 fftbare=16.8 serial=13.4 alloc=11.9 svd=1433.5 svddirect=1379.6 svdrule=1417.8 svdbare=1207.5
+after chol=300.0 entry=83.9 +map=89.0 +exec=105.6 +scratch=106.0 +provider=295.6 provSer=288.4 execSer=113.2 fft=73.0 fftload=60.6 cholbare=213.6 cholkept=216.0 cholquery=12.5 fftbare=16.9 serial=12.6 alloc=11.9 svd=1458.8 svddirect=1387.1 svdrule=1401.7 svdbare=1203.0
+before chol=289.8 entry=68.0 +map=73.5 +exec=93.4 +scratch=98.7 +provider=287.4 provSer=301.3 execSer=104.0 fft=72.8 fftload=63.0 cholbare=209.8 cholkept=213.2 cholquery=12.8 fftbare=16.8 serial=12.8 alloc=11.9 svd=1427.1 svddirect=1369.8 svdrule=1409.2 svdbare=1203.7
+after chol=292.5 entry=69.2 +map=74.3 +exec=106.0 +scratch=98.7 +provider=293.5 provSer=275.6 execSer=97.7 fft=71.8 fftload=60.5 cholbare=218.1 cholkept=216.8 cholquery=12.8 fftbare=16.8 serial=12.5 alloc=11.9 svd=1472.5 svddirect=1415.7 svdrule=1426.8 svdbare=1237.2
+before chol=299.6 entry=70.2 +map=76.4 +exec=95.7 +scratch=97.1 +provider=292.6 provSer=292.4 execSer=98.0 fft=70.4 fftload=59.9 cholbare=234.8 cholkept=225.6 cholquery=12.8 fftbare=16.7 serial=12.8 alloc=11.9 svd=1430.4 svddirect=1364.8 svdrule=1409.7 svdbare=1187.4
+after chol=290.9 entry=69.2 +map=74.3 +exec=95.2 +scratch=92.2 +provider=274.7 provSer=278.3 execSer=99.4 fft=71.5 fftload=60.0 cholbare=211.6 cholkept=216.4 cholquery=13.0 fftbare=16.5 serial=12.8 alloc=11.9 svd=1419.5 svddirect=1370.9 svdrule=1376.7 svdbare=1179.7
+before chol=305.9 entry=70.4 +map=75.8 +exec=98.2 +scratch=98.3 +provider=283.9 provSer=286.9 execSer=96.0 fft=71.8 fftload=61.2 cholbare=223.2 cholkept=216.5 cholquery=12.8 fftbare=16.8 serial=14.1 alloc=11.9 svd=1446.2 svddirect=1361.3 svdrule=1400.8 svdbare=1178.4
+after chol=303.9 entry=67.8 +map=71.0 +exec=93.7 +scratch=97.3 +provider=279.7 provSer=276.2 execSer=92.4 fft=79.0 fftload=69.9 cholbare=209.2 cholkept=213.0 cholquery=13.0 fftbare=16.4 serial=13.0 alloc=11.9 svd=1427.0 svddirect=1369.1 svdrule=1381.8 svdbare=1178.7
+before chol=316.0 entry=70.7 +map=77.0 +exec=95.7 +scratch=98.3 +provider=293.7 provSer=295.7 execSer=98.8 fft=71.0 fftload=59.2 cholbare=213.9 cholkept=217.3 cholquery=12.8 fftbare=16.8 serial=12.6 alloc=11.9 svd=1450.8 svddirect=1390.2 svdrule=1426.7 svdbare=1216.0
+after chol=292.2 entry=73.9 +map=77.6 +exec=99.1 +scratch=101.9 +provider=282.4 provSer=276.9 execSer=98.8 fft=75.3 fftload=62.7 cholbare=208.9 cholkept=212.6 cholquery=13.1 fftbare=16.5 serial=13.0 alloc=11.9 svd=1425.1 svddirect=1370.6 svdrule=1379.9 svdbare=1178.1
+before chol=304.5 entry=70.8 +map=76.2 +exec=93.8 +scratch=101.7 +provider=285.5 provSer=277.5 execSer=93.4 fft=75.4 fftload=63.4 cholbare=224.2 cholkept=203.3 cholquery=12.8 fftbare=16.7 serial=13.0 alloc=11.9 svd=1458.4 svddirect=1383.6 svdrule=1421.1 svdbare=1184.5
+after chol=293.5 entry=68.2 +map=71.2 +exec=95.5 +scratch=98.1 +provider=279.7 provSer=276.1 execSer=93.1 fft=73.1 fftload=62.6 cholbare=210.2 cholkept=212.3 cholquery=13.1 fftbare=16.5 serial=12.5 alloc=11.9 svd=1421.4 svddirect=1372.3 svdrule=1381.4 svdbare=1181.1
+before chol=299.6 entry=69.3 +map=72.4 +exec=105.8 +scratch=99.9 +provider=297.0 provSer=289.3 execSer=110.2 fft=76.0 fftload=63.6 cholbare=210.1 cholkept=212.7 cholquery=12.8 fftbare=16.7 serial=13.4 alloc=11.9 svd=1462.2 svddirect=1395.4 svdrule=1446.8 svdbare=1182.2
+after chol=287.1 entry=70.6 +map=76.5 +exec=92.8 +scratch=92.7 +provider=273.1 provSer=275.9 execSer=98.2 fft=71.0 fftload=58.9 cholbare=218.2 cholkept=222.8 cholquery=12.5 fftbare=16.4 serial=12.8 alloc=11.9 svd=1398.8 svddirect=1367.8 svdrule=1381.9 svdbare=1197.5
+before chol=301.9 entry=70.5 +map=75.3 +exec=99.3 +scratch=95.0 +provider=287.7 provSer=281.9 execSer=97.1 fft=72.8 fftload=62.4 cholbare=243.2 cholkept=218.5 cholquery=12.8 fftbare=16.7 serial=14.1 alloc=11.9 svd=1470.9 svddirect=1412.2 svdrule=1452.6 svdbare=1183.5
+after chol=286.3 entry=70.8 +map=72.9 +exec=93.1 +scratch=98.2 +provider=286.8 provSer=290.3 execSer=94.7 fft=72.7 fftload=62.2 cholbare=209.7 cholkept=212.3 cholquery=12.6 fftbare=16.3 serial=13.3 alloc=12.0 svd=1481.2 svddirect=1446.3 svdrule=1464.6 svdbare=1270.3
+before chol=300.6 entry=82.2 +map=89.7 +exec=107.0 +scratch=112.3 +provider=297.2 provSer=297.4 execSer=107.3 fft=84.2 fftload=75.1 cholbare=230.0 cholkept=203.7 cholquery=12.6 fftbare=16.8 serial=13.0 alloc=12.0 svd=1456.2 svddirect=1402.2 svdrule=1480.7 svdbare=1181.6
+after chol=282.3 entry=71.9 +map=77.2 +exec=94.1 +scratch=99.2 +provider=292.2 provSer=293.6 execSer=95.7 fft=71.9 fftload=63.2 cholbare=225.2 cholkept=207.8 cholquery=12.6 fftbare=16.3 serial=12.9 alloc=12.0 svd=1427.1 svddirect=1389.4 svdrule=1413.7 svdbare=1211.8
+before chol=299.8 entry=71.0 +map=76.1 +exec=99.7 +scratch=96.0 +provider=291.3 provSer=284.7 execSer=98.5 fft=71.6 fftload=63.1 cholbare=228.2 cholkept=211.0 cholquery=12.9 fftbare=17.7 serial=19.0 alloc=11.9 svd=1452.5 svddirect=1401.8 svdrule=1450.4 svdbare=1175.3
+after chol=281.2 entry=71.8 +map=75.2 +exec=103.4 +scratch=101.9 +provider=289.8 provSer=304.0 execSer=107.4 fft=71.5 fftload=61.4 cholbare=221.6 cholkept=205.3 cholquery=12.6 fftbare=16.3 serial=14.0 alloc=11.9 svd=1408.6 svddirect=1378.3 svdrule=1390.6 svdbare=1201.1
+before chol=297.3 entry=69.4 +map=72.5 +exec=94.4 +scratch=95.5 +provider=303.4 provSer=300.4 execSer=107.4 fft=73.3 fftload=63.5 cholbare=210.5 cholkept=215.0 cholquery=13.0 fftbare=16.9 serial=12.5 alloc=12.0 svd=1466.5 svddirect=1363.5 svdrule=1431.0 svdbare=1196.8
+after chol=275.2 entry=72.3 +map=77.4 +exec=94.2 +scratch=98.2 +provider=292.7 provSer=288.7 execSer=94.5 fft=72.6 fftload=64.4 cholbare=223.9 cholkept=201.3 cholquery=12.6 fftbare=16.5 serial=13.3 alloc=11.9 svd=1418.1 svddirect=1411.0 svdrule=1373.8 svdbare=1209.5
+before chol=301.0 entry=70.6 +map=77.4 +exec=94.7 +scratch=107.3 +provider=305.7 provSer=291.6 execSer=94.6 fft=72.1 fftload=62.9 cholbare=225.1 cholkept=206.7 cholquery=12.9 fftbare=17.3 serial=22.2 alloc=11.9 svd=1452.0 svddirect=1362.0 svdrule=1463.7 svdbare=1193.9
+after chol=277.0 entry=72.0 +map=77.2 +exec=93.9 +scratch=98.2 +provider=298.0 provSer=295.4 execSer=94.2 fft=72.0 fftload=62.5 cholbare=232.4 cholkept=200.7 cholquery=12.6 fftbare=16.6 serial=13.0 alloc=12.0 svd=1413.1 svddirect=1384.1 svdrule=1370.6 svdbare=1202.2
+before chol=285.7 entry=70.4 +map=72.4 +exec=93.9 +scratch=95.4 +provider=312.6 provSer=308.9 execSer=94.3 fft=72.8 fftload=63.1 cholbare=217.5 cholkept=223.7 cholquery=13.0 fftbare=16.9 serial=12.5 alloc=12.0 svd=1453.3 svddirect=1388.5 svdrule=1445.2 svdbare=1224.6
+after chol=277.4 entry=72.5 +map=76.5 +exec=98.7 +scratch=95.1 +provider=288.3 provSer=289.5 execSer=94.9 fft=71.7 fftload=62.7 cholbare=222.4 cholkept=205.1 cholquery=12.6 fftbare=16.6 serial=14.1 alloc=12.0 svd=1404.1 svddirect=1383.2 svdrule=1376.3 svdbare=1197.6
+before chol=286.1 entry=69.8 +map=72.7 +exec=94.7 +scratch=101.0 +provider=293.1 provSer=302.6 execSer=105.1 fft=72.9 fftload=63.0 cholbare=211.1 cholkept=213.9 cholquery=13.1 fftbare=16.8 serial=13.4 alloc=12.0 svd=1504.4 svddirect=1425.2 svdrule=1489.7 svdbare=1260.8
+after chol=296.7 entry=72.6 +map=77.0 +exec=100.8 +scratch=92.1 +provider=281.8 provSer=277.2 execSer=98.6 fft=71.1 fftload=60.6 cholbare=218.7 cholkept=222.0 cholquery=12.6 fftbare=16.6 serial=18.9 alloc=12.0 svd=1406.6 svddirect=1382.6 svdrule=1364.9 svdbare=1197.6
+before chol=310.0 entry=70.2 +map=77.4 +exec=98.2 +scratch=98.3 +provider=296.8 provSer=293.1 execSer=99.3 fft=71.7 fftload=59.7 cholbare=214.2 cholkept=220.2 cholquery=13.0 fftbare=16.8 serial=12.9 alloc=11.7 svd=1563.0 svddirect=1463.6 svdrule=1509.2 svdbare=1291.0
+after chol=290.8 entry=70.8 +map=74.4 +exec=99.0 +scratch=96.6 +provider=289.7 provSer=290.7 execSer=96.1 fft=73.1 fftload=61.8 cholbare=224.2 cholkept=208.4 cholquery=12.9 fftbare=16.9 serial=14.1 alloc=12.0 svd=1496.9 svddirect=1474.0 svdrule=1479.2 svdbare=1284.4
+before chol=313.4 entry=71.2 +map=79.7 +exec=95.9 +scratch=101.8 +provider=291.7 provSer=280.4 execSer=94.7 fft=72.8 fftload=63.1 cholbare=233.1 cholkept=204.4 cholquery=13.0 fftbare=17.6 serial=15.2 alloc=11.9 svd=1534.8 svddirect=1467.6 svdrule=1513.0 svdbare=1298.5
+after chol=288.0 entry=73.0 +map=75.5 +exec=96.6 +scratch=100.5 +provider=281.8 provSer=279.2 execSer=95.5 fft=75.1 fftload=64.0 cholbare=212.5 cholkept=213.8 cholquery=13.0 fftbare=16.9 serial=12.5 alloc=11.9 svd=1483.8 svddirect=1437.6 svdrule=1444.3 svdbare=1254.7
+before chol=308.2 entry=70.5 +map=78.7 +exec=95.4 +scratch=100.5 +provider=287.5 provSer=280.2 execSer=94.6 fft=72.9 fftload=62.6 cholbare=225.0 cholkept=202.1 cholquery=12.9 fftbare=16.8 serial=12.9 alloc=11.9 svd=1528.4 svddirect=1453.3 svdrule=1495.5 svdbare=1278.9
+after chol=284.3 entry=70.6 +map=76.4 +exec=94.2 +scratch=99.1 +provider=292.7 provSer=289.8 execSer=94.0 fft=72.2 fftload=62.8 cholbare=234.9 cholkept=225.7 cholquery=13.0 fftbare=16.9 serial=12.8 alloc=11.9 svd=1470.2 svddirect=1428.3 svdrule=1431.2 svdbare=1244.6
+before chol=320.4 entry=70.3 +map=76.8 +exec=95.2 +scratch=100.3 +provider=289.8 provSer=284.3 execSer=94.4 fft=72.4 fftload=60.4 cholbare=230.8 cholkept=207.1 cholquery=12.9 fftbare=16.9 serial=13.0 alloc=11.9 svd=1516.7 svddirect=1447.4 svdrule=1484.0 svdbare=1284.3
+after chol=279.2 entry=81.9 +map=87.8 +exec=104.7 +scratch=108.9 +provider=302.8 provSer=303.1 execSer=104.6 fft=83.8 fftload=74.7 cholbare=227.5 cholkept=200.2 cholquery=13.0 fftbare=16.8 serial=12.9 alloc=11.9 svd=1455.4 svddirect=1419.4 svdrule=1425.9 svdbare=1235.9
+before chol=283.3 entry=69.6 +map=72.7 +exec=94.7 +scratch=93.1 +provider=300.1 provSer=305.5 execSer=94.3 fft=73.1 fftload=62.8 cholbare=230.6 cholkept=225.1 cholquery=12.5 fftbare=17.1 serial=13.4 alloc=11.9 svd=1451.3 svddirect=1364.9 svdrule=1414.6 svdbare=1190.7
+after chol=295.5 entry=69.2 +map=77.4 +exec=92.9 +scratch=97.3 +provider=301.5 provSer=298.1 execSer=92.8 fft=72.4 fftload=62.4 cholbare=224.3 cholkept=201.7 cholquery=13.1 fftbare=16.7 serial=13.0 alloc=11.9 svd=1385.7 svddirect=1358.3 svdrule=1359.8 svdbare=1190.2
+before chol=298.1 entry=70.5 +map=75.2 +exec=99.5 +scratch=94.1 +provider=278.4 provSer=290.8 execSer=97.1 fft=73.7 fftload=62.0 cholbare=222.3 cholkept=205.9 cholquery=12.5 fftbare=16.9 serial=14.1 alloc=11.9 svd=1495.6 svddirect=1409.8 svdrule=1458.2 svdbare=1226.8
+after chol=298.5 entry=70.0 +map=77.5 +exec=93.8 +scratch=98.3 +provider=298.4 provSer=290.5 execSer=93.8 fft=72.0 fftload=62.2 cholbare=224.6 cholkept=213.1 cholquery=13.2 fftbare=16.8 serial=12.9 alloc=11.9 svd=1387.0 svddirect=1354.9 svdrule=1360.7 svdbare=1191.8
+before chol=282.2 entry=69.4 +map=72.6 +exec=94.6 +scratch=92.9 +provider=286.4 provSer=288.7 execSer=94.6 fft=74.3 fftload=63.3 cholbare=208.2 cholkept=209.7 cholquery=12.5 fftbare=17.0 serial=12.5 alloc=11.9 svd=1458.7 svddirect=1366.2 svdrule=1418.0 svdbare=1197.8
+after chol=294.8 entry=70.3 +map=76.3 +exec=93.9 +scratch=93.3 +provider=279.8 provSer=281.3 execSer=97.9 fft=71.4 fftload=60.3 cholbare=219.0 cholkept=223.8 cholquery=13.2 fftbare=16.8 serial=12.6 alloc=11.9 svd=1404.1 svddirect=1368.9 svdrule=1380.9 svdbare=1204.4
+before chol=295.9 entry=73.2 +map=75.3 +exec=99.2 +scratch=93.7 +provider=279.1 provSer=293.6 execSer=96.9 fft=72.8 fftload=62.4 cholbare=221.9 cholkept=205.1 cholquery=12.5 fftbare=16.9 serial=14.1 alloc=11.9 svd=1501.0 svddirect=1416.4 svdrule=1461.7 svdbare=1231.7
+after chol=282.0 entry=70.5 +map=75.8 +exec=98.3 +scratch=100.7 +provider=292.8 provSer=286.8 execSer=95.2 fft=79.3 fftload=62.6 cholbare=223.0 cholkept=204.9 cholquery=13.2 fftbare=16.8 serial=14.1 alloc=11.9 svd=1395.9 svddirect=1412.7 svdrule=1379.2 svdbare=1205.9
+before chol=288.8 entry=67.9 +map=74.9 +exec=95.5 +scratch=96.4 +provider=288.8 provSer=293.2 execSer=99.0 fft=71.5 fftload=61.0 cholbare=213.3 cholkept=217.2 cholquery=13.2 fftbare=16.7 serial=12.8 alloc=11.8 svd=1441.3 svddirect=1368.7 svdrule=1392.8 svdbare=1176.3
+after chol=285.8 entry=68.9 +map=72.1 +exec=92.5 +scratch=97.4 +provider=284.1 provSer=274.9 execSer=91.9 fft=73.4 fftload=62.2 cholbare=216.6 cholkept=210.5 cholquery=12.6 fftbare=16.8 serial=13.1 alloc=11.9 svd=1447.4 svddirect=1400.5 svdrule=1421.0 svdbare=1225.4
+before chol=300.2 entry=68.4 +map=75.2 +exec=96.1 +scratch=98.2 +provider=289.2 provSer=293.7 execSer=99.5 fft=71.6 fftload=60.6 cholbare=239.4 cholkept=237.4 cholquery=13.2 fftbare=16.9 serial=12.8 alloc=11.9 svd=1445.7 svddirect=1368.5 svdrule=1396.8 svdbare=1178.2
+after chol=287.9 entry=69.1 +map=72.3 +exec=105.2 +scratch=104.6 +provider=281.6 provSer=278.5 execSer=108.9 fft=77.3 fftload=62.9 cholbare=210.5 cholkept=212.4 cholquery=12.7 fftbare=16.8 serial=13.5 alloc=11.9 svd=1458.1 svddirect=1418.4 svdrule=1434.8 svdbare=1243.9
+before chol=302.1 entry=84.7 +map=93.0 +exec=107.0 +scratch=114.0 +provider=292.6 provSer=290.3 execSer=110.4 fft=73.0 fftload=63.1 cholbare=225.9 cholkept=201.8 cholquery=13.2 fftbare=17.0 serial=13.1 alloc=12.0 svd=1474.8 svddirect=1369.0 svdrule=1398.0 svdbare=1178.0
+after chol=277.9 entry=71.3 +map=78.6 +exec=94.8 +scratch=98.7 +provider=293.1 provSer=292.5 execSer=93.5 fft=72.9 fftload=63.5 cholbare=224.9 cholkept=201.8 cholquery=12.6 fftbare=16.9 serial=13.2 alloc=11.9 svd=1418.9 svddirect=1382.1 svdrule=1397.1 svdbare=1205.8
+before chol=315.8 entry=69.4 +map=77.7 +exec=95.5 +scratch=101.2 +provider=283.1 provSer=288.4 execSer=95.9 fft=72.9 fftload=62.5 cholbare=229.5 cholkept=205.3 cholquery=13.2 fftbare=16.8 serial=12.9 alloc=11.9 svd=1491.9 svddirect=1396.1 svdrule=1419.0 svdbare=1206.1
+after chol=285.8 entry=69.2 +map=72.5 +exec=93.6 +scratch=98.0 +provider=279.0 provSer=276.2 execSer=92.4 fft=73.4 fftload=62.5 cholbare=242.8 cholkept=234.1 cholquery=12.6 fftbare=16.8 serial=13.5 alloc=12.0 svd=1419.8 svddirect=1384.0 svdrule=1399.9 svdbare=1214.0
+before chol=287.4 entry=68.8 +map=71.0 +exec=93.2 +scratch=93.3 +provider=290.7 provSer=295.3 execSer=93.2 fft=74.3 fftload=64.3 cholbare=212.0 cholkept=212.3 cholquery=12.9 fftbare=16.8 serial=13.4 alloc=11.9 svd=1452.1 svddirect=1429.6 svdrule=1428.4 svdbare=1205.5
+after chol=273.4 entry=71.2 +map=77.0 +exec=93.7 +scratch=98.8 +provider=291.7 provSer=295.2 execSer=92.9 fft=71.9 fftload=63.8 cholbare=230.7 cholkept=208.5 cholquery=12.6 fftbare=17.1 serial=12.9 alloc=11.9 svd=1401.6 svddirect=1390.1 svdrule=1382.2 svdbare=1195.3
+before chol=299.4 entry=76.6 +map=77.0 +exec=106.2 +scratch=108.2 +provider=285.3 provSer=279.5 execSer=110.2 fft=73.1 fftload=64.0 cholbare=224.6 cholkept=202.4 cholquery=12.9 fftbare=16.8 serial=13.1 alloc=11.9 svd=1442.7 svddirect=1387.3 svdrule=1406.8 svdbare=1190.9
+after chol=282.5 entry=85.6 +map=89.0 +exec=106.6 +scratch=111.3 +provider=302.6 provSer=300.5 execSer=107.6 fft=72.1 fftload=62.3 cholbare=225.7 cholkept=202.2 cholquery=12.6 fftbare=17.1 serial=12.8 alloc=12.0 svd=1438.2 svddirect=1398.1 svdrule=1396.6 svdbare=1205.5
+before chol=290.0 entry=70.0 +map=71.3 +exec=93.3 +scratch=94.0 +provider=293.2 provSer=297.1 execSer=93.5 fft=74.6 fftload=65.3 cholbare=211.6 cholkept=213.5 cholquery=12.9 fftbare=16.9 serial=12.3 alloc=11.9 svd=1442.6 svddirect=1394.8 svdrule=1421.3 svdbare=1197.7
+after chol=285.7 entry=69.5 +map=72.4 +exec=93.0 +scratch=98.8 +provider=275.3 provSer=275.8 execSer=94.5 fft=74.3 fftload=64.4 cholbare=210.4 cholkept=213.2 cholquery=12.6 fftbare=17.2 serial=12.4 alloc=12.0 svd=1405.4 svddirect=1379.4 svdrule=1377.3 svdbare=1185.9
+before chol=303.9 entry=84.5 +map=71.1 +exec=93.2 +scratch=94.0 +provider=293.6 provSer=298.2 execSer=93.3 fft=74.5 fftload=64.1 cholbare=213.4 cholkept=216.3 cholquery=12.9 fftbare=16.8 serial=13.4 alloc=12.0 svd=1452.3 svddirect=1405.1 svdrule=1428.0 svdbare=1207.4
+after chol=299.9 entry=69.5 +map=72.3 +exec=93.0 +scratch=98.9 +provider=276.4 provSer=275.9 execSer=92.7 fft=74.5 fftload=64.1 cholbare=210.3 cholkept=213.0 cholquery=12.7 fftbare=17.2 serial=12.4 alloc=12.0 svd=1397.1 svddirect=1384.9 svdrule=1386.3 svdbare=1194.5
+
+Gate, difference to the bare call in ns, one line for each row of each launch (linalg before, linalg after, fft):
+before cholesky n=2 59.9 valid=true
+before cholesky n=8 67.6 valid=true
+before svd n=2 238.7 valid=true
+before svd n=8 209.1 valid=true
+after cholesky n=2 42.1 valid=true
+after cholesky n=8 56.2 valid=true
+after svd n=2 218.5 valid=true
+after svd n=8 203.7 valid=true
+fft fft n=4 46.33 valid=true
+before cholesky n=2 50.5 valid=true
+before cholesky n=8 38.6 valid=true
+before svd n=2 226.1 valid=true
+before svd n=8 229.2 valid=true
+after cholesky n=2 47.0 valid=true
+after cholesky n=8 52.8 valid=true
+after svd n=2 223.1 valid=true
+after svd n=8 184.9 valid=true
+fft fft n=4 51.75 valid=true
+before cholesky n=2 40.8 valid=true
+before cholesky n=8 55.5 valid=true
+before svd n=2 224.9 valid=true
+before svd n=8 260.0 valid=true
+after cholesky n=2 48.3 valid=true
+after cholesky n=8 53.5 valid=true
+after svd n=2 222.2 valid=true
+after svd n=8 210.9 valid=true
+fft fft n=4 45.86 valid=true
+before cholesky n=2 69.7 valid=true
+before cholesky n=8 57.8 valid=true
+before svd n=2 232.1 valid=true
+before svd n=8 242.2 valid=true
+after cholesky n=2 51.5 valid=true
+after cholesky n=8 59.4 valid=true
+after svd n=2 216.7 valid=true
+after svd n=8 156.2 valid=true
+fft fft n=4 46.85 valid=true
+before cholesky n=2 63.9 valid=true
+before cholesky n=8 83.2 valid=true
+before svd n=2 230.4 valid=true
+before svd n=8 226.3 valid=true
+after cholesky n=2 65.0 valid=true
+after cholesky n=8 71.3 valid=true
+after svd n=2 209.0 valid=true
+after svd n=8 243.5 valid=true
+fft fft n=4 46.54 valid=true
+before cholesky n=2 62.9 valid=true
+before cholesky n=8 65.7 valid=true
+before svd n=2 228.2 valid=true
+before svd n=8 201.7 valid=true
+after cholesky n=2 46.7 valid=true
+after cholesky n=8 49.2 valid=true
+after svd n=2 216.8 valid=true
+after svd n=8 172.6 valid=true
+fft fft n=4 46.67 valid=true
+before cholesky n=2 69.7 valid=true
+before cholesky n=8 83.2 valid=true
+before svd n=2 232.2 valid=true
+before svd n=8 220.1 valid=true
+after cholesky n=2 48.6 valid=true
+after cholesky n=8 70.9 valid=true
+after svd n=2 212.2 valid=true
+after svd n=8 203.9 valid=true
+fft fft n=4 46.16 valid=true
+before cholesky n=2 65.6 valid=true
+before cholesky n=8 58.9 valid=true
+before svd n=2 221.0 valid=true
+before svd n=8 252.9 valid=true
+after cholesky n=2 45.6 valid=true
+after cholesky n=8 42.9 valid=true
+after svd n=2 219.3 valid=true
+after svd n=8 219.3 valid=true
+fft fft n=4 47.07 valid=true
+before cholesky n=2 45.1 valid=true
+before cholesky n=8 36.4 valid=true
+before svd n=2 214.0 valid=true
+before svd n=8 232.8 valid=true
+after cholesky n=2 45.9 valid=true
+after cholesky n=8 54.2 valid=true
+after svd n=2 233.3 valid=true
+after svd n=8 223.9 valid=true
+fft fft n=4 46.61 valid=true
+before cholesky n=2 48.6 valid=true
+before cholesky n=8 66.0 valid=true
+before svd n=2 226.0 valid=true
+before svd n=8 276.2 valid=true
+after cholesky n=2 36.5 valid=true
+after cholesky n=8 35.2 valid=true
+after svd n=2 219.1 valid=true
+after svd n=8 218.3 valid=true
+fft fft n=4 46.27 valid=true

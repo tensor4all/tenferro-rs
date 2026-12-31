@@ -206,15 +206,19 @@ impl CpuExt for Execution<'_> {
         self.device()
     }
 
-    #[inline]
+    #[inline(always)]
     fn with_exec<R>(
         &mut self,
         kernel: impl FnOnce(Exec<'_>, Workspace<'_>) -> Result<R, Error>,
     ) -> Result<R, Error> {
-        let (cpu, workspace) = self
-            .device_and_workspace::<Cpu>()
-            .ok_or(Error::Unsupported)?;
-        cpu.with_token(|exec| kernel(exec, workspace))
+        // Not `ok_or`: it would make an error, and drop it, in every call.
+        let Some((cpu, workspace)) = self.device_and_workspace::<Cpu>() else {
+            return Err(Error::Unsupported);
+        };
+        if let Threads::Serial = cpu.0 {
+            return kernel(Exec::serial(), workspace);
+        }
+        cpu.with_shared_token(|exec| kernel(exec, workspace))
     }
 }
 

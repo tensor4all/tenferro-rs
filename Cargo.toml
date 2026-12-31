@@ -9,6 +9,7 @@ members = [
     "crates/tenferro-cpu-fused",
     "crates/tenferro-cpu",
     "crates/tenferro-one-route-fft",
+    "crates/tenferro-one-route-linalg",
     "crates/tenferro-gpu",
     "crates/tenferro-runtime",
     "crates/tenferro-xla",
@@ -176,11 +177,16 @@ inherits = "test"
 incremental = false
 strip = "symbols"
 
+# The in-place gauges and the functions of the compact Householder state
+# (tlinalg-rs#170, #171) are merged but not released: crates.io has 0.17.1
+# without them. Only the unpublished `tenferro-one-route-linalg` calls them.
+# remove when tlinalg 0.17.2 is published; never into main
+[patch.crates-io]
+tlinalg = { git = "https://github.com/tensor4all/tlinalg-rs", rev = "3c516caaf7571c7a2601cc0a971958ff5e216ce2" }
 # Stage 2 uses the checked cast table merged in tensor4all/strided-rs#655,
 # which is not yet on crates.io. Patch the registry copy for the whole
 # workspace so every strided crate resolves from the one source at the same
 # revision; remove when the strided release with #655 is published; never into main
-[patch.crates-io]
 strided-view = { git = "https://github.com/tensor4all/strided-rs", rev = "05e1942ea5cf83d552a81499f5bfec75841e7a39" } # remove when the strided release with #655 is published; never into main
 strided-perm = { git = "https://github.com/tensor4all/strided-rs", rev = "05e1942ea5cf83d552a81499f5bfec75841e7a39" } # remove when the strided release with #655 is published; never into main
 strided-basic = { git = "https://github.com/tensor4all/strided-rs", rev = "05e1942ea5cf83d552a81499f5bfec75841e7a39" } # remove when the strided release with #655 is published; never into main

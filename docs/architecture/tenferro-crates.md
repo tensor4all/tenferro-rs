@@ -46,6 +46,7 @@ stack. `tenferro-xla` is a peer executor over compiled static programs, not an
 | `tenferro-ad` | Eager runtime, eager tensors, and traced AD extension traits |
 | `tenferro-linalg` | Linear algebra traced APIs, eager helpers, extension runtime, and optional linalg AD rules |
 | `tenferro-one-route-fft` | Stage 1 of the [one-route redesign](../design/one-route.md): the C2C FFT op and its CPU overhead harness; unpublished |
+| `tenferro-one-route-linalg` | Stage 2 of the [one-route redesign](../design/one-route.md): SVD, `eigh`, QR and its Householder state, LU, Cholesky and the solves on the host, through `tlinalg`; unpublished |
 | `tenferro-ops` | Stage 2 of the one-route redesign: `Map` elementwise/analytic/scalar operations, checked/explicit dtype conversions, `DotGeneral`/`MatMul` contractions, reductions, softmax, row normalization, structural/shape operations, indexing, dynamic-extent and counter-based random operations; unpublished |
 | `tenferro-mpi` | Optional blocking point-to-point MPI transport adapter; `default = []`, with mutually exclusive `system` and `runtime` backends |
 | `tenferro-mpi-capi` | C entry points (cdylib) that attach `tenferro-mpi`'s transport to a communicator a host (MPI.jl, mpi4py) already owns, through native MPI handles; unpublished |
@@ -189,6 +190,7 @@ one on `tenferro-gpu`, enabled by its `cuda` feature:
 
 ```text
 tenferro-one-route-fft    -> tenferro-core, tenferro-cpu
+tenferro-one-route-linalg -> tenferro-core, tenferro-cpu
 tenferro-ops              -> tenferro-core, tenferro-cpu, cbrng,
                               cpueinsum, strided-basic, strided-kernel,
                               strided-nn, strided-view

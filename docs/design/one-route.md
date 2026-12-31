@@ -17,7 +17,7 @@ The contract is [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453); 
 | `transfer` (private) | `Tensor::to_device` and `Tensor::to_host` |
 | `entry` (private) | The one validated invocation behind `apply`, `apply_outputs`, `run_into`, `run_into_with_modes` |
 
-`tenferro_cpu::one_route` constructs CPU engines and splits them into lanes, and `tenferro_gpu::cuda::one_route` CUDA engines. `tenferro-one-route-fft` (unpublished) holds the C2C FFT and the overhead harness.
+`tenferro_cpu::one_route` constructs CPU engines and splits them into lanes, and `tenferro_gpu::cuda::one_route` CUDA engines. `tenferro-one-route-fft` (unpublished) holds the C2C FFT and the overhead harness, and `tenferro-one-route-linalg` (unpublished) the factorisations and solves.
 
 ## One invocation
 
@@ -42,7 +42,7 @@ A kernel gets its plan and its scratch together from `Execution::plan_with_works
 
 **Threads (E1, E2).** `serial()` runs on the calling thread. `engine(pool)` takes the caller's pool and reserves its workers as a `threadteam::Team` for as long as it lives, under the threading contract of [`PERFORMANCE_TIPS.md`](../../PERFORMANCE_TIPS.md). If they stay busy for ten seconds it prints a warning and runs on the calling thread; `CpuEngineExt::threads` tells which. The pool itself is not lent, because a token made from it would compete with the reserved team. A kernel calls `CpuExt::with_exec` and gets the token for all threads of the engine together with its scratch.
 
-**Scratch.** `scratch` lends initialised elements of one type. `byte_scratch` lends uninitialised bytes, aligned to 64, for a provider that takes raw memory; they are `MaybeUninit` (S6) and separate from the typed buffers. Both keep the largest request.
+**Scratch.** `scratch` lends initialised elements of one type. `byte_scratch` lends uninitialised bytes, aligned to 64, for a provider that takes raw memory; they are `MaybeUninit` (S6) and separate from the typed buffers. `Workspace::byte_scratch_at_least` lends the whole kept byte buffer (growing only when smaller than the minimum), so a provider that validates its own workspace can try the kept buffer first without a separate size query. Both keep the largest request.
 
 **Lanes (E4).** `engine.with_lanes(&shares, f)` runs `f(i, lane)` for all lanes at the same time and returns the results in order. A lane is a `&mut Engine` with `shares[i]` threads, so every op runs in it unchanged, and it can be split again.
 
@@ -172,6 +172,22 @@ The measurement (M1) compared a `C2c` that waited at the end of every call with 
 
 The harness and the form that waited were deleted with the decision; both are in the history at `3049a327b`, under `crates/tenferro-one-route-fft/examples/cuda_wait_or_retire`.
 
+## Factorisations and solves on the host
+
+`tenferro-one-route-linalg` has `Svd`, `Svdvals`, `Eigh`, `Eigvalsh`, `Qr`, `RankRevealingQr`, `Lu`, `FullPivLu`, `FullPivLuTruncated`, `FullPivLuSolve`, `Cholesky`, `Solve`, `TriangularSolve` and the state `HouseholderQr`, for `f32`, `f64`, `Complex32` and `Complex64`. The numerical work and the loop over a batch belong to `tlinalg`. The crate has the shape rules, the reading of operands, and the results for matrices without elements.
+
+- **Shapes.** The first two axes are those of a matrix; all others count matrices.
+- **Operands.** The provider reads any strides that are not negative, so such an operand is not copied. One with negative strides, or a conjugate, is copied once into the scratch through strided. The pivoted QR and the Householder state read contiguous operands only and copy the others.
+- **Destinations.** Overwrite only, as the frozen contract says (`capabilities.json`). A destination with gaps is staged. A combine mode on any output is `Error::Unsupported`, before anything is written.
+- **In place.** `Solve` takes over a consumed right-hand side, and `HouseholderQr::factor` a consumed matrix (S2).
+- **Failures.** They arrive as `Error::Kernel`, which holds a `LinalgError`: no convergence, an element that is not finite, a singular matrix, an invalid argument. The engine stays usable (E5). One bad matrix of a batch fails the call.
+
+**The Householder state (Q5).** `tlinalg` has functions on slices for it and no type. `HouseholderQr` is that type: an opaque pair of tensors, with the methods `factor`, `from_factors`, `append`, `r`, `q_columns` and `apply_q`. Its ops are private, because what the two tensors contain is the provider's choice and no caller should depend on it. Each method is one call of the public entry.
+
+**Gauges (Q4).** `QrGauge::PositiveDiagonal` of `Qr` and `RankRevealingQr` follows the table in `tlinalg::gauge`, as the owner decided on #3453: the diagonal is exactly real and never `-0.0`; a finite entry whose magnitude overflows becomes `+inf` and keeps its phase; an entry off the real axis that is not finite has phase one. The published route differs in these rows, and in the last bit of ordinary complex values. The CUDA kernel follows later ([t4a-cuda-kernels#92](https://github.com/tensor4all/t4a-cuda-kernels/issues/92)); until then the two backends differ there. The Householder state keeps the rule of the published route, in which a complex entry that is not finite spreads through its row and column. `VectorGauge::CanonicalPivot` of the SVD and of `Eigh` has the arithmetic of the published route.
+
+**Provider version.** The gauges and the state are not in the released `tlinalg` 0.17.1, so the workspace takes a fixed commit through `[patch.crates-io]`. The pin is removed when `tlinalg` 0.17.2 is published and never goes into `main`; before that promotion the tests of `tenferro-linalg` have to pass against the registry version.
+
 ## Storage of a host block
 
 A host block is a counted record that points to the payload. A cold block therefore takes **two allocations**, as S1 says: the payload, aligned to 64 bytes, and the record with its count (`Counted`, an `Arc`). The pool keeps the two together, so a warm block reuses both and a warm call allocates neither.
@@ -256,6 +272,8 @@ These numbers cover host memory only. For a device, `Cuda::stats` reports live, 
 ## CPU overhead gate
 
 The limit is 60 ns above a bare `rustfft` call with its output allocation, at n = 4, measured on evo2. The harness is `crates/tenferro-one-route-fft/examples/cpu_overhead_gate.rs`; an invalid A/A control is reported as `INVALID`. Results and the current state of the gate are in the [work log](../worklogs/2026-12-29-one-route-stage1-cpu.md).
+
+For three outputs the limit is 200 ns, above a bare `tlinalg::svd::svd_into` with its output allocations, at n = 2. The harness is `crates/tenferro-one-route-linalg/examples/cpu_overhead_gate.rs`. **This gate is not met yet**: on evo2, at `437bf944`, the SVD took 256 ns more than the bare call, and the Cholesky factorisation, with one output, 96 ns more against 60 ns. Both have become faster since and have to be measured there again; on the development host the SVD is still above its limit. The [work log](../worklogs/2026-12-31-one-route-stage2-linalg.md) has the parts.
 
 ## Open: CUDA
 

@@ -519,3 +519,105 @@ fn a_view_is_an_operand_of_a_nested_call() {
     }
     assert_eq!(value(&takes(scalar(2.0).view()).unwrap()), 6.0);
 }
+
+/// Exercises `Workspace::byte_scratch_at_least` and `Workspace::byte_scratch`.
+#[derive(Debug)]
+struct ScratchProbe {
+    min_len: usize,
+    exact: bool,
+    seen_len: AtomicUsize,
+}
+
+impl ScratchProbe {
+    fn at_least(min_len: usize) -> Self {
+        Self {
+            min_len,
+            exact: false,
+            seen_len: AtomicUsize::new(usize::MAX),
+        }
+    }
+
+    fn exact(len: usize) -> Self {
+        Self {
+            min_len: len,
+            exact: true,
+            seen_len: AtomicUsize::new(usize::MAX),
+        }
+    }
+}
+
+impl Op for ScratchProbe {
+    fn infer(&self, _: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+        y.push(x[0].clone());
+        Ok(())
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (mut e, x, y) = call.open(self)?;
+        let (_, mut work) = e.device_and_workspace::<Host>().ok_or(Error::Unsupported)?;
+        let bytes = if self.exact {
+            work.byte_scratch(self.min_len)?
+        } else {
+            work.byte_scratch_at_least(self.min_len)?
+        };
+        self.seen_len.store(bytes.len(), Ordering::Relaxed);
+        y[0].acquire_fresh::<f64>()?.fill(read(&x[0])?)
+    }
+}
+
+#[test]
+fn byte_scratch_at_least_exposes_kept_buffer_grows_on_demand_and_tracks_usage() {
+    use tenferro_core::tensor::TensorError;
+    let mut engine = Engine::new(Host);
+    let one = scalar(1.0);
+
+    // Cold engine with min_len = 0 allocates nothing and keeps usage at 0.
+    let probe = ScratchProbe::at_least(0);
+    apply(&probe, &mut engine, [&one]).unwrap();
+    assert_eq!(probe.seen_len.load(Ordering::Relaxed), 0);
+    assert_eq!(engine.usage().scratch_bytes, 0);
+    assert_eq!(engine.cache_usage().scratch_bytes, 0);
+
+    // Growing to 10 bytes rounds up to one 64-byte line and updates usage.
+    let probe = ScratchProbe::at_least(10);
+    apply(&probe, &mut engine, [&one]).unwrap();
+    assert_eq!(probe.seen_len.load(Ordering::Relaxed), 64);
+    assert_eq!(engine.usage().scratch_bytes, 64);
+    assert_eq!(engine.cache_usage().scratch_bytes, 64);
+
+    // A follow-up with min_len = 0 exposes all 64 kept bytes.
+    let probe = ScratchProbe::at_least(0);
+    apply(&probe, &mut engine, [&one]).unwrap();
+    assert_eq!(probe.seen_len.load(Ordering::Relaxed), 64);
+    assert_eq!(engine.usage().scratch_bytes, 64);
+
+    // Growing further to 100 bytes rounds up to 128 bytes.
+    let probe = ScratchProbe::at_least(100);
+    apply(&probe, &mut engine, [&one]).unwrap();
+    assert_eq!(probe.seen_len.load(Ordering::Relaxed), 128);
+    assert_eq!(engine.usage().scratch_bytes, 128);
+    assert_eq!(engine.cache_usage().scratch_bytes, 128);
+
+    // Overflowing request fails cleanly and preserves the kept buffer.
+    let huge = ScratchProbe::at_least(usize::MAX);
+    assert!(matches!(
+        apply(&huge, &mut engine, [&one]),
+        Err(Error::Tensor(TensorError::HostAllocation))
+    ));
+    let probe = ScratchProbe::at_least(0);
+    apply(&probe, &mut engine, [&one]).unwrap();
+    assert_eq!(probe.seen_len.load(Ordering::Relaxed), 128);
+    assert_eq!(engine.usage().scratch_bytes, 128);
+
+    // An earlier exact request smaller than one line still has its usage
+    // raised to the full lent slice when `byte_scratch_at_least` borrows it.
+    let mut small = Engine::new(Host);
+    let exact = ScratchProbe::exact(8);
+    apply(&exact, &mut small, [&one]).unwrap();
+    assert_eq!(small.usage().scratch_bytes, 8);
+    assert_eq!(small.cache_usage().scratch_bytes, 64);
+    let probe = ScratchProbe::at_least(0);
+    apply(&probe, &mut small, [&one]).unwrap();
+    assert_eq!(probe.seen_len.load(Ordering::Relaxed), 64);
+    assert_eq!(small.usage().scratch_bytes, 64);
+}
