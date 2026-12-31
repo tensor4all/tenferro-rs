@@ -2172,7 +2172,6 @@ dependencies = [
  "strided-view",
  "tenferro-core",
  "tenferro-cpu",
- "threadteam",
 ]
 
 [[package]]

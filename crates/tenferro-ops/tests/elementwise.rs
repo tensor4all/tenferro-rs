@@ -147,6 +147,7 @@ fn integer_division_and_remainder_by_zero_are_refused() {
         let mut out = Tensor::new([2], &[9_i32, 9]).unwrap().into_dyn();
         let result = run_into(&Map::binary(op), &mut e, [&a, &b], from_mut(&mut out));
         assert!(result.is_err(), "{op:?}");
+        assert_eq!(logical::<i32>(&out), [9, 9], "{op:?}");
     }
 }
 
