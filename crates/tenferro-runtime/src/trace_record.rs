@@ -83,6 +83,14 @@ impl RecordedProgram {
 }
 
 impl RecordedProgram {
+    pub(crate) fn new(subprogram: Subprogram, captures: Vec<Arc<RetainedValue>>) -> Self {
+        debug_assert_eq!(subprogram.capture_count(), captures.len());
+        Self {
+            subprogram,
+            captures: captures.into(),
+        }
+    }
+
     pub(crate) fn retained_captures(&self) -> &[Arc<RetainedValue>] {
         &self.captures
     }
@@ -213,10 +221,10 @@ fn close_recording(
         };
         captures.push(capture);
     }
-    Ok(RecordedProgram {
-        subprogram: Subprogram::new(frozen.program, parameters),
-        captures: captures.into(),
-    })
+    Ok(RecordedProgram::new(
+        Subprogram::new(frozen.program, parameters),
+        captures,
+    ))
 }
 
 #[cfg(test)]

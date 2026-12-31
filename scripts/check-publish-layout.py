@@ -40,9 +40,8 @@ IMPLEMENTATION_CRATE_ORDER = [
 TENFERRO_CRATES = (
     USER_CRATE_ORDER + EXTENSION_CRATE_ORDER + IMPLEMENTATION_CRATE_ORDER
 )
-# Optional adapters are members with `publish = true` that publish separately
-# from the tenferro release order, so they are expected in the workspace and
-# excluded from Phase 3.
+# Optional adapters are members with `publish = true` that publish in the
+# tenferro release order with the rest of the workspace crates.
 OPTIONAL_ADAPTER_CRATES = {"tenferro-hdf5", "tenferro-mpi"}
 VALID_CATEGORIES = {
     "algorithms",
@@ -176,7 +175,7 @@ def check_release_order(
     order = phase3_publication_order(release_text, errors)
     if order is None:
         return
-    expected = publishable_crates(metadata) - OPTIONAL_ADAPTER_CRATES
+    expected = publishable_crates(metadata)
     if len(order) != len(set(order)):
         errors.append("release publish order must not contain duplicate crates")
     missing = sorted(expected - set(order))

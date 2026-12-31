@@ -18,12 +18,12 @@ use tenferro_ops::{dim_expr::DimExpr, ShapeExtent};
 use tenferro_runtime::program::{
     CoreSemanticOp, FrozenProgram, ProgramBuildError, ProgramFinishError, ProgramImport,
     ProgramInputSpec, ProgramQueryError, ProgramValue, ProgramValueMetadata, SemanticOpRef,
-    SemanticOperationView, SemanticProgramBuilder,
+    SemanticOperationView, SemanticProgramBuilder, Subprogram,
 };
-use tenferro_runtime::{CompareDir, DType, DotGeneralConfig};
+use tenferro_runtime::{CompareDir, DType, DotGeneralConfig, RecordedProgram};
 
 use crate::ad_emitter::AdEmitter;
-use crate::semantic_extension::{AdValue, SemanticAdError, SemanticExtensionRuleSet};
+use crate::semantic_extension::{AdValue, SemanticAdError, SemanticExtensionRuleSet, SubprogramAd};
 use core_dynamic::{dynamic_shape_vjp, linearize_dynamic_shape};
 use core_indexing::{indexing_vjp, linearize_indexing};
 use core_norm::{NormBackward, NormForward};
@@ -65,8 +65,7 @@ pub enum SemanticAdTransformError {
         /// Bounded operation diagnostic.
         op: String,
     },
-    /// A future semantic operation variant is unknown to this transform, or an
-    /// active operation carries sub-programs, which it cannot differentiate yet.
+    /// A future semantic operation variant is unknown to this transform.
     #[error("semantic {role:?} does not support this semantic operation variant")]
     UnsupportedOperationVariant {
         /// Transform role.
@@ -138,6 +137,40 @@ impl SemanticAdProgram {
         self.frozen
     }
 
+    /// Close the derivative program as a sub-program.
+    ///
+    /// Its parameters are the derivative program's inputs without a tensor
+    /// binding, in order. An operation can carry the result, and
+    /// [`SemanticProgramBuilder::inline`] applies it once.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_ad::semantic_extension::SemanticExtensionRuleSet;
+    /// use tenferro_ad::semantic_transform::semantic_vjp;
+    /// use tenferro_runtime::program::{CoreSemanticOp, ProgramInputSpec, SemanticProgramBuilder};
+    /// use tenferro_runtime::DType;
+    ///
+    /// let mut builder = SemanticProgramBuilder::new();
+    /// let x = builder.input(ProgramInputSpec::new(DType::F64, [3.into()]))?;
+    /// let y = builder.add_op(CoreSemanticOp::Neg, &[x])?[0];
+    /// let source = builder.finish(&[y])?;
+    /// let vjp = semantic_vjp(&source, &[true], &[true], &SemanticExtensionRuleSet::new())?;
+    /// let pullback = vjp.into_subprogram()?;
+    /// assert_eq!(pullback.subprogram().parameter_count(), 2);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProgramFinishError::SnapshotRebuild`] when a derivative program
+    /// with bound inputs cannot be rebuilt with those inputs last, and otherwise
+    /// the errors of
+    /// [`Subprogram::close`](tenferro_runtime::program::Subprogram::close).
+    pub fn into_subprogram(self) -> Result<RecordedProgram, ProgramFinishError> {
+        Subprogram::close(self.frozen)
+    }
+
     pub(crate) fn with_input_prefix_bindings_from(
         &self,
         source: &FrozenProgram,
@@ -167,8 +200,17 @@ pub fn semantic_jvp(
     active_inputs: &[bool],
     rules: &SemanticExtensionRuleSet,
 ) -> Result<SemanticAdProgram, SemanticAdTransformError> {
+    semantic_jvp_in(input, active_inputs, SubprogramAd::new(rules, None))
+}
+
+/// [`semantic_jvp`] inside a transform that may have a cache.
+pub(crate) fn semantic_jvp_in(
+    input: &FrozenProgram,
+    active_inputs: &[bool],
+    ad: SubprogramAd<'_>,
+) -> Result<SemanticAdProgram, SemanticAdTransformError> {
     let active_outputs = vec![true; input.program.outputs().len()];
-    semantic_jvp_with_saved_outputs(input, active_inputs, &active_outputs, rules, &[])
+    semantic_jvp_with_saved_outputs(input, active_inputs, &active_outputs, ad, &[])
         .map(|(program, _)| program)
 }
 
@@ -186,14 +228,14 @@ pub(crate) fn semantic_jvp_with_saved_outputs(
     input: &FrozenProgram,
     active_inputs: &[bool],
     active_outputs: &[bool],
-    rules: &SemanticExtensionRuleSet,
+    ad: SubprogramAd<'_>,
     saved_outputs: &[usize],
 ) -> Result<(SemanticAdProgram, Vec<usize>), SemanticAdTransformError> {
     let (program, saved_input_indices, _) = semantic_jvp_inner(
         input,
         active_inputs,
         active_outputs,
-        rules,
+        ad,
         None,
         saved_outputs,
         false,
@@ -217,14 +259,14 @@ pub(crate) fn semantic_jvp_with_primal_outputs_and_unpruned(
     input: &FrozenProgram,
     active_inputs: &[bool],
     primal_outputs: &[bool],
-    rules: &SemanticExtensionRuleSet,
+    ad: SubprogramAd<'_>,
 ) -> Result<(SemanticAdProgram, FrozenProgram), SemanticAdTransformError> {
     let active_outputs = vec![true; input.program.outputs().len()];
     let (program, _, unpruned) = semantic_jvp_inner(
         input,
         active_inputs,
         &active_outputs,
-        rules,
+        ad,
         Some(primal_outputs),
         &[],
         true,
@@ -236,7 +278,7 @@ fn semantic_jvp_inner(
     input: &FrozenProgram,
     active_inputs: &[bool],
     active_outputs: &[bool],
-    rules: &SemanticExtensionRuleSet,
+    ad: SubprogramAd<'_>,
     primal_mask: Option<&[bool]>,
     saved_outputs: &[usize],
     keep_unpruned: bool,
@@ -297,24 +339,18 @@ fn semantic_jvp_inner(
                 .iter()
                 .map(|value| value.map_or(AdValue::Absent, AdValue::Value))
                 .collect();
-            if operation.subprogram_count() > 0 {
-                // A rule would not see the sub-programs.
-                return Err(SemanticAdTransformError::UnsupportedOperationVariant {
-                    role: SemanticTransformRole::Jvp,
-                });
-            }
             let tangent_outputs = match operation.op() {
-                SemanticOpRef::Extension(_) => rules
-                    .linearize_operation(
-                        *operation,
-                        &mapped_values(operation.inputs(), &values),
-                        &mapped_values(operation.outputs(), &values),
-                        &tangent_inputs,
-                        live_outputs,
-                        &mut builder,
-                    )?
-                    .tangent_outputs()
-                    .into(),
+                SemanticOpRef::Extension(_) => SemanticExtensionRuleSet::linearize_operation_with(
+                    ad,
+                    *operation,
+                    &mapped_values(operation.inputs(), &values),
+                    &mapped_values(operation.outputs(), &values),
+                    &tangent_inputs,
+                    live_outputs,
+                    &mut builder,
+                )?
+                .tangent_outputs()
+                .into(),
                 SemanticOpRef::Core(op) => linearize_core(
                     op,
                     &mapped_values(operation.inputs(), &values),
@@ -389,7 +425,22 @@ pub fn semantic_vjp(
     active_outputs: &[bool],
     rules: &SemanticExtensionRuleSet,
 ) -> Result<SemanticAdProgram, SemanticAdTransformError> {
-    semantic_vjp_with_saved_outputs(input, active_inputs, active_outputs, rules, &[])
+    semantic_vjp_in(
+        input,
+        active_inputs,
+        active_outputs,
+        SubprogramAd::new(rules, None),
+    )
+}
+
+/// [`semantic_vjp`] inside a transform that may have a cache.
+pub(crate) fn semantic_vjp_in(
+    input: &FrozenProgram,
+    active_inputs: &[bool],
+    active_outputs: &[bool],
+    ad: SubprogramAd<'_>,
+) -> Result<SemanticAdProgram, SemanticAdTransformError> {
+    semantic_vjp_with_saved_outputs(input, active_inputs, active_outputs, ad, &[])
         .map(|(program, _)| program)
 }
 
@@ -400,10 +451,10 @@ pub(crate) fn semantic_vjp_with_saved_outputs(
     input: &FrozenProgram,
     active_inputs: &[bool],
     active_outputs: &[bool],
-    rules: &SemanticExtensionRuleSet,
+    ad: SubprogramAd<'_>,
     saved_outputs: &[usize],
 ) -> Result<(SemanticAdProgram, Vec<usize>), SemanticAdTransformError> {
-    let emitted = emit_semantic_vjp(input, active_inputs, active_outputs, rules, saved_outputs)?;
+    let emitted = emit_semantic_vjp(input, active_inputs, active_outputs, ad, saved_outputs)?;
     Ok((
         finish_derivative(
             emitted.builder,
@@ -427,7 +478,7 @@ fn emit_semantic_vjp(
     input: &FrozenProgram,
     active_inputs: &[bool],
     active_outputs: &[bool],
-    rules: &SemanticExtensionRuleSet,
+    ad: SubprogramAd<'_>,
     saved_outputs: &[usize],
 ) -> Result<EmittedVjp, SemanticAdTransformError> {
     validate_activity(
@@ -491,15 +542,11 @@ fn emit_semantic_vjp(
                 .iter()
                 .map(|value| value.map_or(AdValue::Absent, AdValue::Value))
                 .collect();
-            if operation.subprogram_count() > 0 {
-                return Err(SemanticAdTransformError::UnsupportedOperationVariant {
-                    role: SemanticTransformRole::Vjp,
-                });
-            }
             let cotangent_inputs = match operation.op() {
                 SemanticOpRef::Extension(op) => {
-                    if rules.lookup_primal_vjp(op.family_id()).is_some() {
-                        rules.primal_vjp_operation(
+                    if ad.rules.lookup_primal_vjp(op.family_id()).is_some() {
+                        SemanticExtensionRuleSet::primal_vjp_operation_with(
+                            ad,
                             *operation,
                             &mapped_values(operation.inputs(), &values),
                             &mapped_values(operation.outputs(), &values),
@@ -518,7 +565,8 @@ fn emit_semantic_vjp(
                             .iter()
                             .map(|value| matches!(value, AdValue::Value(_)))
                             .collect();
-                        let linearized = rules.linearize_operation(
+                        let linearized = SemanticExtensionRuleSet::linearize_operation_with(
+                            ad,
                             *operation,
                             &mapped_values(operation.inputs(), &values),
                             &mapped_values(operation.outputs(), &values),
@@ -526,7 +574,8 @@ fn emit_semantic_vjp(
                             &active_operation_outputs,
                             &mut builder,
                         )?;
-                        rules.linear_transpose_operation(
+                        SemanticExtensionRuleSet::linear_transpose_operation_with(
+                            ad,
                             *operation,
                             &mapped_values(operation.inputs(), &values),
                             &mapped_values(operation.outputs(), &values),
@@ -1163,8 +1212,13 @@ pub(crate) fn vjp_core<E: AdEmitter>(
             let dims: Vec<usize> = (0..input_shape.shape.len())
                 .filter(|axis| !axes.contains(axis))
                 .collect();
-            let broadcast =
-                broadcast_ad_value_in_dim_to_shape(builder, cotangent, &input_shape, dims)?;
+            let broadcast = broadcast_ad_value_in_dim_to_shape(
+                builder,
+                cotangent,
+                &input_shape,
+                dims,
+                primal_inputs[0],
+            )?;
             let broadcast = truncate_ad_value_to_dynamic_axes(
                 builder,
                 broadcast,
@@ -1639,16 +1693,18 @@ fn reshape_ad_value_to_input<E: AdEmitter>(
         SemanticTransformRole::Vjp,
         "reshape input",
     )?;
-    let reshaped = reshape_ad_value_to_shape(builder, value, &shape)?;
+    let reshaped = reshape_ad_value_to_shape(builder, value, primal_input, &shape)?;
     truncate_ad_value_to_dynamic_axes(builder, reshaped, primal_input, &shape.dynamic_axes)
 }
 
-/// Whether `value`'s `axis` is known to have extent 1.
+/// Whether `value`'s `axis` is bounded by the singleton extent.
 ///
 /// The rule has to decide whether a broadcast expanded a singleton axis, so it
 /// needs the length itself. A program imported for the transform keeps its symbolic
 /// extents, so the answer comes from the binding when the declaration is symbolic;
-/// the emitted payload still uses the symbolic expression.
+/// the emitted payload still uses the symbolic expression. An `UpperBound(1)` can
+/// be runtime-zero; its reduced cotangent is reshaped through one element and then
+/// truncated back to the primal extent.
 fn axis_is_known_singleton<E: AdEmitter>(builder: &E, value: E::Value, axis: usize) -> bool {
     builder.resolved_extents(value).is_ok_and(|extents| {
         matches!(
@@ -1711,15 +1767,20 @@ fn transpose_broadcast<E: AdEmitter>(
     let mut reduce_axes: Vec<_> = (0..output_rank)
         .filter(|axis| !dims.contains(axis))
         .collect();
+    let reduced_singleton_input_axes: Vec<_> = dims
+        .iter()
+        .copied()
+        .enumerate()
+        .filter_map(|(input_axis, output_axis)| {
+            (input_shape.shape[input_axis] != output_shape.shape[output_axis]
+                && axis_is_known_singleton(builder, primal_input, input_axis))
+            .then_some(input_axis)
+        })
+        .collect();
     reduce_axes.extend(
-        dims.iter()
-            .copied()
-            .enumerate()
-            .filter_map(|(input_axis, output_axis)| {
-                (input_shape.shape[input_axis] != output_shape.shape[output_axis]
-                    && axis_is_known_singleton(builder, primal_input, input_axis))
-                .then_some(output_axis)
-            }),
+        reduced_singleton_input_axes
+            .iter()
+            .map(|&input_axis| dims[input_axis]),
     );
     reduce_axes.sort_unstable();
     reduce_axes.dedup();
@@ -1753,8 +1814,23 @@ fn transpose_broadcast<E: AdEmitter>(
     if perm.iter().copied().ne(0..perm.len()) {
         value = builder.add_op(CoreSemanticOp::Transpose { perm }, &[value])?[0];
     }
-    if builder.value_metadata(value)?.shape() != builder.value_metadata(primal_input)?.shape() {
-        value = reshape_value_to_shape(builder, value, &input_shape)?;
+    let value_shape_after_reduction = value_shape_plan(
+        builder,
+        value,
+        SemanticTransformRole::Vjp,
+        "broadcast cotangent after reduction",
+    )?;
+    // A bounded input can make an operation mark every output axis UpperBound,
+    // even when an axis's extent expression is unchanged. That precision loss
+    // does not require reshaping the runtime value to the bound.
+    if value_shape_after_reduction.shape != input_shape.shape {
+        value = reshape_broadcast_cotangent_to_input_shape(
+            builder,
+            value,
+            primal_input,
+            &input_shape,
+            &reduced_singleton_input_axes,
+        )?;
     }
     value =
         truncate_value_to_dynamic_axes(builder, value, primal_input, &input_shape.dynamic_axes)?;
@@ -1851,17 +1927,13 @@ fn div_denominator_term<E: AdEmitter>(
     if matches!(seed, AdValue::Absent) {
         return Ok(AdValue::Absent);
     }
-    if matches!(builder.value_metadata(b)?.dtype(), DType::F32 | DType::C32) {
-        // A real f32 spectrum gap has b = eps² on the diagonal. Squaring
-        // 1e-24 underflows to zero, turning a zero contribution into 0/0.
-        // The same squaring underflows or overflows for extreme C32 values.
-        let numerator = multiply_ad_value(builder, seed, a)?;
-        let scaled = divide_ad_value(builder, numerator, b)?;
-        return divide_ad_value(builder, scaled, b);
-    }
-    let square = builder.add_op(CoreSemanticOp::Mul, &[b, b])?[0];
+    // Squaring `b` underflows or overflows for extreme denominators. The
+    // regularized f32 spectrum denominator has `b = 1 + eps^2` on the
+    // diagonal, where `eps^2 = 1e-24`. Divide sequentially for every dtype
+    // so a representable `b` is never squared.
     let numerator = multiply_ad_value(builder, seed, a)?;
-    divide_ad_value(builder, numerator, square)
+    let scaled = divide_ad_value(builder, numerator, b)?;
+    divide_ad_value(builder, scaled, b)
 }
 
 fn divide_ad_value<E: AdEmitter>(
@@ -2537,7 +2609,7 @@ fn broadcast_scalar_like<E: AdEmitter>(
         Ok(scalar)
     } else {
         let shape = shape_plan(metadata.shape(), role, what)?;
-        let value = broadcast_value_in_dim_to_shape(builder, scalar, &shape, Vec::new())?;
+        let value = broadcast_value_in_dim_to_shape(builder, scalar, &shape, Vec::new(), anchor)?;
         Ok(truncate_value_to_dynamic_axes(
             builder,
             value,
@@ -2624,7 +2696,7 @@ fn zero_constant_like<E: AdEmitter>(
         return Ok(scalar);
     }
     let shape = shape_plan(metadata.shape(), role, "zero-like anchor")?;
-    let zero = broadcast_value_in_dim_to_shape(builder, scalar, &shape, Vec::new())?;
+    let zero = broadcast_value_in_dim_to_shape(builder, scalar, &shape, Vec::new(), anchor)?;
     Ok(truncate_value_to_dynamic_axes(
         builder,
         zero,
@@ -2674,38 +2746,69 @@ fn normalize_ad_value<E: AdEmitter>(
     }
     let leading = value_shape.shape.len() - target_shape.shape.len();
     let mut axes: Vec<_> = (0..leading).collect();
+    let reduced_singleton_input_axes: Vec<_> = target_shape
+        .shape
+        .iter()
+        .zip(value_shape.shape.iter().skip(leading))
+        .enumerate()
+        .filter_map(|(axis, (target, actual))| {
+            // `axis` indexes the primal input; `axis + leading` is the cotangent
+            // axis it was broadcast into.
+            (target != actual && axis_is_known_singleton(builder, primal_input, axis))
+                .then_some(axis)
+        })
+        .collect();
     axes.extend(
-        target_shape
-            .shape
+        reduced_singleton_input_axes
             .iter()
-            .zip(value_shape.shape.iter().skip(leading))
-            .enumerate()
-            .filter_map(|(axis, (target, actual))| {
-                // `axis` indexes the primal input; `axis + leading` is the cotangent
-                // axis it was broadcast into.
-                (target != actual && axis_is_known_singleton(builder, primal_input, axis))
-                    .then_some(axis + leading)
-            }),
+            .map(|&axis| axis + leading),
     );
     if !axes.is_empty() {
         value = builder.add_op(CoreSemanticOp::ReduceSum { axes }, &[value])?[0];
     }
-    if builder.value_metadata(value)?.shape() != target_metadata.shape() {
-        value = reshape_value_to_shape(builder, value, &target_shape)?;
+    let value_shape_after_reduction = value_shape_plan(
+        builder,
+        value,
+        SemanticTransformRole::Vjp,
+        "cotangent after reduction",
+    )?;
+    // UpperBound and Exact are precision tags. Equal extent expressions mean
+    // there is no shape transformation to perform; dynamic axes are truncated
+    // to the primal's runtime size below.
+    if value_shape_after_reduction.shape != target_shape.shape {
+        value = reshape_broadcast_cotangent_to_input_shape(
+            builder,
+            value,
+            primal_input,
+            &target_shape,
+            &reduced_singleton_input_axes,
+        )?;
     }
     value =
         truncate_value_to_dynamic_axes(builder, value, primal_input, &target_shape.dynamic_axes)?;
-    let value_dtype = builder.value_metadata(value)?.dtype();
-    if value_dtype != target_metadata.dtype() {
-        value = builder.add_op(
-            CoreSemanticOp::Convert {
-                from: value_dtype,
-                to: target_metadata.dtype(),
-            },
-            &[value],
-        )?[0];
+    Ok(AdValue::Value(convert_to_dtype_of(
+        builder,
+        value,
+        primal_input,
+    )?))
+}
+
+/// Finish a cotangent that already has the run-time shape of `primal_input`.
+///
+/// [`normalize_ad_value`] compares extent expressions and uses runtime extents
+/// for bounded axes when it reshapes. At this point only a dtype conversion may
+/// still be needed.
+fn convert_to_dtype_of<E: AdEmitter>(
+    builder: &mut E,
+    value: E::Value,
+    primal_input: E::Value,
+) -> Result<E::Value, ProgramBuildError> {
+    let from = builder.value_metadata(value)?.dtype();
+    let to = builder.value_metadata(primal_input)?.dtype();
+    if from == to {
+        return Ok(value);
     }
-    Ok(AdValue::Value(value))
+    Ok(builder.add_op(CoreSemanticOp::Convert { from, to }, &[value])?[0])
 }
 
 fn exact_shape(
@@ -2763,61 +2866,83 @@ fn shape_plan(
     })
 }
 
-/// Literal axis lengths of `value`, for the rules that must emit them.
+/// The axis lengths, when every one of them is exact and constant.
 ///
-/// Programs imported for the transform keep their symbolic extents, so a value
-/// that carries a binding reads its concrete shape from the binding instead of
-/// forcing the whole transformed program to become concrete.
-pub(super) fn bounded_usize_shape<E: AdEmitter>(
-    builder: &E,
-    value: E::Value,
-    field: &'static str,
-    accept_upper_bound: bool,
-) -> Result<Vec<usize>, SemanticAdTransformError> {
-    let extents = builder.resolved_extents(value)?;
-    let lengths = extents
+/// Pass [`AdEmitter::resolved_extents`]: programs imported for the transform keep
+/// their symbolic extents, so a value that carries a binding reads its concrete
+/// shape from the binding instead of forcing the whole transformed program to
+/// become concrete.
+pub(super) fn concrete_lengths(extents: &[ShapeExtent<DimExpr>]) -> Option<Vec<usize>> {
+    extents
         .iter()
         .map(|extent| match extent {
-            ShapeExtent::Exact(DimExpr::Const(value)) => Some(*value),
-            ShapeExtent::UpperBound(DimExpr::Const(value)) if accept_upper_bound => Some(*value),
+            ShapeExtent::Exact(DimExpr::Const(length)) => Some(*length),
             _ => None,
         })
-        .collect::<Option<Vec<_>>>();
-    if let Some(lengths) = lengths {
-        return Ok(lengths);
-    }
-    let expected = if accept_upper_bound {
-        "constant exact or upper-bound extents"
-    } else {
-        "concrete extents"
-    };
-    Err(SemanticAdTransformError::UnsupportedMetadata {
-        role: SemanticTransformRole::Vjp,
-        message: format!("{field} requires {expected}"),
-    })
+        .collect()
 }
 
 fn reshape_ad_value_to_shape<E: AdEmitter>(
     builder: &mut E,
     value: AdValue<E::Value>,
+    shape_source: E::Value,
     shape: &ValueShapePlan,
-) -> Result<AdValue<E::Value>, ProgramBuildError> {
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     match value {
         AdValue::Absent => Ok(AdValue::Absent),
-        AdValue::Value(value) => Ok(AdValue::Value(reshape_value_to_shape(
-            builder, value, shape,
+        AdValue::Value(value) => Ok(AdValue::Value(reshape_value_to_input_shape(
+            builder,
+            value,
+            shape_source,
+            shape,
         )?)),
     }
 }
 
-fn reshape_value_to_shape<E: AdEmitter>(
+fn reshape_value_to_input_shape<E: AdEmitter>(
     builder: &mut E,
     value: E::Value,
+    shape_source: E::Value,
     shape: &ValueShapePlan,
-) -> Result<E::Value, ProgramBuildError> {
+) -> Result<E::Value, SemanticAdTransformError> {
     let mut inputs = vec![value];
-    let to_shape = builder.translate_input_shape_payload(&shape.shape, &mut inputs);
+    let shape_input_index = if !shape.dynamic_axes.is_empty() {
+        // Dynamic target axes read their actual dimensions from a shape-only
+        // operand. Keeping it at input 1 makes the payload independent of
+        // symbolic dimensions translated from other program inputs.
+        inputs.push(shape_source);
+        Some(1)
+    } else {
+        None
+    };
+    let to_shape = translate_shape_plan_payload(builder, shape, &mut inputs, shape_input_index);
     Ok(builder.add_op(CoreSemanticOp::Reshape { to_shape }, &inputs)?[0])
+}
+
+fn reshape_broadcast_cotangent_to_input_shape<E: AdEmitter>(
+    builder: &mut E,
+    value: E::Value,
+    shape_source: E::Value,
+    shape: &ValueShapePlan,
+    reduced_singleton_axes: &[usize],
+) -> Result<E::Value, SemanticAdTransformError> {
+    let padded_singleton_axes: HashSet<_> = reduced_singleton_axes.iter().copied().collect();
+    let mut reshape_dims = shape.shape.clone();
+    for &axis in reduced_singleton_axes {
+        if let Some(extent) = reshape_dims.get_mut(axis) {
+            *extent = DimExpr::Const(1);
+        }
+    }
+    let reshape_shape = ValueShapePlan {
+        shape: reshape_dims,
+        dynamic_axes: shape
+            .dynamic_axes
+            .iter()
+            .copied()
+            .filter(|axis| !padded_singleton_axes.contains(axis))
+            .collect(),
+    };
+    reshape_value_to_input_shape(builder, value, shape_source, &reshape_shape)
 }
 
 fn broadcast_ad_value_in_dim_to_shape<E: AdEmitter>(
@@ -2825,11 +2950,16 @@ fn broadcast_ad_value_in_dim_to_shape<E: AdEmitter>(
     value: AdValue<E::Value>,
     shape: &ValueShapePlan,
     dims: Vec<usize>,
+    shape_source: E::Value,
 ) -> Result<AdValue<E::Value>, ProgramBuildError> {
     match value {
         AdValue::Absent => Ok(AdValue::Absent),
         AdValue::Value(value) => Ok(AdValue::Value(broadcast_value_in_dim_to_shape(
-            builder, value, shape, dims,
+            builder,
+            value,
+            shape,
+            dims,
+            shape_source,
         )?)),
     }
 }
@@ -2839,10 +2969,49 @@ fn broadcast_value_in_dim_to_shape<E: AdEmitter>(
     value: E::Value,
     shape: &ValueShapePlan,
     dims: Vec<usize>,
+    shape_source: E::Value,
 ) -> Result<E::Value, ProgramBuildError> {
     let mut inputs = vec![value];
-    let shape = builder.translate_input_shape_payload(&shape.shape, &mut inputs);
-    Ok(builder.add_op(CoreSemanticOp::BroadcastInDim { shape, dims }, &inputs)?[0])
+    let shape_input_index = if !shape.dynamic_axes.is_empty() {
+        inputs.push(shape_source);
+        Some(1)
+    } else {
+        None
+    };
+    let output_shape = translate_shape_plan_payload(builder, shape, &mut inputs, shape_input_index);
+    Ok(builder.add_op(
+        CoreSemanticOp::BroadcastInDim {
+            shape: output_shape,
+            dims,
+        },
+        &inputs,
+    )?[0])
+}
+
+fn translate_shape_plan_payload<E: AdEmitter>(
+    builder: &E,
+    shape: &ValueShapePlan,
+    operation_inputs: &mut Vec<E::Value>,
+    runtime_shape_input_index: Option<usize>,
+) -> Vec<DimExpr> {
+    shape
+        .shape
+        .iter()
+        .enumerate()
+        .map(|(axis, extent)| {
+            if shape.dynamic_axes.contains(&axis) {
+                DimExpr::InputDim {
+                    input_idx: runtime_shape_input_index
+                        .expect("dynamic shape axes have a shape-source input"),
+                    axis,
+                }
+            } else {
+                let mut translated = builder
+                    .translate_input_shape_payload(std::slice::from_ref(extent), operation_inputs);
+                translated.remove(0)
+            }
+        })
+        .collect()
 }
 
 fn truncate_ad_value_to_dynamic_axes<E: AdEmitter>(

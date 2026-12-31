@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
 use tenferro_ops::dim_expr::DimExpr;
-use tenferro_tensor::DType;
+use tenferro_tensor::{DType, Tensor};
 
 use super::{Subprogram, SubprogramCall};
 use crate::program::{
-    CoreSemanticOp, FrozenProgram, ProgramImport, ProgramInputSpec, ProgramValueMetadata,
-    SemanticProgramBuilder,
+    CoreSemanticOp, FrozenProgram, ProgramBuildError, ProgramImport, ProgramInputSpec,
+    ProgramValueMetadata, SemanticProgramBuilder, SubprogramCallError,
 };
 use crate::TraceContext;
 
@@ -198,4 +198,110 @@ fn subprogram_debug_is_a_summary() {
     assert!(rendered.contains("parameters: 1"));
     assert!(rendered.contains("captures: 0"));
     assert!(rendered.contains("operations: 1"));
+}
+
+#[test]
+fn closing_a_program_moves_bound_inputs_behind_the_parameters() {
+    let symbolic = |input_idx| [DimExpr::InputDim { input_idx, axis: 0 }];
+    let mut builder = SemanticProgramBuilder::new();
+    let weight = builder
+        .input(ProgramInputSpec::new(DType::F64, symbolic(0)))
+        .unwrap();
+    let unused = builder
+        .input(ProgramInputSpec::new(DType::F32, symbolic(1)))
+        .unwrap();
+    let x = builder
+        .input(ProgramInputSpec::new(DType::F64, symbolic(2)))
+        .unwrap();
+    let tensor = Tensor::from_vec_col_major(vec![2], vec![5.0_f64, 7.0]).unwrap();
+    builder.bind_input(weight, tensor).unwrap();
+    let y = builder.add_op(CoreSemanticOp::Mul, &[x, weight]).unwrap()[0];
+    let closed = Subprogram::close(builder.finish(&[y]).unwrap()).unwrap();
+
+    // The unused input is part of the signature, so it stays a parameter.
+    let subprogram = closed.subprogram();
+    assert_eq!(subprogram.parameter_count(), 2);
+    let program = subprogram.program();
+    let inputs: Vec<_> = program
+        .inputs()
+        .iter()
+        .map(|&input| program.value_metadata(input).unwrap().clone())
+        .collect();
+    assert_eq!(
+        inputs,
+        [
+            ProgramValueMetadata::new(DType::F32, symbolic(0)),
+            ProgramValueMetadata::new(DType::F64, symbolic(1)),
+            ProgramValueMetadata::new(DType::F64, symbolic(2)),
+        ]
+    );
+    let captures: Vec<_> = closed
+        .captures()
+        .map(|capture| capture.shape().to_vec())
+        .collect();
+    assert_eq!(captures, [vec![2]]);
+    let _ = unused;
+}
+
+#[test]
+fn inlining_reuses_the_destination_values_and_checks_them() {
+    let mut builder = SemanticProgramBuilder::new();
+    let mut input = |dtype, extents: &[usize]| {
+        let extents: Vec<_> = extents.iter().map(|&extent| extent.into()).collect();
+        builder
+            .input(ProgramInputSpec::new(dtype, extents))
+            .unwrap()
+    };
+    let x = input(DType::F64, &[3]);
+    let single = input(DType::F32, &[3]);
+    let square_matrix = input(DType::F64, &[3, 3]);
+
+    let y = builder.inline(&cube(), &[x]).unwrap()[0];
+    assert_eq!(builder.operation_count(), 2);
+    assert_eq!(
+        builder.value_metadata(y).unwrap(),
+        builder.value_metadata(x).unwrap()
+    );
+
+    assert!(matches!(
+        builder.inline(&square(), &[]),
+        Err(ProgramBuildError::Arity {
+            expected: 1,
+            actual: 0
+        })
+    ));
+    assert!(matches!(
+        builder.inline(&square(), &[single]),
+        Err(ProgramBuildError::Subprogram(SubprogramCallError::DType {
+            input: 0,
+            ..
+        }))
+    ));
+    assert!(matches!(
+        builder.inline(&square(), &[square_matrix]),
+        Err(ProgramBuildError::Subprogram(SubprogramCallError::Rank {
+            expected: 1,
+            actual: 2,
+            ..
+        }))
+    ));
+    let fixed = Subprogram::close(outer_with(Vec::new())).unwrap();
+    let mut other = SemanticProgramBuilder::new();
+    let longer = other
+        .input(ProgramInputSpec::new(DType::F64, [DimExpr::Const(4)]))
+        .unwrap();
+    assert!(matches!(
+        other.inline(fixed.subprogram(), &[longer]),
+        Err(ProgramBuildError::Subprogram(SubprogramCallError::Extent {
+            expected: 3,
+            actual: 4,
+            ..
+        }))
+    ));
+    assert!(matches!(
+        other.inline(&square(), &[x]),
+        Err(ProgramBuildError::ForeignValue)
+    ));
+    // A refused program leaves the builder unchanged.
+    assert_eq!(builder.operation_count(), 2);
 }

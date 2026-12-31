@@ -105,11 +105,15 @@ pub(crate) fn compact_host_data<'a, T: 'static>(
 
 /// Reject a borrowed operand that has a negative stride, before any provider work.
 ///
-/// The borrowed entries promise "no copy", so a negative stride (a reversed slice, say) is refused
-/// instead of gathered. Every entry calls this *before* its zero-dimension shortcut: the shortcut
-/// answers a shape, and the layout rule does not depend on whether the operand has elements, so an
-/// empty operand with a negative stride must fail with the error a non-empty one gets rather than
-/// take the shortcut's success. That ordering is the only behaviour the split decides (#2505).
+/// The borrowed entries that promise "no copy" refuse a negative stride (a reversed slice, say)
+/// instead of gathering it; direct `*_into` entries that fall back to the allocating route on
+/// negative strides (such as `qr_into`, `eig_into`, `eig_values_into`, `lu_into`,
+/// `full_piv_lu_into`, `full_piv_lu_truncated_into`, and `rank_revealing_qr_into`) return
+/// `Ok(false)` instead of calling this. Every entry that calls this does so *before* its
+/// zero-dimension shortcut: the shortcut answers a shape, and the layout rule does not depend on
+/// whether the operand has elements, so an empty operand with a negative stride must fail with
+/// the error a non-empty one gets rather than take the shortcut's success. That ordering is the
+/// only behaviour the split decides (#2505).
 pub(crate) fn reject_negative_strides<T: 'static>(
     op: &'static str,
     view: &TypedTensorView<'_, T>,

@@ -26,8 +26,8 @@
 //! `ext/proofs/split-ranges` compiles this file on its own (`#[path = ...]`)
 //! and proves the contracts with Creusot. Keep this module self-contained: no
 //! `crate::` items, no allocation, and only the `creusot` cfg for the
-//! specifications. Strides (`col_major_strides`), offsets and storage bounds
-//! are outside this proof.
+//! specifications. Compact strides live in `strides.rs` (#3482 part 1); offsets
+//! and storage bounds are outside this proof.
 
 #[cfg(creusot)]
 use creusot_std::prelude::*;

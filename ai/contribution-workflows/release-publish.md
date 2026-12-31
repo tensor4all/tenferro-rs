@@ -184,7 +184,7 @@ to run publication personally; agents never bypass a failed check with it.
    and aborts before publication unless the worktree is clean and detached,
    `HEAD` is the exact pushed remote `vX.Y.Z` tag commit, and that commit is an
    ancestor of `origin/main`.
-2. Publish the 15 crates in the tenferro-rs 0.19.0 release in dependency order:
+2. Publish the 17 crates in the tenferro-rs 0.19.1 release in dependency order:
 
    ```text
    cbrng
@@ -192,6 +192,8 @@ to run publication personally; agents never bypass a failed check with it.
    tenferro-internal-extension-macros
    tenferro-tensor-core
    tenferro-tensor
+   tenferro-mpi
+   tenferro-hdf5
    tenferro-cpu-basic
    tenferro-internal-cpu-kernels
    tenferro-cpu-fused
