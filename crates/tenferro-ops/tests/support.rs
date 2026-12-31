@@ -107,7 +107,7 @@ fn support_table_matches_the_registered_ops_and_frozen_capabilities() {
     assert_eq!(row_names, registered_set());
 
     let names = registered_names();
-    assert_eq!(names.len(), 63, "T4, T6, T7 and T8 op count");
+    assert_eq!(names.len(), 91, "T4, T5, T6, T7 and T8 op count");
     let capabilities = capabilities_core_names();
     let mut random_names = BTreeSet::new();
     for name in &names {

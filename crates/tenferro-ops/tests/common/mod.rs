@@ -28,6 +28,14 @@ pub fn padded<T: Element>(values: &[T; 6], gap: T) -> Tensor {
         .into_dyn()
 }
 
+/// A caller destination with the given layout and initial `f64` values.
+pub fn destination(layout: Layout, values: Vec<f64>) -> Tensor {
+    Tensor::from_host_buffer(layout, values.into())
+        .ok()
+        .unwrap()
+        .into_dyn()
+}
+
 /// Operands with the elements of `values` in three layouts.
 pub fn layouts<T: Element>(values: &[T; 6]) -> [Tensor; 3] {
     let [a, b, c, d, e, f] = *values;

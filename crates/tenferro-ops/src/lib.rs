@@ -1,11 +1,13 @@
 //! Elementwise, analytic, conversion, contraction, reduction, softmax,
-//! normalization and random operations for the validated route.
+//! normalization, structural, indexing, dynamic-extent and random operations
+//! for the validated route.
 //!
 //! Stage 2 exposes the elementwise work as one [`Map`] operation without
 //! fusion, and the reduction, softmax and row-normalization families as
 //! separate primitive operations. It covers the elementwise, analytic, scalar,
-//! reduction, softmax and normalization names of the frozen core capability
-//! inventory, plus the checked [`Convert`] and explicit [`Cast`] conversions.
+//! reduction, softmax, normalization, structural, indexing and dynamic-extent
+//! names of the frozen core capability inventory, plus the checked [`Convert`]
+//! and explicit [`Cast`] conversions.
 //! Conversions use the checked cast table of `strided-kernel`. Contractions are
 //! [`DotGeneral`] and rank-2 [`MatMul`] on the host `cpueinsum`/`tcontract`
 //! route. The counter-based random primitives are one [`Random`] operation with
@@ -25,21 +27,94 @@
 //! # Ok::<(), tenferro_core::op::Error>(())
 //! ```
 
+/// Calls a generic helper for each built-in dtype.
+macro_rules! dispatch_dtype {
+    ($dtype:expr, $func:ident $(, $arg:expr)* $(,)?) => {
+        match $dtype {
+            DType::F32 => $func::<f32>($($arg),*),
+            DType::F64 => $func::<f64>($($arg),*),
+            DType::I32 => $func::<i32>($($arg),*),
+            DType::I64 => $func::<i64>($($arg),*),
+            DType::Bool => $func::<bool>($($arg),*),
+            DType::C32 => $func::<num_complex::Complex32>($($arg),*),
+            DType::C64 => $func::<num_complex::Complex64>($($arg),*),
+            _ => Err(Error::Unsupported),
+        }
+    };
+}
+
+/// Maps a host view and calls a generic helper with its typed descriptor.
+macro_rules! dispatch_view {
+    ($view:expr, $func:ident $(, $arg:expr)* $(,)?) => {{
+        let view = $view;
+        match view.dtype() {
+            DType::F32 => {
+                let guard = view.map()?;
+                let raw = guard.host::<f32>()?;
+                $func::<f32>(raw $(, $arg)*)
+            }
+            DType::F64 => {
+                let guard = view.map()?;
+                let raw = guard.host::<f64>()?;
+                $func::<f64>(raw $(, $arg)*)
+            }
+            DType::I32 => {
+                let guard = view.map()?;
+                let raw = guard.host::<i32>()?;
+                $func::<i32>(raw $(, $arg)*)
+            }
+            DType::I64 => {
+                let guard = view.map()?;
+                let raw = guard.host::<i64>()?;
+                $func::<i64>(raw $(, $arg)*)
+            }
+            DType::Bool => {
+                let guard = view.map()?;
+                let raw = guard.host::<bool>()?;
+                $func::<bool>(raw $(, $arg)*)
+            }
+            DType::C32 => {
+                let guard = view.map()?;
+                let raw = guard.host::<num_complex::Complex32>()?;
+                $func::<num_complex::Complex32>(raw $(, $arg)*)
+            }
+            DType::C64 => {
+                let guard = view.map()?;
+                let raw = guard.host::<num_complex::Complex64>()?;
+                $func::<num_complex::Complex64>(raw $(, $arg)*)
+            }
+            _ => Err(Error::Unsupported),
+        }
+    }};
+}
+
 mod analytic;
 pub mod cast;
 mod contraction;
+mod dynamic;
 mod host;
+mod indexing;
 mod map;
 mod norm;
 mod random;
 mod reduce;
 mod softmax;
+mod structural;
 pub mod support;
 
 pub use cast::{can_convert_dtype, promote_dtype, Cast, Convert};
 pub use contraction::{DotGeneral, MatMul};
+pub use dynamic::{DynamicTruncate, PadToMatch};
+pub use indexing::{
+    DynamicSlice, DynamicUpdateSlice, Gather, IndexSelect, Scatter, TakeAlongAxis, TakeAxis,
+    TakeBlock, TakeCols, TakeRows,
+};
 pub use map::{BinaryOp, CompareDir, FillOp, Map, MapOp, TernaryOp, UnaryOp};
 pub use norm::Norm;
 pub use random::{Random, RandomOp, RngAlgorithm};
 pub use reduce::{Reduce, ReduceKind};
 pub use softmax::Softmax;
+pub use structural::{
+    BroadcastInDim, Concatenate, EmbedDiag, ExpandDims, ExtractDiag, MoveAxis, Pad, Reshape,
+    Reverse, Slice, SliceAxis, Squeeze, Stack, Transpose, Tril, Triu,
+};

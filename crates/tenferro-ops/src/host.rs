@@ -5,11 +5,13 @@ use std::mem::MaybeUninit;
 use strided_kernel::{Exec, KernelStorageElement, RawStridedRef, StridedView, StridedViewMut};
 use tenferro_core::{
     engine::{Execution, Workspace},
-    op::{Error, Operand},
+    op::{Error, Input, Operand},
     target::Target,
-    tensor::{Element, TensorError, View},
+    tensor::{Element, Tensor, TensorError, View},
 };
 use tenferro_cpu::one_route::CpuExt;
+
+use crate::map::{Map, UnaryOp};
 
 /// Small buffer with an inline capacity of eight axes.
 ///
@@ -182,6 +184,149 @@ pub(crate) fn with_host_exec(
         return e.with_exec(|exec, _| kernel(exec));
     }
     kernel(Exec::serial())
+}
+
+/// A validated host operand, conjugated through the elementwise `Map` when
+/// the call asks for it.
+pub(crate) enum Prepared<'a> {
+    Borrowed(View<'a>),
+    Owned(Box<Tensor>),
+}
+
+impl Prepared<'_> {
+    pub(crate) fn view(&self) -> View<'_> {
+        match self {
+            Self::Borrowed(view) => *view,
+            Self::Owned(tensor) => tensor.view(),
+        }
+    }
+}
+
+/// Extracts a readable operand, materialising its conjugate for complex dtypes.
+pub(crate) fn prepare<'a>(
+    e: &mut Execution<'_>,
+    operand: Operand<'a>,
+) -> Result<Prepared<'a>, Error> {
+    match operand {
+        Operand::Read { view, conj: false } => Ok(Prepared::Borrowed(view)),
+        Operand::Read { view, conj: true } => {
+            let tensor = e.apply(&Map::unary(UnaryOp::Conj), [Input::from(view)])?;
+            Ok(Prepared::Owned(Box::new(tensor)))
+        }
+        Operand::InTarget { .. } => Err(Error::Unsupported),
+    }
+}
+
+/// Normalizes a signed existing axis.
+pub(crate) fn normalize_axis(axis: isize, rank: usize) -> Result<usize, Error> {
+    let normalized = if axis < 0 {
+        rank.checked_sub(axis.unsigned_abs())
+    } else {
+        usize::try_from(axis).ok()
+    };
+    match normalized {
+        Some(axis) if axis < rank => Ok(axis),
+        _ => Err(Error::Shape),
+    }
+}
+
+/// Normalizes a signed axis inserted into a result of rank `rank + 1`.
+pub(crate) fn normalize_insert_axis(axis: isize, rank: usize) -> Result<usize, Error> {
+    let insert_rank = rank.checked_add(1).ok_or(Error::Shape)?;
+    let normalized = if axis >= 0 {
+        usize::try_from(axis).map_err(|_| Error::Shape)?
+    } else {
+        insert_rank
+            .checked_sub(axis.unsigned_abs())
+            .ok_or(Error::Shape)?
+    };
+    if normalized > rank {
+        return Err(Error::Shape);
+    }
+    Ok(normalized)
+}
+
+/// Normalizes a signed permutation of `rank` axes.
+pub(crate) fn normalize_permutation(perm: &[isize], rank: usize) -> Result<Vec<usize>, Error> {
+    if perm.len() != rank {
+        return Err(Error::Shape);
+    }
+    let mut seen = vec![false; rank];
+    let mut out = Vec::with_capacity(rank);
+    for &axis in perm {
+        let axis = normalize_axis(axis, rank)?;
+        if std::mem::replace(&mut seen[axis], true) {
+            return Err(Error::Shape);
+        }
+        out.push(axis);
+    }
+    Ok(out)
+}
+
+/// A checked shape product.
+pub(crate) fn checked_product(dims: &[usize]) -> Result<usize, Error> {
+    if dims.contains(&0) {
+        return Ok(0);
+    }
+    dims.iter()
+        .try_fold(1usize, |count, &dim| count.checked_mul(dim))
+        .ok_or(Error::Shape)
+}
+
+/// Erased borrowed descriptor for one typed host view.
+pub(crate) fn erased_ref<'a, T: KernelStorageElement>(
+    view: &'a RawStridedRef<'a, T>,
+) -> Result<strided_kernel::ErasedRawStridedRef<'a>, Error> {
+    strided_kernel::ErasedRawStridedRef::from_slice::<T>(
+        view.data(),
+        view.dims(),
+        view.strides(),
+        view.offset(),
+    )
+    .map_err(map_strided)
+}
+
+/// Copies a source view into a compact target in logical column-major order.
+pub(crate) fn copy_flat_into_target<T: KernelStorageElement + Element>(
+    data: &[T],
+    dims: &[usize],
+    strides: &[isize],
+    offset: isize,
+    y: &mut Target<'_>,
+    exec: Exec<'_>,
+) -> Result<(), Error> {
+    if !y.layout().is_compact() {
+        return Err(Error::Layout);
+    }
+    let dst_strides = strided_kernel::col_major_strides(dims);
+    write_target::<T>(y, |dest, _, _| {
+        let mut dst = StridedViewMut::<MaybeUninit<T>>::new(dest, dims, &dst_strides, 0)
+            .map_err(map_strided)?;
+        let src = StridedView::<T>::new(data, dims, strides, offset).map_err(map_strided)?;
+        strided_kernel::copy_into_uninit(&mut dst, &src, exec).map_err(map_strided)
+    })
+}
+
+/// Copies a transformed source view whose extents are the output extents.
+pub(crate) fn copy_view_into_target<T: KernelStorageElement + Element>(
+    data: &[T],
+    dims: &[usize],
+    strides: &[isize],
+    offset: isize,
+    y: &mut Target<'_>,
+    exec: Exec<'_>,
+    element_map: bool,
+) -> Result<(), Error> {
+    write_target::<T>(y, |dest, out_dims, out_strides| {
+        let mut dst = StridedViewMut::<MaybeUninit<T>>::new(dest, out_dims, out_strides, 0)
+            .map_err(map_strided)?;
+        let src = StridedView::<T>::new(data, dims, strides, offset).map_err(map_strided)?;
+        if element_map {
+            strided_kernel::map_into(&mut dst, &src, MaybeUninit::new, exec).map_err(map_strided)
+        } else {
+            strided_kernel::copy_into_uninit(&mut dst, &src, exec).map_err(map_strided)
+        }
+    })
 }
 
 /// Runs a host kernel with the CPU token and its reusable scratch, or with the
