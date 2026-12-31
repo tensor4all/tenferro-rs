@@ -6,7 +6,10 @@ name: CI ROCm device
 #
 # Runner: a self-hosted runner registered for this repository with the label `rocm-gfx1150`,
 #   on the AMD host evo (Radeon 890M, gfx1150, ROCm 7.2.x under /opt/rocm, rustup and git
-#   installed). No hosted runner has an AMD GPU.
+#   installed). No hosted runner has an AMD GPU. The label is kept for when a runner is
+#   registered; no runner currently carries it, so the workflow stays manual-only and the
+#   release rule accepts a hand run on the gfx1150 host instead (see Phase 0 step 9 of
+#   ai/contribution-workflows/release-publish.md).
 # Trigger: workflow_dispatch only. A pull_request or schedule trigger would queue forever
 #   whenever that runner is offline, so the lane is dispatched by hand instead.
 # Record: `scripts/ci/rocm_device_record.py` (through `scripts/ci/run_profile.py rocm-device`)
@@ -18,7 +21,8 @@ name: CI ROCm device
 #   `rocm-device-record`, even when the tests fail.
 # Release gate: a red run blocks the release. Phase 0 of
 #   ai/contribution-workflows/release-publish.md requires a successful run of this workflow
-#   on the release commit, read from its `rocm-device-record` artifact.
+#   on the release commit, read from its `rocm-device-record` artifact, or the accepted
+#   hand run on the gfx1150 host when no runner carries `rocm-gfx1150`.
 
 on:
   workflow_dispatch:
