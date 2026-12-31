@@ -332,14 +332,14 @@ fn a_broken_lane_breaks_the_engine_also_if_its_engine_was_replaced() {
     assert!(apply(&Fails, &mut engine, [&scalar(1.0)]).is_ok());
 }
 
-/// The payload of a panic whose destructor panics as well, with another one.
-struct Bomb(usize);
+/// The payload of a panic whose destructor always panics as well, with another
+/// one. The core has to leak it in the end; it has no size, so Miri finds no
+/// memory missing.
+struct Bomb;
 
 impl Drop for Bomb {
     fn drop(&mut self) {
-        if self.0 > 0 {
-            panic_any(Bomb(self.0 - 1));
-        }
+        panic_any(Bomb);
     }
 }
 
@@ -354,7 +354,7 @@ impl Op for Explodes {
     }
 
     fn run(&self, _: Call<'_>) -> Result<(), Error> {
-        panic_any(Bomb(2))
+        panic_any(Bomb)
     }
 }
 
@@ -370,11 +370,11 @@ fn a_panic_whose_payload_panics_when_dropped_still_only_breaks_the_engine() {
                     apply(&Explodes, lane, [&scalar(1.0)]),
                     Err(Error::EngineBroken(_))
                 )),
-                1 => panic_any(Bomb(2)),
+                1 => panic_any(Bomb),
                 3 | 4 => {
                     assert!(apply(&Fails, lane, [&scalar(-1.0)]).is_err());
                     if place == 3 {
-                        panic_any(Bomb(2));
+                        panic_any(Bomb);
                     }
                 }
                 _ => {}
@@ -382,7 +382,7 @@ fn a_panic_whose_payload_panics_when_dropped_still_only_breaks_the_engine() {
             let panicked = place == 1 || place == 3;
             assert_eq!(matches!(result, Err(Error::EngineBroken(_))), panicked);
             if place == 2 || place == 4 {
-                panic_any(Bomb(2));
+                panic_any(Bomb);
             }
             Ok(())
         });
