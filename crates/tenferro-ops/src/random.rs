@@ -16,7 +16,7 @@ use cbrng::{
 use num_complex::{Complex32, Complex64};
 use strided_kernel::{col_major_strides, Exec, StridedView, StridedViewMut};
 
-use crate::host::{map_strided, with_host_exec, write_target};
+use crate::host::{checked_product, map_strided, with_host_exec, write_target};
 use tenferro_core::{
     engine::Execution,
     op::{Call, Dims, Error, Meta, Metas, Op, Operand, Shapes},
@@ -25,15 +25,6 @@ use tenferro_core::{
 };
 
 pub use cbrng::RngAlgorithm;
-
-fn checked_product(dims: &[usize]) -> Result<usize, Error> {
-    if dims.contains(&0) {
-        return Ok(0);
-    }
-    dims.iter()
-        .try_fold(1usize, |count, &dim| count.checked_mul(dim))
-        .ok_or(Error::Shape)
-}
 
 fn concrete_count(dims: &Dims) -> Result<usize, Error> {
     let mut count = 1usize;
