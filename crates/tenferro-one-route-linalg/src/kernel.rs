@@ -7,10 +7,10 @@ use num_complex::{Complex32, Complex64};
 use strided_view::{RawStridedMut, RawStridedRef};
 use tcontract_exec::{BatchPolicy, Exec};
 use tenferro_core::{
-    engine::{Execution, Workspace},
+    engine::{EngineTarget, Execution, Workspace},
     layout::Layout,
-    op::{Alias, AliasKind, Call, Dim, Dims, Error, Meta, Metas, Op, Operand, Shapes},
-    target::{FreshGuard, Target, WriteGuard},
+    op::{Alias, AliasKind, Call, Dim, Dims, Error, Meta, Metas, Op, Operand, Shapes, Support},
+    target::{FreshGuard, Target, TargetMeta, TargetMode, WriteGuard},
     tensor::{DType, Element, HostGuard, TensorError, View},
 };
 use tenferro_cpu::one_route::CpuExt;
@@ -82,6 +82,20 @@ pub(crate) fn run<K: Kernel>(op: &K, call: Call<'_>) -> Result<(), Error> {
         Some(DType::C32) => op.host::<Complex32>(&mut e, x, y),
         Some(DType::C64) => op.host::<Complex64>(&mut e, x, y),
         _ => Err(Error::Unsupported),
+    }
+}
+
+/// The destinations that every op here takes: an overwrite, staged if one has
+/// gaps. The contract gives these ops no combine mode (K4), and the entry
+/// refuses a call that asks for one before it writes to any destination.
+#[inline]
+pub(crate) fn overwrite_only(target: &EngineTarget, y: &[TargetMeta<'_>]) -> Support {
+    if !target.is_host() || y.iter().any(|y| y.mode != TargetMode::Overwrite) {
+        Support::Unsupported
+    } else if y.iter().all(TargetMeta::is_compact_overwrite) {
+        Support::Native
+    } else {
+        Support::WithTemporary
     }
 }
 

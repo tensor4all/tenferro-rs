@@ -1,9 +1,9 @@
 //! QR, and QR with column pivoting that finds the rank.
 
 use tenferro_core::{
-    engine::Execution,
-    op::{Call, Error, Meta, Metas, Op, Operand, Shapes},
-    target::Target,
+    engine::{EngineTarget, Execution},
+    op::{Call, Error, Meta, Metas, Op, Operand, Shapes, Support},
+    target::{Target, TargetMeta},
     tensor::DType,
 };
 use tlinalg::Op as Provider;
@@ -11,8 +11,8 @@ use tlinalg::Op as Provider;
 use crate::{
     error::{failed, tolerance, LinalgError},
     kernel::{
-        matrix, provide, push_matrix, push_scalar, push_vector, run, scratch, Kernel, Scalar,
-        Slots, Source,
+        matrix, overwrite_only, provide, push_matrix, push_scalar, push_vector, run, scratch,
+        Kernel, Scalar, Slots, Source,
     },
     options::QrGauge,
 };
@@ -98,6 +98,10 @@ impl Op for Qr {
         push_matrix(y, a, m, k);
         push_matrix(y, a, k, n);
         Ok(())
+    }
+
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        overwrite_only(target, y)
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
@@ -246,6 +250,10 @@ impl Op for RankRevealingQr {
         push_vector(y, a, n, DType::I64);
         push_scalar(y, a, DType::I64);
         Ok(())
+    }
+
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        overwrite_only(target, y)
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {

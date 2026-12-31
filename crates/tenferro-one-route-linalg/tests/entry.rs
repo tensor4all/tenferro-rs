@@ -7,7 +7,8 @@ use common::{bits, dims, noise, random, single, stacked, tensor, values, Mat, Nu
 use tenferro_core::{
     engine::Engine,
     layout::Layout,
-    op::{apply_outputs, run_into, Op},
+    op::{apply_outputs, run_into, run_into_with_modes, Error, Op},
+    target::{Coeff, TargetMode},
     tensor::{DType, Tensor},
 };
 use tenferro_cpu::one_route::{engine, serial, CpuEngineExt};
@@ -137,6 +138,52 @@ fn destinations_of_the_caller<T: Num>() {
 #[test]
 fn a_destination_of_the_caller_gets_the_bits_of_a_fresh_output() {
     all_dtypes!(destinations_of_the_caller());
+}
+
+/// The contract gives these ops an overwrite only. One output with a combine
+/// mode is enough to refuse the call, and then no output changes.
+fn a_combine_writes_nothing<T: Num>() {
+    fn check<O: Op + std::fmt::Debug>(op: &O, inputs: &[&Tensor]) {
+        let mut engine = serial();
+        let fresh = apply_outputs(op, &mut engine, inputs.iter().copied()).unwrap();
+        let combine = |alpha, beta| TargetMode::Combine {
+            alpha: Coeff::real(alpha),
+            beta: Coeff::real(beta),
+        };
+        for padded in [false, true] {
+            // The results themselves, which any of the updates would change.
+            let mut into: Vec<_> = fresh.iter().map(|y| destination(y, padded)).collect();
+            run_into(op, &mut engine, inputs.iter().copied(), &mut into).unwrap();
+            let before: Vec<_> = into.iter().map(bits).collect();
+            let used = engine.usage();
+            for mode in [combine(2.0, 1.0), combine(2.0, 0.0), combine(1.0, 1.0)] {
+                for output in 0..into.len() {
+                    let mut modes = vec![TargetMode::Overwrite; into.len()];
+                    modes[output] = mode;
+                    let inputs = inputs.iter().copied();
+                    let result = run_into_with_modes(op, &mut engine, inputs, &mut into, &modes);
+                    let at = format!("{op:?} output {output} {mode:?} padded: {padded}");
+                    assert!(
+                        matches!(result, Err(Error::Unsupported)),
+                        "{at}: {result:?}"
+                    );
+                    let after: Vec<_> = into.iter().map(bits).collect();
+                    assert!(after == before, "{at}: a destination changed");
+                }
+            }
+            // No kernel ran and nothing was staged.
+            assert_eq!(engine.usage(), used, "{op:?}");
+            let modes = vec![TargetMode::Overwrite; into.len()];
+            let inputs = inputs.iter().copied();
+            run_into_with_modes(op, &mut engine, inputs, &mut into, &modes).unwrap();
+        }
+    }
+    every_op!(4, 3, T, check);
+}
+
+#[test]
+fn a_combine_mode_is_refused_before_any_destination_changes() {
+    all_dtypes!(a_combine_writes_nothing());
 }
 
 fn engine_of(threads: usize) -> Engine {

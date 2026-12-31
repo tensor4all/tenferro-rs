@@ -9,9 +9,12 @@
 use std::{fmt, ops::Range};
 
 use tenferro_core::{
-    engine::{Engine, Execution},
-    op::{apply, apply_outputs, Alias, Call, Dim, Error, Input, Meta, Metas, Op, Operand, Shapes},
-    target::Target,
+    engine::{Engine, EngineTarget, Execution},
+    op::{
+        apply, apply_outputs, Alias, Call, Dim, Error, Input, Meta, Metas, Op, Operand, Shapes,
+        Support,
+    },
+    target::{Target, TargetMeta},
     tensor::Tensor,
 };
 use tlinalg::{
@@ -22,8 +25,8 @@ use tlinalg::{
 use crate::{
     error::failed,
     kernel::{
-        count, in_place, matrix, provide, push_matrix, push_vector, run, same_batch, scratch,
-        Kernel, Scalar, Slots, Source,
+        count, in_place, matrix, overwrite_only, provide, push_matrix, push_vector, run,
+        same_batch, scratch, Kernel, Scalar, Slots, Source,
     },
     options::QrGauge,
 };
@@ -91,7 +94,9 @@ impl HouseholderQr {
     /// Factors `a`. If `a` is consumed, the state takes over its storage.
     ///
     /// # Errors
-    /// Those of [`apply_outputs`].
+    /// [`Error::Shape`] if `a` has fewer than two axes, [`Error::Unsupported`]
+    /// if its element type is not one of the four of this crate, and the other
+    /// errors of [`apply_outputs`].
     ///
     /// # Examples
     ///
@@ -112,9 +117,11 @@ impl HouseholderQr {
     /// is `[l, n, batch...]` with `l <= min(m, n)`.
     ///
     /// # Errors
-    /// Those of [`apply_outputs`], and
+    /// [`Error::Shape`] if the extents do not fit together or `l > min(m, n)`,
+    /// [`Error::Unsupported`] if the element types differ,
     /// [`LinalgError::InvalidArgument`](crate::LinalgError::InvalidArgument) if
-    /// `r` has an element other than zero below its diagonal.
+    /// `r` has an element other than zero below its diagonal, and the other
+    /// errors of [`apply_outputs`].
     ///
     /// # Examples
     ///
@@ -138,7 +145,9 @@ impl HouseholderQr {
     /// The columns that `a` has are not factored again.
     ///
     /// # Errors
-    /// Those of [`apply_outputs`].
+    /// [`Error::Shape`] if `block` has other rows or another batch than `a`,
+    /// [`Error::Unsupported`] if it has another element type, and the other
+    /// errors of [`apply_outputs`].
     ///
     /// # Examples
     ///
@@ -170,7 +179,9 @@ impl HouseholderQr {
     /// The factor `r` (`[k, n, batch...]`), upper trapezoidal.
     ///
     /// # Errors
-    /// Those of [`apply`].
+    /// [`Error::Placement`] if `engine` does not execute on the host, where the
+    /// state is, and the other errors of [`apply`]. The shapes of a state
+    /// always fit.
     ///
     /// # Examples
     ///
@@ -221,7 +232,9 @@ impl HouseholderQr {
     /// without forming `q`.
     ///
     /// # Errors
-    /// Those of [`apply`].
+    /// [`Error::Shape`] if `block` does not have `k` rows and the batch of the
+    /// state, [`Error::Unsupported`] if it has another element type, and the
+    /// other errors of [`apply`].
     ///
     /// # Examples
     ///
@@ -337,6 +350,10 @@ impl Op for Factor {
         const { &in_place(0) }
     }
 
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        overwrite_only(target, y)
+    }
+
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }
@@ -401,6 +418,10 @@ impl Op for FromFactors {
         cx.at_least(k, l)?;
         push_state(q, [m, n, k], y);
         Ok(())
+    }
+
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        overwrite_only(target, y)
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
@@ -480,6 +501,10 @@ impl Op for Append {
         Ok(())
     }
 
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        overwrite_only(target, y)
+    }
+
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }
@@ -528,6 +553,10 @@ impl Op for R {
         let [_, n, k] = state(cx, packed, coefficients)?;
         push_matrix(y, packed, k, n);
         Ok(())
+    }
+
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        overwrite_only(target, y)
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
@@ -598,6 +627,10 @@ impl Op for QColumns {
         Ok(())
     }
 
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        overwrite_only(target, y)
+    }
+
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }
@@ -666,6 +699,10 @@ impl Op for ApplyQ {
         let width = block_columns(cx, packed, block, k)?;
         push_matrix(y, packed, m, width);
         Ok(())
+    }
+
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        overwrite_only(target, y)
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {

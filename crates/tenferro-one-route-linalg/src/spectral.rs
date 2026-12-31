@@ -2,17 +2,17 @@
 //! matrices.
 
 use tenferro_core::{
-    engine::Execution,
-    op::{Call, Error, Meta, Metas, Op, Operand, Shapes},
-    target::Target,
+    engine::{EngineTarget, Execution},
+    op::{Call, Error, Meta, Metas, Op, Operand, Shapes, Support},
+    target::{Target, TargetMeta},
 };
 use tlinalg::Op as Provider;
 
 use crate::{
     error::failed,
     kernel::{
-        matrix, provide, push_matrix, push_vector, real, run, scratch, square, Kernel, Scalar,
-        Slots, Source,
+        matrix, overwrite_only, provide, push_matrix, push_vector, real, run, scratch, square,
+        Kernel, Scalar, Slots, Source,
     },
     options::{SvdShape, Uplo, VectorGauge},
 };
@@ -126,6 +126,10 @@ impl Op for Svd {
         Ok(())
     }
 
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        overwrite_only(target, y)
+    }
+
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }
@@ -188,6 +192,10 @@ impl Op for Svdvals {
         let k = cx.min(m, n)?;
         push_vector(y, a, k, real(a.dtype)?);
         Ok(())
+    }
+
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        overwrite_only(target, y)
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
@@ -289,6 +297,10 @@ impl Op for Eigh {
         Ok(())
     }
 
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        overwrite_only(target, y)
+    }
+
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }
@@ -353,6 +365,10 @@ impl Op for Eigvalsh {
         let n = square(cx, a)?;
         push_vector(y, a, n, real(a.dtype)?);
         Ok(())
+    }
+
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        overwrite_only(target, y)
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {

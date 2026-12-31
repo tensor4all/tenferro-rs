@@ -2,9 +2,9 @@
 
 use strided_view::{RawStridedMut, RawStridedRef};
 use tenferro_core::{
-    engine::Execution,
-    op::{Alias, Call, Error, Meta, Metas, Op, Operand, Shapes},
-    target::Target,
+    engine::{EngineTarget, Execution},
+    op::{Alias, Call, Error, Meta, Metas, Op, Operand, Shapes, Support},
+    target::{Target, TargetMeta},
     tensor::TensorError,
 };
 use tlinalg::{triangular_solve::TriangularSolveFlags, Op as Provider};
@@ -12,8 +12,8 @@ use tlinalg::{triangular_solve::TriangularSolveFlags, Op as Provider};
 use crate::{
     error::failed,
     kernel::{
-        assume_init, count, elements, in_place, part, provide, run, same_batch, scratch, square,
-        Axes, Kernel, Scalar, Slots, Source,
+        assume_init, count, elements, in_place, overwrite_only, part, provide, run, same_batch,
+        scratch, square, Axes, Kernel, Scalar, Slots, Source,
     },
     options::{Diag, MatOp, Side, Uplo},
 };
@@ -110,6 +110,10 @@ impl Op for Cholesky {
         square(cx, a)?;
         y.push_like(a);
         Ok(())
+    }
+
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        overwrite_only(target, y)
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
@@ -241,6 +245,10 @@ impl Op for Solve {
         const { &in_place(1) }
     }
 
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        overwrite_only(target, y)
+    }
+
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }
@@ -345,6 +353,10 @@ impl Op for TriangularSolve {
         same_batch(cx, &a.dims[2..], &b.dims[2..])?;
         y.push_like(b);
         Ok(())
+    }
+
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        overwrite_only(target, y)
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {

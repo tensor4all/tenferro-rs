@@ -176,6 +176,7 @@ The harness and the form that waited were deleted with the decision; both are in
 
 - **Shapes.** The first two axes are those of a matrix; all others count matrices.
 - **Operands.** The provider reads any strides that are not negative, so such an operand is not copied. One with negative strides, or a conjugate, is copied once into the scratch through strided. The pivoted QR and the Householder state read contiguous operands only and copy the others.
+- **Destinations.** Overwrite only, as the frozen contract says (`capabilities.json`). A destination with gaps is staged. A combine mode on any output is `Error::Unsupported`, before anything is written.
 - **In place.** `Solve` takes over a consumed right-hand side, and `HouseholderQr::factor` a consumed matrix (S2).
 - **Failures.** They arrive as `Error::Kernel`, which holds a `LinalgError`: no convergence, an element that is not finite, a singular matrix, an invalid argument. The engine stays usable (E5). One bad matrix of a batch fails the call.
 
@@ -183,7 +184,7 @@ The harness and the form that waited were deleted with the decision; both are in
 
 **Gauges (Q4).** `QrGauge::PositiveDiagonal` of `Qr` and `RankRevealingQr` follows the table in `tlinalg::gauge`, as the owner decided on #3453: the diagonal is exactly real and never `-0.0`; a finite entry whose magnitude overflows becomes `+inf` and keeps its phase; an entry off the real axis that is not finite has phase one. The published route differs in these rows, and in the last bit of ordinary complex values. The CUDA kernel follows later ([t4a-cuda-kernels#92](https://github.com/tensor4all/t4a-cuda-kernels/issues/92)); until then the two backends differ there. The Householder state keeps the rule of the published route, in which a complex entry that is not finite spreads through its row and column. `VectorGauge::CanonicalPivot` of the SVD and of `Eigh` has the arithmetic of the published route.
 
-**Provider version.** The gauges and the state are not in the released `tlinalg` 0.17.1, so the workspace takes a fixed commit through `[patch.crates-io]` until the next release.
+**Provider version.** The gauges and the state are not in the released `tlinalg` 0.17.1, so the workspace takes a fixed commit through `[patch.crates-io]`. The pin is removed when `tlinalg` 0.17.2 is published and never goes into `main`; before that promotion the tests of `tenferro-linalg` have to pass against the registry version.
 
 ## Storage of a host block
 

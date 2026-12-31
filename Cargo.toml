@@ -179,6 +179,6 @@ strip = "symbols"
 # The in-place gauges and the functions of the compact Householder state
 # (tlinalg-rs#170, #171) are merged but not released: crates.io has 0.17.1
 # without them. Only the unpublished `tenferro-one-route-linalg` calls them.
-# Delete this section and raise the `tlinalg` requirement at the next release.
+# remove when tlinalg 0.17.2 is published; never into main
 [patch.crates-io]
 tlinalg = { git = "https://github.com/tensor4all/tlinalg-rs", rev = "3c516caaf7571c7a2601cc0a971958ff5e216ce2" }

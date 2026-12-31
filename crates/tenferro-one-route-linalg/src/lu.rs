@@ -1,9 +1,9 @@
 //! LU with partial and with full pivoting, and the solve through the latter.
 
 use tenferro_core::{
-    engine::Execution,
-    op::{Call, Dim, Error, Meta, Metas, Op, Operand, Shapes},
-    target::Target,
+    engine::{EngineTarget, Execution},
+    op::{Call, Dim, Error, Meta, Metas, Op, Operand, Shapes, Support},
+    target::{Target, TargetMeta},
     tensor::DType,
 };
 use tlinalg::{full_piv_lu::FullPivLuTruncation, Op as Provider};
@@ -11,8 +11,8 @@ use tlinalg::{full_piv_lu::FullPivLuTruncation, Op as Provider};
 use crate::{
     error::{failed, tolerance},
     kernel::{
-        assume_init, elements, matrix, part, provide, push_matrix, push_scalar, real, run, scratch,
-        Kernel, Scalar, Slots, Source,
+        assume_init, elements, matrix, overwrite_only, part, provide, push_matrix, push_scalar,
+        real, run, scratch, Kernel, Scalar, Slots, Source,
     },
     solve::{linear_system, right_hand_side},
 };
@@ -118,6 +118,10 @@ impl Op for Lu {
         Ok(())
     }
 
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        overwrite_only(target, y)
+    }
+
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }
@@ -166,6 +170,10 @@ impl Op for FullPivLu {
         let (m, n) = matrix(a)?;
         let k = cx.min(m, n)?;
         full_piv_outputs(a, [m, n, k], y)
+    }
+
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        overwrite_only(target, y)
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
@@ -250,6 +258,10 @@ impl Op for FullPivLuTruncated {
         full_piv_outputs(a, [m, n, k], y)?;
         push_scalar(y, a, DType::I64);
         Ok(())
+    }
+
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        overwrite_only(target, y)
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
@@ -405,6 +417,10 @@ impl Kernel for FullPivLuSolve {
 impl Op for FullPivLuSolve {
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         linear_system(cx, x, y)
+    }
+
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        overwrite_only(target, y)
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
