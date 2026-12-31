@@ -97,3 +97,50 @@ before run2: svd difference=376.9 control=3666.9 verdict=INVALID cholesky differ
 after run2: svd difference=282.0 control=29.9 verdict=FAIL cholesky difference=108.5 control=1.1 verdict=FAIL
 before run3: svd difference=341.2 control=2.4 verdict=FAIL cholesky difference=87.9 control=0.7 verdict=FAIL
 after run3: svd difference=251.8 control=3.8 verdict=FAIL cholesky difference=91.8 control=1.7 verdict=FAIL
+
+==== Copies, token and scratch: before 0f840eee3, after d9b3daac3 (pool only), item2 and final 8c3b9531e
+linalg rows: #3500 at 2a08d45ef with these commits merged locally, n = 2. "kernel before" is a9744ab73.
+ 17:46:49 up 21 days,  5:05,  2 users,  load average: 26.72, 31.26, 27.08
+fft before core3 run1 length=4  diff_median_ns=130.41 valid=true gate=FAIL length=64  diff_median_ns=139.99 valid=true gate=REPORT length=1024  diff_median_ns=170.85 valid=true gate=REPORT
+fft final core3 run1 length=4  diff_median_ns=39.65 valid=true gate=PASS length=64  diff_median_ns=34.43 valid=true gate=REPORT length=1024  diff_median_ns=-18.05 valid=true gate=REPORT
+linalg before core3 run1 svd difference=231.7 control=0.8 verdict=FAIL cholesky difference=73.2 control=1.7 verdict=FAIL
+linalg after core3 run1 svd difference=227.9 control=3.0 verdict=FAIL cholesky difference=56.6 control=0.4 verdict=PASS
+linalg item2 core3 run1 svd difference=165.9 control=1.4 verdict=PASS cholesky difference=81.2 control=0.5 verdict=FAIL
+kernel before core3 run1 Entry 23.2 Token 33.4 Bytes 33.5 Typed 33.6
+kernel final core3 run1 Entry 23.2 Token 24.1 Bytes 24.8 Typed 25.6
+fft before core5 run1 length=4  diff_median_ns=203.08 valid=true gate=FAIL length=64  diff_median_ns=218.08 valid=true gate=REPORT length=1024  diff_median_ns=273.00 valid=true gate=REPORT
+fft final core5 run1 length=4  diff_median_ns=58.05 valid=true gate=PASS length=64  diff_median_ns=52.33 valid=true gate=REPORT length=1024  diff_median_ns=-23.55 valid=true gate=REPORT
+linalg before core5 run1 svd difference=382.0 control=48.0 verdict=FAIL cholesky difference=68.8 control=1.3 verdict=FAIL
+linalg after core5 run1 svd difference=393.5 control=3602.6 verdict=INVALID cholesky difference=111.6 control=452.8 verdict=INVALID
+linalg item2 core5 run1 svd difference=262.9 control=3680.7 verdict=INVALID cholesky difference=821.8 control=705.0 verdict=INVALID
+kernel before core5 run1 Entry 34.7 Token 47.0 Bytes 47.5 Typed 47.0
+kernel final core5 run1 Entry 34.9 Token 35.7 Bytes 36.2 Typed 37.4
+fft before core3 run2 length=4  diff_median_ns=125.46 valid=true gate=FAIL length=64  diff_median_ns=139.73 valid=true gate=REPORT length=1024  diff_median_ns=179.85 valid=true gate=REPORT
+fft final core3 run2 length=4  diff_median_ns=36.75 valid=true gate=PASS length=64  diff_median_ns=34.47 valid=true gate=REPORT length=1024  diff_median_ns=-41.55 valid=true gate=REPORT
+linalg before core3 run2 svd difference=228.5 control=0.9 verdict=FAIL cholesky difference=61.1 control=2.1 verdict=FAIL
+linalg after core3 run2 svd difference=225.0 control=2.9 verdict=FAIL cholesky difference=67.7 control=0.7 verdict=FAIL
+linalg item2 core3 run2 svd difference=170.6 control=1.4 verdict=PASS cholesky difference=80.2 control=0.5 verdict=FAIL
+kernel before core3 run2 Entry 23.0 Token 31.5 Bytes 32.1 Typed 32.1
+kernel final core3 run2 Entry 23.0 Token 24.0 Bytes 24.8 Typed 25.4
+fft before core5 run2 length=4  diff_median_ns=208.15 valid=true gate=FAIL length=64  diff_median_ns=222.45 valid=true gate=REPORT length=1024  diff_median_ns=295.60 valid=true gate=REPORT
+fft final core5 run2 length=4  diff_median_ns=59.12 valid=true gate=PASS length=64  diff_median_ns=51.06 valid=true gate=REPORT length=1024  diff_median_ns=-44.15 valid=true gate=REPORT
+linalg before core5 run2 svd difference=386.5 control=3643.8 verdict=INVALID cholesky difference=103.3 control=1.1 verdict=FAIL
+linalg after core5 run2 svd difference=347.8 control=3170.6 verdict=INVALID cholesky difference=101.3 control=1.8 verdict=FAIL
+linalg item2 core5 run2 svd difference=278.3 control=1292.3 verdict=INVALID cholesky difference=119.2 control=5.3 verdict=FAIL
+kernel before core5 run2 Entry 35.4 Token 49.2 Bytes 49.3 Typed 49.7
+kernel final core5 run2 Entry 34.7 Token 35.7 Bytes 36.1 Typed 36.9
+fft before core3 run3 length=4  diff_median_ns=128.73 valid=true gate=FAIL length=64  diff_median_ns=138.89 valid=true gate=REPORT length=1024  diff_median_ns=187.35 valid=true gate=REPORT
+fft final core3 run3 length=4  diff_median_ns=37.36 valid=true gate=PASS length=64  diff_median_ns=33.56 valid=true gate=REPORT length=1024  diff_median_ns=-18.55 valid=true gate=REPORT
+linalg before core3 run3 svd difference=229.0 control=0.8 verdict=FAIL cholesky difference=83.0 control=1.1 verdict=FAIL
+linalg after core3 run3 svd difference=251.4 control=3.0 verdict=FAIL cholesky difference=76.7 control=0.6 verdict=FAIL
+linalg item2 core3 run3 svd difference=179.9 control=2.0 verdict=PASS cholesky difference=65.0 control=0.6 verdict=FAIL
+kernel before core3 run3 Entry 24.4 Token 31.5 Bytes 31.4 Typed 32.1
+kernel final core3 run3 Entry 25.0 Token 27.5 Bytes 27.1 Typed 28.3
+fft before core5 run3 length=4  diff_median_ns=198.44 valid=true gate=FAIL length=64  diff_median_ns=210.07 valid=true gate=REPORT length=1024  diff_median_ns=267.00 valid=true gate=REPORT
+fft final core5 run3 length=4  diff_median_ns=58.45 valid=true gate=PASS length=64  diff_median_ns=51.63 valid=true gate=REPORT length=1024  diff_median_ns=-23.05 valid=true gate=REPORT
+linalg before core5 run3 svd difference=402.6 control=7352.3 verdict=INVALID cholesky difference=122.0 control=668.1 verdict=INVALID
+linalg after core5 run3 svd difference=386.4 control=3551.9 verdict=INVALID cholesky difference=104.2 control=701.7 verdict=INVALID
+linalg item2 core5 run3 svd difference=287.6 control=3683.8 verdict=INVALID cholesky difference=97.7 control=713.0 verdict=INVALID
+kernel before core5 run3 Entry 38.7 Token 53.9 Bytes 54.3 Typed 54.2
+kernel final core5 run3 Entry 38.4 Token 41.6 Bytes 42.2 Typed 43.1
+ 17:47:11 up 21 days,  5:05,  2 users,  load average: 25.50, 30.67, 26.97

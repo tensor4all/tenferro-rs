@@ -36,6 +36,8 @@ Outputs are completed where they stay: first the layout, then the storage, then 
 
 A kernel gets its plan and its scratch together from `Execution::plan_with_workspace`. The engine lends the plan it has at hand, so nothing is counted; `Execution::plan` returns an `Arc` for a kernel that keeps the plan. A scratch request that cannot be served is `TensorError::HostAllocation` and not a panic.
 
+**Host copies.** `load`, `Combine` and the staged results use one element loop. Elements in the same order on both sides are walked directly, on an engine with a pool up to 4096 of them. Other layouts go through a one-shot replay of `strided-basic`. No call compiles a plan, because it would be used once.
+
 ## CPU threads, scratch and lanes
 
 **Threads (E1, E2).** `serial()` runs on the calling thread. `engine(pool)` takes the caller's pool and reserves its workers as a `threadteam::Team` for as long as it lives, under the threading contract of [`PERFORMANCE_TIPS.md`](../../PERFORMANCE_TIPS.md). If they stay busy for ten seconds it prints a warning and runs on the calling thread; `CpuEngineExt::threads` tells which. The pool itself is not lent, because a token made from it would compete with the reserved team. A kernel calls `CpuExt::with_exec` and gets the token for all threads of the engine together with its scratch.

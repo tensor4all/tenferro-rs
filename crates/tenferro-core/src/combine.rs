@@ -113,15 +113,14 @@ fn copy<T: Element>(
     exec: Exec<'_>,
 ) -> Result<(), Error> {
     let x = Source::<T>::new(x, y.layout().dims())?;
-    match (y.is_fresh(), conj) {
-        (true, false) => y.acquire_fresh::<T>()?.copy_source(x, exec),
-        (true, true) => y
-            .acquire_fresh::<T>()?
-            .write_from(x, exec, |x| x.conjugate()),
-        (false, false) => y.acquire_mut::<T>()?.copy_source(x, exec),
-        (false, true) => y
-            .acquire_mut::<T>()?
-            .update_from(x, exec, |y, x| *y = x.conjugate()),
+    if !conj {
+        y.copy_source(x, exec)
+    } else if y.is_fresh() {
+        y.acquire_fresh::<T>()?
+            .write_from(x, exec, |x| x.conjugate())
+    } else {
+        y.acquire_mut::<T>()?
+            .update_from(x, exec, |y, x| *y = x.conjugate())
     }
 }
 

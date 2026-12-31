@@ -514,6 +514,25 @@ impl<'a> Target<'a> {
         })
     }
 
+    /// Writes `x[i]` to each element `i` and finishes the target.
+    #[inline]
+    pub(crate) fn copy_source<T: Element>(
+        &mut self,
+        x: Source<'_, T>,
+        exec: Exec<'_>,
+    ) -> Result<(), Error> {
+        if self.is_fresh() {
+            let guard = self.acquire_fresh::<T>()?;
+            copy(x, guard.values, guard.layout, exec)?;
+            guard.state.finish();
+        } else {
+            let guard = self.acquire_mut::<T>()?;
+            copy(x, guard.values, guard.layout, exec)?;
+            guard.state.finish();
+        }
+        Ok(())
+    }
+
     /// Puts the elements of `x` into this compact target, in column-major
     /// order and conjugated if the operand says so, lets `update` transform
     /// them in place, and finishes the target.
@@ -796,14 +815,6 @@ impl<T: Element> FreshGuard<'_, T> {
         self.values
     }
 
-    /// Writes `x[i]` to each element `i` and finishes the target.
-    #[inline]
-    pub(crate) fn copy_source(self, x: Source<'_, T>, exec: Exec<'_>) -> Result<(), Error> {
-        copy(x, self.values, self.layout, exec)?;
-        self.state.finish();
-        Ok(())
-    }
-
     /// Writes `value(x[i])` to each element `i` and finishes the target.
     #[inline]
     pub(crate) fn write_from(
@@ -985,14 +996,6 @@ impl<T: Element> WriteGuard<'_, T> {
     #[inline]
     pub fn layout(&self) -> &Layout {
         self.layout
-    }
-
-    /// Writes `x[i]` to each element `i` and finishes the target.
-    #[inline]
-    pub(crate) fn copy_source(self, x: Source<'_, T>, exec: Exec<'_>) -> Result<(), Error> {
-        copy(x, self.values, self.layout, exec)?;
-        self.state.finish();
-        Ok(())
     }
 
     /// Calls `update(&mut y[i], x[i])` for each element `i` and finishes the
