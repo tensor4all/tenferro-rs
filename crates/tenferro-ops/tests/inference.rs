@@ -6,8 +6,9 @@ use tenferro_core::{
 };
 use tenferro_cpu::one_route::serial;
 use tenferro_route_ops::{
-    BinaryOp, BroadcastInDim, Concatenate, DynamicTruncate, ExpandDims, ExtractDiag, Gather, Map,
-    Pad, PadToMatch, Reshape, Squeeze, Transpose, UnaryOp,
+    BinaryOp, BroadcastInDim, Concatenate, DynamicSlice, DynamicTruncate, DynamicUpdateSlice,
+    ExpandDims, ExtractDiag, Gather, IndexSelect, Map, Pad, PadToMatch, Reshape, Scatter, Squeeze,
+    Transpose, UnaryOp,
 };
 
 #[test]
@@ -207,4 +208,198 @@ fn symbolic_inference_covers_structural_indexing_and_dynamic_ops() {
         .unwrap();
     assert_eq!(shapes.bind(&[2]).unwrap().extent(y[0].dims[0]).unwrap(), 4);
     assert_eq!(shapes.bind(&[6]).unwrap().extent(y[0].dims[0]).unwrap(), 6);
+}
+
+#[test]
+fn symbolic_inference_records_index_vector_and_dynamic_extent_guards() {
+    let mut shapes = Shapes::new();
+    let n = shapes.symbolic().unwrap();
+    let operand = Meta::new(DType::F64, Dims::new(&[5]));
+    let indices = Meta::new(DType::I64, Dims::from(&[n, Dim::new(5)][..]));
+    let gather = Gather {
+        offset_dims: vec![],
+        collapsed_slice_dims: vec![0],
+        start_index_map: vec![0],
+        index_vector_dim: 1,
+        slice_sizes: vec![1],
+    };
+    let mut y = Metas::new();
+    assert!(matches!(
+        gather.infer(&mut shapes, &[operand, indices], &mut y),
+        Err(Error::Shape)
+    ));
+
+    let mut shapes = Shapes::new();
+    let n = shapes.symbolic().unwrap();
+    let operand = Meta::new(DType::F64, Dims::new(&[3, 4]));
+    let indices = Meta::new(DType::I64, Dims::from(&[n][..]));
+    let gather = Gather {
+        offset_dims: vec![],
+        collapsed_slice_dims: vec![0, 1],
+        start_index_map: vec![0, 1],
+        index_vector_dim: 1,
+        slice_sizes: vec![1, 1],
+    };
+    let mut y = Metas::new();
+    assert!(matches!(
+        gather.infer(&mut shapes, &[operand, indices], &mut y),
+        Err(Error::Shape)
+    ));
+
+    let mut shapes = Shapes::new();
+    let n = shapes.symbolic().unwrap();
+    let operand = Meta::new(DType::F64, Dims::new(&[5]));
+    let indices = Meta::new(DType::I64, Dims::from(&[n][..]));
+    let gather = Gather {
+        offset_dims: vec![],
+        collapsed_slice_dims: vec![0],
+        start_index_map: vec![0],
+        index_vector_dim: 0,
+        slice_sizes: vec![1],
+    };
+    let mut y = Metas::new();
+    gather
+        .infer(&mut shapes, &[operand, indices], &mut y)
+        .unwrap();
+    assert!(shapes.bind(&[2]).is_err());
+    assert!(shapes.bind(&[1]).is_ok());
+
+    let mut shapes = Shapes::new();
+    let n = shapes.symbolic().unwrap();
+    let operand = Meta::new(DType::F64, Dims::new(&[5]));
+    let indices = Meta::new(DType::I64, Dims::from(&[n, Dim::new(5)][..]));
+    let updates = Meta::new(DType::F64, Dims::from(&[n][..]));
+    let scatter = Scatter {
+        update_window_dims: vec![],
+        inserted_window_dims: vec![0],
+        scatter_dims_to_operand_dims: vec![0],
+        index_vector_dim: 1,
+    };
+    let mut y = Metas::new();
+    assert!(matches!(
+        scatter.infer(&mut shapes, &[operand, indices, updates], &mut y),
+        Err(Error::Shape)
+    ));
+
+    let mut shapes = Shapes::new();
+    let n = shapes.symbolic().unwrap();
+    let operand = Meta::new(DType::F64, Dims::new(&[3, 4]));
+    let indices = Meta::new(DType::I64, Dims::from(&[n][..]));
+    let updates = Meta::new(DType::F64, Dims::from(&[n][..]));
+    let scatter = Scatter {
+        update_window_dims: vec![],
+        inserted_window_dims: vec![0, 1],
+        scatter_dims_to_operand_dims: vec![0, 1],
+        index_vector_dim: 1,
+    };
+    let mut y = Metas::new();
+    assert!(matches!(
+        scatter.infer(&mut shapes, &[operand, indices, updates], &mut y),
+        Err(Error::Shape)
+    ));
+
+    let mut shapes = Shapes::new();
+    let n = shapes.symbolic().unwrap();
+    let operand = Meta::new(DType::F64, Dims::new(&[5]));
+    let indices = Meta::new(DType::I64, Dims::from(&[n][..]));
+    let updates = Meta::new(DType::F64, Dims::new(&[]));
+    let scatter = Scatter {
+        update_window_dims: vec![],
+        inserted_window_dims: vec![0],
+        scatter_dims_to_operand_dims: vec![0],
+        index_vector_dim: 0,
+    };
+    let mut y = Metas::new();
+    scatter
+        .infer(&mut shapes, &[operand, indices, updates], &mut y)
+        .unwrap();
+    assert!(shapes.bind(&[2]).is_err());
+    assert!(shapes.bind(&[1]).is_ok());
+
+    let mut shapes = Shapes::new();
+    let n = shapes.symbolic().unwrap();
+    let m = shapes.symbolic().unwrap();
+    let operand = Meta::new(DType::F64, Dims::from(&[n][..]));
+    let indices = Meta::new(DType::I64, Dims::new(&[1]));
+    let updates = Meta::new(DType::F64, Dims::from(&[m][..]));
+    let scatter = Scatter {
+        update_window_dims: vec![0],
+        inserted_window_dims: vec![],
+        scatter_dims_to_operand_dims: vec![0],
+        index_vector_dim: 0,
+    };
+    let mut y = Metas::new();
+    scatter
+        .infer(&mut shapes, &[operand, indices, updates], &mut y)
+        .unwrap();
+    assert!(shapes.bind(&[3, 4]).is_err());
+    assert!(shapes.bind(&[4, 3]).is_ok());
+
+    let mut shapes = Shapes::new();
+    let n = shapes.symbolic().unwrap();
+    let operand = Meta::new(DType::F64, Dims::new(&[4]));
+    let starts = Meta::new(DType::I64, Dims::from(&[n][..]));
+    let mut y = Metas::new();
+    DynamicSlice {
+        slice_sizes: vec![1],
+    }
+    .infer(&mut shapes, &[operand, starts], &mut y)
+    .unwrap();
+    assert!(shapes.bind(&[2]).is_err());
+    assert!(shapes.bind(&[1]).is_ok());
+
+    let mut shapes = Shapes::new();
+    let n = shapes.symbolic().unwrap();
+    let operand = Meta::new(DType::F64, Dims::from(&[n][..]));
+    let starts = Meta::new(DType::I64, Dims::new(&[1]));
+    let mut y = Metas::new();
+    DynamicSlice {
+        slice_sizes: vec![2],
+    }
+    .infer(&mut shapes, &[operand, starts], &mut y)
+    .unwrap();
+    assert!(shapes.bind(&[1]).is_err());
+    assert!(shapes.bind(&[2]).is_ok());
+
+    let mut shapes = Shapes::new();
+    let n = shapes.symbolic().unwrap();
+    let operand = Meta::new(DType::F64, Dims::new(&[4]));
+    let update = Meta::new(DType::F64, Dims::new(&[2]));
+    let starts = Meta::new(DType::I64, Dims::from(&[n][..]));
+    let mut y = Metas::new();
+    DynamicUpdateSlice
+        .infer(&mut shapes, &[operand, update, starts], &mut y)
+        .unwrap();
+    assert!(shapes.bind(&[2]).is_err());
+    assert!(shapes.bind(&[1]).is_ok());
+
+    let mut shapes = Shapes::new();
+    let n = shapes.symbolic().unwrap();
+    let operand = Meta::new(DType::F64, Dims::from(&[n][..]));
+    let update = Meta::new(DType::F64, Dims::new(&[2]));
+    let starts = Meta::new(DType::I64, Dims::new(&[1]));
+    let mut y = Metas::new();
+    DynamicUpdateSlice
+        .infer(&mut shapes, &[operand, update, starts], &mut y)
+        .unwrap();
+    assert!(shapes.bind(&[1]).is_err());
+    assert!(shapes.bind(&[2]).is_ok());
+
+    let mut shapes = Shapes::new();
+    let n = shapes.symbolic().unwrap();
+    let operand = Meta::new(DType::F64, Dims::from(&[n][..]));
+    let mut y = Metas::new();
+    IndexSelect::new(0, [2])
+        .infer(&mut shapes, std::slice::from_ref(&operand), &mut y)
+        .unwrap();
+    assert!(shapes.bind(&[2]).is_err());
+    assert!(shapes.bind(&[3]).is_ok());
+
+    let mut shapes = Shapes::new();
+    let n = shapes.symbolic().unwrap();
+    let operand = Meta::new(DType::F64, Dims::from(&[n][..]));
+    let mut y = Metas::new();
+    assert!(IndexSelect::new(0, [usize::MAX])
+        .infer(&mut shapes, std::slice::from_ref(&operand), &mut y)
+        .is_err());
 }

@@ -1,10 +1,10 @@
 //! Structural and shape operations.
 
 use strided_kernel::{
-    col_major_strides, copy_into_uninit, embed_diagonal_view_into_uninit,
-    triangular_mask_view_into_uninit, ErasedConcatenatePlan, ErasedPadPlan, ErasedRawStridedPtr,
-    ErasedRawStridedRef, ErasedRawStridedUninitMut, ErasedReversePlan, ErasedSlicePlan, Exec,
-    KernelStorageElement, RawStridedRef, StridedView, StridedViewMut,
+    copy_into_uninit, embed_diagonal_view_into_uninit, triangular_mask_view_into_uninit,
+    ErasedConcatenatePlan, ErasedPadPlan, ErasedRawStridedPtr, ErasedRawStridedRef,
+    ErasedRawStridedUninitMut, ErasedReversePlan, ErasedSlicePlan, Exec, KernelStorageElement,
+    RawStridedRef, StridedView, StridedViewMut,
 };
 
 use crate::host::{
@@ -711,13 +711,12 @@ fn run_slice<T: KernelStorageElement + Element>(
             Ok((limit - start).div_ceil(stride))
         })
         .collect::<Result<_, _>>()?;
-    let out_strides = col_major_strides(y.layout().dims());
     let plan = ErasedSlicePlan::compile(
         <T as KernelStorageElement>::DTYPE,
         raw.dims(),
         raw.strides(),
         y.layout().dims(),
-        &out_strides,
+        y.layout().strides(),
         starts,
         limits,
         strides,
@@ -921,12 +920,11 @@ fn run_reverse<T: KernelStorageElement + Element>(
     y: &mut Target<'_>,
     exec: Exec<'_>,
 ) -> Result<(), Error> {
-    let out_strides = col_major_strides(y.layout().dims());
     let plan = ErasedReversePlan::compile(
         <T as KernelStorageElement>::DTYPE,
         raw.dims(),
         raw.strides(),
-        &out_strides,
+        y.layout().strides(),
         axes,
     )
     .map_err(map_strided)?;
@@ -1071,13 +1069,12 @@ fn run_concatenate_typed<T: KernelStorageElement + Element>(
         .collect::<Result<_, _>>()?;
     let input_dims: Vec<&[usize]> = raws.iter().map(|raw| raw.dims()).collect();
     let input_strides: Vec<&[isize]> = raws.iter().map(|raw| raw.strides()).collect();
-    let out_strides = col_major_strides(y.layout().dims());
     let plan = ErasedConcatenatePlan::compile(
         <T as KernelStorageElement>::DTYPE,
         &input_dims,
         &input_strides,
         y.layout().dims(),
-        &out_strides,
+        y.layout().strides(),
         axis,
     )
     .map_err(map_strided)?;
@@ -1200,13 +1197,12 @@ fn run_stack_typed<T: KernelStorageElement + Element>(
         .collect::<Result<_, _>>()?;
     let input_dims: Vec<&[usize]> = expanded_dims.iter().map(Vec::as_slice).collect();
     let input_strides: Vec<&[isize]> = expanded_strides.iter().map(Vec::as_slice).collect();
-    let out_strides = col_major_strides(y.layout().dims());
     let plan = ErasedConcatenatePlan::compile(
         <T as KernelStorageElement>::DTYPE,
         &input_dims,
         &input_strides,
         y.layout().dims(),
-        &out_strides,
+        y.layout().strides(),
         axis,
     )
     .map_err(map_strided)?;
@@ -1372,13 +1368,12 @@ pub(crate) fn run_pad_typed<T: KernelStorageElement + Element>(
     {
         return Err(Error::Shape);
     }
-    let out_strides = col_major_strides(y.layout().dims());
     let plan = ErasedPadPlan::compile(
         <T as KernelStorageElement>::DTYPE,
         raw.dims(),
         raw.strides(),
         y.layout().dims(),
-        &out_strides,
+        y.layout().strides(),
         &config.edge_padding_low,
         &config.edge_padding_high,
         &config.interior_padding,

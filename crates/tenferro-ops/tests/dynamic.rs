@@ -1,8 +1,9 @@
 mod common;
 
-use common::logical;
+use common::{destination, logical};
 use std::slice::from_mut;
 use tenferro_core::{
+    layout::Layout,
     op::{apply, run_into, Error},
     tensor::{DType, Tensor},
 };
@@ -169,4 +170,47 @@ fn dynamic_ops_preserve_errors_for_external_and_bad_arity() {
         apply(&DynamicTruncate { axis: 0 }, &mut e, [&x]),
         Err(Error::Shape)
     ));
+}
+
+#[test]
+fn pad_to_match_aligns_negative_axis_with_operand_rank() {
+    let mut e = engine();
+    let cube = Tensor::new([2, 3, 4], &(0..24).map(|v| v as f64).collect::<Vec<_>>())
+        .unwrap()
+        .into_dyn();
+    let short = Tensor::new([5, 6], &[0.0_f64; 30]).unwrap().into_dyn();
+    assert!(matches!(
+        apply(&PadToMatch { axis: -1 }, &mut e, [&cube, &short]),
+        Err(Error::Shape)
+    ));
+
+    let matrix = Tensor::new([2, 3], &[1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0])
+        .unwrap()
+        .into_dyn();
+    let reference = Tensor::new([4, 5, 6], &[0.0_f64; 120]).unwrap().into_dyn();
+    let out = apply(&PadToMatch { axis: -1 }, &mut e, [&matrix, &reference]).unwrap();
+    assert_eq!(out.layout().dims(), &[2, 5]);
+    assert_eq!(
+        logical::<f64>(&out),
+        [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 0.0, 0.0, 0.0, 0.0]
+    );
+}
+
+#[test]
+fn dynamic_truncate_writes_noncanonical_compact_destination() {
+    let mut e = engine();
+    let layout = Layout::new(&[2, 1, 3], &[1, 7, 2], 0).unwrap();
+    let mut dest = destination(layout, vec![0.0; 6]);
+    let x = Tensor::new([2, 1, 3], &[1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0])
+        .unwrap()
+        .into_dyn();
+    let size = Tensor::new([], &[2_i64]).unwrap().into_dyn();
+    run_into(
+        &DynamicTruncate { axis: 0 },
+        &mut e,
+        [&x, &size],
+        from_mut(&mut dest),
+    )
+    .unwrap();
+    assert_eq!(logical::<f64>(&dest), [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
 }

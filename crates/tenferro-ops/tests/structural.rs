@@ -1,6 +1,6 @@
 mod common;
 
-use common::{layouts, logical, padded};
+use common::{destination, layouts, logical, padded};
 use num_complex::{Complex32, Complex64};
 use std::slice::from_mut;
 use tenferro_core::{
@@ -649,4 +649,70 @@ fn structural_ops_cover_all_dtypes_views_and_destinations() {
         logical::<Complex64>(&conjugated),
         [Complex64::new(1.0, -2.0), Complex64::new(3.0, 4.0)]
     );
+}
+
+#[test]
+fn plan_ops_write_noncanonical_compact_destinations() {
+    let mut e = engine();
+    let noncanonical = || Layout::new(&[2, 1, 3], &[1, 7, 2], 0).unwrap();
+    let input = Tensor::new([2, 1, 3], &[1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0])
+        .unwrap()
+        .into_dyn();
+
+    let slice = Slice {
+        starts: vec![0, 0, 0],
+        limits: vec![2, 1, 3],
+        strides: vec![1, 1, 1],
+    };
+    let expected = apply(&slice, &mut e, [&input]).unwrap();
+    let mut dest = destination(noncanonical(), vec![0.0; 6]);
+    run_into(&slice, &mut e, [&input], from_mut(&mut dest)).unwrap();
+    assert_eq!(logical::<f64>(&dest), logical::<f64>(&expected));
+
+    let reverse = Reverse::new([0]);
+    let expected = apply(&reverse, &mut e, [&input]).unwrap();
+    let mut dest = destination(noncanonical(), vec![0.0; 6]);
+    run_into(&reverse, &mut e, [&input], from_mut(&mut dest)).unwrap();
+    assert_eq!(logical::<f64>(&dest), logical::<f64>(&expected));
+
+    let a = Tensor::new([1, 1, 3], &[1.0_f64, 2.0, 3.0])
+        .unwrap()
+        .into_dyn();
+    let b = Tensor::new([1, 1, 3], &[4.0_f64, 5.0, 6.0])
+        .unwrap()
+        .into_dyn();
+    let concatenate = Concatenate::new(0);
+    let expected = apply(&concatenate, &mut e, [&a, &b]).unwrap();
+    let mut dest = destination(noncanonical(), vec![0.0; 6]);
+    run_into(&concatenate, &mut e, [&a, &b], from_mut(&mut dest)).unwrap();
+    assert_eq!(logical::<f64>(&dest), logical::<f64>(&expected));
+
+    let a = Tensor::new([1, 3], &[1.0_f64, 2.0, 3.0])
+        .unwrap()
+        .into_dyn();
+    let b = Tensor::new([1, 3], &[4.0_f64, 5.0, 6.0])
+        .unwrap()
+        .into_dyn();
+    let stack = Stack::new(0);
+    let expected = apply(&stack, &mut e, [&a, &b]).unwrap();
+    let mut dest = destination(noncanonical(), vec![0.0; 6]);
+    run_into(&stack, &mut e, [&a, &b], from_mut(&mut dest)).unwrap();
+    assert_eq!(logical::<f64>(&dest), logical::<f64>(&expected));
+
+    let pad = Pad {
+        edge_padding_low: vec![0, 0, 0],
+        edge_padding_high: vec![0, 0, 0],
+        interior_padding: vec![0, 0, 0],
+    };
+    let expected = apply(&pad, &mut e, [&input]).unwrap();
+    let mut dest = destination(noncanonical(), vec![0.0; 6]);
+    run_into(&pad, &mut e, [&input], from_mut(&mut dest)).unwrap();
+    assert_eq!(logical::<f64>(&dest), logical::<f64>(&expected));
+
+    let single = Tensor::new([1], &[7.0_f64]).unwrap().into_dyn();
+    let reverse = Reverse::new([0]);
+    let expected = apply(&reverse, &mut e, [&single]).unwrap();
+    let mut dest = destination(Layout::new(&[1], &[99], 0).unwrap(), vec![0.0; 1]);
+    run_into(&reverse, &mut e, [&single], from_mut(&mut dest)).unwrap();
+    assert_eq!(logical::<f64>(&dest), logical::<f64>(&expected));
 }

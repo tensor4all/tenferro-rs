@@ -55,13 +55,13 @@ fn collect_indices<T: Copy>(
         let value = raw.data()[offset as usize];
         out.push(convert(value)?);
         for axis in 0..dims.len() {
-            coords[axis] += 1;
-            offset += raw.strides()[axis];
-            if coords[axis] < dims[axis] {
+            if coords[axis] + 1 < dims[axis] {
+                coords[axis] += 1;
+                offset += raw.strides()[axis];
                 break;
             }
+            offset -= raw.strides()[axis] * coords[axis] as isize;
             coords[axis] = 0;
-            offset -= raw.strides()[axis] * dims[axis] as isize;
         }
     }
     Ok(out)
@@ -190,15 +190,22 @@ fn validate_unique(axes: &[usize], rank: usize) -> Result<(), Error> {
     Ok(())
 }
 
-fn index_vector_size(index_dims: &[usize], index_vector_dim: usize) -> Result<usize, Error> {
-    if index_vector_dim > index_dims.len() {
+fn validate_index_vector(
+    cx: &mut Shapes,
+    index: &[Dim],
+    index_vector_dim: usize,
+    expected: usize,
+) -> Result<(), Error> {
+    if index_vector_dim > index.len() {
         return Err(Error::Shape);
     }
-    Ok(if index_vector_dim == index_dims.len() {
-        1
-    } else {
-        index_dims[index_vector_dim]
-    })
+    if index_vector_dim == index.len() {
+        if expected != 1 {
+            return Err(Error::Shape);
+        }
+        return Ok(());
+    }
+    cx.same(index[index_vector_dim], Dim::new(expected))
 }
 
 fn gather_output_dims(
@@ -218,19 +225,12 @@ fn gather_output_dims(
             return Err(Error::Shape);
         }
     }
-    let index_dims: Vec<usize> = index
-        .iter()
-        .map(|dim| dim.concrete().unwrap_or(0))
-        .collect();
-    let symbolic_index = index.iter().any(|dim| dim.concrete().is_none());
-    if !symbolic_index {
-        let size = index_vector_size(&index_dims, config.index_vector_dim)?;
-        if size != config.start_index_map.len() {
-            return Err(Error::Shape);
-        }
-    } else if config.index_vector_dim > index.len() {
-        return Err(Error::Shape);
-    }
+    validate_index_vector(
+        cx,
+        index,
+        config.index_vector_dim,
+        config.start_index_map.len(),
+    )?;
     for (dim, &slice) in operand.iter().zip(&config.slice_sizes) {
         if dim.concrete().is_some_and(|extent| slice > extent) {
             return Err(Error::Shape);
@@ -324,7 +324,6 @@ fn execute_gather<T: KernelStorageElement + Element>(
     y: &mut Target<'_>,
     exec: Exec<'_>,
 ) -> Result<(), Error> {
-    let out_strides = col_major_strides(y.layout().dims());
     let plan = ErasedGatherPlan::compile(
         <T as KernelStorageElement>::DTYPE,
         index_dtype,
@@ -333,7 +332,7 @@ fn execute_gather<T: KernelStorageElement + Element>(
         index.dims(),
         index.strides(),
         y.layout().dims(),
-        &out_strides,
+        y.layout().strides(),
         GatherSpec {
             offset_dims: config.offset_dims.clone(),
             collapsed_slice_dims: config.collapsed_slice_dims.clone(),
@@ -435,19 +434,12 @@ fn validate_scatter_shapes(
     let op_rank = operand.len();
     validate_unique(&config.inserted_window_dims, op_rank)?;
     validate_unique(&config.scatter_dims_to_operand_dims, op_rank)?;
-    let index_dims: Vec<usize> = index
-        .iter()
-        .map(|dim| dim.concrete().unwrap_or(0))
-        .collect();
-    let symbolic_index = index.iter().any(|dim| dim.concrete().is_none());
-    if !symbolic_index {
-        let size = index_vector_size(&index_dims, config.index_vector_dim)?;
-        if size != config.scatter_dims_to_operand_dims.len() {
-            return Err(Error::Shape);
-        }
-    } else if config.index_vector_dim > index.len() {
-        return Err(Error::Shape);
-    }
+    validate_index_vector(
+        cx,
+        index,
+        config.index_vector_dim,
+        config.scatter_dims_to_operand_dims.len(),
+    )?;
     let batch_dims: Vec<Dim> = if config.index_vector_dim == index.len() {
         index.to_vec()
     } else if config.index_vector_dim < index.len() {
@@ -486,25 +478,10 @@ fn validate_scatter_shapes(
     }
     let mut window = vec![Dim::new(1); op_rank];
     for (position, &update_axis) in config.update_window_dims.iter().enumerate() {
-        let dim = updates[update_axis];
-        let operand_dim = window_dims[position];
-        if operand[operand_dim]
-            .concrete()
-            .zip(dim.concrete())
-            .is_some_and(|(operand_extent, window_extent)| window_extent > operand_extent)
-        {
-            return Err(Error::Shape);
-        }
-        window[operand_dim] = dim;
+        window[window_dims[position]] = updates[update_axis];
     }
     for axis in 0..op_rank {
-        if operand[axis]
-            .concrete()
-            .zip(window[axis].concrete())
-            .is_some_and(|(operand_extent, window_extent)| window_extent > operand_extent)
-        {
-            return Err(Error::Shape);
-        }
+        cx.at_least(operand[axis], window[axis])?;
     }
     Ok(())
 }
@@ -570,7 +547,6 @@ fn run_scatter_typed<T: KernelStorageElement + Element>(
     let update_guard = update_view.map()?;
     let update_raw = update_guard.host::<T>()?;
     with_index_ref!(index_view, |index, index_dtype| {
-        let out_strides = col_major_strides(y.layout().dims());
         let plan = ErasedScatterPlan::compile(
             <T as KernelStorageElement>::DTYPE,
             index_dtype,
@@ -581,7 +557,7 @@ fn run_scatter_typed<T: KernelStorageElement + Element>(
             update_raw.dims(),
             update_raw.strides(),
             y.layout().dims(),
-            &out_strides,
+            y.layout().strides(),
             ScatterSpec {
                 update_window_dims: config.update_window_dims.clone(),
                 inserted_window_dims: config.inserted_window_dims.clone(),
@@ -659,16 +635,9 @@ impl Op for DynamicSlice {
         if starts.dims.len() != 1 {
             return Err(Error::Shape);
         }
-        if starts.dims[0].concrete().is_some_and(|len| len != rank) {
-            return Err(Error::Shape);
-        }
+        cx.same(starts.dims[0], Dim::new(rank))?;
         for (dim, &slice) in operand.dims.iter().zip(&self.slice_sizes) {
-            if dim.concrete().is_some_and(|extent| slice > extent) {
-                return Err(Error::Shape);
-            }
-            if dim.concrete().is_none() {
-                cx.at_least(*dim, Dim::new(slice))?;
-            }
+            cx.at_least(*dim, Dim::new(slice))?;
         }
         y.push(Meta::new(operand.dtype, Dims::new(&self.slice_sizes)));
         Ok(())
@@ -707,7 +676,6 @@ fn run_dynamic_slice_typed<T: KernelStorageElement + Element>(
     exec: Exec<'_>,
 ) -> Result<(), Error> {
     with_index_ref!(starts_view, |starts, index_dtype| {
-        let out_strides = col_major_strides(y.layout().dims());
         let plan = ErasedDynamicSlicePlan::compile(
             <T as KernelStorageElement>::DTYPE,
             index_dtype,
@@ -716,7 +684,7 @@ fn run_dynamic_slice_typed<T: KernelStorageElement + Element>(
             starts.dims(),
             starts.strides(),
             y.layout().dims(),
-            &out_strides,
+            y.layout().strides(),
             slice_sizes,
         )
         .map_err(map_strided)?;
@@ -752,7 +720,7 @@ fn run_dynamic_slice_typed<T: KernelStorageElement + Element>(
 pub struct DynamicUpdateSlice;
 
 impl Op for DynamicUpdateSlice {
-    fn infer(&self, _cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+    fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         let [operand, update, starts] = x else {
             return Err(Error::Shape);
         };
@@ -766,17 +734,9 @@ impl Op for DynamicUpdateSlice {
         if update.dims.len() != rank || starts.dims.len() != 1 {
             return Err(Error::Shape);
         }
-        if starts.dims[0].concrete().is_some_and(|len| len != rank) {
-            return Err(Error::Shape);
-        }
+        cx.same(starts.dims[0], Dim::new(rank))?;
         for axis in 0..rank {
-            if operand.dims[axis]
-                .concrete()
-                .zip(update.dims[axis].concrete())
-                .is_some_and(|(operand_extent, update_extent)| update_extent > operand_extent)
-            {
-                return Err(Error::Shape);
-            }
+            cx.at_least(operand.dims[axis], update.dims[axis])?;
         }
         y.push_like(operand);
         Ok(())
@@ -819,7 +779,6 @@ fn run_dynamic_update_typed<T: KernelStorageElement + Element>(
     let update_guard = update_view.map()?;
     let update_raw = update_guard.host::<T>()?;
     with_index_ref!(starts_view, |starts, index_dtype| {
-        let out_strides = col_major_strides(y.layout().dims());
         let plan = ErasedDynamicUpdateSlicePlan::compile(
             <T as KernelStorageElement>::DTYPE,
             index_dtype,
@@ -830,7 +789,7 @@ fn run_dynamic_update_typed<T: KernelStorageElement + Element>(
             update_raw.dims(),
             update_raw.strides(),
             y.layout().dims(),
-            &out_strides,
+            y.layout().strides(),
         )
         .map_err(map_strided)?;
         let operand = erased_ref(&raw)?;
@@ -911,6 +870,10 @@ fn index_select_gather(
     Ok((indices, config))
 }
 
+fn complete_empty_target<T: Element>(y: &mut Target<'_>) -> Result<(), Error> {
+    write_target::<T>(y, |_, _, _| Ok(()))
+}
+
 fn run_index_select_typed<T: KernelStorageElement + Element>(
     raw: RawStridedRef<'_, T>,
     axis: isize,
@@ -920,6 +883,9 @@ fn run_index_select_typed<T: KernelStorageElement + Element>(
 ) -> Result<(), Error> {
     let axis = normalize_axis(axis, raw.dims().len())?;
     let (indices, config) = index_select_gather(raw.dims(), axis, positions)?;
+    if y.layout().dims().contains(&0) {
+        return complete_empty_target::<T>(y);
+    }
     execute_gather_owned(&raw, &indices, &[positions.len(), 1], &config, y, exec)
 }
 
@@ -1374,6 +1340,9 @@ fn run_take_along_axis_typed<T: KernelStorageElement + Element>(
     let rank = operand_shape.len();
     if index_shape.len() != rank {
         return Err(Error::Shape);
+    }
+    if y.layout().dims().contains(&0) {
+        return complete_empty_target::<T>(y);
     }
     let batch_dims: Vec<usize> = (0..rank)
         .filter(|&dim| {

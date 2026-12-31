@@ -1,8 +1,8 @@
 //! Dynamic-extent operations: runtime truncation and padding to a reference.
 
 use strided_kernel::{
-    col_major_strides, ErasedRawStridedPtr, ErasedRawStridedUninitMut, ErasedSlicePlan, Exec,
-    KernelStorageElement, RawStridedRef,
+    ErasedRawStridedPtr, ErasedRawStridedUninitMut, ErasedSlicePlan, Exec, KernelStorageElement,
+    RawStridedRef,
 };
 
 use crate::host::{erased_ref, map_strided, normalize_axis, prepare, with_host_exec, write_target};
@@ -146,13 +146,12 @@ fn run_dynamic_truncate<T: KernelStorageElement + Element>(
     let rank = raw.dims().len();
     let starts = vec![0usize; rank];
     let strides = vec![1usize; rank];
-    let out_strides = col_major_strides(y.layout().dims());
     let plan = ErasedSlicePlan::compile(
         <T as KernelStorageElement>::DTYPE,
         raw.dims(),
         raw.strides(),
         y.layout().dims(),
-        &out_strides,
+        y.layout().strides(),
         &starts,
         limits,
         &strides,
@@ -213,7 +212,9 @@ impl Op for PadToMatch {
             return Err(Error::Unsupported);
         }
         let axis = normalize_axis(self.axis, operand.dims.len())?;
-        normalize_axis(self.axis, reference.dims.len())?;
+        if axis >= reference.dims.len() {
+            return Err(Error::Shape);
+        }
         let mut dims: Vec<Dim> = operand.dims.iter().copied().collect();
         dims[axis] = cx.max(operand.dims[axis], reference.dims[axis])?;
         y.push(Meta::new(operand.dtype, Dims::from(&dims[..])));
@@ -236,9 +237,7 @@ impl Op for PadToMatch {
         let view = prepared.view();
         let dims = view.layout().dims();
         let axis = normalize_axis(self.axis, dims.len())?;
-        let reference_axis = *reference_dims
-            .get(normalize_axis(self.axis, reference_dims.len())?)
-            .ok_or(Error::Shape)?;
+        let reference_axis = *reference_dims.get(axis).ok_or(Error::Shape)?;
         let current = dims[axis];
         let mut low = vec![0i64; dims.len()];
         let mut high = vec![0i64; dims.len()];
