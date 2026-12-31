@@ -136,10 +136,13 @@ pub(crate) fn run<K: Kernel>(op: &K, call: Call<'_>) -> Result<(), Error> {
 /// refuses a call that asks for one before it writes to any destination.
 #[inline]
 pub(crate) fn overwrite_only(target: &EngineTarget, y: &[TargetMeta<'_>]) -> Support {
-    if !target.is_host() || y.iter().any(|y| y.mode != TargetMode::Overwrite) {
+    if !target.is_host() {
         Support::Unsupported
     } else if y.iter().all(TargetMeta::is_compact_overwrite) {
+        // First, because it answers for every fresh output.
         Support::Native
+    } else if y.iter().any(|y| y.mode != TargetMode::Overwrite) {
+        Support::Unsupported
     } else {
         Support::WithTemporary
     }
@@ -202,16 +205,28 @@ pub(crate) fn same_batch(cx: &mut Shapes, a: &[Dim], b: &[Dim]) -> Result<(), Er
     a.iter().zip(b).try_for_each(|(&a, &b)| cx.same(a, b))
 }
 
+/// The smaller extent of a matrix. Equal extents need no question to `cx`,
+/// which is a call into the core.
+#[inline]
+pub(crate) fn min_extent(cx: &mut Shapes, m: Dim, n: Dim) -> Result<Dim, Error> {
+    if m == n && m.concrete().is_some() {
+        return Ok(m);
+    }
+    cx.min(m, n)
+}
+
 /// Adds `[m, n, batch...]` with the batch of the matrices `x`.
 ///
 /// The record is changed where it stays: copying one whose parts were just
-/// written costs more than the rest of the shape rule.
+/// written costs more than the rest of the shape rule. Extents that `x` has
+/// already are not written again.
 #[inline]
 pub(crate) fn push_matrix(y: &mut Metas, x: &Meta, m: Dim, n: Dim) {
     y.push_like(x);
-    if let Some(Meta { dims, .. }) = y.last_mut() {
-        dims[0] = m;
-        dims[1] = n;
+    if x.dims[..2] != [m, n] {
+        if let Some(Meta { dims, .. }) = y.last_mut() {
+            dims[..2].copy_from_slice(&[m, n]);
+        }
     }
 }
 
@@ -219,8 +234,10 @@ pub(crate) fn push_matrix(y: &mut Metas, x: &Meta, m: Dim, n: Dim) {
 #[inline]
 pub(crate) fn push_vector(y: &mut Metas, x: &Meta, n: Dim, dtype: DType) {
     y.push(Meta::new(dtype, Dims::from(&x.dims[1..])));
-    if let Some(Meta { dims, .. }) = y.last_mut() {
-        dims[0] = n;
+    if x.dims[1] != n {
+        if let Some(Meta { dims, .. }) = y.last_mut() {
+            dims[0] = n;
+        }
     }
 }
 
@@ -237,8 +254,11 @@ pub(crate) fn provide<R>(
     kernel: impl FnOnce(&mut Exec<'_>, Workspace<'_>) -> Result<R, Error>,
 ) -> Result<R, Error> {
     e.with_exec(|token, work| {
+        // Before the token moves: a call between its arguments would make the
+        // compiler copy the 200 bytes of the token twice.
+        let policy = BatchPolicy::default();
         // No arena: every call of the provider here borrows its workspace.
-        let mut exec = Exec::from_token(token, None, BatchPolicy::default());
+        let mut exec = Exec::from_token(token, None, policy);
         kernel(&mut exec, work)
     })
 }
@@ -280,12 +300,20 @@ pub(crate) fn contiguous_view<'a>(x: &Operand<'a>) -> Option<View<'a>> {
     Some(view)
 }
 
+/// The error for a scratch size that no allocation can have. It is made only
+/// when it is returned: an [`Error`] that is made for `ok_or` is dropped again
+/// in every call that succeeds.
+#[cold]
+fn no_memory() -> Error {
+    Error::Tensor(TensorError::HostAllocation)
+}
+
 /// Bytes of one part of the scratch for `len` elements.
 #[inline]
 pub(crate) fn part<T>(len: usize) -> Result<usize, Error> {
     len.checked_mul(size_of::<T>())
         .and_then(|bytes| bytes.checked_next_multiple_of(LINE))
-        .ok_or(Error::Tensor(TensorError::HostAllocation))
+        .ok_or_else(no_memory)
 }
 
 /// A part of the scratch, not initialised.
@@ -369,7 +397,7 @@ pub(crate) fn run_with_parts<const N: usize, R>(
     let parts_total = parts
         .iter()
         .try_fold(0_usize, |sum, &bytes| sum.checked_add(bytes))
-        .ok_or(Error::Tensor(TensorError::HostAllocation))?;
+        .ok_or_else(no_memory)?;
     let bytes = work.byte_scratch_at_least(parts_total)?;
     let (slices, workspace) = split_parts(bytes, parts);
     match attempt(exec, slices, workspace) {
@@ -395,9 +423,7 @@ fn retry_with_parts<const N: usize, R>(
     mut attempt: impl FnMut(&mut Exec<'_>, [Bytes<'_>; N], Bytes<'_>) -> Result<R, AttemptError>,
 ) -> Result<R, Error> {
     loop {
-        let total = parts_total
-            .checked_add(needed)
-            .ok_or(Error::Tensor(TensorError::HostAllocation))?;
+        let total = parts_total.checked_add(needed).ok_or_else(no_memory)?;
         let bytes = work.byte_scratch_at_least(total)?;
         let (slices, workspace) = split_parts(bytes, parts);
         match attempt(exec, slices, workspace) {
@@ -423,7 +449,7 @@ pub(crate) fn scratch<'w, const N: usize>(
     let total = parts
         .iter()
         .try_fold(workspace, |sum, &bytes| sum.checked_add(bytes))
-        .ok_or(Error::Tensor(TensorError::HostAllocation))?;
+        .ok_or_else(no_memory)?;
     let bytes = work.byte_scratch(total)?;
     Ok(split_parts(bytes, parts))
 }
@@ -436,9 +462,7 @@ pub(crate) fn elements<T: Copy>(
 ) -> Result<&mut [MaybeUninit<T>], Error> {
     // SAFETY: `MaybeUninit<T>` accepts any bytes, and it has no destructor.
     let (_, values, _) = unsafe { bytes.align_to_mut::<MaybeUninit<T>>() };
-    values
-        .get_mut(..len)
-        .ok_or(Error::Tensor(TensorError::HostAllocation))
+    values.get_mut(..len).ok_or_else(no_memory)
 }
 
 /// The first `len` elements of a part of the scratch, all set to `value`.
@@ -760,7 +784,7 @@ impl<'g, T: Element> Slots<'g, T> {
     #[inline]
     pub(crate) unsafe fn written(&mut self) -> &mut [T] {
         // SAFETY: the caller vouches for the values.
-        unsafe { &mut *(std::ptr::from_mut(self.slots()) as *mut [T]) }
+        unsafe { written(self.slots()) }
     }
 
     /// Finishes the target.
@@ -822,6 +846,17 @@ pub(crate) unsafe fn assume_init<T>(values: &[MaybeUninit<T>]) -> &[T] {
     // SAFETY: `MaybeUninit<T>` has the layout of `T`; the caller vouches for
     // the values.
     unsafe { &*(std::ptr::from_ref(values) as *const [T]) }
+}
+
+/// As [`assume_init`], for results that are changed in place.
+///
+/// # Safety
+/// Every element is initialised.
+#[inline]
+pub(crate) unsafe fn written<T>(values: &mut [MaybeUninit<T>]) -> &mut [T] {
+    // SAFETY: `MaybeUninit<T>` has the layout of `T`; the caller vouches for
+    // the values.
+    unsafe { &mut *(std::ptr::from_mut(values) as *mut [T]) }
 }
 
 #[cfg(test)]
