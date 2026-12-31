@@ -424,7 +424,17 @@ impl LinalgBackend for CpuEngine {
 
     fn qr(&mut self, input: &Tensor) -> tenferro_tensor::Result<Qr<Tensor>> {
         let input = &host_operand("qr", input)?;
-        self.with_linalg_pool(|exec, buffers| qr_entered(exec, buffers, input))
+        self.with_linalg_pool(|exec, buffers| qr_entered(exec, buffers, input, false))
+    }
+
+    fn qr_with_options(
+        &mut self,
+        input: &Tensor,
+        options: crate::QrOptions,
+    ) -> tenferro_tensor::Result<Qr<Tensor>> {
+        let positive = options.gauge == crate::QrGauge::PositiveDiagonal;
+        let input = &host_operand("qr", input)?;
+        self.with_linalg_pool(|exec, buffers| qr_entered(exec, buffers, input, positive))
     }
 
     fn qr_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Qr<Tensor>> {
@@ -432,10 +442,28 @@ impl LinalgBackend for CpuEngine {
         ensure_supported_linalg_dtype("qr", input.dtype())?;
         self.with_linalg_pool(move |exec, buffers| {
             if faer_strided_host_ok(&input) {
-                return qr_faer_view_entered(exec, buffers, input);
+                return qr_faer_view_entered(exec, buffers, input, false);
             }
             with_owned_layout(exec, buffers, "qr", input, |input, buffers, exec| {
-                qr_entered(exec, buffers, input)
+                qr_entered(exec, buffers, input, false)
+            })
+        })
+    }
+
+    fn qr_with_options_read(
+        &mut self,
+        input: TensorRead<'_>,
+        options: crate::QrOptions,
+    ) -> tenferro_tensor::Result<Qr<Tensor>> {
+        let positive = options.gauge == crate::QrGauge::PositiveDiagonal;
+        let input = input.try_host("qr")?;
+        ensure_supported_linalg_dtype("qr", input.dtype())?;
+        self.with_linalg_pool(move |exec, buffers| {
+            if faer_strided_host_ok(&input) {
+                return qr_faer_view_entered(exec, buffers, input, positive);
+            }
+            with_owned_layout(exec, buffers, "qr", input, |input, buffers, exec| {
+                qr_entered(exec, buffers, input, positive)
             })
         })
     }
@@ -1706,6 +1734,7 @@ fn qr_entered(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     input: &HostOperand<'_>,
+    positive: bool,
 ) -> tenferro_tensor::Result<Qr<Tensor>> {
     {
         {
@@ -1718,6 +1747,7 @@ fn qr_entered(
                         input
                             .as_typed::<f32>()
                             .ok_or_else(|| unsupported_dtype("qr", input.dtype()))?,
+                        positive,
                     )
                     .map(qr_erased),
                     #[cfg(feature = "dtype-f64")]
@@ -1727,6 +1757,7 @@ fn qr_entered(
                         input
                             .as_typed::<f64>()
                             .ok_or_else(|| unsupported_dtype("qr", input.dtype()))?,
+                        positive,
                     )
                     .map(qr_erased),
                     #[cfg(feature = "dtype-c32")]
@@ -1736,6 +1767,7 @@ fn qr_entered(
                         input
                             .as_typed::<Complex32>()
                             .ok_or_else(|| unsupported_dtype("qr", input.dtype()))?,
+                        positive,
                     )
                     .map(qr_erased),
                     #[cfg(feature = "dtype-c64")]
@@ -1745,6 +1777,7 @@ fn qr_entered(
                         input
                             .as_typed::<Complex64>()
                             .ok_or_else(|| unsupported_dtype("qr", input.dtype()))?,
+                        positive,
                     )
                     .map(qr_erased),
                     _ => Err(unsupported_dtype("qr", input.dtype())),
@@ -2473,16 +2506,25 @@ fn qr_faer_view_entered(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     input: HostOperand<'_>,
+    positive: bool,
 ) -> tenferro_tensor::Result<Qr<Tensor>> {
     match input {
         #[cfg(feature = "dtype-f32")]
-        TensorView::F32(view) => linalg::faer_linalg::qr(exec, buffers, &view).map(qr_erased),
+        TensorView::F32(view) => {
+            linalg::faer_linalg::qr(exec, buffers, &view, positive).map(qr_erased)
+        }
         #[cfg(feature = "dtype-f64")]
-        TensorView::F64(view) => linalg::faer_linalg::qr(exec, buffers, &view).map(qr_erased),
+        TensorView::F64(view) => {
+            linalg::faer_linalg::qr(exec, buffers, &view, positive).map(qr_erased)
+        }
         #[cfg(feature = "dtype-c32")]
-        TensorView::C32(view) => linalg::faer_linalg::qr(exec, buffers, &view).map(qr_erased),
+        TensorView::C32(view) => {
+            linalg::faer_linalg::qr(exec, buffers, &view, positive).map(qr_erased)
+        }
         #[cfg(feature = "dtype-c64")]
-        TensorView::C64(view) => linalg::faer_linalg::qr(exec, buffers, &view).map(qr_erased),
+        TensorView::C64(view) => {
+            linalg::faer_linalg::qr(exec, buffers, &view, positive).map(qr_erased)
+        }
         unsupported => Err(unsupported_dtype("qr", unsupported.dtype())),
     }
 }

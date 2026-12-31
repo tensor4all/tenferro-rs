@@ -132,7 +132,10 @@ impl<'a, T: KernelStorageElement> OperandSpec<'a, T> {
 ///
 /// Writing every slot overwrites the old value without reading it, which is
 /// exactly what a full-overwrite destination allows.
-pub(crate) fn uninit_slice<T>(values: &mut [T]) -> &mut [MaybeUninit<T>] {
+///
+/// # Safety
+/// The caller must write every slot before any of the returned slots is read.
+pub(crate) unsafe fn uninit_slice<T>(values: &mut [T]) -> &mut [MaybeUninit<T>] {
     // SAFETY: `MaybeUninit<T>` has the same size and alignment as `T`, and every
     // initialised `T` is a valid `MaybeUninit<T>`.
     unsafe { &mut *(std::ptr::from_mut(values) as *mut [MaybeUninit<T>]) }
@@ -152,7 +155,8 @@ pub(crate) fn write_target<T: Element>(
         unsafe { guard.finish() };
     } else {
         let mut guard = y.acquire_mut::<T>()?;
-        let values = uninit_slice(guard.as_mut_slice());
+        // SAFETY: `write` fills every logical slot before `guard.finish()`.
+        let values = unsafe { uninit_slice(guard.as_mut_slice()) };
         write(values, dims.as_slice(), strides.as_slice())?;
         // SAFETY (K2): `write` filled every logical element of the target.
         unsafe { guard.finish() };

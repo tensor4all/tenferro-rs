@@ -1,0 +1,73 @@
+# Nightly release-optimized CPU test suite (tenferro-rs#3488). The pull request
+# CI runs under [profile.ci] (opt-level 0, debug assertions and overflow checks
+# on); this workflow runs the same CPU test selection under release semantics.
+name: Nightly release tests
+
+on:
+  schedule:
+    # 04:43 JST (19:43 UTC). Distinct from the other nightly workflows:
+    # oracle replay 17:37 UTC, CI 18:47 UTC, PR workspace tests 18:23 UTC.
+    - cron: "43 19 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-tests:
+    name: Release-optimized CPU tests
+    runs-on: ubuntu-24.04
+    # Provisional cap for the first runs; tighten to the observed wall time
+    # plus 30% once the nightly has run.
+    timeout-minutes: 240
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/../target-release-nightly
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-rust-ubuntu24
+          workspaces: |
+            . -> ../target-release-nightly
+          shared-key: release-nightly
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@nextest
+      - name: Refuse build-time ISA flags (AGENTS.md)
+        run: python3 scripts/ci/check_build_env.py --workflow nightly-release.yml --job release-tests
+      - name: Run release-optimized CPU tests
+        run: python3 scripts/ci/run_profile.py workspace-faer-release
+      - name: Log target disk usage
+        if: always()
+        run: |
+          set -euo pipefail
+          du -sh "${CARGO_TARGET_DIR}" || true
+          df -h "${CARGO_TARGET_DIR}" || df -h .
+
+  notify-failure:
+    name: Report or clear the nightly failure issue
+    needs: release-tests
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Report or clear the failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HEAD_SHA: ${{ github.sha }}
+          TEST_RESULT: ${{ needs.release-tests.result }}
+        run: bash scripts/ci/report_nightly_release.sh

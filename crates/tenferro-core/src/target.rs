@@ -2,8 +2,7 @@
 
 use std::{fmt, mem::MaybeUninit, num::NonZeroU64, ptr};
 
-use strided_basic::{replay_map_raw, replay_map_raw_uninit, CopyPlan, Exec};
-use strided_view::{RawStridedMut, RawStridedRef};
+use strided_basic::{replay_map_raw, replay_map_raw_fused, Exec};
 
 use crate::{
     engine::Placement,
@@ -515,6 +514,25 @@ impl<'a> Target<'a> {
         })
     }
 
+    /// Writes `x[i]` to each element `i` and finishes the target.
+    #[inline]
+    pub(crate) fn copy_source<T: Element>(
+        &mut self,
+        x: Source<'_, T>,
+        exec: Exec<'_>,
+    ) -> Result<(), Error> {
+        if self.is_fresh() {
+            let guard = self.acquire_fresh::<T>()?;
+            copy(x, guard.values, guard.layout, exec)?;
+            guard.state.finish();
+        } else {
+            let guard = self.acquire_mut::<T>()?;
+            copy(x, guard.values, guard.layout, exec)?;
+            guard.state.finish();
+        }
+        Ok(())
+    }
+
     /// Puts the elements of `x` into this compact target, in column-major
     /// order and conjugated if the operand says so, lets `update` transform
     /// them in place, and finishes the target.
@@ -599,86 +617,133 @@ unsafe fn assume_init_mut<T>(values: &mut [MaybeUninit<T>]) -> &mut [T] {
 }
 
 /// A place for one element: initialised, or not yet.
-pub(crate) trait Slot<T: Copy>: Sized {
-    /// Runs a compiled copy plan into the slots.
-    fn copy_plan(
-        plan: &CopyPlan,
-        dst_layout: &Layout,
-        slots: &mut [Self],
-        src: &RawStridedRef<'_, T>,
-        exec: Exec<'_>,
-    ) -> Result<(), Error>;
-
-    /// Copies and conjugates the source into the slots.
-    fn conj_plan(
-        dst_layout: &Layout,
-        slots: &mut [Self],
-        src: &RawStridedRef<'_, T>,
-        exec: Exec<'_>,
-    ) -> Result<(), Error>;
+pub(crate) trait Slot<T>: Copy + Send + Sync {
+    fn put(&mut self, value: T);
+    /// Puts a slice of equal length.
+    fn copy(slots: &mut [Self], values: &[T]);
 }
 
 impl<T: Element> Slot<T> for T {
-    fn copy_plan(
-        plan: &CopyPlan,
-        dst_layout: &Layout,
-        slots: &mut [Self],
-        src: &RawStridedRef<'_, T>,
-        exec: Exec<'_>,
-    ) -> Result<(), Error> {
-        let mut dst = RawStridedMut::new(slots, dst_layout.dims(), dst_layout.strides(), 0)
-            .map_err(TensorError::from)?;
-        plan.execute(&mut dst, src, exec)
-            .map_err(TensorError::from)?;
-        Ok(())
+    #[inline]
+    fn put(&mut self, value: T) {
+        *self = value;
     }
 
-    fn conj_plan(
-        dst_layout: &Layout,
-        slots: &mut [Self],
-        src: &RawStridedRef<'_, T>,
-        exec: Exec<'_>,
-    ) -> Result<(), Error> {
-        let mut dst = RawStridedMut::new(slots, dst_layout.dims(), dst_layout.strides(), 0)
-            .map_err(TensorError::from)?;
-        replay_map_raw(
-            &mut dst,
-            src,
-            |dst: &mut T, value: T| *dst = value.conjugate(),
-            exec,
-        )
-        .map_err(TensorError::from)?;
-        Ok(())
+    #[inline]
+    fn copy(slots: &mut [Self], values: &[T]) {
+        slots.copy_from_slice(values);
     }
 }
 
 impl<T: Element> Slot<T> for MaybeUninit<T> {
-    fn copy_plan(
-        plan: &CopyPlan,
-        dst_layout: &Layout,
-        slots: &mut [Self],
-        src: &RawStridedRef<'_, T>,
-        exec: Exec<'_>,
-    ) -> Result<(), Error> {
-        let mut dst = RawStridedMut::new(slots, dst_layout.dims(), dst_layout.strides(), 0)
-            .map_err(TensorError::from)?;
-        plan.execute_uninit(&mut dst, src, exec)
-            .map_err(TensorError::from)?;
-        Ok(())
+    #[inline]
+    fn put(&mut self, value: T) {
+        self.write(value);
     }
 
-    fn conj_plan(
-        dst_layout: &Layout,
-        slots: &mut [Self],
-        src: &RawStridedRef<'_, T>,
-        exec: Exec<'_>,
-    ) -> Result<(), Error> {
-        let mut dst = RawStridedMut::new(slots, dst_layout.dims(), dst_layout.strides(), 0)
-            .map_err(TensorError::from)?;
-        replay_map_raw_uninit(&mut dst, src, |value: T| value.conjugate(), exec)
-            .map_err(TensorError::from)?;
-        Ok(())
+    #[inline]
+    fn copy(slots: &mut [Self], values: &[T]) {
+        slots.write_copy_of_slice(values);
     }
+}
+
+/// Up to this many elements a loop is faster than handing parts of it to other
+/// threads.
+const DIRECT: usize = 4096;
+
+/// Up to this many elements a traversal takes the axes as they are.
+const FUSE: usize = 64;
+
+/// The elements that [`zip`] reads.
+#[derive(Clone, Copy)]
+pub(crate) struct Source<'a, T> {
+    layout: &'a Layout,
+    values: &'a [T],
+}
+
+impl<'a, T: Element> Source<'a, T> {
+    /// Checks everything about the operand, so that a caller can do so before it
+    /// acquires the target.
+    #[inline]
+    pub(crate) fn new(x: View<'a>, dims: &[usize]) -> Result<Self, Error> {
+        let layout = x.layout();
+        if layout.dims() != dims {
+            return Err(Error::Shape);
+        }
+        let values = x.tensor().readable_span::<T>()?;
+        Ok(Self { layout, values })
+    }
+
+    /// Whether one loop over both spans is right and fast enough. The spans then
+    /// have equal lengths.
+    #[inline]
+    fn is_direct(&self, y: &Layout, exec: &Exec<'_>) -> bool {
+        (exec.is_serial() || self.values.len() <= DIRECT) && self.layout.is_dense_like(y)
+    }
+}
+
+/// Calls `update(&mut y[i], x[i])` for each logical index `i`. `out` is the span
+/// of the layout `y`, which repeats no element.
+///
+/// Elements that lie in the same order on both sides need no traversal, and a
+/// small block would pay more for one than for its elements. All callers come
+/// here, so an element gets the same arithmetic on every way.
+#[inline]
+pub(crate) fn zip<T: Element, S: Copy + Send + Sync>(
+    x: Source<'_, T>,
+    out: &mut [S],
+    y: &Layout,
+    exec: Exec<'_>,
+    update: impl Fn(&mut S, T) + Send + Sync,
+) -> Result<(), Error> {
+    if x.is_direct(y, &exec) {
+        for (slot, &value) in out.iter_mut().zip(x.values) {
+            update(slot, value);
+        }
+        return Ok(());
+    }
+    replay(x, out, y, exec, update)
+}
+
+/// [`zip`] that puts each element as it is.
+#[inline]
+fn copy<T: Element, S: Slot<T>>(
+    x: Source<'_, T>,
+    out: &mut [S],
+    y: &Layout,
+    exec: Exec<'_>,
+) -> Result<(), Error> {
+    if x.is_direct(y, &exec) {
+        S::copy(out, x.values);
+        return Ok(());
+    }
+    replay(x, out, y, exec, |slot: &mut S, value: T| slot.put(value))
+}
+
+/// [`zip`] for layouts that differ, or for several threads.
+#[inline(never)]
+fn replay<T: Element, S: Copy + Send + Sync>(
+    x: Source<'_, T>,
+    out: &mut [S],
+    y: &Layout,
+    exec: Exec<'_>,
+    update: impl Fn(&mut S, T) + Send + Sync,
+) -> Result<(), Error> {
+    let src = x
+        .layout
+        .raw_span_ref(x.values, x.layout.span().start)
+        .map_err(TensorError::from)?;
+    let mut dst = y
+        .raw_span_mut(out, y.span().start)
+        .map_err(TensorError::from)?;
+    // Neither makes a plan, which would be used once. To fuse the axes costs
+    // about as much as to copy a hundred elements.
+    let replayed = if y.element_count() <= FUSE {
+        replay_map_raw(&mut dst, &src, update, exec)
+    } else {
+        replay_map_raw_fused(&mut dst, &src, update, exec)
+    };
+    Ok(replayed.map_err(TensorError::from)?)
 }
 
 /// Puts every logical element of `x` into `out`, in column-major order.
@@ -693,18 +758,22 @@ pub(crate) fn gather<T: Element, S: Slot<T>>(
     if layout.element_count() != out.len() {
         return Err(Error::Shape);
     }
-    let values = x.tensor().readable_span::<T>()?;
-    let src = layout
-        .raw_span_ref(values, layout.span().start)
-        .map_err(TensorError::from)?;
-    let dst_layout = Layout::compact(layout.dims()).map_err(TensorError::from)?;
     let exec = Exec::serial();
-    if conj {
-        S::conj_plan(&dst_layout, out, &src, exec)
+    // The compact layout of `out` is that of `x` if `x` is contiguous.
+    let compact;
+    let y = if layout.is_contiguous() {
+        layout
     } else {
-        let plan = CopyPlan::compile(dst_layout.dims(), dst_layout.strides(), layout.strides())
-            .map_err(TensorError::from)?;
-        S::copy_plan(&plan, &dst_layout, out, &src, exec)
+        compact = Layout::compact(layout.dims()).map_err(TensorError::from)?;
+        &compact
+    };
+    let x = Source::new(x, y.dims())?;
+    if conj {
+        zip(x, out, y, exec, |slot: &mut S, value: T| {
+            slot.put(value.conjugate())
+        })
+    } else {
+        copy(x, out, y, exec)
     }
 }
 
@@ -746,15 +815,19 @@ impl<T: Element> FreshGuard<'_, T> {
         self.values
     }
 
-    /// The checked mutable descriptor of the span, for a prepared strided plan.
+    /// Writes `value(x[i])` to each element `i` and finishes the target.
     #[inline]
-    pub(crate) fn raw_mut(&mut self) -> Result<RawStridedMut<'_, MaybeUninit<T>>, Error> {
-        let layout = &*self.layout;
-        let start = layout.span().start;
-        layout
-            .raw_span_mut(self.values, start)
-            .map_err(TensorError::from)
-            .map_err(Error::from)
+    pub(crate) fn write_from(
+        self,
+        x: Source<'_, T>,
+        exec: Exec<'_>,
+        value: impl Fn(T) -> T + Send + Sync,
+    ) -> Result<(), Error> {
+        zip(x, self.values, self.layout, exec, |slot, x: T| {
+            slot.write(value(x));
+        })?;
+        self.state.finish();
+        Ok(())
     }
 
     /// Sets the actual extents of a bounded output, once (O3). The output
@@ -925,14 +998,18 @@ impl<T: Element> WriteGuard<'_, T> {
         self.layout
     }
 
-    /// The checked mutable descriptor of the span, for a prepared strided plan.
+    /// Calls `update(&mut y[i], x[i])` for each element `i` and finishes the
+    /// target.
     #[inline]
-    pub(crate) fn raw_mut(&mut self) -> Result<RawStridedMut<'_, T>, Error> {
-        let start = self.layout.span().start;
-        self.layout
-            .raw_span_mut(self.values, start)
-            .map_err(TensorError::from)
-            .map_err(Error::from)
+    pub(crate) fn update_from(
+        self,
+        x: Source<'_, T>,
+        exec: Exec<'_>,
+        update: impl Fn(&mut T, T) + Send + Sync,
+    ) -> Result<(), Error> {
+        zip(x, self.values, self.layout, exec, update)?;
+        self.state.finish();
+        Ok(())
     }
 
     /// Declares that every logical element is updated (K2).

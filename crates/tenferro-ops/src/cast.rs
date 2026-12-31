@@ -1,7 +1,11 @@
 //! Checked and explicit dtype conversions.
 
+use std::mem::MaybeUninit;
+
+use num_complex::{Complex32, Complex64};
 use strided_kernel::{
-    ErasedRawStridedPtr, ErasedRawStridedRef, ErasedRawStridedUninitMut, Exec, KernelStorageElement,
+    ErasedRawStridedPtr, ErasedRawStridedRef, ErasedRawStridedUninitMut, Exec,
+    KernelStorageElement, StridedView, StridedViewMut,
 };
 
 use crate::host::{map_strided, with_host_exec, write_target};
@@ -192,13 +196,31 @@ fn run_conversion(x: &[Operand<'_>], y: &mut [Target<'_>], exec: Exec<'_>) -> Re
     let Operand::Read { view, conj } = *operand else {
         return Err(Error::Unsupported);
     };
-    if conj {
-        return Err(Error::Unsupported);
-    }
-    run_cast_view(view, target, exec)
+    run_cast_view(view, conj, target, exec)
 }
 
-fn run_cast_view(input: View<'_>, y: &mut Target<'_>, exec: Exec<'_>) -> Result<(), Error> {
+fn run_cast_view(
+    input: View<'_>,
+    conj: bool,
+    y: &mut Target<'_>,
+    exec: Exec<'_>,
+) -> Result<(), Error> {
+    if conj
+        && matches!(input.dtype(), DType::C32 | DType::C64)
+        && matches!(y.dtype(), DType::C32 | DType::C64)
+    {
+        return run_conjugated_complex_cast(input, y, exec);
+    }
+    // A real output only reads the real part (or tests non-zero), which
+    // conjugation leaves unchanged; non-complex inputs never carry `conj`.
+    run_cast_view_unconjugated(input, y, exec)
+}
+
+fn run_cast_view_unconjugated(
+    input: View<'_>,
+    y: &mut Target<'_>,
+    exec: Exec<'_>,
+) -> Result<(), Error> {
     macro_rules! arm {
         ($ty:ty) => {
             run_cast_typed::<$ty>(input, y, exec)
@@ -239,6 +261,46 @@ fn run_cast_typed<InT: KernelStorageElement + Element>(
         DType::Bool => cast_into_out::<bool>(&src, y, exec),
         DType::C32 => cast_into_out::<num_complex::Complex32>(&src, y, exec),
         DType::C64 => cast_into_out::<num_complex::Complex64>(&src, y, exec),
+        _ => Err(Error::Unsupported),
+    }
+}
+
+fn run_conjugated_complex_cast(
+    input: View<'_>,
+    y: &mut Target<'_>,
+    exec: Exec<'_>,
+) -> Result<(), Error> {
+    macro_rules! arm {
+        ($in_ty:ty, $out_ty:ty, $conv:expr) => {{
+            let guard = input.map()?;
+            let view = guard.host::<$in_ty>()?;
+            let src =
+                StridedView::<$in_ty>::new(view.data(), view.dims(), view.strides(), view.offset())
+                    .map_err(map_strided)?
+                    .conj();
+            let conv = $conv;
+            write_target::<$out_ty>(y, |dest, dims, strides| {
+                let mut dst = StridedViewMut::<MaybeUninit<$out_ty>>::new(dest, dims, strides, 0)
+                    .map_err(map_strided)?;
+                strided_kernel::map_into(
+                    &mut dst,
+                    &src,
+                    |value| MaybeUninit::new(conv(value)),
+                    exec,
+                )
+                .map_err(map_strided)
+            })
+        }};
+    }
+    match (input.dtype(), y.dtype()) {
+        (DType::C32, DType::C32) => arm!(Complex32, Complex32, |z: Complex32| z),
+        (DType::C32, DType::C64) => arm!(Complex32, Complex64, |z: Complex32| {
+            Complex64::new(z.re as f64, z.im as f64)
+        }),
+        (DType::C64, DType::C32) => arm!(Complex64, Complex32, |z: Complex64| {
+            Complex32::new(z.re as f32, z.im as f32)
+        }),
+        (DType::C64, DType::C64) => arm!(Complex64, Complex64, |z: Complex64| z),
         _ => Err(Error::Unsupported),
     }
 }

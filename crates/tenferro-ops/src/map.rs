@@ -1357,17 +1357,31 @@ fn run_pow_or_xlogy(
             let sb = OperandSpec::from_view(&vb, out_dims.as_slice())?;
             let sa = sa.strided_view()?;
             let sb = sb.strided_view()?;
-            if check_negative
-                && strided_kernel::reduce(
-                    &sb,
-                    |value: $ty| PowElem::is_negative_exponent(value),
-                    |left, right| left || right,
-                    false,
-                    exec.reborrow(),
-                )
-                .map_err(map_strided)?
-            {
-                return Err(Error::Unsupported);
+            if check_negative {
+                let scalar_negative = if vb.dims().is_empty() {
+                    PowElem::is_negative_exponent(
+                        StridedView::<$ty>::new(vb.data(), vb.dims(), vb.strides(), vb.offset())
+                            .map_err(map_strided)?
+                            .get(&[]),
+                    )
+                } else {
+                    false
+                };
+                let has_negative = if scalar_negative {
+                    true
+                } else {
+                    strided_kernel::reduce(
+                        &sb,
+                        |value: $ty| PowElem::is_negative_exponent(value),
+                        |left, right| left || right,
+                        false,
+                        exec.reborrow(),
+                    )
+                    .map_err(map_strided)?
+                };
+                if has_negative {
+                    return Err(Error::Unsupported);
+                }
             }
             let f = move |left: $ty, right: $ty| -> $ty {
                 let left = if conj_a {

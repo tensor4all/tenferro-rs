@@ -4060,6 +4060,14 @@ impl EagerRuntime {
         })
     }
 
+    /// This runtime's AD rules and transform cache.
+    pub(crate) fn subprogram_ad(&self) -> crate::semantic_extension::SubprogramAd<'_> {
+        crate::semantic_extension::SubprogramAd::new(
+            &self.semantic_extension_rules,
+            Some(self.ad_transform_cache.as_ref()),
+        )
+    }
+
     /// Return the AD transform cache retention limits.
     ///
     /// # Examples
@@ -4942,7 +4950,7 @@ fn semantic_eager_vjp_many(
                 source.frozen(),
                 &active_inputs,
                 &active_outputs,
-                &ctx.semantic_extension_rules,
+                ctx.subprogram_ad(),
                 &(1..source.outputs().len()).collect::<Vec<_>>(),
             )
             .map_err(|source| {

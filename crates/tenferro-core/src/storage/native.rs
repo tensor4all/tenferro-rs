@@ -16,8 +16,13 @@ use crate::tensor::{DType, Element, TensorError};
 const ALIGN: usize = 64;
 /// Bounds the scan for a block; the byte limit bounds the memory.
 const MAX_IDLE: usize = 32;
-/// Largest block of the lock-free slot, taken out of the byte limit.
+/// Lock-free slots: one for each output that the entry keeps inline, so that a
+/// warm call with up to four outputs does not lock.
+const SLOTS: usize = 4;
+/// Largest block of a slot.
 const SLOT_BYTES: usize = 64 << 10;
+/// What the slots can hold together, taken out of the byte limit.
+const ALL_SLOTS_BYTES: usize = SLOTS * SLOT_BYTES;
 
 /// A caller-owned cache of native host allocations.
 ///
@@ -43,10 +48,10 @@ struct Handle(Arc<Shared>);
 
 /// What a block needs to find its way back.
 struct Shared {
-    /// The last small block, null if there is none, or [`CLOSED`]. A block is
+    /// Small blocks. A slot is null if it is empty, or [`CLOSED`]. A block is
     /// put here without the lock. It is taken out or looked at only under the
     /// lock, or by an exclusive borrow of the only [`HostPool`].
-    slot: AtomicPtr<Block>,
+    slots: [AtomicPtr<Block>; SLOTS],
     idle: Mutex<Idle>,
     max_bytes: usize,
 }
@@ -61,7 +66,7 @@ struct Idle {
     closed: bool,
 }
 
-/// Marks the slot of a closed pool. It is never dereferenced.
+/// Marks the slots of a closed pool. It is never dereferenced.
 const CLOSED: *mut Block = ptr::without_provenance_mut(1);
 
 /// Counters of a [`HostPool`].
@@ -92,7 +97,7 @@ impl HostPool {
     /// ```
     pub fn new(max_bytes: usize) -> Self {
         Self(Counted::new(Handle(Arc::new(Shared {
-            slot: AtomicPtr::new(ptr::null_mut()),
+            slots: [const { AtomicPtr::new(ptr::null_mut()) }; SLOTS],
             idle: Mutex::default(),
             max_bytes,
         }))))
@@ -125,10 +130,10 @@ impl HostPool {
         let idle = shared.lock();
         // SAFETY: the lock is held, and this handle is borrowed, so no
         // `take_mut` of an only handle runs.
-        let slot = unsafe { shared.slot_bytes() };
+        let (blocks, bytes) = unsafe { shared.slot_usage() };
         PoolStats {
-            idle_blocks: idle.blocks.len() + usize::from(slot.is_some()),
-            idle_bytes: idle.bytes + slot.unwrap_or(0),
+            idle_blocks: idle.blocks.len() + blocks,
+            idle_bytes: idle.bytes + bytes,
             allocations: idle.allocations,
         }
     }
@@ -147,13 +152,15 @@ impl HostPool {
     #[inline]
     fn take(&self, bytes: usize) -> Option<Counted<Block>> {
         let shared = self.shared();
-        let block = {
-            let _idle = shared.lock();
-            // SAFETY: the lock is held, and this handle is borrowed, so no
-            // `take_mut` of an only handle runs.
-            unsafe { shared.take_slot() }
-        };
-        shared.serve(bytes, block)
+        let idle = shared.lock();
+        // SAFETY: the lock is held, and this handle is borrowed, so no
+        // `take_mut` of an only handle runs.
+        unsafe {
+            match shared.take_slot(|block| block.serves(bytes)) {
+                Some(block) => Some(block),
+                None => shared.take_idle(bytes, idle),
+            }
+        }
     }
 
     /// As [`take`](Self::take), without the lock if this is the only handle of
@@ -164,10 +171,15 @@ impl HostPool {
             return self.take(bytes);
         }
         let shared = self.shared();
-        // SAFETY: the slot is emptied and inspected only through a `HostPool`.
+        // SAFETY: the slots are emptied and inspected only through a `HostPool`.
         // This is the only one and it is borrowed exclusively, so no other
         // thread does either meanwhile.
-        shared.serve(bytes, unsafe { shared.take_slot() })
+        unsafe {
+            match shared.take_slot(|block| block.serves(bytes)) {
+                Some(block) => Some(block),
+                None => shared.lock_and_take_idle(bytes),
+            }
+        }
     }
 }
 
@@ -185,61 +197,89 @@ impl Shared {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Takes the block of the slot with two plain accesses.
+    /// Takes the first block that `fits` out of its slot, with plain accesses.
     ///
     /// # Safety
-    /// The caller is the only one who may empty the slot during the call: it
+    /// The caller is the only one who may empty a slot during the call: it
     /// holds the lock while its `HostPool` is borrowed, or it borrows the only
     /// `HostPool` exclusively. Other threads may still return blocks: that only
-    /// replaces a null, so between the two accesses a block stays where it is.
+    /// replaces a null, so a block that is found stays where it is.
     #[inline]
-    unsafe fn take_slot(&self) -> Option<Counted<Block>> {
-        // Acquire pairs with the release in `give`: all uses of the block
-        // happen before its next use.
-        let block = self.slot.load(Ordering::Acquire);
-        if block.is_null() {
-            return None;
+    unsafe fn take_slot(&self, fits: impl Fn(&Block) -> bool) -> Option<Counted<Block>> {
+        for slot in &self.slots {
+            // Acquire pairs with the release in `give`: all uses of the block
+            // happen before its next use.
+            let block = slot.load(Ordering::Acquire);
+            // SAFETY: a non-null pointer came from `Counted::into_raw` in
+            // `give`. The slot owns its count, and the caller excludes that
+            // the block is taken out and freed while it is read.
+            if !block.is_null() && fits(unsafe { &*block }) {
+                slot.store(ptr::null_mut(), Ordering::Relaxed);
+                // SAFETY: as above, and the slot has given up its count, which
+                // is therefore adopted exactly once.
+                return Some(unsafe { Counted::from_raw(block) });
+            }
         }
-        self.slot.store(ptr::null_mut(), Ordering::Relaxed);
-        // SAFETY: a non-null pointer came from `Counted::into_raw` in `give`. The
-        // caller excludes a second taker, so its count is adopted exactly once.
-        Some(unsafe { Counted::from_raw(block) })
+        None
     }
 
-    /// Payload bytes of the block in the slot, which stays there.
+    /// Number and payload bytes of the blocks in the slots, which stay there.
     ///
     /// # Safety
-    /// As for [`take_slot`](Self::take_slot): nobody empties the slot meanwhile,
-    /// so the block that is found cannot be freed while it is read.
-    unsafe fn slot_bytes(&self) -> Option<usize> {
-        // Acquire pairs with the release in `give`.
-        let block = self.slot.load(Ordering::Acquire);
-        // SAFETY: a non-null pointer came from `Counted::into_raw`, the slot owns
-        // its count, and the caller keeps the block in the slot.
-        (!block.is_null()).then(|| unsafe { (*block).layout.size() })
-    }
-
-    /// Serves a request from the block of the slot or else from the list.
-    #[inline]
-    fn serve(&self, bytes: usize, block: Option<Counted<Block>>) -> Option<Counted<Block>> {
-        match block {
-            Some(block) if block.serves(bytes) => Some(block),
-            other => self.take_idle(bytes, other),
+    /// As for [`take_slot`](Self::take_slot).
+    unsafe fn slot_usage(&self) -> (usize, usize) {
+        let (mut blocks, mut bytes) = (0, 0);
+        for slot in &self.slots {
+            // Acquire pairs with the release in `give`.
+            let block = slot.load(Ordering::Acquire);
+            if !block.is_null() {
+                blocks += 1;
+                // SAFETY: as in `take_slot`.
+                bytes += unsafe { (*block).layout.size() };
+            }
         }
+        (blocks, bytes)
     }
 
+    /// [`take_idle`](Self::take_idle) for a caller without the lock. It is
+    /// apart, because the code of the lock slows down the calls around it that
+    /// do not need it.
+    ///
+    /// # Safety
+    /// As for [`take_slot`](Self::take_slot).
     #[cold]
-    fn take_idle(&self, bytes: usize, unfit: Option<Counted<Block>>) -> Option<Counted<Block>> {
-        if let Some(block) = unfit {
-            Self::store(block);
-        }
-        let mut idle = self.lock();
+    #[inline(never)]
+    unsafe fn lock_and_take_idle(&self, bytes: usize) -> Option<Counted<Block>> {
+        // SAFETY: the conditions are those of this function.
+        unsafe { self.take_idle(bytes, self.lock()) }
+    }
+
+    /// Serves a request that no slot could serve from the list.
+    ///
+    /// A block that could be in a slot is in the list because others filled the
+    /// slots. One that does not serve the request therefore changes places with
+    /// it, so repeated calls soon find all their blocks in the slots.
+    ///
+    /// # Safety
+    /// As for [`take_slot`](Self::take_slot).
+    #[cold]
+    unsafe fn take_idle(
+        &self,
+        bytes: usize,
+        mut idle: MutexGuard<'_, Idle>,
+    ) -> Option<Counted<Block>> {
         let Some(index) = idle.blocks.iter().rposition(|block| block.serves(bytes)) else {
             idle.allocations += 1;
             return None;
         };
         let block = idle.blocks.remove(index);
         idle.bytes -= block.layout.size();
+        if block.layout.size() <= SLOT_BYTES {
+            // SAFETY: the conditions are those of this function.
+            if let Some(unfit) = unsafe { self.take_slot(|_| true) } {
+                self.insert(idle, unfit);
+            }
+        }
         Some(block)
     }
 
@@ -248,24 +288,28 @@ impl Shared {
     fn give(block: Counted<Block>) {
         let Some(shared) = &block.pool else { return };
         // A small pool gives its whole limit to the list.
-        if block.layout.size() > SLOT_BYTES || shared.max_bytes < 2 * SLOT_BYTES {
+        if block.layout.size() > SLOT_BYTES || shared.max_bytes < 2 * ALL_SLOTS_BYTES {
             return Self::store(block);
         }
         // The block keeps `shared` alive up to the exchange. After it succeeds
         // another thread may free both, so nothing is touched any more.
-        let slot = ptr::from_ref(&shared.slot);
+        let slots = ptr::from_ref(&shared.slots);
         let block = Counted::into_raw(block).cast_mut();
-        // SAFETY: `block` still owns a strong reference to `shared`.
-        let stored = unsafe { &*slot }.compare_exchange(
-            ptr::null_mut(),
-            block,
-            Ordering::Release,
-            Ordering::Relaxed,
-        );
-        if stored.is_err() {
-            // SAFETY: the exchange failed, so this is still the only owner.
-            Self::store(unsafe { Counted::from_raw(block) });
+        for index in 0..SLOTS {
+            // SAFETY: no slot has the block yet, so it still owns a strong
+            // reference to `shared`.
+            let slot = unsafe { &(*slots)[index] };
+            // The load only spares a locked exchange that would fail.
+            if slot.load(Ordering::Relaxed).is_null()
+                && slot
+                    .compare_exchange(ptr::null_mut(), block, Ordering::Release, Ordering::Relaxed)
+                    .is_ok()
+            {
+                return;
+            }
         }
+        // SAFETY: no exchange succeeded, so this is still the only owner.
+        Self::store(unsafe { Counted::from_raw(block) });
     }
 
     /// Puts a block into the list, or frees it if the pool is closed.
@@ -274,12 +318,15 @@ impl Shared {
         let Some(shared) = block.pool.clone() else {
             return;
         };
+        shared.insert(shared.lock(), block);
+    }
+
+    fn insert(&self, mut idle: MutexGuard<'_, Idle>, block: Counted<Block>) {
         let bytes = block.layout.size();
-        let limit = match shared.max_bytes {
-            max if max < 2 * SLOT_BYTES => max,
-            max => max - SLOT_BYTES,
+        let limit = match self.max_bytes {
+            max if max < 2 * ALL_SLOTS_BYTES => max,
+            max => max - ALL_SLOTS_BYTES,
         };
-        let mut idle = shared.lock();
         if idle.closed || bytes > limit {
             // Freed without the lock.
             drop(idle);
@@ -300,19 +347,22 @@ impl Shared {
     /// Frees the idle blocks; a closed pool accepts none afterwards.
     fn empty(&self, close: bool) {
         let next = if close { CLOSED } else { ptr::null_mut() };
-        let (slot, blocks) = {
+        let (slots, blocks) = {
             let mut idle = self.lock();
-            // An exchange, because a block may be returned at the same time.
-            let slot = self.slot.swap(next, Ordering::Acquire);
+            // Exchanges, because blocks may be returned at the same time.
+            let slots = self
+                .slots
+                .each_ref()
+                .map(|slot| slot.swap(next, Ordering::Acquire));
             idle.closed = close;
             idle.bytes = 0;
-            (slot, std::mem::take(&mut idle.blocks))
+            (slots, std::mem::take(&mut idle.blocks))
         };
         // SAFETY: as in `take_slot`. A `HostPool` is borrowed or its last
-        // handle is dropped, so the slot was not closed before.
-        let slot = (!slot.is_null()).then(|| unsafe { Counted::from_raw(slot) });
+        // handle is dropped, so the slots were not closed before.
+        let slots = slots.map(|slot| (!slot.is_null()).then(|| unsafe { Counted::from_raw(slot) }));
         // Freed without the lock.
-        drop((slot, blocks));
+        drop((slots, blocks));
     }
 }
 
@@ -477,3 +527,6 @@ impl Drop for Native {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

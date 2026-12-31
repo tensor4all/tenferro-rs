@@ -38,7 +38,7 @@ operations of the frozen core inventory to the validated route.
   commit `05e1942ea5cf83d552a81499f5bfec75841e7a39` so the whole workspace
   resolves one source; the block is removed when the release containing #655
   is published. No strided-rs repository file was changed here.
-- **Support table.** `tenferro_ops::support::support_table()` is generated from
+- **Support table.** `tenferro_route_ops::support::support_table()` is generated from
   `Op::support` for every registered name. The crate test compares its names
   with the frozen core inventory and checks host compact = `Native`, host
   staged/combine = `WithTemporary`, device = `Unsupported`.

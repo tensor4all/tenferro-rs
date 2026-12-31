@@ -21,6 +21,3 @@ strided-kernel.workspace = true
 strided-view.workspace = true
 tenferro-core = { path = "../tenferro-core" }
 tenferro-cpu = { path = "../tenferro-cpu" }
-
-[dev-dependencies]
-threadteam.workspace = true

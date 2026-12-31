@@ -4,7 +4,7 @@ use common::{logical, padded};
 use num_complex::{Complex32, Complex64};
 use std::slice::from_mut;
 use tenferro_core::{
-    op::{apply, run_into, Error},
+    op::{apply, run_into, Error, Input},
     tensor::{DType, Tensor},
 };
 use tenferro_cpu::one_route::serial;
@@ -221,4 +221,45 @@ fn same_dtype_cast_is_fresh_compact_storage() {
         guard.host::<f64>().unwrap().data().as_ptr(),
         buffer.as_ptr()
     ));
+}
+
+#[test]
+fn conversion_honors_operand_conjugation() {
+    let mut e = engine();
+    let z32 = Tensor::new([2], &[Complex32::new(1.0, 2.0), Complex32::new(-3.0, 4.5)])
+        .unwrap()
+        .into_dyn();
+    let expected64 = [Complex64::new(1.0, -2.0), Complex64::new(-3.0, -4.5)];
+    let out = apply(
+        &Convert { to: DType::C64 },
+        &mut e,
+        [Input::from(&z32).conj()],
+    )
+    .unwrap();
+    assert_eq!(logical::<Complex64>(&out), expected64);
+    let out = apply(&Cast { to: DType::C64 }, &mut e, [Input::from(&z32).conj()]).unwrap();
+    assert_eq!(logical::<Complex64>(&out), expected64);
+
+    let z64 = Tensor::new([2], &[Complex64::new(1.0, 2.0), Complex64::new(-3.0, 4.5)])
+        .unwrap()
+        .into_dyn();
+    let expected64 = [Complex64::new(1.0, -2.0), Complex64::new(-3.0, -4.5)];
+    let out = apply(&Cast { to: DType::C64 }, &mut e, [Input::from(&z64).conj()]).unwrap();
+    assert_eq!(logical::<Complex64>(&out), expected64);
+    let out = apply(&Cast { to: DType::C32 }, &mut e, [Input::from(&z64).conj()]).unwrap();
+    assert_eq!(
+        logical::<Complex32>(&out),
+        [Complex32::new(1.0, -2.0), Complex32::new(-3.0, -4.5)]
+    );
+    let out = apply(&Cast { to: DType::F64 }, &mut e, [Input::from(&z64).conj()]).unwrap();
+    assert_eq!(logical::<f64>(&out), [1.0, -3.0]);
+    let out = apply(&Cast { to: DType::I32 }, &mut e, [Input::from(&z64).conj()]).unwrap();
+    assert_eq!(logical::<i32>(&out), [1, -3]);
+    let out = apply(
+        &Cast { to: DType::Bool },
+        &mut e,
+        [Input::from(&z64).conj()],
+    )
+    .unwrap();
+    assert_eq!(logical::<bool>(&out), [true, true]);
 }

@@ -115,21 +115,6 @@ impl<T, const N: usize> InlineVec<T, N> {
     pub(crate) fn new() -> Self {
         Self(ManuallyDrop::new(Slots::empty()))
     }
-
-    /// Moves all elements out.
-    pub(crate) fn into_vec(self) -> Vec<T> {
-        // Not dropped any more, so each element is moved out once.
-        let mut this = ManuallyDrop::new(self);
-        let slots = &mut *this.0;
-        if slots.len > N {
-            return std::mem::take(&mut slots.spill);
-        }
-        let inline = slots.inline[..slots.len].iter();
-        // SAFETY: the first `len` slots are initialised.
-        inline
-            .map(|slot| unsafe { slot.assume_init_read() })
-            .collect()
-    }
 }
 
 impl<T, const N: usize> Drop for InlineVec<T, N> {

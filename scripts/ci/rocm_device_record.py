@@ -29,15 +29,26 @@ import sys
 import tempfile
 from pathlib import Path
 
+try:  # imported as `scripts.ci.rocm_device_record`
+    from .check_build_env import isa_flag_errors
+except ImportError:  # run as `python3 scripts/ci/rocm_device_record.py`
+    from check_build_env import isa_flag_errors
+
 # `Summary [   2.898s] 11 tests run: 11 passed, 0 skipped` (nextest), possibly with
 # `, N failed` and other counts in between.
 _SUMMARY = re.compile(r"^\s*Summary \[[^\]]*\] (\d+) tests? run: (.*)$")
 _COUNT = re.compile(r"(\d+) (passed|failed|skipped|timed out|leaky|flaky)")
+# `        PASS [   0.393s] ( 1/22) tenferro-gpu::rocm_engine test_name` (nextest).
+_TEST = re.compile(
+    r"^\s*(PASS|FAIL|SKIP|TIMEOUT|LEAK|ERROR)\s+\[\s*([^\]]*?)\s*\]\s+"
+    r"(?:\(\s*\d+/\d+\)\s+)?(\S+)\s+(.+?)\s*$"
+)
+# The device profiles accepted by #3014: evo (gfx1150) and EVO-X2 (gfx1151).
+ALLOWED_GFX_TARGETS = ("gfx1150", "gfx1151")
 # glibc `LD_DEBUG=files` prints `calling init: <path>` once per object it initialises.
 _INIT = re.compile(r"calling init: (\S+)")
 # The ROCm user-space stack: HIP, HSA, rocBLAS/rocSOLVER/rocFFT, hipTensor, comgr, amdgpu drm.
 _ROCM_LIBRARY = re.compile(r"/(rocm[^/]*|hiptensor[^/]*|amdgpu)/|lib(amd|hip|hsa|roc)", re.I)
-
 
 def parse_summary(output: str) -> dict[str, object] | None:
     """Return the last nextest summary line of `output` and its counts, or None."""
@@ -65,6 +76,44 @@ def summary_problems(summary: dict[str, object] | None) -> list[str]:
     if summary.get("passed", 0) != run:
         problems.append(f"{summary.get('passed', 0)} of {run} passed")
     return problems
+
+
+def parse_test_results(output: str) -> list[dict[str, str]]:
+    """Per-test nextest status lines, in output order."""
+
+    results = []
+    for line in output.splitlines():
+        match = _TEST.match(line)
+        if match:
+            status, duration, binary, name = match.groups()
+            results.append(
+                {
+                    "status": {"PASS": "passed", "FAIL": "failed", "SKIP": "skipped"}.get(
+                        status, status.lower()
+                    ),
+                    "duration": duration.strip(),
+                    "binary": binary,
+                    "name": name,
+                }
+            )
+    return results
+
+
+def build_env_result() -> dict[str, object]:
+    """Evaluate the shared build-env guard directly for this process."""
+
+    lane = "rocm_device_record.py/rocm-device"
+    errors = isa_flag_errors(os.environ, lane, root=Path.cwd())
+    return {"lane": lane, "passed": not errors, "errors": errors}
+
+
+def gfx_target(device: dict[str, object]) -> str | None:
+    """The single gfx target `rocminfo` reported, or None."""
+
+    targets = device.get("gfx_targets")
+    if isinstance(targets, list) and len(targets) == 1 and isinstance(targets[0], str):
+        return targets[0]
+    return None
 
 
 def opened_libraries(trace_dir: Path) -> list[dict[str, object]]:
@@ -130,23 +179,55 @@ def run(command: list[str], output: Path) -> int:
                 lines.append(line)
         returncode = process.returncode
         libraries = opened_libraries(Path(scratch))
-    summary = parse_summary("".join(lines))
+    text = "".join(lines)
+    summary = parse_summary(text)
     problems = summary_problems(summary)
     if returncode != 0:
         problems.insert(0, f"command exited with {returncode}")
+    tests = parse_test_results(text)
+    if not tests:
+        problems.append("no per-test result lines in the output")
+    elif summary is not None and len(tests) != summary["run"]:
+        problems.append(f"{len(tests)} per-test lines for {summary['run']} tests")
+    not_passed = [test for test in tests if test["status"] != "passed"]
+    if not_passed:
+        problems.append(f"{len(not_passed)} test(s) did not pass")
+    build_env = build_env_result()
+    if not build_env["passed"]:
+        problems.append(f"build-env guard failed: {'; '.join(build_env['errors'])}")
+    device = device_description()
+    target = gfx_target(device)
+    if target is None:
+        problems.append("rocminfo reported no single gfx target")
+    elif target not in ALLOWED_GFX_TARGETS:
+        problems.append(
+            f"unsupported gfx target {target} (accepted: {', '.join(ALLOWED_GFX_TARGETS)})"
+        )
+    dirty = worktree_dirty()
+    clean_clone = (not dirty) and os.environ.get("ROCM_DEVICE_CLEAN_CLONE") == "1"
     record = {
         "issue": "tensor4all/tenferro-rs#3014",
         "head_sha": head_sha(),
-        "worktree_dirty": worktree_dirty(),
+        "worktree_dirty": dirty,
+        "clean_clone": clean_clone,
         "host": socket.gethostname(),
-        "device": device_description(),
+        "gfx_target": target,
+        "device": device,
         "run_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "github_run": {
             key: os.environ[key]
             for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_WORKFLOW", "GITHUB_REF")
             if key in os.environ
         },
+        "slurm": {
+            key: os.environ[key]
+            for key in ("SLURM_JOB_ID", "SLURM_JOB_PARTITION", "SLURM_JOB_NODELIST")
+            if key in os.environ
+        },
+        "rehearsal": os.environ.get("ROCM_DEVICE_REHEARSAL") == "1",
         "command": command,
+        "check_build_env": build_env,
+        "tests": tests,
         "opened_rocm_libraries": libraries,
         "hiptensor_opened": [lib["realpath"] for lib in libraries if "hiptensor" in lib["realpath"].lower()],
         "nextest_summary": summary,

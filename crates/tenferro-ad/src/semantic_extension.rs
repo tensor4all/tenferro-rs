@@ -10,10 +10,15 @@ use std::sync::Arc;
 
 pub use tenferro_ops::ad::ResidualSpec;
 use tenferro_ops::ext_op::ExtensionOp;
+use tenferro_runtime::ad_support::operation_subprograms;
 use tenferro_runtime::program::{
     ProgramBuildError, ProgramValue, ProgramValueMetadata, SemanticOpRef, SemanticOperationView,
-    SemanticProgramBuilder, SemanticProvenanceView,
+    SemanticProgramBuilder, SemanticProvenanceView, Subprogram,
 };
+
+mod subprogram_ad;
+
+pub use subprogram_ad::SubprogramAd;
 
 /// One optional semantic AD value.
 ///
@@ -203,7 +208,8 @@ pub struct SemanticLinearizeRequest<'a> {
     tangent_inputs: &'a [AdValue],
     active_outputs: &'a [bool],
     provenance: SemanticProvenanceView<'a>,
-    rules: &'a SemanticExtensionRuleSet,
+    subprograms: &'a [Subprogram],
+    ad: SubprogramAd<'a>,
 }
 
 impl<'a> SemanticLinearizeRequest<'a> {
@@ -261,7 +267,45 @@ impl<'a> SemanticLinearizeRequest<'a> {
     /// # let _ = has_own_transpose;
     /// ```
     pub const fn rule_set(self) -> &'a SemanticExtensionRuleSet {
-        self.rules
+        self.ad.rules
+    }
+
+    /// Borrow the sub-programs the operation carries, in call order.
+    ///
+    /// The operation's inputs are its own operands followed by the captures of
+    /// each sub-program, and so are the ordered input fields of this request.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use tenferro_ad::semantic_extension::SemanticLinearizeRequest;
+    /// fn operator_parameters(request: SemanticLinearizeRequest<'_>) -> Option<usize> {
+    ///     request.subprograms().first().map(|a| a.parameter_count())
+    /// }
+    /// # let _ = operator_parameters;
+    /// ```
+    pub const fn subprograms(self) -> &'a [Subprogram] {
+        self.subprograms
+    }
+
+    /// Return the handle that differentiates sub-programs inside this
+    /// transform.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use tenferro_ad::semantic_extension::SemanticLinearizeRequest;
+    /// # use tenferro_ad::semantic_transform::{SemanticAdProgram, SemanticAdTransformError};
+    /// /// The JVP of an operator `(x, theta) -> A(theta) x` in `theta`.
+    /// fn operator_jvp(
+    ///     request: SemanticLinearizeRequest<'_>,
+    /// ) -> Result<SemanticAdProgram, SemanticAdTransformError> {
+    ///     request.subprogram_ad().jvp(&request.subprograms()[0], &[false, true])
+    /// }
+    /// # let _ = operator_jvp;
+    /// ```
+    pub const fn subprogram_ad(self) -> SubprogramAd<'a> {
+        self.ad
     }
 }
 
@@ -308,7 +352,8 @@ pub struct SemanticLinearTransposeRequest<'a> {
     residuals: &'a [ProgramValue],
     residual_mask: ResidualSpec,
     provenance: SemanticProvenanceView<'a>,
-    rules: &'a SemanticExtensionRuleSet,
+    subprograms: &'a [Subprogram],
+    ad: SubprogramAd<'a>,
 }
 
 impl<'a> SemanticLinearTransposeRequest<'a> {
@@ -569,7 +614,45 @@ impl<'a> SemanticLinearTransposeRequest<'a> {
     /// # }
     /// ```
     pub const fn rule_set(&self) -> &'a SemanticExtensionRuleSet {
-        self.rules
+        self.ad.rules
+    }
+
+    /// Borrow the sub-programs the operation carries, in call order.
+    ///
+    /// The operation's inputs are its own operands followed by the captures of
+    /// each sub-program, and so are the ordered input fields of this request.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use tenferro_ad::semantic_extension::SemanticLinearTransposeRequest;
+    /// fn operator_parameters(request: &SemanticLinearTransposeRequest<'_>) -> Option<usize> {
+    ///     request.subprograms().first().map(|a| a.parameter_count())
+    /// }
+    /// # let _ = operator_parameters;
+    /// ```
+    pub const fn subprograms(&self) -> &'a [Subprogram] {
+        self.subprograms
+    }
+
+    /// Return the handle that differentiates sub-programs inside this
+    /// transform.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use tenferro_ad::semantic_extension::SemanticLinearTransposeRequest;
+    /// # use tenferro_ad::semantic_transform::{SemanticAdProgram, SemanticAdTransformError};
+    /// /// The JVP of an operator `(x, theta) -> A(theta) x` in `theta`.
+    /// fn operator_jvp(
+    ///     request: &SemanticLinearTransposeRequest<'_>,
+    /// ) -> Result<SemanticAdProgram, SemanticAdTransformError> {
+    ///     request.subprogram_ad().jvp(&request.subprograms()[0], &[false, true])
+    /// }
+    /// # let _ = operator_jvp;
+    /// ```
+    pub const fn subprogram_ad(&self) -> SubprogramAd<'a> {
+        self.ad
     }
 }
 
@@ -584,7 +667,8 @@ pub struct SemanticPrimalVjpRequest<'a> {
     active_inputs: &'a [bool],
     residual_mask: ResidualSpec,
     provenance: SemanticProvenanceView<'a>,
-    rules: &'a SemanticExtensionRuleSet,
+    subprograms: &'a [Subprogram],
+    ad: SubprogramAd<'a>,
 }
 
 impl<'a> SemanticPrimalVjpRequest<'a> {
@@ -830,7 +914,45 @@ impl<'a> SemanticPrimalVjpRequest<'a> {
     /// # }
     /// ```
     pub const fn rule_set(&self) -> &'a SemanticExtensionRuleSet {
-        self.rules
+        self.ad.rules
+    }
+
+    /// Borrow the sub-programs the operation carries, in call order.
+    ///
+    /// The operation's inputs are its own operands followed by the captures of
+    /// each sub-program, and so are the ordered input fields of this request.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use tenferro_ad::semantic_extension::SemanticPrimalVjpRequest;
+    /// fn operator_parameters(request: &SemanticPrimalVjpRequest<'_>) -> Option<usize> {
+    ///     request.subprograms().first().map(|a| a.parameter_count())
+    /// }
+    /// # let _ = operator_parameters;
+    /// ```
+    pub const fn subprograms(&self) -> &'a [Subprogram] {
+        self.subprograms
+    }
+
+    /// Return the handle that differentiates sub-programs inside this
+    /// transform.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use tenferro_ad::semantic_extension::SemanticPrimalVjpRequest;
+    /// # use tenferro_ad::semantic_transform::{SemanticAdProgram, SemanticAdTransformError};
+    /// /// The JVP of an operator `(x, theta) -> A(theta) x` in `theta`.
+    /// fn operator_jvp(
+    ///     request: &SemanticPrimalVjpRequest<'_>,
+    /// ) -> Result<SemanticAdProgram, SemanticAdTransformError> {
+    ///     request.subprogram_ad().jvp(&request.subprograms()[0], &[false, true])
+    /// }
+    /// # let _ = operator_jvp;
+    /// ```
+    pub const fn subprogram_ad(&self) -> SubprogramAd<'a> {
+        self.ad
     }
 }
 
@@ -1242,17 +1364,42 @@ impl SemanticExtensionRuleSet {
         active_outputs: &[bool],
         builder: &mut SemanticProgramBuilder,
     ) -> Result<SemanticLinearizeResult, SemanticAdError> {
+        Self::linearize_operation_with(
+            SubprogramAd::new(self, None),
+            operation,
+            primal_inputs,
+            primal_outputs,
+            tangent_inputs,
+            active_outputs,
+            builder,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn linearize_operation_with(
+        ad: SubprogramAd<'_>,
+        operation: SemanticOperationView<'_>,
+        primal_inputs: &[ProgramValue],
+        primal_outputs: &[ProgramValue],
+        tangent_inputs: &[AdValue],
+        active_outputs: &[bool],
+        builder: &mut SemanticProgramBuilder,
+    ) -> Result<SemanticLinearizeResult, SemanticAdError> {
         let op = extension_for_dispatch(operation)?;
+        // Its own operands, then the captures of its sub-programs.
+        let operand_count = operation.inputs().len();
+        let subprograms = operation_subprograms(operation);
         validate_operation_inputs(operation, primal_inputs, primal_outputs, builder)?;
-        validate_len("tangent_inputs", op.input_count(), tangent_inputs.len())?;
+        validate_len("tangent_inputs", operand_count, tangent_inputs.len())?;
         validate_len("active_outputs", op.output_count(), active_outputs.len())?;
         validate_ad_values("tangent_inputs", tangent_inputs, builder)?;
-        let rule = self
-            .lookup_linearize(op.family_id())
-            .ok_or(SemanticAdError::MissingRule {
-                family_id: op.family_id(),
-                role: SemanticAdRuleRole::Linearize,
-            })?;
+        let rule =
+            ad.rules
+                .lookup_linearize(op.family_id())
+                .ok_or(SemanticAdError::MissingRule {
+                    family_id: op.family_id(),
+                    role: SemanticAdRuleRole::Linearize,
+                })?;
         let result = rule.linearize(
             SemanticLinearizeRequest {
                 op,
@@ -1261,7 +1408,8 @@ impl SemanticExtensionRuleSet {
                 tangent_inputs,
                 active_outputs,
                 provenance: operation.provenance(),
-                rules: self,
+                subprograms: &subprograms,
+                ad,
             },
             builder,
         )?;
@@ -1294,24 +1442,50 @@ impl SemanticExtensionRuleSet {
         residuals: &[ProgramValue],
         builder: &mut SemanticProgramBuilder,
     ) -> Result<Box<[AdValue]>, SemanticAdError> {
+        Self::linear_transpose_operation_with(
+            SubprogramAd::new(self, None),
+            operation,
+            primal_inputs,
+            primal_outputs,
+            cotangent_outputs,
+            active_inputs,
+            residuals,
+            builder,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn linear_transpose_operation_with(
+        ad: SubprogramAd<'_>,
+        operation: SemanticOperationView<'_>,
+        primal_inputs: &[ProgramValue],
+        primal_outputs: &[ProgramValue],
+        cotangent_outputs: &[AdValue],
+        active_inputs: &[bool],
+        residuals: &[ProgramValue],
+        builder: &mut SemanticProgramBuilder,
+    ) -> Result<Box<[AdValue]>, SemanticAdError> {
         let op = extension_for_dispatch(operation)?;
+        // Its own operands, then the captures of its sub-programs.
+        let operand_count = operation.inputs().len();
+        let subprograms = operation_subprograms(operation);
         validate_operation_inputs(operation, primal_inputs, primal_outputs, builder)?;
         validate_len(
             "cotangent_outputs",
             op.output_count(),
             cotangent_outputs.len(),
         )?;
-        validate_len("active_inputs", op.input_count(), active_inputs.len())?;
+        validate_len("active_inputs", operand_count, active_inputs.len())?;
         validate_ad_values("cotangent_outputs", cotangent_outputs, builder)?;
         validate_values("residuals", residuals, builder)?;
         let primal_input_metadata = snapshot_metadata(primal_inputs, builder)?;
         let primal_output_metadata = snapshot_metadata(primal_outputs, builder)?;
-        let rule =
-            self.lookup_linear_transpose(op.family_id())
-                .ok_or(SemanticAdError::MissingRule {
-                    family_id: op.family_id(),
-                    role: SemanticAdRuleRole::LinearTranspose,
-                })?;
+        let rule = ad.rules.lookup_linear_transpose(op.family_id()).ok_or(
+            SemanticAdError::MissingRule {
+                family_id: op.family_id(),
+                role: SemanticAdRuleRole::LinearTranspose,
+            },
+        )?;
         let residual_mask = rule.residual_mask_for_op(op);
         let result = rule.linear_transpose(
             SemanticLinearTransposeRequest {
@@ -1325,11 +1499,12 @@ impl SemanticExtensionRuleSet {
                 residuals,
                 residual_mask,
                 provenance: operation.provenance(),
-                rules: self,
+                subprograms: &subprograms,
+                ad,
             },
             builder,
         )?;
-        validate_len("cotangent_inputs", op.input_count(), result.len())?;
+        validate_len("cotangent_inputs", operand_count, result.len())?;
         validate_ad_values("cotangent_inputs", &result, builder)?;
         Ok(result)
     }
@@ -1352,23 +1527,48 @@ impl SemanticExtensionRuleSet {
         active_inputs: &[bool],
         builder: &mut SemanticProgramBuilder,
     ) -> Result<Box<[AdValue]>, SemanticAdError> {
+        Self::primal_vjp_operation_with(
+            SubprogramAd::new(self, None),
+            operation,
+            primal_inputs,
+            primal_outputs,
+            cotangent_outputs,
+            active_inputs,
+            builder,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn primal_vjp_operation_with(
+        ad: SubprogramAd<'_>,
+        operation: SemanticOperationView<'_>,
+        primal_inputs: &[ProgramValue],
+        primal_outputs: &[ProgramValue],
+        cotangent_outputs: &[AdValue],
+        active_inputs: &[bool],
+        builder: &mut SemanticProgramBuilder,
+    ) -> Result<Box<[AdValue]>, SemanticAdError> {
         let op = extension_for_dispatch(operation)?;
+        // Its own operands, then the captures of its sub-programs.
+        let operand_count = operation.inputs().len();
+        let subprograms = operation_subprograms(operation);
         validate_operation_inputs(operation, primal_inputs, primal_outputs, builder)?;
         validate_len(
             "cotangent_outputs",
             op.output_count(),
             cotangent_outputs.len(),
         )?;
-        validate_len("active_inputs", op.input_count(), active_inputs.len())?;
+        validate_len("active_inputs", operand_count, active_inputs.len())?;
         validate_ad_values("cotangent_outputs", cotangent_outputs, builder)?;
         let primal_input_metadata = snapshot_metadata(primal_inputs, builder)?;
         let primal_output_metadata = snapshot_metadata(primal_outputs, builder)?;
-        let rule = self
-            .lookup_primal_vjp(op.family_id())
-            .ok_or(SemanticAdError::MissingRule {
-                family_id: op.family_id(),
-                role: SemanticAdRuleRole::PrimalVjp,
-            })?;
+        let rule =
+            ad.rules
+                .lookup_primal_vjp(op.family_id())
+                .ok_or(SemanticAdError::MissingRule {
+                    family_id: op.family_id(),
+                    role: SemanticAdRuleRole::PrimalVjp,
+                })?;
         let residual_mask = rule.residual_mask_for_op(op);
         let result = rule.primal_vjp(
             SemanticPrimalVjpRequest {
@@ -1381,11 +1581,12 @@ impl SemanticExtensionRuleSet {
                 active_inputs,
                 residual_mask,
                 provenance: operation.provenance(),
-                rules: self,
+                subprograms: &subprograms,
+                ad,
             },
             builder,
         )?;
-        validate_len("cotangent_inputs", op.input_count(), result.len())?;
+        validate_len("cotangent_inputs", operand_count, result.len())?;
         validate_ad_values("cotangent_inputs", &result, builder)?;
         Ok(result)
     }

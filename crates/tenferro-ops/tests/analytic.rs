@@ -197,6 +197,24 @@ fn pow_and_xlogy_match_definitions_and_refuse_negative_integer_exponents() {
     let neg = Tensor::new([2], &[2_i32, -1]).unwrap().into_dyn();
     assert!(apply(&Map::binary(BinaryOp::Pow), &mut e, [&base, &neg]).is_err());
 
+    let base64 = Tensor::new([3], &[2_i64, 2, -3]).unwrap().into_dyn();
+    let exp64 = Tensor::new([3], &[1_i64 << 32, (1_i64 << 32) + 3, 3])
+        .unwrap()
+        .into_dyn();
+    let out = apply(&Map::binary(BinaryOp::Pow), &mut e, [&base64, &exp64]).unwrap();
+    assert_eq!(logical::<i64>(&out), [0, 0, -27]);
+
+    // A negative rank-0 exponent is refused even when the output is empty.
+    let empty = Tensor::new([0], &[] as &[i64]).unwrap().into_dyn();
+    let neg_scalar = Tensor::new([], &[-1_i64]).unwrap().into_dyn();
+    assert!(matches!(
+        apply(&Map::binary(BinaryOp::Pow), &mut e, [&empty, &neg_scalar]),
+        Err(Error::Unsupported)
+    ));
+    let pos_scalar = Tensor::new([], &[2_i64]).unwrap().into_dyn();
+    let out = apply(&Map::binary(BinaryOp::Pow), &mut e, [&empty, &pos_scalar]).unwrap();
+    assert!(logical::<i64>(&out).is_empty());
+
     let a32 = Tensor::new([2], &[2.0_f32, 4.0]).unwrap().into_dyn();
     let b32 = Tensor::new([2], &[3.0_f32, 0.5]).unwrap().into_dyn();
     let out = apply(&Map::binary(BinaryOp::Pow), &mut e, [&a32, &b32]).unwrap();
