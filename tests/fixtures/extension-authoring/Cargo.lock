@@ -1144,6 +1144,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tenferro-core"
+version = "0.19.1"
+dependencies = [
+ "hostbuf",
+ "num-complex",
+ "num-traits",
+ "strided-basic",
+ "strided-view",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "tenferro-core-ops"
 version = "0.19.1"
 dependencies = [
@@ -1164,6 +1176,7 @@ dependencies = [
  "num-traits",
  "strided-basic",
  "strided-kernel",
+ "tenferro-core",
  "tenferro-core-ops",
  "tenferro-cpu-basic",
  "tenferro-cpu-fused",
@@ -1211,6 +1224,7 @@ dependencies = [
  "strided-perm",
  "t4a-cuda-kernels",
  "t4a-cuda-runtime",
+ "tenferro-core",
  "tenferro-core-ops",
  "tenferro-cpu",
  "tenferro-runtime",
