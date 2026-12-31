@@ -92,10 +92,13 @@ pub(crate) fn run<K: Kernel>(op: &K, call: Call<'_>) -> Result<(), Error> {
 /// refuses a call that asks for one before it writes to any destination.
 #[inline]
 pub(crate) fn overwrite_only(target: &EngineTarget, y: &[TargetMeta<'_>]) -> Support {
-    if !target.is_host() || y.iter().any(|y| y.mode != TargetMode::Overwrite) {
+    if !target.is_host() {
         Support::Unsupported
     } else if y.iter().all(TargetMeta::is_compact_overwrite) {
+        // First, because it answers for every fresh output.
         Support::Native
+    } else if y.iter().any(|y| y.mode != TargetMode::Overwrite) {
+        Support::Unsupported
     } else {
         Support::WithTemporary
     }
@@ -196,8 +199,11 @@ pub(crate) fn provide<R>(
     kernel: impl FnOnce(&mut Exec<'_>, Workspace<'_>) -> Result<R, Error>,
 ) -> Result<R, Error> {
     e.with_exec(|token, work| {
+        // Before the token moves: a call between its arguments would make the
+        // compiler copy the 200 bytes of the token twice.
+        let policy = BatchPolicy::default();
         // No arena: every call of the provider here borrows its workspace.
-        let mut exec = Exec::from_token(token, None, BatchPolicy::default());
+        let mut exec = Exec::from_token(token, None, policy);
         kernel(&mut exec, work)
     })
 }
@@ -648,7 +654,7 @@ impl<'g, T: Element> Slots<'g, T> {
     #[inline]
     pub(crate) unsafe fn written(&mut self) -> &mut [T] {
         // SAFETY: the caller vouches for the values.
-        unsafe { &mut *(std::ptr::from_mut(self.slots()) as *mut [T]) }
+        unsafe { written(self.slots()) }
     }
 
     /// Finishes the target.
@@ -708,6 +714,17 @@ pub(crate) unsafe fn assume_init<T>(values: &[MaybeUninit<T>]) -> &[T] {
     // SAFETY: `MaybeUninit<T>` has the layout of `T`; the caller vouches for
     // the values.
     unsafe { &*(std::ptr::from_ref(values) as *const [T]) }
+}
+
+/// As [`assume_init`], for results that are changed in place.
+///
+/// # Safety
+/// Every element is initialised.
+#[inline]
+pub(crate) unsafe fn written<T>(values: &mut [MaybeUninit<T>]) -> &mut [T] {
+    // SAFETY: `MaybeUninit<T>` has the layout of `T`; the caller vouches for
+    // the values.
+    unsafe { &mut *(std::ptr::from_mut(values) as *mut [T]) }
 }
 
 #[cfg(test)]

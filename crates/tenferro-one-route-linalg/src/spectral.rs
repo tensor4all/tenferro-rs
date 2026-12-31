@@ -1,12 +1,14 @@
 //! Singular values and vectors, eigenvalues and eigenvectors of Hermitian
 //! matrices.
 
+use std::mem::MaybeUninit;
+
 use strided_view::RawStridedRef;
 use tenferro_core::{
     engine::{EngineTarget, Execution},
     op::{Call, Error, Meta, Metas, Op, Operand, Shapes, Support},
     target::{Target, TargetMeta},
-    tensor::DType,
+    tensor::{DType, View},
 };
 use tlinalg::Op as Provider;
 
@@ -14,8 +16,8 @@ use crate::{
     error::failed,
     kernel::{
         batch_of, in_place_view, matrix, min_extent, overwrite_only, provide, push_matrix,
-        push_vector, real, run, run_with_parts, run_workspace, square, Kernel, Scalar, Slots,
-        Source,
+        push_vector, real, run, run_with_parts, run_workspace, square, written, Kernel, Scalar,
+        Slots, Source,
     },
     options::{SvdShape, Uplo, VectorGauge},
 };
@@ -49,7 +51,41 @@ pub struct Svd {
     pub gauge: VectorGauge,
 }
 
+type SvdSlots<'s, T> = (
+    &'s mut [MaybeUninit<T>],
+    &'s mut [MaybeUninit<<T as Scalar>::RealElement>],
+    &'s mut [MaybeUninit<T>],
+);
+
 impl Svd {
+    /// Factors matrices that are read in place and have elements. It writes every
+    /// element of the outputs.
+    #[inline(always)]
+    fn factor<T: Scalar>(
+        &self,
+        e: &mut Execution<'_>,
+        a: View<'_>,
+        (m, n, batch): (usize, usize, usize),
+        (u, s, vh): SvdSlots<'_, T>,
+    ) -> Result<(), Error> {
+        let guard = a.map()?;
+        let raw = guard.host::<T>()?;
+        let full = self.shape == SvdShape::Full;
+        provide(e, |exec, mut work| {
+            run_workspace(&mut work, exec, |exec, workspace| {
+                tlinalg::svd::svd_into(Provider::Svd, raw, full, u, s, vh, workspace, exec)
+            })?;
+            if self.gauge == VectorGauge::CanonicalPivot {
+                // SAFETY: the provider wrote every element of its outputs.
+                let (u, vh) = unsafe { (written(u), written(vh)) };
+                let k = m.min(n);
+                tlinalg::gauge::svd_canonical_pivot(Provider::Svd, u, vh, m, k, n, batch, exec)
+                    .map_err(failed)?;
+            }
+            Ok(())
+        })
+    }
+
     #[cold]
     #[inline(never)]
     fn host_copied<T: Scalar>(
@@ -126,40 +162,33 @@ impl Kernel for Svd {
             return Err(Error::Shape);
         };
         let (m, n, batch) = (*m, *n, batch_of(batch));
+        let nonempty = m > 0 && n > 0 && batch > 0;
+        if nonempty && u.is_fresh() && s.is_fresh() && vh.is_fresh() {
+            // The usual call, without `Slots`: three of them cost about 10 ns.
+            let mut u = u.acquire_fresh::<T>()?;
+            let mut s = s.acquire_fresh::<T::RealElement>()?;
+            let mut vh = vh.acquire_fresh::<T>()?;
+            let outputs = (u.as_mut_slice(), s.as_mut_slice(), vh.as_mut_slice());
+            self.factor(e, view, (m, n, batch), outputs)?;
+            // SAFETY (K2): the provider succeeded, so every element is written.
+            unsafe {
+                u.finish();
+                s.finish();
+                vh.finish();
+            }
+            return Ok(());
+        }
         let mut u = Slots::<T>::new(u)?;
         let mut s = Slots::<T::RealElement>::new(s)?;
         let mut vh = Slots::<T>::new(vh)?;
-        if m == 0 || n == 0 || batch == 0 {
+        if !nonempty {
             u.write_identity(m);
             s.write_none();
             vh.write_identity(n);
             return Ok(());
         }
-        let guard = view.map()?;
-        let raw = guard.host::<T>()?;
-        let full = self.shape == SvdShape::Full;
-        provide(e, |exec, mut work| {
-            run_workspace(&mut work, exec, |exec, workspace| {
-                tlinalg::svd::svd_into(
-                    Provider::Svd,
-                    raw,
-                    full,
-                    u.slots(),
-                    s.slots(),
-                    vh.slots(),
-                    workspace,
-                    exec,
-                )
-            })?;
-            if self.gauge == VectorGauge::CanonicalPivot {
-                // SAFETY: the provider wrote every element of its outputs.
-                let (u, vh) = unsafe { (u.written(), vh.written()) };
-                let k = m.min(n);
-                tlinalg::gauge::svd_canonical_pivot(Provider::Svd, u, vh, m, k, n, batch, exec)
-                    .map_err(failed)?;
-            }
-            Ok(())
-        })?;
+        let outputs = (u.slots(), s.slots(), vh.slots());
+        self.factor(e, view, (m, n, batch), outputs)?;
         // SAFETY (K2): the provider succeeded, so every element is written.
         unsafe {
             u.finish();
