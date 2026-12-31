@@ -112,6 +112,14 @@ name = "integration"
 path = "tests/integration.rs"
 
 [[test]]
+name = "one_route_lanes"
+path = "tests/one_route_lanes.rs"
+
+[[test]]
+name = "one_route_refused_lanes"
+path = "tests/one_route_refused_lanes.rs"
+
+[[test]]
 name = "blas1_thread_counts"
 path = "tests/blas1_thread_counts.rs"
 

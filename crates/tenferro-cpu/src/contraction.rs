@@ -503,7 +503,7 @@ impl ExecutionResources {
     /// Each refusal from [`threadteam::Pool::into_team`] returns the pool intact,
     /// so retries reuse the same pool and an exhausted budget hands the pool back
     /// inside [`crate::TeamReservationError`].
-    fn reserve_team(
+    pub(crate) fn reserve_team(
         mut pool: threadteam::Pool,
     ) -> std::result::Result<threadteam::Team, crate::TeamReservationError> {
         let (budget, pause) =

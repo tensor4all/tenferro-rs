@@ -49,6 +49,8 @@ jobs:
           components: miri, rust-src
       - run: rustc --version && cargo miri --version
       - run: cargo miri test --locked -p tenferro-core
+      # The token of a lane (E4). Tests that need worker threads skip themselves.
+      - run: cargo miri test --locked -p tenferro-cpu --lib one_route
 
   # Type-checks the CUDA code and its tests. No GPU and no CUDA toolkit is
   # involved, so success says nothing about behaviour on a device. The check is

@@ -461,7 +461,7 @@ fn invoke<O: Op>(
         }
     }));
     if let Err(panic) = unwound {
-        return Err(engine.break_with(panic_cause(&*panic)));
+        return Err(engine.break_with(panic_cause(panic)));
     }
     // A nested call may have broken the engine although this op went on.
     engine.check_usable()?;

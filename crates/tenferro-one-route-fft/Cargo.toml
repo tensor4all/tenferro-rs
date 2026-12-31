@@ -22,3 +22,4 @@ tenferro-gpu = { path = "../tenferro-gpu", optional = true, features = ["cuda"] 
 
 [dev-dependencies]
 hostbuf.workspace = true
+threadteam.workspace = true
