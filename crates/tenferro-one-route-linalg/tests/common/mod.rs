@@ -218,8 +218,16 @@ pub fn random<T: Num>(seed: u64, m: usize, n: usize) -> Mat {
     Mat { m, n, v }
 }
 
+/// A compact tensor in storage of its own, which an output may take over.
 pub fn tensor<T: Num>(dims: &[usize], values: &[C]) -> Tensor {
-    strided::<T>(Layout::compact(dims).unwrap(), values)
+    let values: Vec<T> = values.iter().map(|&x| T::of(x)).collect();
+    match *dims {
+        [] => Tensor::new([], &values).unwrap().into_dyn(),
+        [m] => Tensor::new([m], &values).unwrap().into_dyn(),
+        [m, n] => Tensor::new([m, n], &values).unwrap().into_dyn(),
+        [m, n, batch] => Tensor::new([m, n, batch], &values).unwrap().into_dyn(),
+        _ => panic!("no test has this rank"),
+    }
 }
 
 pub fn single<T: Num>(a: &Mat) -> Tensor {
@@ -270,7 +278,7 @@ pub fn layouts(dims: &[usize]) -> Vec<(&'static str, Layout)> {
         *stride = gap * dims[1..axis].iter().product::<usize>() as isize;
     }
     let reversed: Vec<isize> = compact.strides().iter().map(|s| -s).collect();
-    let start = dims.iter().product::<usize>() as isize - 1;
+    let start = dims.iter().product::<usize>().saturating_sub(1) as isize;
     let new = |strides: &[isize], offset| Layout::new(dims, strides, offset).unwrap();
     vec![
         ("compact", new(compact.strides(), 0)),
@@ -287,6 +295,7 @@ pub fn views<T: Num>(dims: &[usize], values: &[C]) -> Vec<(&'static str, Tensor,
         .into_iter()
         .map(|(name, layout)| (name, strided::<T>(layout, values), false))
         .collect();
+    views[0].1 = tensor::<T>(dims, values);
     let conjugated: Vec<C> = values.iter().map(|x| x.conj()).collect();
     views.push(("conjugated", tensor::<T>(dims, &conjugated), true));
     views

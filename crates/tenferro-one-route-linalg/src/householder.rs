@@ -685,3 +685,6 @@ impl Op for ApplyQ {
         dispatch!(dtype_of_output(y)?, T => self.host::<T>(&mut e, x, y))
     }
 }
+
+#[cfg(test)]
+mod tests;

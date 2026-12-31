@@ -232,10 +232,23 @@ impl<'a> Source<'a> {
     }
 
     /// Transposes every matrix of the batch.
-    pub(crate) fn transposed(mut self) -> Result<Self, Error> {
-        let mut axes: Axes<usize> = (0..self.dims().len()).collect();
-        axes.swap(0, 1);
-        let layout = self.layout().transpose(&axes);
+    pub(crate) fn transposed(self) -> Result<Self, Error> {
+        self.relaid(|dims, strides| {
+            dims.swap(0, 1);
+            strides.swap(0, 1);
+        })
+    }
+
+    /// The same elements with other axes, without an allocation.
+    fn relaid(
+        mut self,
+        change: impl FnOnce(&mut Axes<usize>, &mut Axes<isize>),
+    ) -> Result<Self, Error> {
+        let layout = self.layout();
+        let mut dims = layout.dims().iter().copied().collect();
+        let mut strides = layout.strides().iter().copied().collect();
+        change(&mut dims, &mut strides);
+        let layout = Layout::new(&dims, &strides, layout.offset());
         self.changed = Some(layout.map_err(TensorError::from)?);
         Ok(self)
     }
@@ -247,16 +260,12 @@ impl<'a> Source<'a> {
     }
 
     /// Reads a batch of vectors `[n, batch...]` as matrices `[n, 1, batch...]`.
-    pub(crate) fn column(mut self) -> Result<Self, Error> {
-        let layout = self.layout();
-        let mut dims: Axes<usize> = layout.dims().iter().copied().collect();
-        let mut strides: Axes<isize> = layout.strides().iter().copied().collect();
-        dims.insert(1, 1);
-        // The stride of an axis with one element does not matter.
-        strides.insert(1, 0);
-        let layout = Layout::new(&dims, &strides, layout.offset());
-        self.changed = Some(layout.map_err(TensorError::from)?);
-        Ok(self)
+    pub(crate) fn column(self) -> Result<Self, Error> {
+        self.relaid(|dims, strides| {
+            dims.insert(1, 1);
+            // The stride of an axis with one element does not matter.
+            strides.insert(1, 0);
+        })
     }
 
     #[inline]
