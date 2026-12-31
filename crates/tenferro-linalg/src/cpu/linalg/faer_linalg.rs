@@ -1229,8 +1229,9 @@ pub(crate) fn qr<T: crate::LinalgScalar>(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     input: &HostView<'_, T>,
+    positive: bool,
 ) -> tenferro_tensor::Result<(TypedTensor<T>, TypedTensor<T>)> {
-    T::qr_on_exec(exec, buffers, &input.clone().into_dynamic())
+    T::qr_on_exec(exec, buffers, &input.clone().into_dynamic(), positive)
 }
 
 /// Column-pivoted QR with the host's rank decision.

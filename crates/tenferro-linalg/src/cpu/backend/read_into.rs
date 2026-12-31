@@ -358,29 +358,29 @@ pub(super) fn qr(
             dest,
         )?;
     }
-    // A gauge rewrites the factors after the provider ran: the default composes it.
-    if options != QrOptions::default() || !direct_candidate(&[&input], &[&out.q, &out.r]) {
+    if !direct_candidate(&[&input], &[&out.q, &out.r]) {
         return defaults::qr_read_into_default(engine, input, options, out);
     }
+    let positive = options.gauge == QrGauge::PositiveDiagonal;
     let a = input.clone().try_host(OP)?.into_dynamic();
     let mut q = out.q.try_mut_host(OP)?.into_dynamic();
     let mut r = out.r.try_mut_host(OP)?.into_dynamic();
     let done = engine.with_linalg_pool(|exec, buffers| match (&a, &mut q, &mut r) {
         #[cfg(feature = "dtype-f32")]
         (TensorView::F32(a), TensorViewMut::F32(q), TensorViewMut::F32(r)) => {
-            faer::qr_into(exec, buffers, a, q, r)
+            faer::qr_into(exec, buffers, a, positive, q, r)
         }
         #[cfg(feature = "dtype-f64")]
         (TensorView::F64(a), TensorViewMut::F64(q), TensorViewMut::F64(r)) => {
-            faer::qr_into(exec, buffers, a, q, r)
+            faer::qr_into(exec, buffers, a, positive, q, r)
         }
         #[cfg(feature = "dtype-c32")]
         (TensorView::C32(a), TensorViewMut::C32(q), TensorViewMut::C32(r)) => {
-            faer::qr_into(exec, buffers, a, q, r)
+            faer::qr_into(exec, buffers, a, positive, q, r)
         }
         #[cfg(feature = "dtype-c64")]
         (TensorView::C64(a), TensorViewMut::C64(q), TensorViewMut::C64(r)) => {
-            faer::qr_into(exec, buffers, a, q, r)
+            faer::qr_into(exec, buffers, a, positive, q, r)
         }
         _ => Ok(false),
     })?;
