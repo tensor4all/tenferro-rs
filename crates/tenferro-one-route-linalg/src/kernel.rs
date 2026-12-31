@@ -9,7 +9,7 @@ use tcontract_exec::{BatchPolicy, Exec};
 use tenferro_core::{
     engine::{Execution, Workspace},
     layout::Layout,
-    op::{Dim, Dims, Error, Meta, Metas, Operand, Shapes},
+    op::{Alias, AliasKind, Call, Dim, Dims, Error, Meta, Metas, Op, Operand, Shapes},
     target::{FreshGuard, Target, WriteGuard},
     tensor::{DType, Element, HostGuard, TensorError, View},
 };
@@ -56,31 +56,43 @@ scalars! {
     Complex64, f64, Complex64::new(1.0, 0.0), |x| x.re, x.re.is_finite() && x.im.is_finite();
 }
 
-/// Runs an expression with `$t` as the element type of `$dtype`.
-macro_rules! dispatch {
-    ($dtype:expr, $t:ident => $run:expr) => {
-        match $dtype {
-            tenferro_core::tensor::DType::F32 => {
-                type $t = f32;
-                $run
-            }
-            tenferro_core::tensor::DType::F64 => {
-                type $t = f64;
-                $run
-            }
-            tenferro_core::tensor::DType::C32 => {
-                type $t = num_complex::Complex32;
-                $run
-            }
-            tenferro_core::tensor::DType::C64 => {
-                type $t = num_complex::Complex64;
-                $run
-            }
-            _ => Err(tenferro_core::op::Error::Unsupported),
-        }
-    };
+/// The host kernel of an op, for one element type.
+pub(crate) trait Kernel: Op {
+    fn host<T: Scalar>(
+        &self,
+        e: &mut Execution<'_>,
+        x: &[Operand<'_>],
+        y: &mut [Target<'_>],
+    ) -> Result<(), Error>;
 }
-pub(crate) use dispatch;
+
+/// Opens the call and runs the kernel for the dtype of the first operand, which
+/// all matrices of an op here share.
+pub(crate) fn run<K: Kernel>(op: &K, call: Call<'_>) -> Result<(), Error> {
+    let (mut e, x, y) = call.open(op)?;
+    let dtype = match x.first() {
+        Some(Operand::Read { view, .. }) => Some(view.dtype()),
+        // The operand became this output, which has the same dtype.
+        Some(Operand::InTarget { output, .. }) => y.get(*output).map(Target::dtype),
+        None => None,
+    };
+    match dtype {
+        Some(DType::F32) => op.host::<f32>(&mut e, x, y),
+        Some(DType::F64) => op.host::<f64>(&mut e, x, y),
+        Some(DType::C32) => op.host::<Complex32>(&mut e, x, y),
+        Some(DType::C64) => op.host::<Complex64>(&mut e, x, y),
+        _ => Err(Error::Unsupported),
+    }
+}
+
+/// The first output may take over the operand `input` (S2).
+pub(crate) const fn in_place(input: usize) -> [Alias; 1] {
+    [Alias {
+        input,
+        output: 0,
+        kind: AliasKind::SameLayout,
+    }]
+}
 
 /// The dtype of the magnitudes of `dtype`, for the dtypes this crate supports.
 #[inline]
@@ -88,15 +100,6 @@ pub(crate) fn real(dtype: DType) -> Result<DType, Error> {
     match dtype {
         DType::F32 | DType::C32 => Ok(DType::F32),
         DType::F64 | DType::C64 => Ok(DType::F64),
-        _ => Err(Error::Unsupported),
-    }
-}
-
-/// The dtype of the first operand, which all operands of an op here share.
-#[inline]
-pub(crate) fn dtype_of(x: &[Operand<'_>]) -> Result<DType, Error> {
-    match x {
-        [Operand::Read { view, .. }, ..] => Ok(view.dtype()),
         _ => Err(Error::Unsupported),
     }
 }

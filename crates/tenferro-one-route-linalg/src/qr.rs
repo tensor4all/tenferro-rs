@@ -11,8 +11,8 @@ use tlinalg::Op as Provider;
 use crate::{
     error::{failed, tolerance, LinalgError},
     kernel::{
-        dispatch, dtype_of, matrix, provide, push_matrix, push_scalar, push_vector, scratch,
-        Scalar, Slots, Source,
+        matrix, provide, push_matrix, push_scalar, push_vector, run, scratch, Kernel, Scalar,
+        Slots, Source,
     },
     options::QrGauge,
 };
@@ -45,7 +45,7 @@ pub struct Qr {
     pub gauge: QrGauge,
 }
 
-impl Qr {
+impl Kernel for Qr {
     fn host<T: Scalar>(
         &self,
         e: &mut Execution<'_>,
@@ -101,8 +101,7 @@ impl Op for Qr {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        dispatch!(dtype_of(x)?, T => self.host::<T>(&mut e, x, y))
+        run(self, call)
     }
 }
 
@@ -159,7 +158,9 @@ impl RankRevealingQr {
         let threshold = self.atol.max(self.rtol * magnitude(0));
         Ok((0..k).take_while(|&i| magnitude(i) > threshold).count() as i64)
     }
+}
 
+impl Kernel for RankRevealingQr {
     fn host<T: Scalar>(
         &self,
         e: &mut Execution<'_>,
@@ -248,7 +249,6 @@ impl Op for RankRevealingQr {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        dispatch!(dtype_of(x)?, T => self.host::<T>(&mut e, x, y))
+        run(self, call)
     }
 }

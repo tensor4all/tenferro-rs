@@ -3,7 +3,7 @@
 use strided_view::{RawStridedMut, RawStridedRef};
 use tenferro_core::{
     engine::Execution,
-    op::{Alias, AliasKind, Call, Error, Meta, Metas, Op, Operand, Shapes},
+    op::{Alias, Call, Error, Meta, Metas, Op, Operand, Shapes},
     target::Target,
     tensor::TensorError,
 };
@@ -12,8 +12,8 @@ use tlinalg::{triangular_solve::TriangularSolveFlags, Op as Provider};
 use crate::{
     error::failed,
     kernel::{
-        assume_init, count, dispatch, dtype_of, elements, part, provide, same_batch, scratch,
-        square, Axes, Scalar, Slots, Source,
+        assume_init, count, elements, in_place, part, provide, run, same_batch, scratch, square,
+        Axes, Kernel, Scalar, Slots, Source,
     },
     options::{Diag, MatOp, Side, Uplo},
 };
@@ -42,7 +42,7 @@ pub struct Cholesky {
     pub uplo: Uplo,
 }
 
-impl Cholesky {
+impl Kernel for Cholesky {
     fn host<T: Scalar>(
         &self,
         e: &mut Execution<'_>,
@@ -113,8 +113,7 @@ impl Op for Cholesky {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        dispatch!(dtype_of(x)?, T => self.host::<T>(&mut e, x, y))
+        run(self, call)
     }
 }
 
@@ -179,7 +178,7 @@ pub struct Solve {
     pub transpose: bool,
 }
 
-impl Solve {
+impl Kernel for Solve {
     fn host<T: Scalar>(
         &self,
         e: &mut Execution<'_>,
@@ -239,16 +238,11 @@ impl Op for Solve {
     }
 
     fn aliases(&self) -> &[Alias] {
-        &[Alias {
-            input: 1,
-            output: 0,
-            kind: AliasKind::SameLayout,
-        }]
+        const { &in_place(1) }
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        dispatch!(dtype_of(x)?, T => self.host::<T>(&mut e, x, y))
+        run(self, call)
     }
 }
 
@@ -283,7 +277,7 @@ pub struct TriangularSolve {
     pub diag: Diag,
 }
 
-impl TriangularSolve {
+impl Kernel for TriangularSolve {
     fn host<T: Scalar>(
         &self,
         e: &mut Execution<'_>,
@@ -354,7 +348,6 @@ impl Op for TriangularSolve {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        dispatch!(dtype_of(x)?, T => self.host::<T>(&mut e, x, y))
+        run(self, call)
     }
 }

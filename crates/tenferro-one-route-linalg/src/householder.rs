@@ -10,10 +10,7 @@ use std::{fmt, ops::Range};
 
 use tenferro_core::{
     engine::{Engine, Execution},
-    op::{
-        apply, apply_outputs, Alias, AliasKind, Call, Dim, Error, Input, Meta, Metas, Op, Operand,
-        Shapes,
-    },
+    op::{apply, apply_outputs, Alias, Call, Dim, Error, Input, Meta, Metas, Op, Operand, Shapes},
     target::Target,
     tensor::Tensor,
 };
@@ -25,8 +22,8 @@ use tlinalg::{
 use crate::{
     error::failed,
     kernel::{
-        count, dispatch, matrix, provide, push_matrix, push_vector, same_batch, scratch, Scalar,
-        Slots, Source,
+        count, in_place, matrix, provide, push_matrix, push_vector, run, same_batch, scratch,
+        Kernel, Scalar, Slots, Source,
     },
     options::QrGauge,
 };
@@ -287,8 +284,9 @@ fn push_state(like: &Meta, [m, n, k]: [Dim; 3], y: &mut Metas) {
 #[derive(Debug)]
 struct Factor;
 
-impl Factor {
+impl Kernel for Factor {
     fn host<T: Scalar>(
+        &self,
         e: &mut Execution<'_>,
         x: &[Operand<'_>],
         y: &mut [Target<'_>],
@@ -336,30 +334,21 @@ impl Op for Factor {
     }
 
     fn aliases(&self) -> &[Alias] {
-        &[Alias {
-            input: 0,
-            output: 0,
-            kind: AliasKind::SameLayout,
-        }]
+        const { &in_place(0) }
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        dispatch!(dtype_of_output(y)?, T => Self::host::<T>(&mut e, x, y))
+        run(self, call)
     }
-}
-
-/// The dtype of a state, also when its operand is donated.
-fn dtype_of_output(y: &[Target<'_>]) -> Result<tenferro_core::tensor::DType, Error> {
-    y.first().map(Target::dtype).ok_or(Error::Shape)
 }
 
 /// `(q, r) -> (packed, coefficients)`.
 #[derive(Debug)]
 struct FromFactors;
 
-impl FromFactors {
+impl Kernel for FromFactors {
     fn host<T: Scalar>(
+        &self,
         e: &mut Execution<'_>,
         x: &[Operand<'_>],
         y: &mut [Target<'_>],
@@ -415,8 +404,7 @@ impl Op for FromFactors {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        dispatch!(dtype_of_output(y)?, T => Self::host::<T>(&mut e, x, y))
+        run(self, call)
     }
 }
 
@@ -424,8 +412,9 @@ impl Op for FromFactors {
 #[derive(Debug)]
 struct Append;
 
-impl Append {
+impl Kernel for Append {
     fn host<T: Scalar>(
+        &self,
         e: &mut Execution<'_>,
         x: &[Operand<'_>],
         y: &mut [Target<'_>],
@@ -492,8 +481,7 @@ impl Op for Append {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        dispatch!(dtype_of_output(y)?, T => Self::host::<T>(&mut e, x, y))
+        run(self, call)
     }
 }
 
@@ -503,7 +491,7 @@ struct R {
     gauge: QrGauge,
 }
 
-impl R {
+impl Kernel for R {
     fn host<T: Scalar>(
         &self,
         e: &mut Execution<'_>,
@@ -543,8 +531,7 @@ impl Op for R {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        dispatch!(dtype_of_output(y)?, T => self.host::<T>(&mut e, x, y))
+        run(self, call)
     }
 }
 
@@ -556,7 +543,7 @@ struct QColumns {
     gauge: QrGauge,
 }
 
-impl QColumns {
+impl Kernel for QColumns {
     fn host<T: Scalar>(
         &self,
         e: &mut Execution<'_>,
@@ -612,8 +599,7 @@ impl Op for QColumns {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        dispatch!(dtype_of_output(y)?, T => self.host::<T>(&mut e, x, y))
+        run(self, call)
     }
 }
 
@@ -623,7 +609,7 @@ struct ApplyQ {
     gauge: QrGauge,
 }
 
-impl ApplyQ {
+impl Kernel for ApplyQ {
     fn host<T: Scalar>(
         &self,
         e: &mut Execution<'_>,
@@ -683,8 +669,7 @@ impl Op for ApplyQ {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        dispatch!(dtype_of_output(y)?, T => self.host::<T>(&mut e, x, y))
+        run(self, call)
     }
 }
 

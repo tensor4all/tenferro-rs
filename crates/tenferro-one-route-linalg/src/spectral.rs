@@ -11,8 +11,8 @@ use tlinalg::Op as Provider;
 use crate::{
     error::failed,
     kernel::{
-        dispatch, dtype_of, matrix, provide, push_matrix, push_vector, real, scratch, square,
-        Scalar, Slots, Source,
+        matrix, provide, push_matrix, push_vector, real, run, scratch, square, Kernel, Scalar,
+        Slots, Source,
     },
     options::{SvdShape, Uplo, VectorGauge},
 };
@@ -46,7 +46,7 @@ pub struct Svd {
     pub gauge: VectorGauge,
 }
 
-impl Svd {
+impl Kernel for Svd {
     fn host<T: Scalar>(
         &self,
         e: &mut Execution<'_>,
@@ -127,8 +127,7 @@ impl Op for Svd {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        dispatch!(dtype_of(x)?, T => self.host::<T>(&mut e, x, y))
+        run(self, call)
     }
 }
 
@@ -148,7 +147,7 @@ impl Op for Svd {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Svdvals;
 
-impl Svdvals {
+impl Kernel for Svdvals {
     fn host<T: Scalar>(
         &self,
         e: &mut Execution<'_>,
@@ -192,8 +191,7 @@ impl Op for Svdvals {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        dispatch!(dtype_of(x)?, T => self.host::<T>(&mut e, x, y))
+        run(self, call)
     }
 }
 
@@ -235,7 +233,7 @@ pub struct Eigh {
     pub gauge: VectorGauge,
 }
 
-impl Eigh {
+impl Kernel for Eigh {
     fn host<T: Scalar>(
         &self,
         e: &mut Execution<'_>,
@@ -292,8 +290,7 @@ impl Op for Eigh {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        dispatch!(dtype_of(x)?, T => self.host::<T>(&mut e, x, y))
+        run(self, call)
     }
 }
 
@@ -316,7 +313,7 @@ pub struct Eigvalsh {
     pub uplo: Uplo,
 }
 
-impl Eigvalsh {
+impl Kernel for Eigvalsh {
     fn host<T: Scalar>(
         &self,
         e: &mut Execution<'_>,
@@ -359,7 +356,6 @@ impl Op for Eigvalsh {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        dispatch!(dtype_of(x)?, T => self.host::<T>(&mut e, x, y))
+        run(self, call)
     }
 }

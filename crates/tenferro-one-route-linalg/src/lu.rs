@@ -11,8 +11,8 @@ use tlinalg::{full_piv_lu::FullPivLuTruncation, Op as Provider};
 use crate::{
     error::{failed, tolerance},
     kernel::{
-        assume_init, dispatch, dtype_of, elements, matrix, part, provide, push_matrix, push_scalar,
-        real, scratch, Scalar, Slots, Source,
+        assume_init, elements, matrix, part, provide, push_matrix, push_scalar, real, run, scratch,
+        Kernel, Scalar, Slots, Source,
     },
     solve::{linear_system, right_hand_side},
 };
@@ -39,7 +39,7 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Lu;
 
-impl Lu {
+impl Kernel for Lu {
     fn host<T: Scalar>(
         &self,
         e: &mut Execution<'_>,
@@ -119,8 +119,7 @@ impl Op for Lu {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        dispatch!(dtype_of(x)?, T => self.host::<T>(&mut e, x, y))
+        run(self, call)
     }
 }
 
@@ -148,6 +147,17 @@ impl Op for Lu {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FullPivLu;
 
+impl Kernel for FullPivLu {
+    fn host<T: Scalar>(
+        &self,
+        e: &mut Execution<'_>,
+        x: &[Operand<'_>],
+        y: &mut [Target<'_>],
+    ) -> Result<(), Error> {
+        full_piv::<T>(None, e, x, y)
+    }
+}
+
 impl Op for FullPivLu {
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         let [a] = x else {
@@ -159,8 +169,7 @@ impl Op for FullPivLu {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        dispatch!(dtype_of(x)?, T => full_piv::<T>(None, &mut e, x, y))
+        run(self, call)
     }
 }
 
@@ -209,6 +218,22 @@ pub struct FullPivLuTruncated {
     pub rel_tol: Option<f64>,
 }
 
+impl Kernel for FullPivLuTruncated {
+    fn host<T: Scalar>(
+        &self,
+        e: &mut Execution<'_>,
+        x: &[Operand<'_>],
+        y: &mut [Target<'_>],
+    ) -> Result<(), Error> {
+        let truncation = FullPivLuTruncation {
+            max_rank: self.max_rank,
+            abs_tol: self.abs_tol,
+            rel_tol: self.rel_tol,
+        };
+        full_piv::<T>(Some(truncation), e, x, y)
+    }
+}
+
 impl Op for FullPivLuTruncated {
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         let [a] = x else {
@@ -228,13 +253,7 @@ impl Op for FullPivLuTruncated {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        let truncation = FullPivLuTruncation {
-            max_rank: self.max_rank,
-            abs_tol: self.abs_tol,
-            rel_tol: self.rel_tol,
-        };
-        dispatch!(dtype_of(x)?, T => full_piv::<T>(Some(truncation), &mut e, x, y))
+        run(self, call)
     }
 }
 
@@ -342,7 +361,7 @@ pub struct FullPivLuSolve {
     pub transpose: bool,
 }
 
-impl FullPivLuSolve {
+impl Kernel for FullPivLuSolve {
     fn host<T: Scalar>(
         &self,
         e: &mut Execution<'_>,
@@ -389,7 +408,6 @@ impl Op for FullPivLuSolve {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        dispatch!(dtype_of(x)?, T => self.host::<T>(&mut e, x, y))
+        run(self, call)
     }
 }
