@@ -553,9 +553,7 @@ impl Layout {
         // `self.end <= data.len()` above bounds all reachable indices.
         // SAFETY: every index reachable by `dims`/`strides` from `offset` lies
         // inside `data`.
-        Ok(unsafe {
-            RawStridedRef::new_unchecked(data, self.dims(), self.strides(), self.offset)
-        })
+        Ok(unsafe { RawStridedRef::new_unchecked(data, self.dims(), self.strides(), self.offset) })
     }
 
     /// Describes `data`, the elements of `self.span()`.
@@ -632,9 +630,7 @@ impl Layout {
         // when non-empty.
         // SAFETY: every index reachable by `dims`/`strides` from `offset` lies
         // inside `data`.
-        Ok(unsafe {
-            RawStridedMut::new_unchecked(data, self.dims(), self.strides(), self.offset)
-        })
+        Ok(unsafe { RawStridedMut::new_unchecked(data, self.dims(), self.strides(), self.offset) })
     }
 
     /// Copies geometry from an immutable host descriptor.

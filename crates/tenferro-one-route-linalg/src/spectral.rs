@@ -170,6 +170,7 @@ impl Kernel for Svd {
 }
 
 impl Op for Svd {
+    #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         let [a] = x else {
             return Err(Error::Shape);
@@ -189,10 +190,12 @@ impl Op for Svd {
         Ok(())
     }
 
+    #[inline]
     fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
         overwrite_only(target, y)
     }
 
+    #[inline]
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }
@@ -279,6 +282,7 @@ impl Kernel for Svdvals {
 }
 
 impl Op for Svdvals {
+    #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         let [a] = x else {
             return Err(Error::Shape);
@@ -289,10 +293,12 @@ impl Op for Svdvals {
         Ok(())
     }
 
+    #[inline]
     fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
         overwrite_only(target, y)
     }
 
+    #[inline]
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }
@@ -334,7 +340,7 @@ fn hermitian_in_place_view<'a, T: Scalar>(
 }
 
 /// Runs `f` with `raw` transposed along axes 0 and 1 when `uplo == Uplo::Upper`,
-/// using stack-only metadata without constructing a `Layout`.
+/// using stack-only metadata for rank <= 8 without constructing a `Layout`.
 #[inline]
 fn with_hermitian_raw<T: Scalar, R>(
     raw: RawStridedRef<'_, T>,
@@ -345,18 +351,30 @@ fn with_hermitian_raw<T: Scalar, R>(
         return f(raw);
     }
     let rank = raw.dims().len();
-    let mut dims = [0_usize; 8];
-    let mut strides = [0_isize; 8];
-    dims[..rank].copy_from_slice(raw.dims());
-    strides[..rank].copy_from_slice(raw.strides());
+    if rank <= 8 {
+        let mut dims = [0_usize; 8];
+        let mut strides = [0_isize; 8];
+        dims[..rank].copy_from_slice(raw.dims());
+        strides[..rank].copy_from_slice(raw.strides());
+        dims.swap(0, 1);
+        strides.swap(0, 1);
+        // INVARIANT: swapping axes 0 and 1 preserves the set of reachable indices
+        // of the validated `raw` descriptor, and `rank <= 8`.
+        // SAFETY: every reachable index lies inside `raw.data()`.
+        let transposed = unsafe {
+            RawStridedRef::new_unchecked(raw.data(), &dims[..rank], &strides[..rank], raw.offset())
+        };
+        return f(transposed);
+    }
+    let mut dims = raw.dims().to_vec();
+    let mut strides = raw.strides().to_vec();
     dims.swap(0, 1);
     strides.swap(0, 1);
     // INVARIANT: swapping axes 0 and 1 preserves the set of reachable indices
     // of the validated `raw` descriptor.
     // SAFETY: every reachable index lies inside `raw.data()`.
-    let transposed = unsafe {
-        RawStridedRef::new_unchecked(raw.data(), &dims[..rank], &strides[..rank], raw.offset())
-    };
+    let transposed =
+        unsafe { RawStridedRef::new_unchecked(raw.data(), &dims, &strides, raw.offset()) };
     f(transposed)
 }
 
@@ -489,6 +507,7 @@ impl Kernel for Eigh {
 }
 
 impl Op for Eigh {
+    #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         let [a] = x else {
             return Err(Error::Shape);
@@ -499,10 +518,12 @@ impl Op for Eigh {
         Ok(())
     }
 
+    #[inline]
     fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
         overwrite_only(target, y)
     }
 
+    #[inline]
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }
@@ -606,6 +627,7 @@ impl Kernel for Eigvalsh {
 }
 
 impl Op for Eigvalsh {
+    #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         let [a] = x else {
             return Err(Error::Shape);
@@ -615,10 +637,12 @@ impl Op for Eigvalsh {
         Ok(())
     }
 
+    #[inline]
     fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
         overwrite_only(target, y)
     }
 
+    #[inline]
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }

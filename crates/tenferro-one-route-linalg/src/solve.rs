@@ -174,6 +174,7 @@ impl Kernel for Cholesky {
 }
 
 impl Op for Cholesky {
+    #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         let [a] = x else {
             return Err(Error::Shape);
@@ -183,10 +184,12 @@ impl Op for Cholesky {
         Ok(())
     }
 
+    #[inline]
     fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
         overwrite_only(target, y)
     }
 
+    #[inline]
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }
@@ -354,18 +357,22 @@ impl Kernel for Solve {
 }
 
 impl Op for Solve {
+    #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         linear_system(cx, x, y)
     }
 
+    #[inline]
     fn aliases(&self) -> &[Alias] {
         const { &in_place(1) }
     }
 
+    #[inline]
     fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
         overwrite_only(target, y)
     }
 
+    #[inline]
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }
@@ -516,6 +523,7 @@ impl Kernel for TriangularSolve {
 }
 
 impl Op for TriangularSolve {
+    #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         let [a, b] = x else {
             return Err(Error::Shape);
@@ -533,10 +541,12 @@ impl Op for TriangularSolve {
         Ok(())
     }
 
+    #[inline]
     fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
         overwrite_only(target, y)
     }
 
+    #[inline]
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }

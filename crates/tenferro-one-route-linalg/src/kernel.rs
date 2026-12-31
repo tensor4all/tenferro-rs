@@ -3,6 +3,7 @@
 
 use std::mem::{size_of, MaybeUninit};
 
+use crate::error::failed;
 use num_complex::{Complex32, Complex64};
 use strided_view::{RawStridedMut, RawStridedRef};
 use tcontract_exec::{BatchPolicy, Exec};
@@ -14,7 +15,6 @@ use tenferro_core::{
     tensor::{DType, Element, HostGuard, TensorError, View},
 };
 use tenferro_cpu::one_route::CpuExt;
-use crate::error::failed;
 use tinyvec::TinyVec;
 
 /// Extents or axes without an allocation up to rank 8.
@@ -69,6 +69,7 @@ pub(crate) trait Kernel: Op {
 
 /// Opens the call and runs the kernel for the dtype of the first operand, which
 /// all matrices of an op here share.
+#[inline]
 pub(crate) fn run<K: Kernel>(op: &K, call: Call<'_>) -> Result<(), Error> {
     let (mut e, x, y) = call.open(op)?;
     let dtype = match x.first() {
@@ -175,17 +176,15 @@ pub(crate) fn push_scalar(y: &mut Metas, x: &Meta, dtype: DType) {
 }
 
 /// Calls the provider with the threads of the engine and with its scratch.
-#[inline]
+#[inline(always)]
 pub(crate) fn provide<R>(
     e: &mut Execution<'_>,
     kernel: impl FnOnce(&mut Exec<'_>, Workspace<'_>) -> Result<R, Error>,
 ) -> Result<R, Error> {
     e.with_exec(|token, work| {
         // No arena: every call of the provider here borrows its workspace.
-        kernel(
-            &mut Exec::from_token(token, None, BatchPolicy::default()),
-            work,
-        )
+        let mut exec = Exec::from_token(token, None, BatchPolicy::default());
+        kernel(&mut exec, work)
     })
 }
 
@@ -273,7 +272,7 @@ fn split_parts<const N: usize>(
 /// Runs `attempt` with the engine's kept byte scratch, without querying the
 /// provider for its workspace size first. On `InsufficientWorkspace`, grows
 /// the byte scratch to the reported size and retries once.
-#[inline]
+#[inline(always)]
 pub(crate) fn run_workspace<R>(
     work: &mut Workspace<'_>,
     exec: &mut Exec<'_>,
@@ -593,7 +592,7 @@ pub(crate) enum Slots<'g, T> {
 }
 
 impl<'g, T: Element> Slots<'g, T> {
-    #[inline]
+    #[inline(always)]
     pub(crate) fn new(y: &'g mut Target<'_>) -> Result<Self, Error> {
         if y.is_fresh() {
             return Ok(Self::Fresh(y.acquire_fresh()?));

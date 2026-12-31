@@ -90,3 +90,80 @@ fn high_rank_layouts_construct_clone_compare_and_transpose() {
         .transpose(&[0, 0])
         .is_err());
 }
+
+#[test]
+fn raw_descriptors_preserve_bounds_for_signed_empty_and_offset_layouts() {
+    use strided_view::{RawStridedMut, RawStridedRef};
+    use tenferro_core::tensor::Tensor;
+
+    let cases = vec![
+        Layout::compact(&[2, 3]).unwrap(),
+        Layout::compact(&[2, 3]).unwrap().reversed(),
+        Layout::new(&[3, 2], &[-2, 1], 5).unwrap(),
+        Layout::new(&[3, 2], &[0, 1], 2).unwrap(),
+        Layout::new(&[1, 3], &[-7, 2], 4).unwrap(),
+        Layout::compact(&[2, 2, 2, 2, 2, 2, 2, 2, 2]).unwrap(),
+        Layout::compact(&[0, 3]).unwrap(),
+        Layout::new(&[2, 0], &[1, 2], 9).unwrap(),
+    ];
+
+    for layout in cases {
+        let end = layout.span().end;
+        let is_empty = layout.dims().contains(&0);
+
+        // Exact backing length: matches `RawStridedRef::new` and `RawStridedMut::new`.
+        let mut exact = vec![0_i32; end];
+        let got_ref = layout.raw_ref(&exact).unwrap();
+        let ref_oracle =
+            RawStridedRef::new(&exact, layout.dims(), layout.strides(), layout.offset()).unwrap();
+        assert_eq!(got_ref.dims(), ref_oracle.dims());
+        assert_eq!(got_ref.strides(), ref_oracle.strides());
+        assert_eq!(got_ref.offset(), ref_oracle.offset());
+        assert_eq!(got_ref.data().len(), ref_oracle.data().len());
+
+        let got_mut = layout.raw_mut(&mut exact).unwrap();
+        let mut exact_oracle = vec![0_i32; end];
+        let mut_oracle = RawStridedMut::new(
+            &mut exact_oracle,
+            layout.dims(),
+            layout.strides(),
+            layout.offset(),
+        )
+        .unwrap();
+        assert_eq!(got_mut.dims(), mut_oracle.dims());
+        assert_eq!(got_mut.strides(), mut_oracle.strides());
+        assert_eq!(got_mut.offset(), mut_oracle.offset());
+
+        // Short buffer: fails iff non-empty, matching `strided_view`.
+        let short_len = end.saturating_sub(1);
+        let mut short = vec![0_i32; short_len];
+        assert_eq!(
+            layout.raw_ref(&short).is_ok(),
+            RawStridedRef::new(&short, layout.dims(), layout.strides(), layout.offset()).is_ok()
+        );
+        assert_eq!(layout.raw_ref(&short).is_ok(), is_empty);
+        assert_eq!(layout.raw_mut(&mut short).is_ok(), is_empty);
+
+        // HostGuard / HostMutGuard span descriptors match the span-shifted offset.
+        let buf = hostbuf::Buffer::from(vec![7_i32; end]);
+        let mut tensor = Tensor::from_host_buffer(layout.clone(), buf).ok().unwrap();
+        let expected_offset = layout.offset() - layout.span().start as isize;
+        {
+            let guard = tensor.map().unwrap();
+            let host = guard.host().unwrap();
+            assert_eq!(host.dims(), layout.dims());
+            assert_eq!(host.strides(), layout.strides());
+            assert_eq!(host.offset(), expected_offset);
+            assert_eq!(host.data().len(), layout.span().len());
+        }
+        if layout.is_injective() {
+            let mut mguard = tensor.map_mut().unwrap();
+            let mhost = mguard.host().unwrap();
+            assert_eq!(mhost.dims(), layout.dims());
+            assert_eq!(mhost.strides(), layout.strides());
+            assert_eq!(mhost.offset(), expected_offset);
+            assert_eq!(mhost.data().len(), layout.span().len());
+            mguard.commit();
+        }
+    }
+}

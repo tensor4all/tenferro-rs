@@ -173,6 +173,7 @@ fn write_signs<T: Scalar>(parity: &mut Slots<'_, T::RealElement>, signs: &[T]) {
 }
 
 impl Op for Lu {
+    #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         let [a] = x else {
             return Err(Error::Shape);
@@ -186,10 +187,12 @@ impl Op for Lu {
         Ok(())
     }
 
+    #[inline]
     fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
         overwrite_only(target, y)
     }
 
+    #[inline]
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }
@@ -231,6 +234,7 @@ impl Kernel for FullPivLu {
 }
 
 impl Op for FullPivLu {
+    #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         let [a] = x else {
             return Err(Error::Shape);
@@ -240,10 +244,12 @@ impl Op for FullPivLu {
         full_piv_outputs(a, [m, n, k], y)
     }
 
+    #[inline]
     fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
         overwrite_only(target, y)
     }
 
+    #[inline]
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }
@@ -311,6 +317,7 @@ impl Kernel for FullPivLuTruncated {
 }
 
 impl Op for FullPivLuTruncated {
+    #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         let [a] = x else {
             return Err(Error::Shape);
@@ -328,10 +335,12 @@ impl Op for FullPivLuTruncated {
         Ok(())
     }
 
+    #[inline]
     fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
         overwrite_only(target, y)
     }
 
+    #[inline]
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }
@@ -466,34 +475,29 @@ fn full_piv<T: Scalar>(
     provide(e, |exec, mut work| {
         let op = Provider::FullPivLu;
         let parts = [part::<T>(batch)?, part::<usize>(batch)?];
-        run_with_parts(
-            &mut work,
-            exec,
-            parts,
-            |exec, [signs, ranks], workspace| {
-                let signs = elements::<T>(signs, batch)?;
-                let ranks = elements::<usize>(ranks, batch)?;
-                let (p, l, u, q) = (p.slots(), l.slots(), u.slots(), q.slots());
-                match truncation {
-                    None => tlinalg::full_piv_lu::full_piv_lu_into(
-                        op, raw, p, l, u, q, signs, workspace, exec,
-                    ),
-                    Some(truncation) => tlinalg::full_piv_lu::full_piv_lu_truncated_into(
-                        op, raw, truncation, p, l, u, q, signs, ranks, workspace, exec,
-                    ),
-                }?;
-                // SAFETY: the provider wrote one parity for each matrix.
-                write_signs(&mut parity, unsafe { assume_init(signs) });
-                if let (Some(rank), Some(_)) = (&mut rank, truncation) {
-                    // SAFETY: the truncated factorisation wrote one rank for each matrix.
-                    let ranks = unsafe { assume_init(ranks) };
-                    for (slot, &value) in rank.slots().iter_mut().zip(ranks) {
-                        slot.write(value as i64);
-                    }
+        run_with_parts(&mut work, exec, parts, |exec, [signs, ranks], workspace| {
+            let signs = elements::<T>(signs, batch)?;
+            let ranks = elements::<usize>(ranks, batch)?;
+            let (p, l, u, q) = (p.slots(), l.slots(), u.slots(), q.slots());
+            match truncation {
+                None => tlinalg::full_piv_lu::full_piv_lu_into(
+                    op, raw, p, l, u, q, signs, workspace, exec,
+                ),
+                Some(truncation) => tlinalg::full_piv_lu::full_piv_lu_truncated_into(
+                    op, raw, truncation, p, l, u, q, signs, ranks, workspace, exec,
+                ),
+            }?;
+            // SAFETY: the provider wrote one parity for each matrix.
+            write_signs(&mut parity, unsafe { assume_init(signs) });
+            if let (Some(rank), Some(_)) = (&mut rank, truncation) {
+                // SAFETY: the truncated factorisation wrote one rank for each matrix.
+                let ranks = unsafe { assume_init(ranks) };
+                for (slot, &value) in rank.slots().iter_mut().zip(ranks) {
+                    slot.write(value as i64);
                 }
-                Ok(())
-            },
-        )
+            }
+            Ok(())
+        })
     })?;
     // SAFETY (K2): the provider succeeded, and there is one parity for each
     // matrix, so every element is written.
@@ -627,14 +631,17 @@ impl Kernel for FullPivLuSolve {
 }
 
 impl Op for FullPivLuSolve {
+    #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         linear_system(cx, x, y)
     }
 
+    #[inline]
     fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
         overwrite_only(target, y)
     }
 
+    #[inline]
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }
