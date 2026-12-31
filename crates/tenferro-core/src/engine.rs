@@ -1607,7 +1607,6 @@ impl Workspace<'_> {
     ///     Ok(work.byte_scratch_at_least(0)?.len())
     /// }
     /// ```
-    #[doc(hidden)]
     #[inline]
     pub fn byte_scratch_at_least(
         &mut self,

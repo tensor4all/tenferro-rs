@@ -556,29 +556,30 @@ impl Layout {
         Ok(unsafe { RawStridedRef::new_unchecked(data, self.dims(), self.strides(), self.offset) })
     }
 
+    /// Checks that `data_len` covers `self.span()` and returns the
+    /// span-relative offset `self.offset - self.start as isize`.
+    #[inline]
+    fn checked_span_offset(&self, data_len: usize) -> strided_view::Result<isize> {
+        if self.count != 0 && self.end - self.start > data_len {
+            return Err(strided_view::StridedError::OffsetOverflow);
+        }
+        Ok(self.offset - self.start as isize)
+    }
+
     /// Describes `data`, the elements of `self.span()`.
     #[inline]
     pub(crate) fn raw_span_ref<'a, T>(
         &'a self,
         data: &'a [T],
     ) -> strided_view::Result<RawStridedRef<'a, T>> {
-        if self.count != 0 && self.end - self.start > data.len() {
-            return Err(strided_view::StridedError::OffsetOverflow);
-        }
+        let offset = self.checked_span_offset(data.len())?;
         // INVARIANT: `Layout` validated every reachable index in
         // `self.start..self.end` with `0 <= self.start <= self.offset`, so
         // shifting by `self.start` places every reachable index in
         // `0..(self.end - self.start) <= data.len()`.
-        // SAFETY: every index reachable by `dims`/`strides` from
-        // `self.offset - self.start` lies inside `data`.
-        Ok(unsafe {
-            RawStridedRef::new_unchecked(
-                data,
-                self.dims(),
-                self.strides(),
-                self.offset - self.start as isize,
-            )
-        })
+        // SAFETY: every index reachable by `dims`/`strides` from `offset` lies
+        // inside `data`.
+        Ok(unsafe { RawStridedRef::new_unchecked(data, self.dims(), self.strides(), offset) })
     }
 
     /// The mutable counterpart of [`Self::raw_span_ref`].
@@ -587,21 +588,12 @@ impl Layout {
         &'a self,
         data: &'a mut [T],
     ) -> strided_view::Result<RawStridedMut<'a, T>> {
-        if self.count != 0 && self.end - self.start > data.len() {
-            return Err(strided_view::StridedError::OffsetOverflow);
-        }
+        let offset = self.checked_span_offset(data.len())?;
         // INVARIANT: as `raw_span_ref` above; callers (`HostMutGuard::raw` and
         // `target::replay`) hold exclusive access over an injective layout.
-        // SAFETY: every index reachable by `dims`/`strides` from
-        // `self.offset - self.start` lies inside `data`.
-        Ok(unsafe {
-            RawStridedMut::new_unchecked(
-                data,
-                self.dims(),
-                self.strides(),
-                self.offset - self.start as isize,
-            )
-        })
+        // SAFETY: every index reachable by `dims`/`strides` from `offset` lies
+        // inside `data`.
+        Ok(unsafe { RawStridedMut::new_unchecked(data, self.dims(), self.strides(), offset) })
     }
 
     /// Borrows an exclusive initialised slice as a checked mutable descriptor.
