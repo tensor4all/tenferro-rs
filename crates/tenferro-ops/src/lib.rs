@@ -26,6 +26,4 @@ mod map;
 pub mod support;
 
 pub use cast::{can_convert_dtype, promote_dtype, Cast, Convert};
-pub use map::{
-    BinaryOp, CompareDir, FillOp, Map, MapOp, TernaryOp, UnaryOp,
-};
+pub use map::{BinaryOp, CompareDir, FillOp, Map, MapOp, TernaryOp, UnaryOp};

@@ -1,15 +1,13 @@
 //! Checked and explicit dtype conversions.
 
 use strided_kernel::{
-    Exec, ErasedRawStridedPtr, ErasedRawStridedRef, ErasedRawStridedUninitMut,
-    KernelStorageElement,
+    ErasedRawStridedPtr, ErasedRawStridedRef, ErasedRawStridedUninitMut, Exec, KernelStorageElement,
 };
 
 use crate::host::{map_strided, with_host_exec, write_target};
 use tenferro_core::{
-    engine::EngineTarget,
-    op::{Call, Error, Meta, Metas, Op, Operand, Shapes, Support},
-    target::{Target, TargetMeta},
+    op::{Call, Error, Meta, Metas, Op, Operand, Shapes},
+    target::Target,
     tensor::{DType, Element, View},
 };
 
@@ -24,8 +22,8 @@ fn builtin(dtype: DType) -> bool {
 /// ```
 /// use tenferro_core::tensor::DType;
 /// use tenferro_ops::cast::promote_dtype;
-/// assert_eq!(promote_dtype(DType::I32, DType::F32), DType::F64);
-/// assert_eq!(promote_dtype(DType::F32, DType::C32), DType::C32);
+/// assert_eq!(promote_dtype(DType::I32, DType::F32), Some(DType::F64));
+/// assert_eq!(promote_dtype(DType::F32, DType::C32), Some(DType::C32));
 /// ```
 pub fn promote_dtype(lhs: DType, rhs: DType) -> Option<DType> {
     use DType::{Bool, C32, C64, F32, F64, I32, I64};
@@ -143,20 +141,8 @@ impl Op for Convert {
         Ok(())
     }
 
-    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
-        if !target.is_host() {
-            return Support::Unsupported;
-        }
-        if y.iter().all(TargetMeta::is_compact_overwrite) {
-            Support::Native
-        } else {
-            Support::WithTemporary
-        }
-    }
-
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        with_host_exec(&mut e, |exec| run_conversion(x, y, exec))
+        run_conversion_op(self, call)
     }
 }
 
@@ -170,28 +156,17 @@ impl Op for Cast {
         Ok(())
     }
 
-    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
-        if !target.is_host() {
-            return Support::Unsupported;
-        }
-        if y.iter().all(TargetMeta::is_compact_overwrite) {
-            Support::Native
-        } else {
-            Support::WithTemporary
-        }
-    }
-
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        let (mut e, x, y) = call.open(self)?;
-        with_host_exec(&mut e, |exec| run_conversion(x, y, exec))
+        run_conversion_op(self, call)
     }
 }
 
-fn run_conversion(
-    x: &[Operand<'_>],
-    y: &mut [Target<'_>],
-    exec: Exec<'_>,
-) -> Result<(), Error> {
+fn run_conversion_op(op: &impl Op, call: Call<'_>) -> Result<(), Error> {
+    let (mut e, x, y) = call.open(op)?;
+    with_host_exec(&mut e, |exec| run_conversion(x, y, exec))
+}
+
+fn run_conversion(x: &[Operand<'_>], y: &mut [Target<'_>], exec: Exec<'_>) -> Result<(), Error> {
     let [operand] = x else {
         return Err(Error::Shape);
     };
@@ -241,30 +216,28 @@ fn run_cast_typed<InT: KernelStorageElement + Element>(
     .map_err(map_strided)?;
     let src = ErasedRawStridedPtr::from_ref(&erased);
     match y.dtype() {
-        DType::F32 => cast_into_out::<InT, f32>(&src, y, exec),
-        DType::F64 => cast_into_out::<InT, f64>(&src, y, exec),
-        DType::I32 => cast_into_out::<InT, i32>(&src, y, exec),
-        DType::I64 => cast_into_out::<InT, i64>(&src, y, exec),
-        DType::Bool => cast_into_out::<InT, bool>(&src, y, exec),
-        DType::C32 => cast_into_out::<InT, num_complex::Complex32>(&src, y, exec),
-        DType::C64 => cast_into_out::<InT, num_complex::Complex64>(&src, y, exec),
+        DType::F32 => cast_into_out::<f32>(&src, y, exec),
+        DType::F64 => cast_into_out::<f64>(&src, y, exec),
+        DType::I32 => cast_into_out::<i32>(&src, y, exec),
+        DType::I64 => cast_into_out::<i64>(&src, y, exec),
+        DType::Bool => cast_into_out::<bool>(&src, y, exec),
+        DType::C32 => cast_into_out::<num_complex::Complex32>(&src, y, exec),
+        DType::C64 => cast_into_out::<num_complex::Complex64>(&src, y, exec),
         _ => Err(Error::Unsupported),
     }
 }
 
-fn cast_into_out<InT, OutT>(
+fn cast_into_out<OutT>(
     src: &ErasedRawStridedPtr<'_>,
     y: &mut Target<'_>,
     exec: Exec<'_>,
 ) -> Result<(), Error>
 where
-    InT: KernelStorageElement + Element,
     OutT: KernelStorageElement + Element,
 {
     write_target::<OutT>(y, |dest, dims, strides| {
-        let mut dst =
-            ErasedRawStridedUninitMut::from_uninit_slice::<OutT>(dest, dims, strides, 0)
-                .map_err(map_strided)?;
+        let mut dst = ErasedRawStridedUninitMut::from_uninit_slice::<OutT>(dest, dims, strides, 0)
+            .map_err(map_strided)?;
         strided_kernel::erased_cast_into_uninit(&mut dst, src, exec).map_err(map_strided)
     })
 }

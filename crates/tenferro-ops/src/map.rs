@@ -9,9 +9,8 @@ use strided_kernel::{Exec, StridedError, StridedView, StridedViewMut};
 use crate::analytic::{xlogy, AnalyticElem, PowElem};
 use crate::host::{map_strided, with_host_exec, write_target, Buf, OperandSpec};
 use tenferro_core::{
-    engine::EngineTarget,
-    op::{Call, Dim, Dims, Error, Meta, Metas, Op, Operand, Shapes, Support},
-    target::{Target, TargetMeta},
+    op::{Call, Dim, Dims, Error, Meta, Metas, Op, Operand, Shapes},
+    target::Target,
     tensor::{DType, TensorError, View},
 };
 
@@ -263,27 +262,10 @@ impl Map {
     /// assert_eq!(Map::named("not_an_op"), None);
     /// ```
     pub fn named(name: &str) -> Option<Self> {
+        if let Some(op) = crate::analytic::named_unary(name) {
+            return Some(Self::unary(op));
+        }
         let map = match name {
-            "exp" => Self::unary(UnaryOp::Exp),
-            "log" => Self::unary(UnaryOp::Log),
-            "expm1" => Self::unary(UnaryOp::Expm1),
-            "log1p" => Self::unary(UnaryOp::Log1p),
-            "erf" => Self::unary(UnaryOp::Erf),
-            "erfc" => Self::unary(UnaryOp::Erfc),
-            "sin" => Self::unary(UnaryOp::Sin),
-            "cos" => Self::unary(UnaryOp::Cos),
-            "tanh" => Self::unary(UnaryOp::Tanh),
-            "sqrt" => Self::unary(UnaryOp::Sqrt),
-            "rsqrt" => Self::unary(UnaryOp::Rsqrt),
-            "sigmoid" => Self::unary(UnaryOp::Sigmoid),
-            "silu" => Self::unary(UnaryOp::Silu),
-            "softplus" => Self::unary(UnaryOp::Softplus),
-            "gelu" => Self::unary(UnaryOp::Gelu),
-            "gelu_tanh" => Self::unary(UnaryOp::GeluTanh),
-            "neg" => Self::unary(UnaryOp::Neg),
-            "sign" => Self::unary(UnaryOp::Sign),
-            "conj" => Self::unary(UnaryOp::Conj),
-            "abs" => Self::unary(UnaryOp::Abs),
             "add" => Self::binary(BinaryOp::Add),
             "sub" => Self::binary(BinaryOp::Sub),
             "mul" => Self::binary(BinaryOp::Mul),
@@ -307,42 +289,48 @@ impl Map {
 
     /// Every old core-op name this crate registers as a `Map`.
     pub const NAMES: &'static [&'static str] = &[
-        "exp", "log", "expm1", "log1p", "erf", "erfc", "sin", "cos", "tanh", "sqrt",
-        "rsqrt", "sigmoid", "silu", "softplus", "gelu", "gelu_tanh", "neg", "sign",
-        "conj", "abs", "add", "sub", "mul", "div", "rem", "pow", "xlogy", "maximum",
-        "minimum", "compare", "clamp", "where_select", "select", "scale_real",
-        "scale_complex", "zeros_like", "ones_like",
+        "exp",
+        "log",
+        "expm1",
+        "log1p",
+        "erf",
+        "erfc",
+        "sin",
+        "cos",
+        "tanh",
+        "sqrt",
+        "rsqrt",
+        "sigmoid",
+        "silu",
+        "softplus",
+        "gelu",
+        "gelu_tanh",
+        "neg",
+        "sign",
+        "conj",
+        "abs",
+        "add",
+        "sub",
+        "mul",
+        "div",
+        "rem",
+        "pow",
+        "xlogy",
+        "maximum",
+        "minimum",
+        "compare",
+        "clamp",
+        "where_select",
+        "select",
+        "scale_real",
+        "scale_complex",
+        "zeros_like",
+        "ones_like",
     ];
 }
 
 fn builtin(dtype: DType) -> bool {
     !matches!(dtype, DType::External(_))
-}
-
-fn unary_dtype(op: UnaryOp, dtype: DType) -> bool {
-    match op {
-        UnaryOp::Exp
-        | UnaryOp::Log
-        | UnaryOp::Expm1
-        | UnaryOp::Log1p
-        | UnaryOp::Sin
-        | UnaryOp::Cos
-        | UnaryOp::Tanh
-        | UnaryOp::Sqrt
-        | UnaryOp::Rsqrt => matches!(dtype, DType::F32 | DType::F64 | DType::C32 | DType::C64),
-        UnaryOp::Erf
-        | UnaryOp::Erfc
-        | UnaryOp::Sigmoid
-        | UnaryOp::Silu
-        | UnaryOp::Softplus
-        | UnaryOp::Gelu
-        | UnaryOp::GeluTanh => matches!(dtype, DType::F32 | DType::F64),
-        UnaryOp::Neg | UnaryOp::Sign | UnaryOp::Abs => matches!(
-            dtype,
-            DType::F32 | DType::F64 | DType::I32 | DType::I64 | DType::C32 | DType::C64
-        ),
-        UnaryOp::Conj => matches!(dtype, DType::F32 | DType::F64 | DType::C32 | DType::C64),
-    }
 }
 
 fn unary_output_dtype(op: UnaryOp, dtype: DType) -> DType {
@@ -368,8 +356,7 @@ fn binary_supports(op: BinaryOp, dtype: DType) -> bool {
         ),
         BinaryOp::Xlogy => matches!(dtype, DType::F32 | DType::F64),
         BinaryOp::Compare(dir) => {
-            builtin(dtype)
-                && !(matches!(dtype, DType::C32 | DType::C64) && dir != CompareDir::Eq)
+            builtin(dtype) && !(matches!(dtype, DType::C32 | DType::C64) && dir != CompareDir::Eq)
         }
     }
 }
@@ -491,7 +478,7 @@ impl Op for Map {
         }
         match &self.op {
             MapOp::Unary(op) => {
-                if !unary_dtype(*op, x[0].dtype) {
+                if !crate::analytic::unary_dtype(*op, x[0].dtype) {
                     return Err(Error::Unsupported);
                 }
                 y.push(Meta::new(
@@ -549,17 +536,6 @@ impl Op for Map {
             }
         }
         Ok(())
-    }
-
-    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
-        if !target.is_host() {
-            return Support::Unsupported;
-        }
-        if y.iter().all(TargetMeta::is_compact_overwrite) {
-            Support::Native
-        } else {
-            Support::WithTemporary
-        }
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
@@ -715,79 +691,48 @@ macro_rules! basic_int {
 }
 basic_int!(i32, i64);
 
-impl BasicElem for Complex32 {
-    fn neg(self) -> Self {
-        -self
-    }
-    fn sign(self) -> Self {
-        if self.re == 0.0 && self.im == 0.0 {
-            Self::new(0.0, 0.0)
-        } else {
-            let norm = self.norm();
-            Self::new(self.re / norm, self.im / norm)
+macro_rules! complex_basic_impl {
+    ($ty:ty, $div:path) => {
+        impl BasicElem for $ty {
+            fn neg(self) -> Self {
+                -self
+            }
+            fn sign(self) -> Self {
+                if self.re == 0.0 && self.im == 0.0 {
+                    Self::new(0.0, 0.0)
+                } else {
+                    let norm = self.norm();
+                    Self::new(self.re / norm, self.im / norm)
+                }
+            }
+            fn add(self, rhs: Self) -> Self {
+                self + rhs
+            }
+            fn sub(self, rhs: Self) -> Self {
+                self - rhs
+            }
+            fn mul(self, rhs: Self) -> Self {
+                self * rhs
+            }
+            fn div(self, rhs: Self) -> Self {
+                $div(self, rhs)
+            }
+            fn rem(self, _rhs: Self) -> Self {
+                unreachable!("complex remainder is refused at inference")
+            }
+            fn maximum(self, _rhs: Self) -> Self {
+                let _ = self;
+                unreachable!("complex maximum is refused at inference")
+            }
+            fn minimum(self, _rhs: Self) -> Self {
+                let _ = self;
+                unreachable!("complex minimum is refused at inference")
+            }
         }
-    }
-    fn add(self, rhs: Self) -> Self {
-        self + rhs
-    }
-    fn sub(self, rhs: Self) -> Self {
-        self - rhs
-    }
-    fn mul(self, rhs: Self) -> Self {
-        self * rhs
-    }
-    fn div(self, rhs: Self) -> Self {
-        strided_basic::robust_complex_divide_f32(self, rhs)
-    }
-    fn rem(self, _rhs: Self) -> Self {
-        unreachable!("complex remainder is refused at inference")
-    }
-    fn maximum(self, _rhs: Self) -> Self {
-        let _ = self;
-        unreachable!("complex maximum is refused at inference")
-    }
-    fn minimum(self, _rhs: Self) -> Self {
-        let _ = self;
-        unreachable!("complex minimum is refused at inference")
-    }
+    };
 }
-
-impl BasicElem for Complex64 {
-    fn neg(self) -> Self {
-        -self
-    }
-    fn sign(self) -> Self {
-        if self.re == 0.0 && self.im == 0.0 {
-            Self::new(0.0, 0.0)
-        } else {
-            let norm = self.norm();
-            Self::new(self.re / norm, self.im / norm)
-        }
-    }
-    fn add(self, rhs: Self) -> Self {
-        self + rhs
-    }
-    fn sub(self, rhs: Self) -> Self {
-        self - rhs
-    }
-    fn mul(self, rhs: Self) -> Self {
-        self * rhs
-    }
-    fn div(self, rhs: Self) -> Self {
-        strided_basic::robust_complex_divide_f64(self, rhs)
-    }
-    fn rem(self, _rhs: Self) -> Self {
-        unreachable!("complex remainder is refused at inference")
-    }
-    fn maximum(self, _rhs: Self) -> Self {
-        let _ = self;
-        unreachable!("complex maximum is refused at inference")
-    }
-    fn minimum(self, _rhs: Self) -> Self {
-        let _ = self;
-        unreachable!("complex minimum is refused at inference")
-    }
-}
+complex_basic_impl!(Complex32, strided_basic::robust_complex_divide_f32);
+complex_basic_impl!(Complex64, strided_basic::robust_complex_divide_f64);
 
 trait AbsElem: Copy + Send + Sync + 'static {
     type Out: Copy + Send + Sync + 'static;
@@ -850,22 +795,19 @@ macro_rules! compare_ordered {
     )*};
 }
 compare_ordered!(f32, f64, i32, i64, bool);
-impl CompareElem for Complex32 {
-    fn compare(self, rhs: Self, dir: CompareDir) -> bool {
-        match dir {
-            CompareDir::Eq => self == rhs,
-            _ => unreachable!("complex ordering is refused at inference"),
+macro_rules! complex_compare_impl {
+    ($($ty:ty),* $(,)?) => {$(
+        impl CompareElem for $ty {
+            fn compare(self, rhs: Self, dir: CompareDir) -> bool {
+                match dir {
+                    CompareDir::Eq => self == rhs,
+                    _ => unreachable!("complex ordering is refused at inference"),
+                }
+            }
         }
-    }
+    )*};
 }
-impl CompareElem for Complex64 {
-    fn compare(self, rhs: Self, dir: CompareDir) -> bool {
-        match dir {
-            CompareDir::Eq => self == rhs,
-            _ => unreachable!("complex ordering is refused at inference"),
-        }
-    }
-}
+complex_compare_impl!(Complex32, Complex64);
 
 trait ScaleRealElem: Copy + Send + Sync + 'static {
     fn factor(value: f64) -> Self;
@@ -956,9 +898,7 @@ fn run_unary(
 ) -> Result<(), Error> {
     match op {
         UnaryOp::Abs => run_abs(input, conj, y, exec),
-        UnaryOp::Neg | UnaryOp::Sign | UnaryOp::Conj => {
-            run_basic_unary(op, input, conj, y, exec)
-        }
+        UnaryOp::Neg | UnaryOp::Sign | UnaryOp::Conj => run_basic_unary(op, input, conj, y, exec),
         _ => run_analytic_unary(op, input, conj, y, exec),
     }
 }
@@ -1009,12 +949,7 @@ fn run_basic_unary(
     }
 }
 
-fn run_abs(
-    input: View<'_>,
-    conj: bool,
-    y: &mut Target<'_>,
-    exec: Exec<'_>,
-) -> Result<(), Error> {
+fn run_abs(input: View<'_>, conj: bool, y: &mut Target<'_>, exec: Exec<'_>) -> Result<(), Error> {
     macro_rules! arm {
         ($ty:ty, $out:ty) => {{
             let out_dims = Buf::from_slice(y.layout().dims());
@@ -1118,8 +1053,8 @@ fn run_binary(
     if a.dtype() != b.dtype() {
         return run_promoted_binary(op, a, conj_a, b, conj_b, y, exec);
     }
-    let check_zero = matches!(op, BinaryOp::Div | BinaryOp::Rem)
-        && matches!(a.dtype(), DType::I32 | DType::I64);
+    let check_zero =
+        matches!(op, BinaryOp::Div | BinaryOp::Rem) && matches!(a.dtype(), DType::I32 | DType::I64);
     macro_rules! arm {
         ($ty:ty) => {{
             let out_dims = Buf::from_slice(y.layout().dims());
@@ -1226,6 +1161,7 @@ fn run_promoted_binary(
 
 /// `complex` is the complex tensor operand; `real` is the rank-0 real scalar.
 /// `real_on_left` says whether the scalar appeared as the left operand.
+#[allow(clippy::too_many_arguments)]
 fn run_promoted_complex(
     op: BinaryOp,
     real_on_left: bool,
@@ -1273,9 +1209,8 @@ fn run_promoted_complex(
                 }
             };
             write_target::<$complex>(y, |dest, dims, strides| {
-                let mut dst =
-                    StridedViewMut::<MaybeUninit<$complex>>::new(dest, dims, strides, 0)
-                        .map_err(map_strided)?;
+                let mut dst = StridedViewMut::<MaybeUninit<$complex>>::new(dest, dims, strides, 0)
+                    .map_err(map_strided)?;
                 strided_kernel::zip_map2_into(
                     &mut dst,
                     &sr,
@@ -1472,6 +1407,7 @@ fn run_pow_or_xlogy(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_ternary(
     op: TernaryOp,
     a: View<'_>,
@@ -1690,6 +1626,11 @@ fn run_scale_complex(
     }
 }
 
+const ZERO_C32: Complex32 = Complex32::new(0.0, 0.0);
+const ONE_C32: Complex32 = Complex32::new(1.0, 0.0);
+const ZERO_C64: Complex64 = Complex64::new(0.0, 0.0);
+const ONE_C64: Complex64 = Complex64::new(1.0, 0.0);
+
 fn run_fill(op: FillOp, input: View<'_>, y: &mut Target<'_>) -> Result<(), Error> {
     macro_rules! arm {
         ($ty:ty, $zero:expr, $one:expr) => {{
@@ -1712,8 +1653,8 @@ fn run_fill(op: FillOp, input: View<'_>, y: &mut Target<'_>) -> Result<(), Error
         DType::I32 => arm!(i32, 0, 1),
         DType::I64 => arm!(i64, 0, 1),
         DType::Bool => arm!(bool, false, true),
-        DType::C32 => arm!(Complex32, Complex32::new(0.0, 0.0), Complex32::new(1.0, 0.0)),
-        DType::C64 => arm!(Complex64, Complex64::new(0.0, 0.0), Complex64::new(1.0, 0.0)),
+        DType::C32 => arm!(Complex32, ZERO_C32, ONE_C32),
+        DType::C64 => arm!(Complex64, ZERO_C64, ONE_C64),
         _ => Err(Error::Unsupported),
     }
 }

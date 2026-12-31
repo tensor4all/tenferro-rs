@@ -6,6 +6,8 @@ use std::mem::MaybeUninit;
 
 use num_complex::{Complex32, Complex64};
 
+use tenferro_core::tensor::DType;
+
 use crate::map::UnaryOp;
 
 /// Scalar analytic and activation formulas for one element type.
@@ -13,149 +15,95 @@ pub(crate) trait AnalyticElem: Copy + Send + Sync + 'static {
     fn apply_unary(op: UnaryOp, value: Self) -> Self;
 }
 
-impl AnalyticElem for f64 {
-    #[inline]
-    fn apply_unary(op: UnaryOp, x: Self) -> Self {
-        match op {
-            UnaryOp::Exp => x.exp(),
-            UnaryOp::Log => x.ln(),
-            UnaryOp::Expm1 => x.exp_m1(),
-            UnaryOp::Log1p => x.ln_1p(),
-            UnaryOp::Erf => libm::erf(x),
-            UnaryOp::Erfc => libm::erfc(x),
-            UnaryOp::Sin => x.sin(),
-            UnaryOp::Cos => x.cos(),
-            UnaryOp::Tanh => x.tanh(),
-            UnaryOp::Sqrt => x.sqrt(),
-            UnaryOp::Rsqrt => 1.0 / x.sqrt(),
-            UnaryOp::Sigmoid => sigmoid64(x),
-            UnaryOp::Silu => x * sigmoid64(x),
-            UnaryOp::Softplus => x.max(0.0) + (-x.abs()).exp().ln_1p(),
-            UnaryOp::Gelu => {
-                0.5 * x * (1.0 + libm::erf(x * std::f64::consts::FRAC_1_SQRT_2))
+macro_rules! real_analytic_impl {
+    ($ty:ty, $erf:path, $erfc:path, $sqrt2:expr, $pi:expr) => {
+        impl AnalyticElem for $ty {
+            #[inline]
+            fn apply_unary(op: UnaryOp, x: Self) -> Self {
+                match op {
+                    UnaryOp::Exp => x.exp(),
+                    UnaryOp::Log => x.ln(),
+                    UnaryOp::Expm1 => x.exp_m1(),
+                    UnaryOp::Log1p => x.ln_1p(),
+                    UnaryOp::Erf => $erf(x),
+                    UnaryOp::Erfc => $erfc(x),
+                    UnaryOp::Sin => x.sin(),
+                    UnaryOp::Cos => x.cos(),
+                    UnaryOp::Tanh => x.tanh(),
+                    UnaryOp::Sqrt => x.sqrt(),
+                    UnaryOp::Rsqrt => 1.0 / x.sqrt(),
+                    UnaryOp::Sigmoid => 1.0 / (1.0 + (-x).exp()),
+                    UnaryOp::Silu => x / (1.0 + (-x).exp()),
+                    UnaryOp::Softplus => x.max(0.0) + (-x.abs()).exp().ln_1p(),
+                    UnaryOp::Gelu => 0.5 * x * (1.0 + $erf(x * $sqrt2)),
+                    UnaryOp::GeluTanh => {
+                        let inner = $pi * (x + 0.044_715 * x * x * x);
+                        0.5 * x * (1.0 + inner.tanh())
+                    }
+                    _ => unreachable!("not an analytic or activation operation"),
+                }
             }
-            UnaryOp::GeluTanh => {
-                let inner =
-                    (2.0 / std::f64::consts::PI).sqrt() * (x + 0.044_715 * x * x * x);
-                0.5 * x * (1.0 + inner.tanh())
-            }
-            _ => unreachable!("not an analytic or activation operation"),
         }
-    }
+    };
 }
 
-impl AnalyticElem for f32 {
-    #[inline]
-    fn apply_unary(op: UnaryOp, x: Self) -> Self {
-        match op {
-            UnaryOp::Exp => x.exp(),
-            UnaryOp::Log => x.ln(),
-            UnaryOp::Expm1 => x.exp_m1(),
-            UnaryOp::Log1p => x.ln_1p(),
-            UnaryOp::Erf => libm::erff(x),
-            UnaryOp::Erfc => libm::erfcf(x),
-            UnaryOp::Sin => x.sin(),
-            UnaryOp::Cos => x.cos(),
-            UnaryOp::Tanh => x.tanh(),
-            UnaryOp::Sqrt => x.sqrt(),
-            UnaryOp::Rsqrt => 1.0 / x.sqrt(),
-            UnaryOp::Sigmoid => sigmoid32(x),
-            UnaryOp::Silu => x * sigmoid32(x),
-            UnaryOp::Softplus => x.max(0.0) + (-x.abs()).exp().ln_1p(),
-            UnaryOp::Gelu => {
-                0.5 * x * (1.0 + libm::erff(x * std::f32::consts::FRAC_1_SQRT_2))
+real_analytic_impl!(
+    f64,
+    libm::erf,
+    libm::erfc,
+    std::f64::consts::FRAC_1_SQRT_2,
+    (2.0_f64 / std::f64::consts::PI).sqrt()
+);
+real_analytic_impl!(
+    f32,
+    libm::erff,
+    libm::erfcf,
+    std::f32::consts::FRAC_1_SQRT_2,
+    (2.0_f32 / std::f32::consts::PI).sqrt()
+);
+
+macro_rules! complex_analytic_impl {
+    ($ty:ty, $one:expr) => {
+        impl AnalyticElem for $ty {
+            #[inline]
+            fn apply_unary(op: UnaryOp, z: Self) -> Self {
+                match op {
+                    UnaryOp::Exp => z.exp(),
+                    UnaryOp::Log => z.ln(),
+                    UnaryOp::Expm1 => {
+                        let (x, y) = (z.re, z.im);
+                        let exp_x_m1 = x.exp_m1();
+                        let sin_half_y = (0.5 * y).sin();
+                        Self::new(
+                            exp_x_m1 * y.cos() - 2.0 * sin_half_y * sin_half_y,
+                            (exp_x_m1 + 1.0) * y.sin(),
+                        )
+                    }
+                    UnaryOp::Log1p => {
+                        let (x, y) = (z.re, z.im);
+                        let w_re = 1.0 + x;
+                        let abs_w = w_re.hypot(y);
+                        let re = if abs_w < 1.5 {
+                            ((x * (x + 2.0) + y * y) / (abs_w + 1.0)).ln_1p()
+                        } else {
+                            abs_w.ln()
+                        };
+                        Self::new(re, y.atan2(w_re))
+                    }
+                    UnaryOp::Sin => z.sin(),
+                    UnaryOp::Cos => z.cos(),
+                    UnaryOp::Tanh => z.tanh(),
+                    UnaryOp::Sqrt => z.sqrt(),
+                    UnaryOp::Rsqrt => $one / z.sqrt(),
+                    _ => unreachable!("not a complex analytic operation"),
+                }
             }
-            UnaryOp::GeluTanh => {
-                let inner =
-                    (2.0 / std::f32::consts::PI).sqrt() * (x + 0.044_715 * x * x * x);
-                0.5 * x * (1.0 + inner.tanh())
-            }
-            _ => unreachable!("not an analytic or activation operation"),
         }
-    }
+    };
 }
 
-#[inline]
-fn sigmoid64(x: f64) -> f64 {
-    1.0 / (1.0 + (-x).exp())
-}
-
-#[inline]
-fn sigmoid32(x: f32) -> f32 {
-    1.0 / (1.0 + (-x).exp())
-}
-
-impl AnalyticElem for Complex64 {
-    #[inline]
-    fn apply_unary(op: UnaryOp, z: Self) -> Self {
-        match op {
-            UnaryOp::Exp => z.exp(),
-            UnaryOp::Log => z.ln(),
-            UnaryOp::Expm1 => {
-                let (x, y) = (z.re, z.im);
-                let exp_x_m1 = x.exp_m1();
-                let sin_half_y = (0.5 * y).sin();
-                Self::new(
-                    exp_x_m1 * y.cos() - 2.0 * sin_half_y * sin_half_y,
-                    (exp_x_m1 + 1.0) * y.sin(),
-                )
-            }
-            UnaryOp::Log1p => {
-                let (x, y) = (z.re, z.im);
-                let w_re = 1.0 + x;
-                let abs_w = w_re.hypot(y);
-                let re = if abs_w < 1.5 {
-                    ((x * (x + 2.0) + y * y) / (abs_w + 1.0)).ln_1p()
-                } else {
-                    abs_w.ln()
-                };
-                Self::new(re, y.atan2(w_re))
-            }
-            UnaryOp::Sin => z.sin(),
-            UnaryOp::Cos => z.cos(),
-            UnaryOp::Tanh => z.tanh(),
-            UnaryOp::Sqrt => z.sqrt(),
-            UnaryOp::Rsqrt => Complex64::new(1.0, 0.0) / z.sqrt(),
-            _ => unreachable!("not a complex analytic operation"),
-        }
-    }
-}
-
-impl AnalyticElem for Complex32 {
-    #[inline]
-    fn apply_unary(op: UnaryOp, z: Self) -> Self {
-        match op {
-            UnaryOp::Exp => z.exp(),
-            UnaryOp::Log => z.ln(),
-            UnaryOp::Expm1 => {
-                let (x, y) = (z.re, z.im);
-                let exp_x_m1 = x.exp_m1();
-                let sin_half_y = (0.5 * y).sin();
-                Self::new(
-                    exp_x_m1 * y.cos() - 2.0 * sin_half_y * sin_half_y,
-                    (exp_x_m1 + 1.0) * y.sin(),
-                )
-            }
-            UnaryOp::Log1p => {
-                let (x, y) = (z.re, z.im);
-                let w_re = 1.0 + x;
-                let abs_w = w_re.hypot(y);
-                let re = if abs_w < 1.5 {
-                    ((x * (x + 2.0) + y * y) / (abs_w + 1.0)).ln_1p()
-                } else {
-                    abs_w.ln()
-                };
-                Self::new(re, y.atan2(w_re))
-            }
-            UnaryOp::Sin => z.sin(),
-            UnaryOp::Cos => z.cos(),
-            UnaryOp::Tanh => z.tanh(),
-            UnaryOp::Sqrt => z.sqrt(),
-            UnaryOp::Rsqrt => Complex32::new(1.0, 0.0) / z.sqrt(),
-            _ => unreachable!("not a complex analytic operation"),
-        }
-    }
-}
+complex_analytic_impl!(Complex64, Complex64::new(1.0, 0.0));
+complex_analytic_impl!(Complex32, Complex32::new(1.0, 0.0));
 
 /// `xlogy(x, y)` for the real floating types.
 #[inline]
@@ -167,36 +115,27 @@ pub(crate) trait Xlogy: Copy {
     fn xlogy(self, y: Self) -> Self;
 }
 
-impl Xlogy for f64 {
-    #[inline]
-    fn xlogy(self, y: Self) -> Self {
-        if self == 0.0 && !y.is_nan() {
-            0.0
-        } else {
-            self * y.ln()
+macro_rules! xlogy_impl {
+    ($($ty:ty),* $(,)?) => {$(
+        impl Xlogy for $ty {
+            #[inline]
+            fn xlogy(self, y: Self) -> Self {
+                if self != 0.0 || y.is_nan() {
+                    self * y.ln()
+                } else {
+                    0.0
+                }
+            }
         }
-    }
+    )*};
 }
-
-impl Xlogy for f32 {
-    #[inline]
-    fn xlogy(self, y: Self) -> Self {
-        if self == 0.0 && !y.is_nan() {
-            0.0
-        } else {
-            self * y.ln()
-        }
-    }
-}
+xlogy_impl!(f64, f32);
 
 /// `pow` for the supported scalar types.
 pub(crate) trait PowElem: Copy {
     fn pow_elem(self, exponent: Self) -> Self;
     fn is_negative_exponent(self) -> bool {
         false
-    }
-    fn wrapping_pow_nonnegative(self, exponent: Self) -> Self {
-        self.pow_elem(exponent)
     }
 }
 
@@ -233,27 +172,11 @@ macro_rules! integer_pow {
         impl PowElem for $ty {
             #[inline]
             fn pow_elem(self, exponent: Self) -> Self {
-                self.wrapping_pow_nonnegative(exponent)
+                self.wrapping_pow(exponent as u32)
             }
             #[inline]
             fn is_negative_exponent(self) -> bool {
                 self < 0
-            }
-            #[inline]
-            fn wrapping_pow_nonnegative(self, exponent: Self) -> Self {
-                let mut base = self;
-                let mut exp = exponent as u64;
-                let mut acc: Self = 1;
-                while exp != 0 {
-                    if exp & 1 == 1 {
-                        acc = acc.wrapping_mul(base);
-                    }
-                    exp >>= 1;
-                    if exp != 0 {
-                        base = base.wrapping_mul(base);
-                    }
-                }
-                acc
             }
         }
     )*};
@@ -276,10 +199,7 @@ pub(crate) fn simd_unary<T: Copy + Send + Sync + 'static>(
         let src = unsafe { std::slice::from_raw_parts(src.as_ptr().cast::<f64>(), src.len()) };
         // SAFETY: as above, `dst` is a full-overwrite buffer of `f64`.
         let dst = unsafe {
-            std::slice::from_raw_parts_mut(
-                dst.as_mut_ptr().cast::<MaybeUninit<f64>>(),
-                dst.len(),
-            )
+            std::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<MaybeUninit<f64>>(), dst.len())
         };
         use elem_simd_math::f64 as k;
         match op {
@@ -305,10 +225,7 @@ pub(crate) fn simd_unary<T: Copy + Send + Sync + 'static>(
         let src = unsafe { std::slice::from_raw_parts(src.as_ptr().cast::<f32>(), src.len()) };
         // SAFETY: as above, `dst` is a full-overwrite buffer of `f32`.
         let dst = unsafe {
-            std::slice::from_raw_parts_mut(
-                dst.as_mut_ptr().cast::<MaybeUninit<f32>>(),
-                dst.len(),
-            )
+            std::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<MaybeUninit<f32>>(), dst.len())
         };
         use elem_simd_math::f32 as k;
         match op {
@@ -330,5 +247,59 @@ pub(crate) fn simd_unary<T: Copy + Send + Sync + 'static>(
         }
     } else {
         false
+    }
+}
+
+/// Canonical old core-op name to unary operation.
+pub(crate) fn named_unary(name: &str) -> Option<UnaryOp> {
+    Some(match name {
+        "exp" => UnaryOp::Exp,
+        "log" => UnaryOp::Log,
+        "expm1" => UnaryOp::Expm1,
+        "log1p" => UnaryOp::Log1p,
+        "erf" => UnaryOp::Erf,
+        "erfc" => UnaryOp::Erfc,
+        "sin" => UnaryOp::Sin,
+        "cos" => UnaryOp::Cos,
+        "tanh" => UnaryOp::Tanh,
+        "sqrt" => UnaryOp::Sqrt,
+        "rsqrt" => UnaryOp::Rsqrt,
+        "sigmoid" => UnaryOp::Sigmoid,
+        "silu" => UnaryOp::Silu,
+        "softplus" => UnaryOp::Softplus,
+        "gelu" => UnaryOp::Gelu,
+        "gelu_tanh" => UnaryOp::GeluTanh,
+        "neg" => UnaryOp::Neg,
+        "sign" => UnaryOp::Sign,
+        "conj" => UnaryOp::Conj,
+        "abs" => UnaryOp::Abs,
+        _ => return None,
+    })
+}
+
+/// Whether `op` accepts `dtype`.
+pub(crate) fn unary_dtype(op: UnaryOp, dtype: DType) -> bool {
+    match op {
+        UnaryOp::Exp
+        | UnaryOp::Log
+        | UnaryOp::Expm1
+        | UnaryOp::Log1p
+        | UnaryOp::Sin
+        | UnaryOp::Cos
+        | UnaryOp::Tanh
+        | UnaryOp::Sqrt
+        | UnaryOp::Rsqrt => matches!(dtype, DType::F32 | DType::F64 | DType::C32 | DType::C64),
+        UnaryOp::Erf
+        | UnaryOp::Erfc
+        | UnaryOp::Sigmoid
+        | UnaryOp::Silu
+        | UnaryOp::Softplus
+        | UnaryOp::Gelu
+        | UnaryOp::GeluTanh => matches!(dtype, DType::F32 | DType::F64),
+        UnaryOp::Neg | UnaryOp::Sign | UnaryOp::Abs => matches!(
+            dtype,
+            DType::F32 | DType::F64 | DType::I32 | DType::I64 | DType::C32 | DType::C64
+        ),
+        UnaryOp::Conj => matches!(dtype, DType::F32 | DType::F64 | DType::C32 | DType::C64),
     }
 }

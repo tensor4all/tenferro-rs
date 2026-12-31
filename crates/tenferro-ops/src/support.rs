@@ -3,14 +3,14 @@
 use tenferro_core::{
     engine::{EngineTarget, Placement},
     layout::Layout,
-    op::{Dims, Error, Meta, Op, Support},
+    op::{Dims, Meta, Op, Support},
     storage::Domain,
     target::{Coeff, TargetMeta, TargetMode},
     tensor::DType,
 };
 
 use crate::cast::{Cast, Convert};
-use crate::map::{BinaryOp, CompareDir, Map, MapOp, TernaryOp};
+use crate::map::{BinaryOp, Map, MapOp, TernaryOp};
 
 /// One row of the generated support inventory.
 ///
@@ -38,9 +38,10 @@ pub struct SupportRow {
 
 fn family(name: &str) -> &'static str {
     match name {
-        "exp" | "log" | "expm1" | "log1p" | "erf" | "erfc" | "sin" | "cos" | "tanh"
-        | "sqrt" | "rsqrt" | "pow" | "xlogy" | "sigmoid" | "silu" | "softplus" | "gelu"
-        | "gelu_tanh" => "analytic",
+        "exp" | "log" | "expm1" | "log1p" | "erf" | "erfc" | "sin" | "cos" | "tanh" | "sqrt"
+        | "rsqrt" | "pow" | "xlogy" | "sigmoid" | "silu" | "softplus" | "gelu" | "gelu_tanh" => {
+            "analytic"
+        }
         "convert" | "cast" => "conversion",
         _ => "elementwise",
     }
@@ -90,12 +91,7 @@ fn target_meta<'a>(
     }
 }
 
-fn row<O: Op>(
-    name: &'static str,
-    op: &O,
-    inputs: &[Meta],
-    output: &Meta,
-) -> SupportRow {
+fn row<O: Op>(name: &'static str, op: &O, inputs: &[Meta], output: &Meta) -> SupportRow {
     let compact = Layout::compact(&[2]).expect("compact layout");
     let staged = Layout::new(&[2], &[2], 0).expect("staged layout");
     let host = EngineTarget::host();
@@ -167,9 +163,3 @@ pub fn registered_names() -> Vec<&'static str> {
 pub fn registered_set() -> std::collections::BTreeSet<&'static str> {
     registered_names().into_iter().collect()
 }
-
-#[allow(dead_code)]
-fn _uses_error(_: Error) {}
-
-#[allow(dead_code)]
-fn _uses_compare(_: CompareDir) {}

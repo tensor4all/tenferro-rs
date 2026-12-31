@@ -263,3 +263,22 @@ The limit is 60 ns above a bare `rustfft` call with its output allocation, at n 
 Done: the device tests of imports, uploads, recovery and the FFT passed at `14d9db92`. The upstream test in which the source of a copy recovers while the destination still reads (#3454, fault 6) is merged ([t4a-gpu-backend#47](https://github.com/tensor4all/t4a-gpu-backend/pull/47)); it passed on the A100 at its head `f773a20d808728d2480ba3e61af674ca2c916bc7` with both allocators (Slurm job 18900).
 
 These run on the project's A100 host.
+
+## Stage 2 T4: elementwise, analytic and conversions
+
+`tenferro-ops` (unpublished) holds the elementwise, analytic and scalar
+operations of the frozen core inventory. All elementwise and analytic work is
+one `Map` operation with a single primitive node in stage 2: the owner decision
+of 2026-12-30 keeps fusion out of stage 2 and moves the shared expression graph
+and region fusion to stage 4. `Convert` (promotion-lattice checked) and `Cast`
+(explicit projection) are separate operations; both use the checked cast table
+of `strided-kernel` from strided-rs#655. That table is not in a crates.io
+release yet, so the root manifest patches the strided crates to the merged
+commit; the patch is removed once the release is published.
+
+Host kernels run through `strided-kernel` with the CPU `Exec` token. The ops
+support a host compact overwrite natively; non-compact and combine destinations
+are staged by the entry and committed by the core combine kernel. The support
+inventory generated from `Op::support` is checked against the frozen
+`docs/design/one-route-stage2/capabilities.json`. The 60 ns paired overhead
+harness is `crates/tenferro-ops/examples/cpu_overhead_gate.rs`.

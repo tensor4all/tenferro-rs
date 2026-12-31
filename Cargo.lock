@@ -281,7 +281,7 @@ checksum = "558acbdc764f0755ac5045c7163dcdf7126c44a5d71c322c5cd559a4b2f69a46"
 dependencies = [
  "bytemuck",
  "num-complex",
- "strided-view 0.19.3",
+ "strided-view",
  "t4a-desc",
  "tcontract",
  "tcontract-exec",
@@ -1501,28 +1501,14 @@ checksum = "fe895eb47f22e2ddd4dabc02bce419d2e643c8e3b585c78158b349195bc24d82"
 
 [[package]]
 name = "strided-basic"
-version = "0.19.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48511db4ff3b6fb31b3634212f2eea09bb0db8271b2309b5a841475b61bf358c"
-dependencies = [
- "num-complex",
- "num-traits",
- "strided-perm 0.19.3",
- "strided-view 0.19.3",
- "threadteam",
- "tinyvec",
-]
-
-[[package]]
-name = "strided-basic"
 version = "0.19.6"
 source = "git+https://github.com/tensor4all/strided-rs?rev=05e1942ea5cf83d552a81499f5bfec75841e7a39#05e1942ea5cf83d552a81499f5bfec75841e7a39"
 dependencies = [
  "num-complex",
  "num-traits",
  "pulp",
- "strided-perm 0.19.6",
- "strided-view 0.19.6",
+ "strided-perm",
+ "strided-view",
  "threadteam",
  "tinyvec",
 ]
@@ -1535,7 +1521,7 @@ dependencies = [
  "elem-simd-math",
  "num-complex",
  "pulp",
- "strided-basic 0.19.6",
+ "strided-basic",
 ]
 
 [[package]]
@@ -1544,7 +1530,7 @@ version = "0.19.6"
 source = "git+https://github.com/tensor4all/strided-rs?rev=05e1942ea5cf83d552a81499f5bfec75841e7a39#05e1942ea5cf83d552a81499f5bfec75841e7a39"
 dependencies = [
  "num-complex",
- "strided-basic 0.19.6",
+ "strided-basic",
  "strided-fused",
 ]
 
@@ -1555,20 +1541,8 @@ source = "git+https://github.com/tensor4all/strided-rs?rev=05e1942ea5cf83d552a81
 dependencies = [
  "elem-simd-math",
  "pulp",
- "strided-basic 0.19.6",
+ "strided-basic",
  "thiserror 1.0.69",
-]
-
-[[package]]
-name = "strided-perm"
-version = "0.19.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d96578e3e98ad95a73775d8f8f47def2663928d42c80efa0bb7acdd0cf76656f"
-dependencies = [
- "strided-view 0.19.3",
- "thiserror 1.0.69",
- "threadteam",
- "tinyvec",
 ]
 
 [[package]]
@@ -1576,20 +1550,10 @@ name = "strided-perm"
 version = "0.19.6"
 source = "git+https://github.com/tensor4all/strided-rs?rev=05e1942ea5cf83d552a81499f5bfec75841e7a39#05e1942ea5cf83d552a81499f5bfec75841e7a39"
 dependencies = [
- "strided-view 0.19.6",
+ "strided-view",
  "thiserror 1.0.69",
  "threadteam",
  "tinyvec",
-]
-
-[[package]]
-name = "strided-traits"
-version = "0.19.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca59959a833180b78bb2063684634573d8f0efd585cb198076de676aa8992427"
-dependencies = [
- "num-complex",
- "num-traits",
 ]
 
 [[package]]
@@ -1603,25 +1567,12 @@ dependencies = [
 
 [[package]]
 name = "strided-view"
-version = "0.19.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd074aa8fcdd002075ccd1b63f25b4b468c2095f04ccbe40dbcf21595bcf878c"
-dependencies = [
- "num-complex",
- "num-traits",
- "strided-traits 0.19.3",
- "thiserror 1.0.69",
- "tinyvec",
-]
-
-[[package]]
-name = "strided-view"
 version = "0.19.6"
 source = "git+https://github.com/tensor4all/strided-rs?rev=05e1942ea5cf83d552a81499f5bfec75841e7a39#05e1942ea5cf83d552a81499f5bfec75841e7a39"
 dependencies = [
  "num-complex",
  "num-traits",
- "strided-traits 0.19.6",
+ "strided-traits",
  "thiserror 1.0.69",
  "tinyvec",
 ]
@@ -1902,8 +1853,8 @@ dependencies = [
  "num-complex",
  "num-traits",
  "pulp",
- "strided-basic 0.19.3",
- "strided-view 0.19.3",
+ "strided-basic",
+ "strided-view",
  "t4a-cost",
  "t4a-desc",
  "tcontract-exec",
@@ -1989,8 +1940,8 @@ dependencies = [
  "hostbuf",
  "num-complex",
  "num-traits",
- "strided-basic 0.19.6",
- "strided-view 0.19.6",
+ "strided-basic",
+ "strided-view",
  "thiserror 2.0.21",
 ]
 
@@ -2015,7 +1966,7 @@ dependencies = [
  "num-complex",
  "num-traits",
  "pulp",
- "strided-basic 0.19.6",
+ "strided-basic",
  "strided-kernel",
  "strided-nn",
  "tenferro-core",
@@ -2037,7 +1988,7 @@ dependencies = [
  "hostbuf",
  "num-complex",
  "num-traits",
- "strided-basic 0.19.6",
+ "strided-basic",
  "tenferro-tensor",
  "thiserror 2.0.21",
 ]
@@ -2049,7 +2000,7 @@ dependencies = [
  "criterion",
  "num-complex",
  "num-traits",
- "strided-basic 0.19.6",
+ "strided-basic",
  "strided-fused",
  "tenferro-cpu-basic",
  "tenferro-tensor",
@@ -2089,7 +2040,7 @@ dependencies = [
  "libm",
  "num-complex",
  "num-traits",
- "strided-perm 0.19.6",
+ "strided-perm",
  "t4a-cuda-kernels",
  "t4a-cuda-runtime",
  "t4a-hip-runtime",
@@ -2165,7 +2116,7 @@ dependencies = [
  "num-traits",
  "serde",
  "serde_json",
- "strided-view 0.19.6",
+ "strided-view",
  "tcontract-exec",
  "tenferro-ad",
  "tenferro-cpu",
@@ -2216,9 +2167,9 @@ dependencies = [
  "libm",
  "num-complex",
  "num-traits",
- "strided-basic 0.19.6",
+ "strided-basic",
  "strided-kernel",
- "strided-view 0.19.6",
+ "strided-view",
  "tenferro-core",
  "tenferro-cpu",
  "threadteam",
@@ -2273,7 +2224,7 @@ dependencies = [
  "hostbuf",
  "num-complex",
  "num-traits",
- "strided-basic 0.19.6",
+ "strided-basic",
  "tenferro-core-ops",
  "tenferro-tensor-core",
  "thiserror 2.0.21",
@@ -2286,7 +2237,7 @@ name = "tenferro-tensor-core"
 version = "0.19.0"
 dependencies = [
  "num-complex",
- "strided-view 0.19.6",
+ "strided-view",
  "thiserror 2.0.21",
  "tinyvec",
 ]
@@ -2427,7 +2378,7 @@ checksum = "66e62eca57bb311d67eea2626f49d48094dbf4784015d7cc3b8d62b703864126"
 dependencies = [
  "colmat",
  "num-complex",
- "strided-view 0.19.3",
+ "strided-view",
  "tcontract-exec",
  "thiserror 2.0.21",
  "threadteam",

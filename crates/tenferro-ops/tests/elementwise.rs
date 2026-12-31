@@ -1,0 +1,414 @@
+mod common;
+
+use common::{layouts, logical, padded};
+use num_complex::{Complex32, Complex64};
+use std::slice::from_mut;
+use tenferro_core::{
+    op::{apply, run_into, run_into_with_modes, Error, Input},
+    target::{Coeff, TargetMode},
+    tensor::{DType, Tensor},
+};
+use tenferro_cpu::one_route::serial;
+use tenferro_ops::{BinaryOp, CompareDir, FillOp, Map, TernaryOp, UnaryOp};
+
+fn engine() -> tenferro_core::engine::Engine {
+    serial()
+}
+
+#[test]
+fn basic_binary_arithmetic_covers_layouts_and_dtypes() {
+    let mut e = engine();
+    let x = [1.0_f64, -2.0, 3.0, 4.0, -5.0, 6.0];
+    let y = [10.0_f64, 20.0, 30.0, 40.0, 50.0, 60.0];
+    for op in [BinaryOp::Add, BinaryOp::Sub, BinaryOp::Mul, BinaryOp::Div] {
+        let expected: Vec<f64> = match op {
+            BinaryOp::Add => x.iter().zip(&y).map(|(a, b)| a + b).collect(),
+            BinaryOp::Sub => x.iter().zip(&y).map(|(a, b)| a - b).collect(),
+            BinaryOp::Mul => x.iter().zip(&y).map(|(a, b)| a * b).collect(),
+            BinaryOp::Div => x.iter().zip(&y).map(|(a, b)| a / b).collect(),
+            _ => unreachable!(),
+        };
+        let a = Tensor::new([2, 3], &x).unwrap().into_dyn();
+        let b = Tensor::new([2, 3], &y).unwrap().into_dyn();
+        let out = apply(&Map::binary(op), &mut e, [&a, &b]).unwrap();
+        assert_eq!(logical::<f64>(&out), expected);
+    }
+    let x = [1_i32, -2, 3, 4, -5, 6];
+    let y = [10_i32, 20, 30, 40, 50, 60];
+    for op in [
+        BinaryOp::Add,
+        BinaryOp::Sub,
+        BinaryOp::Mul,
+        BinaryOp::Div,
+        BinaryOp::Rem,
+    ] {
+        let expected: Vec<i32> = match op {
+            BinaryOp::Add => x.iter().zip(&y).map(|(a, b)| a + b).collect(),
+            BinaryOp::Sub => x.iter().zip(&y).map(|(a, b)| a - b).collect(),
+            BinaryOp::Mul => x.iter().zip(&y).map(|(a, b)| a * b).collect(),
+            BinaryOp::Div => x.iter().zip(&y).map(|(a, b)| a / b).collect(),
+            BinaryOp::Rem => x.iter().zip(&y).map(|(a, b)| a % b).collect(),
+            _ => unreachable!(),
+        };
+        let a = Tensor::new([2, 3], &x).unwrap().into_dyn();
+        let b = Tensor::new([2, 3], &y).unwrap().into_dyn();
+        let out = apply(&Map::binary(op), &mut e, [&a, &b]).unwrap();
+        assert_eq!(logical::<i32>(&out), expected);
+    }
+}
+
+#[test]
+fn integer_arithmetic_wraps_and_unary_wraps() {
+    let mut e = engine();
+    let a = Tensor::new([3], &[i32::MAX, i32::MIN, 50])
+        .unwrap()
+        .into_dyn();
+    let b = Tensor::new([3], &[1, -1, i32::MAX]).unwrap().into_dyn();
+    let add = apply(&Map::binary(BinaryOp::Add), &mut e, [&a, &b]).unwrap();
+    let sub = apply(&Map::binary(BinaryOp::Sub), &mut e, [&a, &b]).unwrap();
+    let mul = apply(&Map::binary(BinaryOp::Mul), &mut e, [&a, &b]).unwrap();
+    assert_eq!(logical::<i32>(&add), [i32::MIN, i32::MAX, -2_147_483_599]);
+    assert_eq!(
+        logical::<i32>(&sub),
+        [2_147_483_646, -2_147_483_647, -2_147_483_597]
+    );
+    assert_eq!(logical::<i32>(&mul), [i32::MAX, i32::MIN, -50]);
+
+    let input = Tensor::new([4], &[i32::MIN, -3, 0, 5]).unwrap().into_dyn();
+    assert_eq!(
+        logical::<i32>(&apply(&Map::unary(UnaryOp::Neg), &mut e, [&input]).unwrap()),
+        [i32::MIN, 3, 0, -5]
+    );
+    assert_eq!(
+        logical::<i32>(&apply(&Map::unary(UnaryOp::Abs), &mut e, [&input]).unwrap()),
+        [i32::MIN, 3, 0, 5]
+    );
+    assert_eq!(
+        logical::<i32>(&apply(&Map::unary(UnaryOp::Sign), &mut e, [&input]).unwrap()),
+        [-1, -1, 0, 1]
+    );
+
+    let input = Tensor::new([4], &[i64::MIN, -2, 0, 7]).unwrap().into_dyn();
+    assert_eq!(
+        logical::<i64>(&apply(&Map::unary(UnaryOp::Neg), &mut e, [&input]).unwrap()),
+        [i64::MIN, 2, 0, -7]
+    );
+    assert_eq!(
+        logical::<i64>(&apply(&Map::unary(UnaryOp::Abs), &mut e, [&input]).unwrap()),
+        [i64::MIN, 2, 0, 7]
+    );
+    assert_eq!(
+        logical::<i64>(&apply(&Map::unary(UnaryOp::Sign), &mut e, [&input]).unwrap()),
+        [-1, -1, 0, 1]
+    );
+}
+
+#[test]
+fn complex_abs_conj_and_sign_are_exact() {
+    let mut e = engine();
+    let values = [Complex64::new(3.0, 4.0), Complex64::new(-5.0, 12.0)];
+    let input = Tensor::new([2], &values).unwrap().into_dyn();
+    let abs = apply(&Map::unary(UnaryOp::Abs), &mut e, [&input]).unwrap();
+    assert_eq!(abs.dtype(), DType::F64);
+    assert_eq!(logical::<f64>(&abs), [5.0, 13.0]);
+    let conj = apply(&Map::unary(UnaryOp::Conj), &mut e, [&input]).unwrap();
+    assert_eq!(
+        logical::<Complex64>(&conj),
+        [Complex64::new(3.0, -4.0), Complex64::new(-5.0, -12.0)]
+    );
+    let sign = apply(&Map::unary(UnaryOp::Sign), &mut e, [&input]).unwrap();
+    let got = logical::<Complex64>(&sign);
+    assert!((got[0] - Complex64::new(0.6, 0.8)).norm() < 1e-15);
+    assert!((got[1] - Complex64::new(-5.0 / 13.0, 12.0 / 13.0)).norm() < 1e-15);
+
+    // Complex input conjugation is applied before the operation.
+    let conj_abs = apply(
+        &Map::unary(UnaryOp::Abs),
+        &mut e,
+        [Input::from(&input).conj()],
+    )
+    .unwrap();
+    assert_eq!(logical::<f64>(&conj_abs), [5.0, 13.0]);
+    let conj_conj = apply(
+        &Map::unary(UnaryOp::Conj),
+        &mut e,
+        [Input::from(&input).conj()],
+    )
+    .unwrap();
+    assert_eq!(logical::<Complex64>(&conj_conj), values);
+}
+
+#[test]
+fn integer_division_and_remainder_by_zero_are_refused() {
+    let mut e = engine();
+    for op in [BinaryOp::Div, BinaryOp::Rem] {
+        let a = Tensor::new([2], &[4_i32, 8]).unwrap().into_dyn();
+        let b = Tensor::new([2], &[2_i32, 0]).unwrap().into_dyn();
+        let mut out = Tensor::new([2], &[9_i32, 9]).unwrap().into_dyn();
+        let result = run_into(&Map::binary(op), &mut e, [&a, &b], from_mut(&mut out));
+        assert!(result.is_err(), "{op:?}");
+    }
+}
+
+#[test]
+fn maximum_and_minimum_propagate_nan_independently_of_order() {
+    let mut e = engine();
+    let a = Tensor::new([3], &[1.0_f64, f64::NAN, 3.0])
+        .unwrap()
+        .into_dyn();
+    let b = Tensor::new([3], &[2.0_f64, 4.0, f64::NAN])
+        .unwrap()
+        .into_dyn();
+    for op in [BinaryOp::Maximum, BinaryOp::Minimum] {
+        let out = apply(&Map::binary(op), &mut e, [&a, &b]).unwrap();
+        let got = logical::<f64>(&out);
+        assert_eq!(
+            got[0],
+            if matches!(op, BinaryOp::Maximum) {
+                2.0
+            } else {
+                1.0
+            }
+        );
+        assert!(got[1].is_nan());
+        assert!(got[2].is_nan());
+        let out = apply(&Map::binary(op), &mut e, [&b, &a]).unwrap();
+        let got = logical::<f64>(&out);
+        assert!(got[1].is_nan());
+        assert!(got[2].is_nan());
+    }
+}
+
+#[test]
+fn broadcasting_covers_general_and_scalar_shapes() {
+    let mut e = engine();
+    let a = Tensor::new([2, 1], &[1.0_f64, 2.0]).unwrap().into_dyn();
+    let b = Tensor::new([1, 3], &[10.0_f64, 20.0, 30.0])
+        .unwrap()
+        .into_dyn();
+    let out = apply(&Map::binary(BinaryOp::Add), &mut e, [&a, &b]).unwrap();
+    assert_eq!(out.layout().dims(), &[2, 3]);
+    assert_eq!(logical::<f64>(&out), [11.0, 12.0, 21.0, 22.0, 31.0, 32.0]);
+
+    let scalar = Tensor::new([], &[2.0_f64]).unwrap().into_dyn();
+    let out = apply(&Map::binary(BinaryOp::Mul), &mut e, [&a, &scalar]).unwrap();
+    assert_eq!(logical::<f64>(&out), [2.0, 4.0]);
+}
+
+#[test]
+fn rank_zero_real_scalar_promotes_against_complex_tensor() {
+    let mut e = engine();
+    let scalar = Tensor::new([], &[2.0_f64]).unwrap().into_dyn();
+    let complex = Tensor::new([2], &[Complex64::new(1.0, 2.0), Complex64::new(-3.0, 0.5)])
+        .unwrap()
+        .into_dyn();
+    let out = apply(&Map::binary(BinaryOp::Add), &mut e, [&scalar, &complex]).unwrap();
+    assert_eq!(
+        logical::<Complex64>(&out),
+        [Complex64::new(3.0, 2.0), Complex64::new(-1.0, 0.5)]
+    );
+    let out = apply(&Map::binary(BinaryOp::Sub), &mut e, [&complex, &scalar]).unwrap();
+    assert_eq!(
+        logical::<Complex64>(&out),
+        [Complex64::new(-1.0, 2.0), Complex64::new(-5.0, 0.5)]
+    );
+    let scalar32 = Tensor::new([], &[2.0_f32]).unwrap().into_dyn();
+    let complex32 = Tensor::new([1], &[Complex32::new(1.0, 2.0)])
+        .unwrap()
+        .into_dyn();
+    let out = apply(&Map::binary(BinaryOp::Mul), &mut e, [&scalar32, &complex32]).unwrap();
+    assert_eq!(out.dtype(), DType::C32);
+    assert_eq!(logical::<Complex32>(&out), [Complex32::new(2.0, 4.0)]);
+}
+
+#[test]
+fn compare_clamp_and_select_match_their_scalar_definitions() {
+    let mut e = engine();
+    let a = Tensor::new([2, 1], &[1.0_f64, 5.0]).unwrap().into_dyn();
+    let b = Tensor::new([1, 3], &[3.0_f64, 5.0, 0.0])
+        .unwrap()
+        .into_dyn();
+    let eq = apply(
+        &Map::binary(BinaryOp::Compare(CompareDir::Eq)),
+        &mut e,
+        [&a, &b],
+    )
+    .unwrap();
+    assert_eq!(eq.dtype(), DType::Bool);
+    assert_eq!(
+        logical::<bool>(&eq),
+        [false, false, false, true, false, false]
+    );
+    let gt = apply(
+        &Map::binary(BinaryOp::Compare(CompareDir::Gt)),
+        &mut e,
+        [&a, &b],
+    )
+    .unwrap();
+    assert_eq!(
+        logical::<bool>(&gt),
+        [false, true, false, false, true, true]
+    );
+
+    let complex = Tensor::new([2], &[Complex64::new(1.0, 2.0), Complex64::new(3.0, 4.0)])
+        .unwrap()
+        .into_dyn();
+    let same = Tensor::new([2], &[Complex64::new(1.0, 2.0), Complex64::new(0.0, 0.0)])
+        .unwrap()
+        .into_dyn();
+    let out = apply(
+        &Map::binary(BinaryOp::Compare(CompareDir::Eq)),
+        &mut e,
+        [&complex, &same],
+    )
+    .unwrap();
+    assert_eq!(logical::<bool>(&out), [true, false]);
+    assert!(apply(
+        &Map::binary(BinaryOp::Compare(CompareDir::Lt)),
+        &mut e,
+        [&complex, &same]
+    )
+    .is_err());
+
+    let x = Tensor::new([3], &[-2.0_f64, f64::NAN, 3.0])
+        .unwrap()
+        .into_dyn();
+    let lo = Tensor::new([3], &[-1.0_f64; 3]).unwrap().into_dyn();
+    let hi = Tensor::new([3], &[1.0_f64; 3]).unwrap().into_dyn();
+    let clamped = apply(&Map::ternary(TernaryOp::Clamp), &mut e, [&x, &lo, &hi]).unwrap();
+    let got = logical::<f64>(&clamped);
+    assert_eq!(got[0], -1.0);
+    assert!(got[1].is_nan());
+    assert_eq!(got[2], 1.0);
+
+    let cond = Tensor::new([2, 1], &[true, false]).unwrap().into_dyn();
+    let t = Tensor::new([1, 2], &[1.0_f64, 2.0]).unwrap().into_dyn();
+    let f = Tensor::new([1, 2], &[3.0_f64, 4.0]).unwrap().into_dyn();
+    let selected = apply(
+        &Map::ternary(TernaryOp::WhereSelect),
+        &mut e,
+        [&cond, &t, &f],
+    )
+    .unwrap();
+    assert_eq!(logical::<f64>(&selected), [1.0, 3.0, 2.0, 4.0]);
+}
+
+#[test]
+fn scale_and_fill_cover_dtypes_and_errors() {
+    let mut e = engine();
+    let x = Tensor::new([2, 3], &[1.0_f64, -2.0, 3.0, 4.0, -5.0, 6.0])
+        .unwrap()
+        .into_dyn();
+    let scaled = apply(&Map::scale_real(2.5), &mut e, [&x]).unwrap();
+    assert_eq!(logical::<f64>(&scaled), [2.5, -5.0, 7.5, 10.0, -12.5, 15.0]);
+    let ints = Tensor::new([2], &[2_i32, -3]).unwrap().into_dyn();
+    let scaled = apply(&Map::scale_real(2.6), &mut e, [&ints]).unwrap();
+    assert_eq!(logical::<i32>(&scaled), [6, -9]);
+    assert!(apply(&Map::scale_real(f64::NAN), &mut e, [&ints]).is_err());
+
+    let z = Tensor::new([2], &[Complex64::new(1.0, 2.0), Complex64::new(-3.0, 0.5)])
+        .unwrap()
+        .into_dyn();
+    let scaled = apply(&Map::scale_complex(Complex64::new(0.0, 1.0)), &mut e, [&z]).unwrap();
+    assert_eq!(
+        logical::<Complex64>(&scaled),
+        [Complex64::new(-2.0, 1.0), Complex64::new(-0.5, -3.0)]
+    );
+    let real = Tensor::new([2], &[1.0_f64, 2.0]).unwrap().into_dyn();
+    assert!(apply(
+        &Map::scale_complex(Complex64::new(1.0, 0.0)),
+        &mut e,
+        [&real]
+    )
+    .is_err());
+
+    let zeros = apply(&Map::fill(FillOp::Zeros), &mut e, [&x]).unwrap();
+    assert_eq!(logical::<f64>(&zeros), [0.0; 6]);
+    let ones = apply(&Map::fill(FillOp::Ones), &mut e, [&ints]).unwrap();
+    assert_eq!(logical::<i32>(&ones), [1, 1]);
+    let bools = Tensor::new([3], &[false, true, false]).unwrap().into_dyn();
+    let ones = apply(&Map::fill(FillOp::Ones), &mut e, [&bools]).unwrap();
+    assert_eq!(logical::<bool>(&ones), [true, true, true]);
+    let zeros = apply(&Map::fill(FillOp::Zeros), &mut e, [&bools]).unwrap();
+    assert_eq!(logical::<bool>(&zeros), [false, false, false]);
+}
+
+#[test]
+fn destinations_overwrite_stage_and_combine_without_reading_beta_zero() {
+    let mut e = engine();
+    let x = [1.0_f64, -2.0, 3.0, 4.0, -5.0, 6.0];
+    let op = Map::unary(UnaryOp::Neg);
+    let input = Tensor::new([2, 3], &x).unwrap().into_dyn();
+
+    // Compact caller destination overwrite.
+    let mut y = Tensor::new([2, 3], &[0.0_f64; 6]).unwrap().into_dyn();
+    run_into(&op, &mut e, [&input], from_mut(&mut y)).unwrap();
+    assert_eq!(logical::<f64>(&y), [-1.0, 2.0, -3.0, -4.0, 5.0, -6.0]);
+
+    // Padded caller destination overwrite: the padding stays untouched.
+    let gap = 77.0;
+    let mut y = padded(&[0.0; 6], gap);
+    run_into(&op, &mut e, [&input], from_mut(&mut y)).unwrap();
+    assert_eq!(logical::<f64>(&y), [-1.0, 2.0, -3.0, -4.0, 5.0, -6.0]);
+    assert_eq!(y.map().unwrap().host::<f64>().unwrap().data()[2], gap);
+    assert_eq!(y.map().unwrap().host::<f64>().unwrap().data()[5], gap);
+
+    // beta == 0 never reads a NaN destination.
+    let nan = f64::NAN;
+    let mut y = padded(&[nan; 6], gap);
+    let mode = [TargetMode::Combine {
+        alpha: Coeff::real(1.0),
+        beta: Coeff::real(0.0),
+    }];
+    run_into_with_modes(&op, &mut e, [&input], from_mut(&mut y), &mode).unwrap();
+    assert_eq!(logical::<f64>(&y), [-1.0, 2.0, -3.0, -4.0, 5.0, -6.0]);
+
+    // Combine reads the destination.
+    let mut y = padded(&[10.0; 6], gap);
+    let mode = [TargetMode::Combine {
+        alpha: Coeff::real(2.0),
+        beta: Coeff::real(1.0),
+    }];
+    run_into_with_modes(&op, &mut e, [&input], from_mut(&mut y), &mode).unwrap();
+    assert_eq!(logical::<f64>(&y), [8.0, 14.0, 4.0, 2.0, 20.0, -2.0]);
+}
+
+#[test]
+fn strided_inputs_match_compact_inputs() {
+    let mut e = engine();
+    let values = [1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0];
+    for operand in layouts(&values) {
+        let out = apply(&Map::unary(UnaryOp::Neg), &mut e, [&operand]).unwrap();
+        assert_eq!(
+            logical::<f64>(&out),
+            values.iter().map(|v| -v).collect::<Vec<_>>()
+        );
+        let out = apply(&Map::binary(BinaryOp::Add), &mut e, [&operand, &operand]).unwrap();
+        assert_eq!(
+            logical::<f64>(&out),
+            values.iter().map(|v| v + v).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn unsupported_dtypes_and_arities_are_refused() {
+    let mut e = engine();
+    let bools = Tensor::new([2], &[true, false]).unwrap().into_dyn();
+    assert!(matches!(
+        apply(&Map::binary(BinaryOp::Add), &mut e, [&bools, &bools]),
+        Err(Error::Unsupported)
+    ));
+    let complex = Tensor::new([2], &[Complex64::new(1.0, 2.0); 2])
+        .unwrap()
+        .into_dyn();
+    assert!(matches!(
+        apply(&Map::binary(BinaryOp::Rem), &mut e, [&complex, &complex]),
+        Err(Error::Unsupported)
+    ));
+    let x = Tensor::new([2], &[1.0_f64, 2.0]).unwrap().into_dyn();
+    assert!(matches!(
+        apply(&Map::binary(BinaryOp::Add), &mut e, [&x]),
+        Err(Error::Shape)
+    ));
+}
