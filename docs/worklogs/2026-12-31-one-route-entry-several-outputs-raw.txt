@@ -144,3 +144,177 @@ linalg item2 core5 run3 svd difference=287.6 control=3683.8 verdict=INVALID chol
 kernel before core5 run3 Entry 38.7 Token 53.9 Bytes 54.3 Typed 54.2
 kernel final core5 run3 Entry 38.4 Token 41.6 Bytes 42.2 Typed 43.1
  17:47:11 up 21 days,  5:05,  2 users,  load average: 25.50, 30.67, 26.97
+
+# After #3504: load without a token, FFT without empty scratch
+Development host minisforum (Core i9-13900HX), shared, boost off, load average 7 to 8. core5, core6: fast cores, core21, core22: small cores.
+before: 852e15354; after: 9646e64d9. Runs of both are interleaved. steps is a probe outside the repository; its values are cumulative.
+entry columns: outputs infer support run done into
+
+fft before core5 run1 length=4 ours_median_ns=130.00 bare_median_ns=27.40 diff_median_ns=102.86 valid=true
+fft before core5 run1 length=64 ours_median_ns=216.67 bare_median_ns=141.16 diff_median_ns=76.43 valid=true
+fft before core5 run1 length=1024 ours_median_ns=3151.10 bare_median_ns=3165.30 diff_median_ns=-6.65 valid=true
+fft after core5 run1 length=4 ours_median_ns=107.19 bare_median_ns=29.23 diff_median_ns=77.88 valid=true
+fft after core5 run1 length=64 ours_median_ns=207.65 bare_median_ns=142.15 diff_median_ns=65.63 valid=true
+fft after core5 run1 length=1024 ours_median_ns=3154.30 bare_median_ns=3143.40 diff_median_ns=12.15 valid=true
+fft before core5 run2 length=4 ours_median_ns=131.17 bare_median_ns=27.41 diff_median_ns=103.90 valid=true
+fft before core5 run2 length=64 ours_median_ns=224.86 bare_median_ns=140.84 diff_median_ns=84.58 valid=true
+fft before core5 run2 length=1024 ours_median_ns=3157.85 bare_median_ns=3196.80 diff_median_ns=-35.85 valid=true
+fft after core5 run2 length=4 ours_median_ns=121.49 bare_median_ns=27.51 diff_median_ns=93.82 valid=true
+fft after core5 run2 length=64 ours_median_ns=224.28 bare_median_ns=140.13 diff_median_ns=84.22 valid=true
+fft after core5 run2 length=1024 ours_median_ns=3167.35 bare_median_ns=3147.20 diff_median_ns=20.60 valid=true
+fft before core5 run3 length=4 ours_median_ns=130.86 bare_median_ns=27.41 diff_median_ns=103.92 valid=true
+fft before core5 run3 length=64 ours_median_ns=219.18 bare_median_ns=140.11 diff_median_ns=79.45 valid=true
+fft before core5 run3 length=1024 ours_median_ns=3157.10 bare_median_ns=3153.65 diff_median_ns=6.65 valid=true
+fft after core5 run3 length=4 ours_median_ns=107.34 bare_median_ns=27.40 diff_median_ns=79.95 valid=true
+fft after core5 run3 length=64 ours_median_ns=209.65 bare_median_ns=139.99 diff_median_ns=69.68 valid=true
+fft after core5 run3 length=1024 ours_median_ns=3131.30 bare_median_ns=3138.65 diff_median_ns=-6.25 valid=true
+fft before core5 run4 length=4 ours_median_ns=130.71 bare_median_ns=27.40 diff_median_ns=103.22 valid=true
+fft before core5 run4 length=64 ours_median_ns=222.13 bare_median_ns=140.59 diff_median_ns=81.86 valid=true
+fft before core5 run4 length=1024 ours_median_ns=3157.40 bare_median_ns=3152.15 diff_median_ns=1.05 valid=true
+fft after core5 run4 length=4 ours_median_ns=106.46 bare_median_ns=27.40 diff_median_ns=79.28 valid=true
+fft after core5 run4 length=64 ours_median_ns=206.01 bare_median_ns=141.08 diff_median_ns=64.95 valid=true
+fft after core5 run4 length=1024 ours_median_ns=3136.90 bare_median_ns=3136.45 diff_median_ns=-0.05 valid=true
+fft before core5 run5 length=4 ours_median_ns=130.70 bare_median_ns=27.43 diff_median_ns=103.29 valid=true
+fft before core5 run5 length=64 ours_median_ns=223.34 bare_median_ns=141.18 diff_median_ns=81.91 valid=true
+fft before core5 run5 length=1024 ours_median_ns=3172.35 bare_median_ns=3145.10 diff_median_ns=31.20 valid=true
+fft after core5 run5 length=4 ours_median_ns=108.79 bare_median_ns=27.43 diff_median_ns=81.31 valid=true
+fft after core5 run5 length=64 ours_median_ns=213.70 bare_median_ns=140.23 diff_median_ns=73.55 valid=true
+fft after core5 run5 length=1024 ours_median_ns=3146.35 bare_median_ns=3154.20 diff_median_ns=-6.65 valid=true
+fft before core5 run6 length=4 ours_median_ns=129.56 bare_median_ns=27.41 diff_median_ns=102.46 valid=true
+fft before core5 run6 length=64 ours_median_ns=218.11 bare_median_ns=141.21 diff_median_ns=77.46 valid=true
+fft before core5 run6 length=1024 ours_median_ns=3676.65 bare_median_ns=3147.70 diff_median_ns=533.05 valid=true
+fft after core5 run6 length=4 ours_median_ns=109.46 bare_median_ns=27.41 diff_median_ns=81.82 valid=true
+fft after core5 run6 length=64 ours_median_ns=205.66 bare_median_ns=139.99 diff_median_ns=65.89 valid=true
+fft after core5 run6 length=1024 ours_median_ns=3123.70 bare_median_ns=3153.15 diff_median_ns=-28.05 valid=true
+fft before core21 run1 length=4 ours_median_ns=246.73 bare_median_ns=48.39 diff_median_ns=198.35 valid=true
+fft before core21 run1 length=64 ours_median_ns=535.97 bare_median_ns=346.91 diff_median_ns=189.39 valid=true
+fft before core21 run1 length=1024 ours_median_ns=10430.60 bare_median_ns=9844.30 diff_median_ns=616.40 valid=true
+fft after core21 run1 length=4 ours_median_ns=210.70 bare_median_ns=48.39 diff_median_ns=162.31 valid=true
+fft after core21 run1 length=64 ours_median_ns=507.45 bare_median_ns=347.26 diff_median_ns=160.86 valid=true
+fft after core21 run1 length=1024 ours_median_ns=10197.15 bare_median_ns=9824.10 diff_median_ns=352.95 valid=true
+fft before core21 run2 length=4 ours_median_ns=241.86 bare_median_ns=48.40 diff_median_ns=193.35 valid=true
+fft before core21 run2 length=64 ours_median_ns=557.12 bare_median_ns=347.91 diff_median_ns=194.92 valid=true
+fft before core21 run2 length=1024 ours_median_ns=10219.35 bare_median_ns=9809.10 diff_median_ns=401.55 valid=true
+fft after core21 run2 length=4 ours_median_ns=208.77 bare_median_ns=48.49 diff_median_ns=160.22 valid=true
+fft after core21 run2 length=64 ours_median_ns=507.18 bare_median_ns=346.75 diff_median_ns=159.89 valid=true
+fft after core21 run2 length=1024 ours_median_ns=10191.05 bare_median_ns=9838.60 diff_median_ns=346.55 valid=true
+fft before core21 run3 length=4 ours_median_ns=244.48 bare_median_ns=48.39 diff_median_ns=196.04 valid=true
+fft before core21 run3 length=64 ours_median_ns=534.42 bare_median_ns=348.32 diff_median_ns=187.33 valid=true
+fft before core21 run3 length=1024 ours_median_ns=10240.85 bare_median_ns=9800.80 diff_median_ns=449.10 valid=true
+fft after core21 run3 length=4 ours_median_ns=208.74 bare_median_ns=48.40 diff_median_ns=159.85 valid=true
+fft after core21 run3 length=64 ours_median_ns=506.26 bare_median_ns=346.79 diff_median_ns=158.98 valid=true
+fft after core21 run3 length=1024 ours_median_ns=10221.90 bare_median_ns=9826.40 diff_median_ns=390.80 valid=true
+fft before core21 run4 length=4 ours_median_ns=241.75 bare_median_ns=48.39 diff_median_ns=193.38 valid=true
+fft before core21 run4 length=64 ours_median_ns=530.83 bare_median_ns=346.87 diff_median_ns=183.28 valid=true
+fft before core21 run4 length=1024 ours_median_ns=10249.25 bare_median_ns=9786.95 diff_median_ns=450.70 valid=true
+fft after core21 run4 length=4 ours_median_ns=207.65 bare_median_ns=48.40 diff_median_ns=159.16 valid=true
+fft after core21 run4 length=64 ours_median_ns=507.59 bare_median_ns=347.51 diff_median_ns=160.83 valid=true
+fft after core21 run4 length=1024 ours_median_ns=10221.35 bare_median_ns=9835.30 diff_median_ns=384.40 valid=true
+fft before core21 run5 length=4 ours_median_ns=240.84 bare_median_ns=48.41 diff_median_ns=192.43 valid=true
+fft before core21 run5 length=64 ours_median_ns=530.03 bare_median_ns=347.45 diff_median_ns=183.81 valid=true
+fft before core21 run5 length=1024 ours_median_ns=10255.35 bare_median_ns=9782.35 diff_median_ns=478.30 valid=true
+fft after core21 run5 length=4 ours_median_ns=209.86 bare_median_ns=48.40 diff_median_ns=161.37 valid=true
+fft after core21 run5 length=64 ours_median_ns=509.32 bare_median_ns=346.69 diff_median_ns=162.37 valid=true
+fft after core21 run5 length=1024 ours_median_ns=10202.25 bare_median_ns=9813.85 diff_median_ns=406.60 valid=true
+fft before core21 run6 length=4 ours_median_ns=245.02 bare_median_ns=48.49 diff_median_ns=196.61 valid=true
+fft before core21 run6 length=64 ours_median_ns=534.12 bare_median_ns=346.33 diff_median_ns=187.10 valid=true
+fft before core21 run6 length=1024 ours_median_ns=10201.70 bare_median_ns=9803.00 diff_median_ns=380.50 valid=true
+fft after core21 run6 length=4 ours_median_ns=210.30 bare_median_ns=48.38 diff_median_ns=161.89 valid=true
+fft after core21 run6 length=64 ours_median_ns=506.82 bare_median_ns=345.51 diff_median_ns=159.70 valid=true
+fft after core21 run6 length=1024 ours_median_ns=10199.30 bare_median_ns=9767.55 diff_median_ns=440.05 valid=true
+steps before core6 run1 Target 60.6 Copy 79.2 Plan 84.2 Scratch0 87.1 Scratch4 87.0
+kernel before core6 run1 Entry 61.5 Token 67.0 Bytes 68.4 Typed 68.9
+entry before core6 run1 1 46.0 64.2 138.1 143.0 81.2
+entry before core6 run1 2 49.2 82.4 217.1 224.4 120.4
+entry before core6 run1 3 52.0 100.2 280.7 293.8 150.8
+entry before core6 run1 4 55.2 118.0 353.6 370.3 187.4
+steps after core6 run1 Target 60.2 Copy 62.5 Plan 67.2 Scratch0 69.0 Scratch4 69.0
+kernel after core6 run1 Entry 80.2 Token 85.3 Bytes 86.6 Typed 87.6
+entry after core6 run1 1 46.0 63.8 124.5 129.1 79.3
+entry after core6 run1 2 49.2 82.5 189.1 197.6 115.1
+entry after core6 run1 3 52.0 100.0 240.1 252.8 147.6
+entry after core6 run1 4 55.2 118.7 298.2 316.0 183.2
+steps before core6 run2 Target 79.7 Copy 98.5 Plan 103.5 Scratch0 106.4 Scratch4 106.4
+kernel before core6 run2 Entry 81.6 Token 87.1 Bytes 88.4 Typed 88.9
+entry before core6 run2 1 46.0 64.1 124.5 128.9 82.0
+entry before core6 run2 2 49.2 82.4 195.8 206.0 118.1
+entry before core6 run2 3 52.0 100.2 240.3 252.7 149.4
+entry before core6 run2 4 55.2 118.3 298.3 316.1 185.6
+steps after core6 run2 Target 60.6 Copy 62.9 Plan 67.6 Scratch0 70.3 Scratch4 70.3
+kernel after core6 run2 Entry 60.6 Token 66.6 Bytes 67.9 Typed 68.5
+entry after core6 run2 1 43.8 64.0 133.1 133.1 79.2
+entry after core6 run2 2 46.5 82.1 197.8 200.5 115.2
+entry after core6 run2 3 49.7 100.0 249.9 256.6 147.4
+entry after core6 run2 4 52.5 118.2 308.7 319.9 179.9
+steps before core6 run3 Target 60.6 Copy 79.1 Plan 84.0 Scratch0 86.8 Scratch4 86.8
+kernel before core6 run3 Entry 61.5 Token 67.0 Bytes 68.4 Typed 68.9
+entry before core6 run3 1 43.9 63.8 124.5 128.4 80.9
+entry before core6 run3 2 46.7 82.5 189.4 197.5 117.8
+entry before core6 run3 3 50.1 101.2 241.1 253.1 151.3
+entry before core6 run3 4 52.5 120.4 298.9 316.2 186.5
+steps after core6 run3 Target 61.5 Copy 63.8 Plan 68.5 Scratch0 70.3 Scratch4 70.3
+kernel after core6 run3 Entry 60.5 Token 65.2 Bytes 66.6 Typed 67.6
+entry after core6 run3 1 46.0 63.8 124.6 128.9 79.3
+entry after core6 run3 2 49.2 82.4 189.2 197.4 116.8
+entry after core6 run3 3 52.0 100.3 240.2 252.7 147.3
+entry after core6 run3 4 55.2 118.0 298.4 316.2 182.8
+steps before core6 run4 Target 59.7 Copy 78.5 Plan 83.5 Scratch0 86.4 Scratch4 86.4
+kernel before core6 run4 Entry 60.7 Token 66.6 Bytes 67.9 Typed 68.4
+entry before core6 run4 1 46.0 64.2 124.5 128.9 80.9
+entry before core6 run4 2 49.2 82.5 190.2 197.5 120.3
+entry before core6 run4 3 52.0 100.0 242.0 253.0 151.9
+entry before core6 run4 4 55.2 118.6 299.7 316.2 185.1
+steps after core6 run4 Target 60.6 Copy 62.9 Plan 67.6 Scratch0 70.3 Scratch4 70.3
+kernel after core6 run4 Entry 61.5 Token 67.0 Bytes 68.4 Typed 68.9
+entry after core6 run4 1 43.3 65.1 125.9 130.1 79.0
+entry after core6 run4 2 46.5 84.2 191.0 197.8 115.5
+entry after core6 run4 3 49.2 102.3 242.3 253.4 147.7
+entry after core6 run4 4 52.5 120.7 300.6 316.9 182.2
+steps before core22 run1 Target 110.1 Copy 140.2 Plan 151.6 Scratch0 158.5 Scratch4 159.1
+kernel before core22 run1 Entry 104.5 Token 112.3 Bytes 115.2 Typed 120.5
+entry before core22 run1 1 58.2 132.1 200.5 210.2 162.4
+entry before core22 run1 2 64.7 163.0 293.1 315.5 228.2
+entry before core22 run1 3 70.0 192.3 350.6 380.1 294.4
+entry before core22 run1 4 75.7 223.9 419.0 463.7 347.7
+steps after core22 run1 Target 111.2 Copy 116.8 Plan 131.3 Scratch0 137.9 Scratch4 137.9
+kernel after core22 run1 Entry 103.7 Token 112.3 Bytes 115.1 Typed 120.8
+entry after core22 run1 1 59.7 131.1 188.3 204.0 163.0
+entry after core22 run1 2 66.5 163.1 279.1 304.3 233.8
+entry after core22 run1 3 71.7 194.5 335.7 373.1 296.0
+entry after core22 run1 4 78.3 224.8 407.4 457.0 353.3
+steps before core22 run2 Target 113.0 Copy 140.4 Plan 152.1 Scratch0 158.6 Scratch4 158.6
+kernel before core22 run2 Entry 105.5 Token 112.6 Bytes 115.2 Typed 121.1
+entry before core22 run2 1 59.8 131.5 188.9 205.3 165.4
+entry before core22 run2 2 67.1 160.5 280.1 304.9 228.9
+entry before core22 run2 3 71.6 193.1 334.9 373.4 293.7
+entry before core22 run2 4 77.1 225.8 407.2 456.4 349.9
+steps after core22 run2 Target 111.8 Copy 117.5 Plan 132.0 Scratch0 138.7 Scratch4 138.8
+kernel after core22 run2 Entry 105.3 Token 112.3 Bytes 114.9 Typed 120.2
+entry after core22 run2 1 69.1 131.1 211.9 208.3 164.4
+entry after core22 run2 2 73.9 162.4 287.4 316.1 231.5
+entry after core22 run2 3 80.7 195.8 340.4 389.7 294.7
+entry after core22 run2 4 88.4 226.5 411.9 466.9 350.5
+steps before core22 run3 Target 109.6 Copy 138.3 Plan 151.7 Scratch0 158.2 Scratch4 158.3
+kernel before core22 run3 Entry 103.7 Token 112.3 Bytes 115.1 Typed 120.8
+entry before core22 run3 1 59.9 132.5 189.0 206.4 164.0
+entry before core22 run3 2 67.5 161.9 280.4 307.2 231.0
+entry before core22 run3 3 71.2 194.4 334.4 373.5 296.0
+entry before core22 run3 4 76.0 223.6 406.8 454.4 351.1
+steps after core22 run3 Target 150.7 Copy 156.2 Plan 170.8 Scratch0 177.3 Scratch4 177.3
+kernel after core22 run3 Entry 106.8 Token 116.6 Bytes 118.3 Typed 124.1
+entry after core22 run3 1 69.1 131.4 188.9 208.3 163.5
+entry after core22 run3 2 74.0 162.5 295.6 323.8 231.6
+entry after core22 run3 3 79.6 195.2 340.3 386.6 298.1
+entry after core22 run3 4 84.7 227.4 412.1 466.0 350.2
+steps before core22 run4 Target 110.9 Copy 139.0 Plan 152.3 Scratch0 159.0 Scratch4 159.0
+kernel before core22 run4 Entry 103.7 Token 111.9 Bytes 114.4 Typed 120.2
+entry before core22 run4 1 87.8 132.7 217.6 205.0 164.3
+entry before core22 run4 2 92.4 162.4 307.3 304.2 230.8
+entry before core22 run4 3 97.1 195.1 367.7 374.8 292.4
+entry before core22 run4 4 102.5 224.5 437.1 457.1 351.8
+steps after core22 run4 Target 110.2 Copy 117.4 Plan 131.6 Scratch0 138.4 Scratch4 138.3
+kernel after core22 run4 Entry 104.8 Token 112.0 Bytes 114.4 Typed 120.2
+entry after core22 run4 1 58.6 131.1 211.8 220.2 163.5
+entry after core22 run4 2 66.9 163.2 304.9 324.2 232.0
+entry after core22 run4 3 71.0 194.4 358.8 390.1 297.0
+entry after core22 run4 4 76.2 223.3 433.7 478.0 350.4
