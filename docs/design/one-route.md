@@ -282,3 +282,28 @@ are staged by the entry and committed by the core combine kernel. The support
 inventory generated from `Op::support` is checked against the frozen
 `docs/design/one-route-stage2/capabilities.json`. The 60 ns paired overhead
 harness is `crates/tenferro-ops/examples/ops_cpu_overhead_gate.rs`.
+
+
+## Stage 2 T7: reductions, softmax and norm rows
+
+`tenferro-ops` also holds the 17 reduction, softmax and row-normalization names
+of the frozen core inventory. `Reduce` covers `reduce_sum`, `reduce_max`,
+`reduce_min`, `reduce_prod`, `reduce_sum_squares`, `reduce_mean` and the five
+`reduce_*_keepdims` names with an explicit axis list and a `keepdims` flag.
+Axis reductions use `strided-basic`'s `ErasedReducePlan` with the same dtype and
+empty-domain rules as the old CPU path: integer sum/product wrap, `max`/`min`
+propagate NaN and refuse a zero-length reduced axis, `sum_squares` accepts real
+floats only, and `mean` of an empty reduced axis is NaN. An empty axis list is
+the identity (or the elementwise square for `sum_squares`).
+
+`Softmax` covers `softmax`, `log_softmax`, `masked_softmax` and
+`masked_log_softmax`; `Norm` covers `layer_norm` and `rms_norm` with optional
+weight and bias operands. Both call the pinned `strided-nn::row` kernels with
+the CPU `Exec` token. Non-compact operands are gathered into the engine's
+reusable byte scratch; the row-kernel scratch is carved from the same buffer,
+so a warm compact call allocates nothing. A host compact overwrite is native;
+non-compact and combine destinations are staged by the entry and committed by
+the core combine kernel. The support inventory generated from `Op::support` is
+checked against the frozen `docs/design/one-route-stage2/capabilities.json`
+(56 names with T4). The old CPU behaviour and tolerances are ported unchanged;
+the owner's separate softmax-row work (#3474/#3476) is not part of this step.
