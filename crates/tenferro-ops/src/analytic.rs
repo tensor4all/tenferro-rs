@@ -172,21 +172,21 @@ macro_rules! integer_pow {
         impl PowElem for $ty {
             #[inline]
             fn pow_elem(self, exponent: Self) -> Self {
-                // Binary exponentiation over the full nonnegative exponent,
-                // matching the legacy CPU path (`wrapping_pow_nonnegative`).
-                let mut base = self;
-                let mut exp = exponent as u64;
-                let mut acc: Self = 1;
-                while exp != 0 {
-                    if exp & 1 == 1 {
-                        acc = acc.wrapping_mul(base);
-                    }
-                    exp >>= 1;
-                    if exp != 0 {
-                        base = base.wrapping_mul(base);
-                    }
+                // Split the nonnegative 64-bit exponent at 2^32 so the standard
+                // `wrapping_pow` covers each half:
+                // a^e = a^(e mod 2^32) * (a^(2^32))^(e >> 32).
+                let exp = exponent as u64;
+                let low = exp as u32;
+                let high = (exp >> 32) as u32;
+                if high == 0 {
+                    return self.wrapping_pow(low);
                 }
-                acc
+                let mut base_hi = self;
+                for _ in 0..32 {
+                    base_hi = base_hi.wrapping_mul(base_hi);
+                }
+                self.wrapping_pow(low)
+                    .wrapping_mul(base_hi.wrapping_pow(high))
             }
             #[inline]
             fn is_negative_exponent(self) -> bool {
