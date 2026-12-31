@@ -225,12 +225,20 @@ pub(crate) fn contiguous_view<'a>(x: &Operand<'a>) -> Option<View<'a>> {
     Some(view)
 }
 
+/// The error for a scratch size that no allocation can have. It is made only
+/// when it is returned: an [`Error`] that is made for `ok_or` is dropped again
+/// in every call that succeeds.
+#[cold]
+fn no_memory() -> Error {
+    Error::Tensor(TensorError::HostAllocation)
+}
+
 /// Bytes of one part of the scratch for `len` elements.
 #[inline]
 pub(crate) fn part<T>(len: usize) -> Result<usize, Error> {
     len.checked_mul(size_of::<T>())
         .and_then(|bytes| bytes.checked_next_multiple_of(LINE))
-        .ok_or(Error::Tensor(TensorError::HostAllocation))
+        .ok_or_else(no_memory)
 }
 
 /// A part of the scratch, not initialised.
@@ -313,7 +321,7 @@ pub(crate) fn run_with_parts<const N: usize, R>(
     let parts_total = parts
         .iter()
         .try_fold(0_usize, |sum, &bytes| sum.checked_add(bytes))
-        .ok_or(Error::Tensor(TensorError::HostAllocation))?;
+        .ok_or_else(no_memory)?;
     let bytes = work.byte_scratch_at_least(parts_total)?;
     let (slices, workspace) = split_parts(bytes, parts);
     match attempt(exec, slices, workspace) {
@@ -338,7 +346,7 @@ fn retry_with_parts<const N: usize, R>(
 ) -> Result<R, Error> {
     let total = parts_total
         .checked_add(needed)
-        .ok_or(Error::Tensor(TensorError::HostAllocation))?;
+        .ok_or_else(no_memory)?;
     let bytes = work.byte_scratch_at_least(total)?;
     let (slices, workspace) = split_parts(bytes, parts);
     match attempt(exec, slices, workspace) {
@@ -359,7 +367,7 @@ pub(crate) fn scratch<'w, const N: usize>(
     let total = parts
         .iter()
         .try_fold(workspace, |sum, &bytes| sum.checked_add(bytes))
-        .ok_or(Error::Tensor(TensorError::HostAllocation))?;
+        .ok_or_else(no_memory)?;
     let bytes = work.byte_scratch(total)?;
     Ok(split_parts(bytes, parts))
 }
@@ -374,7 +382,7 @@ pub(crate) fn elements<T: Copy>(
     let (_, values, _) = unsafe { bytes.align_to_mut::<MaybeUninit<T>>() };
     values
         .get_mut(..len)
-        .ok_or(Error::Tensor(TensorError::HostAllocation))
+        .ok_or_else(no_memory)
 }
 
 /// An operand as the provider reads it: in place if it can, otherwise from a
