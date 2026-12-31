@@ -125,6 +125,100 @@ fn real_pivots_at_the_limits_keep_their_product_and_sign() {
     det_of_diagonal::<f64>(&d, c(0.0, 0.0));
 }
 
+/// The product is a little more than half of the least number. In the precision
+/// of the elements it is exactly half, which rounds to zero.
+#[test]
+fn a_product_of_pivots_is_rounded_once() {
+    fn check<T: Num>(least: f64) {
+        let halves = [1.0 + T::EPS, 0.5 - T::EPS / 4.0];
+        for sign in [1.0, -1.0] {
+            let d = [sign * least, halves[0], halves[1]];
+            for order in [[0, 1, 2], [1, 2, 0], [2, 0, 1]] {
+                let d = order.map(|i| c(d[i], 0.0));
+                det_of_diagonal::<T>(&d, c(sign * least, 0.0));
+            }
+        }
+        // Exactly half is a tie, which goes to the even number.
+        det_of_diagonal::<T>(&[c(least, 0.0), c(0.5, 0.0)], c(0.0, 0.0));
+        det_of_diagonal::<T>(&[c(3.0 * least, 0.0), c(0.5, 0.0)], c(2.0 * least, 0.0));
+    }
+    assert_eq!(0.5 - f64::from(f32::EPSILON) / 4.0, 0.49999997_f32.into());
+    check::<f32>(f32::from_bits(1).into());
+    check::<f64>(f64::from_bits(1));
+}
+
+/// `f64` holds a product of two `f32` exactly, so its conversion is the nearest
+/// `f32`, for results that are subnormal, normal or too large.
+#[test]
+fn a_product_of_two_pivots_is_the_nearest_number() {
+    let mut state = 1_u64;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        f32::from_bits((state >> 32) as u32)
+    };
+    let (mut pivots, mut expected) = (Vec::new(), Vec::new());
+    let (mut subnormal, mut normal, mut infinite) = (0, 0, 0);
+    while expected.len() < 20_000 {
+        let (x, y) = (next(), next());
+        if !x.is_normal() || !y.is_normal() {
+            continue;
+        }
+        let product = (f64::from(x) * f64::from(y)) as f32;
+        subnormal += usize::from(product.is_subnormal());
+        normal += usize::from(product.is_normal());
+        infinite += usize::from(product.is_infinite());
+        pivots.extend([x, 0.0, 0.0, y].map(|x| c(x.into(), 0.0)));
+        expected.push(product);
+    }
+    assert!(subnormal > 500 && normal > 5000 && infinite > 500);
+    let a = tensor::<f32>(&[2, 2, expected.len()], &pivots);
+    let det = values(&run(&Det, &[&a]).unwrap());
+    for ((x, det), d) in expected.iter().zip(det).zip(pivots.as_chunks::<4>().0) {
+        assert_eq!(f64::from(*x).to_bits(), det.re.to_bits(), "{d:?}");
+    }
+}
+
+/// The parts of a determinant have magnitudes of their own.
+#[test]
+fn a_complex_determinant_keeps_its_smaller_component() {
+    let two = |k: i32| 2.0_f64.powi(k);
+    // `z w` for the pivots, whose parts are powers of two.
+    let d = |z: C, w: C, expected: C| {
+        det_of_diagonal::<C>(&[z, w], expected);
+        det_of_diagonal::<C>(&[w, z], expected);
+    };
+    let (large, small) = (two(600), two(-600));
+    d(c(large, small), c(two(400), 0.0), c(two(1000), two(-200)));
+    d(c(small, large), c(two(400), 0.0), c(two(-200), two(1000)));
+    d(c(large, -small), c(0.0, two(400)), c(two(-200), two(1000)));
+    // The smaller component is subnormal, or the larger one overflows.
+    d(
+        c(large, small),
+        c(two(-474), 0.0),
+        c(two(126), f64::from_bits(1)),
+    );
+    d(c(large, small), c(large, 0.0), c(f64::INFINITY, 1.0));
+    // Each pivot moves the range by a part of the way.
+    let far = [c(large, small), c(two(-900), 0.0), c(two(900), 0.0)];
+    det_of_diagonal::<C>(&far, c(large, small));
+    let far = [c(two(60), two(-60)), c(two(40), 0.0)];
+    det_of_diagonal::<num_complex::Complex32>(&far, c(two(100), two(-20)));
+}
+
+/// `(1 + e i)(1 - e i)(1 + e)` with `e = 2^-52`: the parts cancel exactly, and
+/// the square of `e` does not reach the real part.
+#[test]
+fn components_that_cancel_are_exactly_zero() {
+    let e = f64::EPSILON;
+    let d = [c(1.0, e), c(1.0, -e), c(1.0 + e, 0.0)];
+    det_of_diagonal::<C>(&d, c(1.0 + e, 0.0));
+    // `(1 + (1 + e) i)^2` has the real part `-2 e - e^2`.
+    let d = [c(1.0, 1.0 + e); 2];
+    det_of_diagonal::<C>(&d, c(-2.0 * e - e * e, 2.0 + 2.0 * e));
+}
+
 fn a_complex_pivot_beyond_the_range<T: Num>(large: f64, small: f64) {
     let d = [c(large, large), c(small, 0.0)];
     let det = values(&run(&Det, &[&single::<T>(&Mat::diag(&d))]).unwrap())[0];

@@ -186,11 +186,11 @@ The harness and the form that waited were deleted with the decision; both are in
 
 | Op | Built from |
 | --- | --- |
-| `Det` | packed LU; the product of the pivots with its exponent kept apart, so that no intermediate product overflows or underflows; the element itself for order one |
+| `Det` | packed LU, then the product of the pivots. Each component of the product has an exponent and a 128-bit significand of its own and is rounded to the dtype once, at the end. So a component is lost only if it is outside the range of the dtype itself, or if it is less than about `2^-124` per pivot of the magnitude of the product and comes from a cancellation. The element itself for order one |
 | `Inv` | `Solve` with the identity as the right-hand side, in the destination |
 | `Pinv` | thin SVD, then the product of the scaled factors through a `cpueinsum` plan that the engine keeps |
 | `Lstsq` | Householder QR, `q^H b` through the reflectors, triangular solve. `m >= n`. A negligible diagonal element of `r` is `LinalgError::Singular` |
-| `Norm` | reductions of strided; singular values for the orders 2 and -2 of a matrix |
+| `Norm` | reductions of strided; singular values for the orders 2 and -2 of a matrix. An order `p` is refused only if the real dtype does not hold `p` and `1 / p` as finite numbers that are not zero |
 | `Outer` | the outer product of strided |
 
 **The Householder state (Q5).** `tlinalg` has functions on slices for it and no type. `HouseholderQr` is that type: an opaque pair of tensors, with the methods `factor`, `from_factors`, `append`, `r`, `q_columns` and `apply_q`. Its ops are private, because what the two tensors contain is the provider's choice and no caller should depend on it. Each method is one call of the public entry.

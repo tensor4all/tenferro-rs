@@ -46,11 +46,11 @@ pub enum NormOrd {
     /// smallest sum of `|x|` along a column, and `2` and `-2` the largest and the
     /// smallest singular value.
     ///
-    /// `|p|` must be from the machine epsilon to the largest number of the real
-    /// dtype; another order is
+    /// The real dtype must hold both exponents, `p` and `1 / p`, as finite numbers
+    /// that are not zero; another order is
     /// [`LinalgError::InvalidArgument`](crate::LinalgError::InvalidArgument). The
     /// root multiplies the relative rounding error of the sum by `1 / |p|`, so
-    /// below the epsilon no digit of the norm would be right.
+    /// for an order near zero the norm can lose all digits.
     P(f64),
 }
 
@@ -500,18 +500,19 @@ impl Op for Norm {
         };
         let dtype = real(x.dtype)?;
         if let NormOrd::P(p) = self.ord {
-            let (least, most) = match dtype {
-                DType::F32 => (f32::EPSILON.into(), f32::MAX.into()),
-                _ => (f64::EPSILON, f64::MAX),
+            // What the kernel raises to: `p` and its inverse, in the real dtype.
+            let held = |x: f64| match dtype {
+                DType::F32 => (x as f32).is_finite() && x as f32 != 0.0,
+                _ => x.is_finite() && x != 0.0,
             };
-            if !(least..=most).contains(&p.abs()) {
+            if !(held(p) && held(1.0 / p)) {
                 return Err(LinalgError::InvalidArgument {
                     op: "norm",
                     argument: "ord",
                     message: format!(
-                        "the order p must have a magnitude from {least:e} to {most:e} for \
-                         {dtype:?}, got {p:e}; use `NormOrd::Zero` to count the elements that \
-                         are not zero, or `NormOrd::Inf` or `NormOrd::NegInf` for an extreme"
+                        "the order p and 1 / p must be finite and not zero as {dtype:?}, got \
+                         {p:e}; use `NormOrd::Zero` to count the elements that are not zero, \
+                         or `NormOrd::Inf` or `NormOrd::NegInf` for an extreme"
                     ),
                 }
                 .into());

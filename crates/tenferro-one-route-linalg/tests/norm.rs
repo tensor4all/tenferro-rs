@@ -333,18 +333,20 @@ fn axes_and_orders_that_do_not_exist_are_refused() {
         );
         assert!(expected, "{error}");
     }
-    // An order that the real dtype cannot hold, or that leaves no right digit.
+    // An order that the real dtype cannot hold, or whose inverse it cannot.
     let refused = |p: f64, x: &Tensor| {
         let error = linalg_error(run(&Norm::new(NormOrd::P(p)), x));
         assert!(matches!(error, LinalgError::InvalidArgument { .. }), "{p}");
     };
     let two = [c(2.0, 0.0)];
-    for p in [1e-50, -1e-50, 1e-8, 1e300] {
+    for p in [1e-50, -1e-50, 1e-39, -1e-39, 1e39, 1e300] {
         refused(p, &tensor::<f32>(&[1], &two));
         refused(p, &tensor::<num_complex::Complex32>(&[1], &two));
     }
-    refused(1e-50, &tensor::<f64>(&[1], &two));
-    refused(-1e-50, &tensor::<C>(&[1], &two));
+    for p in [1e-309, -1e-309, f64::from_bits(1)] {
+        refused(p, &tensor::<f64>(&[1], &two));
+        refused(p, &tensor::<C>(&[1], &two));
+    }
     for p in [0.01, -0.01, 64.0] {
         let y = numbers(&Norm::new(NormOrd::P(p)), &tensor::<f32>(&[1], &two));
         assert!((y[0] - 2.0).abs() < 1e-4, "{p}: {y:?}");
@@ -356,6 +358,24 @@ fn axes_and_orders_that_do_not_exist_are_refused() {
         apply(&Norm::default(), &mut serial(), [&x, &x]),
         Err(Error::Shape)
     ));
+}
+
+/// Both powers of one are exact for every order, so a small or a large order is
+/// no reason to refuse the norm.
+#[test]
+fn an_order_whose_exponents_the_dtype_holds_is_computed() {
+    fn check<T: Num>(orders: &[f64]) {
+        let one = tensor::<T>(&[1], &[c(1.0, 0.0)]);
+        for p in orders.iter().flat_map(|&p| [p, -p]) {
+            assert_eq!(numbers(&Norm::new(NormOrd::P(p)), &one), [1.0], "{p:e}");
+        }
+    }
+    let single = [1e-38, 1e-16, 1e-8, 1e38];
+    check::<f32>(&single);
+    check::<num_complex::Complex32>(&single);
+    let double = [1e-308, 1e-50, 1e-16, 1e300, f64::MAX];
+    check::<f64>(&double);
+    check::<C>(&double);
 }
 
 /// As in the published route: the squares are summed as they are.

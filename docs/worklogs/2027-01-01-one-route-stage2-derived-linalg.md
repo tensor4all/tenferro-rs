@@ -10,7 +10,7 @@ Contract: [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453), sectio
 - An attempt can now make several calls of the provider. Each may ask for more workspace than the one before, so the retry repeats until none does; it used to repeat once.
 - `Outer` alone takes the combine modes, because `capabilities.json` plans them for it. The entry stages the product and combines it.
 - `Norm` takes signed axes, as the published options do.
-- `Det` multiplies the pivots and keeps the exponent of the product apart. The published `sign * exp(sum log abs(u_ii))` was tried first and rejected in review: the round trip through the logarithm turns `f32::MAX` into infinity, and the modulus of a finite complex pivot can overflow.
+- `Det` multiplies the pivots in a wider number: each component has an exponent and a 128-bit significand of its own, and is rounded once. One exponent for both components was tried and rejected in review, because the scaling lost the smaller component of `diag(2^600 + 2^-600 i, 2^400)`. A product in the precision of the elements was rejected too, because it is rounded twice when the result is subnormal: `diag(f32::from_bits(1), 1 + eps, 0.49999997)` gave zero. The published `sign * exp(sum log abs(u_ii))` was tried first and rejected in review: the round trip through the logarithm turns `f32::MAX` into infinity, and the modulus of a finite complex pivot can overflow.
 
 ## Differences from the published route
 
@@ -18,14 +18,15 @@ Contract: [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453), sectio
 - A failure of `Inv` names `inv`, not `solve`.
 - The spectral norms use singular values only. The published route repeats a failed computation with the full SVD, and uses the full SVD for the order -2.
 - `Det` returns representable values at the limits of the range, where the published route gives infinity (`[f64::MAX]`), or zero (`diag(f32::from_bits(1), 1)`). Infinite real pivots give the same values on both routes. A matrix of order one gives its element also if that is complex and infinite, where the published route gives NaN.
-- `Norm` refuses an order `p` with a magnitude below the machine epsilon or above the largest number of the real dtype. The published route computes with it: the norm of order `1e-50` of `[2]` is 1 there.
+- A component of a complex determinant that fits the dtype keeps its value beside one that overflows: `diag(2^600 + 2^-600 i, 2^600)` gives `inf + 1 i`. The published route multiplies the phase by infinity and gives `inf + NaN i`.
+- `Norm` refuses an order `p` if `p` or `1 / p` is zero or not finite in the real dtype: `1e-50` for `f32`, `1e-309` for `f64`. The published route computes with it: the `f32` norm of order `1e-50` of `[2]` is 1 there. Every other order is computed as in the published route. A small one can lose all digits, because the root multiplies the rounding error of the sum by `1 / abs(p)`: the `f64` norm of order `1e-50` of `[2]` is 1 on both routes. A limit at the machine epsilon was rejected in review, because it also refused norms that are exact, such as those of `[1]`.
 - After a failure a destination of the caller has unspecified values (K5); the published route keeps the old ones.
 
 ## Kept as they are, for the owner to judge
 
 Both were compared with the published route, which gives the same values.
 
-- A complex determinant whose magnitude overflows has a NaN in each component where its phase is zero: `diag(1e200, 1e200)` gives `inf + NaN i`.
+- A complex determinant whose magnitude overflows has a NaN in each component that is exactly zero: `diag(1e200, 1e200)` gives `inf + NaN i`.
 - The Frobenius norm and the p-norms sum powers without scaling, so `[1e200, 1e200]` has the norm infinity. The rule "scale before you multiply" of `tenferro-linalg` asks for more, but scaling is a new algorithm, which section 14 excludes from this stage.
 
 ## Verification conclusions and constraints
@@ -41,7 +42,7 @@ New tests are in `crates/tenferro-one-route-linalg/tests/derived.rs` (D), `norm.
 
 | Old test in `tenferro-linalg` | Counterpart |
 | --- | --- |
-| `determinant_extremes_preserve_value_and_sign`, `complex_slogdet_preserves_tiny_phase_and_singular_zero` (the determinant), `batched_slogdet_tracks_pivot_parity_and_each_batch` (the determinant) | D: `extreme_determinants_keep_their_value_and_sign`, `real_pivots_at_the_limits_keep_their_product_and_sign`, `a_complex_pivot_whose_modulus_overflows_keeps_its_phase`, `a_complex_determinant_that_underflows_or_is_singular_is_zero`, `every_matrix_of_a_batch_has_the_parity_of_its_own_pivots` |
+| `determinant_extremes_preserve_value_and_sign`, `complex_slogdet_preserves_tiny_phase_and_singular_zero` (the determinant), `batched_slogdet_tracks_pivot_parity_and_each_batch` (the determinant) | D: `extreme_determinants_keep_their_value_and_sign`, `real_pivots_at_the_limits_keep_their_product_and_sign`, `a_complex_pivot_whose_modulus_overflows_keeps_its_phase`, `a_complex_determinant_keeps_its_smaller_component`, `a_product_of_pivots_is_rounded_once`, `a_complex_determinant_that_underflows_or_is_singular_is_zero`, `every_matrix_of_a_batch_has_the_parity_of_its_own_pivots` |
 | `determinant_rejects_rectangular_matrices_on_every_surface`, `empty_square_eager_determinant_rejects_unsupported_dtypes_like_the_concrete_surface`, `empty_square_determinant_remains_one_and_zero` | D: `shapes_that_do_not_fit_are_refused`, `other_dtypes_and_mixed_ones_are_refused`, `matrices_without_elements_have_results_of_their_own` |
 | `det_and_slogdet_into_handle_regular_singular_complex_batched_and_empty_cases` (the determinant) | D: the determinant tests; E: `a_destination_of_the_caller_gets_the_bits_of_a_fresh_output` |
 | `determinant_inverse_and_eigenvalue_helpers_eval`, `dynamic_composites_cover_inverse_pseudoinverse_eigenvalues_and_norm`, `pseudoinverse_and_norm_eval` | D: `a_product_with_the_inverse_is_the_identity_in_every_layout`, `the_cutoff_of_a_pseudoinverse_is_relative_to_the_largest_singular_value`; N: `a_default_norm_reduces_all_axes` |

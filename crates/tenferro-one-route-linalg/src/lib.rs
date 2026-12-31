@@ -36,6 +36,7 @@ mod lu;
 mod norm;
 mod options;
 mod outer;
+mod product;
 mod qr;
 mod solve;
 mod spectral;
