@@ -1,7 +1,7 @@
 mod common;
 
-use common::logical;
 use cbrng::CounterRng;
+use common::logical;
 use num_complex::{Complex32, Complex64};
 use std::slice::from_mut;
 use tenferro_core::{
@@ -11,9 +11,7 @@ use tenferro_core::{
     tensor::{DType, Tensor},
 };
 use tenferro_cpu::one_route::serial;
-use tenferro_route_ops::{
-    RngAlgorithm, RngFoldIn, RngInteger, RngNormal, RngSplit, RngUniform,
-};
+use tenferro_route_ops::{Random, RngAlgorithm};
 
 /// The fixed key of every table: `[0x0123_4567, 0x89AB_CDEF]`.
 const KEY: [i32; 2] = [0x0123_4567, 0x89AB_CDEF_u32 as i32];
@@ -47,7 +45,7 @@ fn uniform(
 ) -> Tensor {
     let key = key_tensor();
     apply(
-        &RngUniform::new(algorithm, dtype, shape.to_vec()),
+        &Random::uniform(algorithm, dtype, shape.to_vec()),
         engine,
         [&key],
     )
@@ -62,7 +60,7 @@ fn normal(
 ) -> Tensor {
     let key = key_tensor();
     apply(
-        &RngNormal::new(algorithm, dtype, shape.to_vec()),
+        &Random::normal(algorithm, dtype, shape.to_vec()),
         engine,
         [&key],
     )
@@ -79,7 +77,7 @@ fn integers(
 ) -> Tensor {
     let key = key_tensor();
     apply(
-        &RngInteger::new(algorithm, dtype, shape.to_vec()),
+        &Random::integer(algorithm, dtype, shape.to_vec()),
         engine,
         [&key, &lo, &hi],
     )
@@ -92,7 +90,7 @@ fn split(
     shape: &[usize],
 ) -> Tensor {
     let key = key_tensor();
-    apply(&RngSplit::new(algorithm, shape.to_vec()), engine, [&key]).unwrap()
+    apply(&Random::split(algorithm, shape.to_vec()), engine, [&key]).unwrap()
 }
 
 fn fold_in(
@@ -101,12 +99,7 @@ fn fold_in(
     data: Tensor,
 ) -> Tensor {
     let key = key_tensor();
-    apply(
-        &RngFoldIn::new(algorithm),
-        engine,
-        [&key, &data],
-    )
-    .unwrap()
+    apply(&Random::fold_in(algorithm), engine, [&key, &data]).unwrap()
 }
 
 #[test]
@@ -115,11 +108,21 @@ fn fixed_key_gives_the_frozen_philox_samples() {
     let algorithm = RngAlgorithm::Philox4x32_10;
 
     assert_eq!(
-        f32_bits(&logical::<f32>(&uniform(&mut engine, algorithm, DType::F32, &[4]))),
+        f32_bits(&logical::<f32>(&uniform(
+            &mut engine,
+            algorithm,
+            DType::F32,
+            &[4]
+        ))),
         [0x3E4F_5E08, 0x3F4D_FA86, 0x3E2E_DA90, 0x3EB2_BCE0],
     );
     assert_eq!(
-        f64_bits(&logical::<f64>(&uniform(&mut engine, algorithm, DType::F64, &[3]))),
+        f64_bits(&logical::<f64>(&uniform(
+            &mut engine,
+            algorithm,
+            DType::F64,
+            &[3]
+        ))),
         [
             0x3FC9_EBC1_C0E6_FD40,
             0x3FC5_DB52_A1AC_AF38,
@@ -145,11 +148,21 @@ fn fixed_key_gives_the_frozen_philox_samples() {
     );
 
     assert_eq!(
-        f32_bits(&logical::<f32>(&normal(&mut engine, algorithm, DType::F32, &[4]))),
+        f32_bits(&logical::<f32>(&normal(
+            &mut engine,
+            algorithm,
+            DType::F32,
+            &[4]
+        ))),
         [0x3E67_BC00, 0xBF22_2E95, 0xBEB6_B905, 0x3EFE_850E],
     );
     assert_eq!(
-        f64_bits(&logical::<f64>(&normal(&mut engine, algorithm, DType::F64, &[3]))),
+        f64_bits(&logical::<f64>(&normal(
+            &mut engine,
+            algorithm,
+            DType::F64,
+            &[3]
+        ))),
         [
             0x3FD4_8FF7_E49F_F4B4,
             0x3FE2_E9E0_CA73_C1B3,
@@ -222,11 +235,21 @@ fn fixed_key_gives_the_frozen_threefry_samples() {
     let algorithm = RngAlgorithm::Threefry2x32_20;
 
     assert_eq!(
-        f32_bits(&logical::<f32>(&uniform(&mut engine, algorithm, DType::F32, &[4]))),
+        f32_bits(&logical::<f32>(&uniform(
+            &mut engine,
+            algorithm,
+            DType::F32,
+            &[4]
+        ))),
         [0x3E9B_1090, 0x3F5C_0E52, 0x3ECE_95A4, 0x3C4A_AF00],
     );
     assert_eq!(
-        f64_bits(&logical::<f64>(&uniform(&mut engine, algorithm, DType::F64, &[3]))),
+        f64_bits(&logical::<f64>(&uniform(
+            &mut engine,
+            algorithm,
+            DType::F64,
+            &[3]
+        ))),
         [
             0x3FD3_6212_4077_0394,
             0x3FD9_D2B4_DD80_CAAC,
@@ -252,11 +275,21 @@ fn fixed_key_gives_the_frozen_threefry_samples() {
     );
 
     assert_eq!(
-        f32_bits(&logical::<f32>(&normal(&mut engine, algorithm, DType::F32, &[4]))),
+        f32_bits(&logical::<f32>(&normal(
+            &mut engine,
+            algorithm,
+            DType::F32,
+            &[4]
+        ))),
         [0x3F0A_2ED3, 0xBF27_E7E0, 0x3F81_B899, 0x3DA1_A748],
     );
     assert_eq!(
-        f64_bits(&logical::<f64>(&normal(&mut engine, algorithm, DType::F64, &[3]))),
+        f64_bits(&logical::<f64>(&normal(
+            &mut engine,
+            algorithm,
+            DType::F64,
+            &[3]
+        ))),
         [
             0xBFE6_55D2_7158_6F73,
             0x3FDE_FBC6_677E_97FF,
@@ -365,31 +398,24 @@ fn a_strided_key_gives_the_same_samples() {
         .into_dyn();
     assert!(!strided.layout().is_contiguous());
     let reference = apply(
-        &RngUniform::new(RngAlgorithm::Philox4x32_10, DType::F64, [4]),
+        &Random::uniform(RngAlgorithm::Philox4x32_10, DType::F64, [4]),
         &mut engine,
         [&contiguous],
     )
     .unwrap();
     let through_view = apply(
-        &RngUniform::new(RngAlgorithm::Philox4x32_10, DType::F64, [4]),
+        &Random::uniform(RngAlgorithm::Philox4x32_10, DType::F64, [4]),
         &mut engine,
         [&strided],
     )
     .unwrap();
-    assert_eq!(
-        logical::<f64>(&through_view),
-        logical::<f64>(&reference),
-    );
+    assert_eq!(logical::<f64>(&through_view), logical::<f64>(&reference),);
 }
 
 #[test]
 fn a_negative_fold_in_word_mixes_its_bits() {
     let mut engine = serial();
-    let folded = fold_in(
-        &mut engine,
-        RngAlgorithm::Philox4x32_10,
-        scalar_i32(-1),
-    );
+    let folded = fold_in(&mut engine, RngAlgorithm::Philox4x32_10, scalar_i32(-1));
     let reference = cbrng::Philox4x32_10::fold_in(KEY_WORDS, u32::MAX);
     assert_eq!(
         logical::<i32>(&folded),
@@ -403,13 +429,13 @@ fn keys_are_read_only_and_select_the_stream() {
     let key = key_tensor();
     let before = logical::<i32>(&key);
     let first = apply(
-        &RngNormal::new(RngAlgorithm::Philox4x32_10, DType::F64, [4]),
+        &Random::normal(RngAlgorithm::Philox4x32_10, DType::F64, [4]),
         &mut engine,
         [&key],
     )
     .unwrap();
     let again = apply(
-        &RngNormal::new(RngAlgorithm::Philox4x32_10, DType::F64, [4]),
+        &Random::normal(RngAlgorithm::Philox4x32_10, DType::F64, [4]),
         &mut engine,
         [&key],
     )
@@ -417,11 +443,9 @@ fn keys_are_read_only_and_select_the_stream() {
     assert_eq!(logical::<f64>(&again), logical::<f64>(&first));
     assert_eq!(logical::<i32>(&key), before);
 
-    let other = Tensor::new([2], &[KEY[0], KEY[1] ^ 1])
-        .unwrap()
-        .into_dyn();
+    let other = Tensor::new([2], &[KEY[0], KEY[1] ^ 1]).unwrap().into_dyn();
     let different = apply(
-        &RngNormal::new(RngAlgorithm::Philox4x32_10, DType::F64, [4]),
+        &Random::normal(RngAlgorithm::Philox4x32_10, DType::F64, [4]),
         &mut engine,
         [&other],
     )
@@ -434,14 +458,14 @@ fn invalid_keys_and_bounds_are_refused() {
     let mut engine = serial();
     let short = Tensor::new([1], &[1_i32]).unwrap().into_dyn();
     assert!(apply(
-        &RngSplit::new(RngAlgorithm::Philox4x32_10, [2, 2]),
+        &Random::split(RngAlgorithm::Philox4x32_10, [2, 2]),
         &mut engine,
         [&short],
     )
     .is_err());
     let float_key = Tensor::new([2], &[1.0_f64, 2.0]).unwrap().into_dyn();
     assert!(apply(
-        &RngSplit::new(RngAlgorithm::Philox4x32_10, [2, 2]),
+        &Random::split(RngAlgorithm::Philox4x32_10, [2, 2]),
         &mut engine,
         [&float_key],
     )
@@ -449,20 +473,20 @@ fn invalid_keys_and_bounds_are_refused() {
     let key = key_tensor();
     for shape in [&[2usize][..], &[2usize, 3][..]] {
         assert!(apply(
-            &RngSplit::new(RngAlgorithm::Philox4x32_10, shape.to_vec()),
+            &Random::split(RngAlgorithm::Philox4x32_10, shape.to_vec()),
             &mut engine,
             [&key],
         )
         .is_err());
     }
     assert!(apply(
-        &RngUniform::new(RngAlgorithm::Philox4x32_10, DType::I32, [4]),
+        &Random::uniform(RngAlgorithm::Philox4x32_10, DType::I32, [4]),
         &mut engine,
         [&key],
     )
     .is_err());
     assert!(apply(
-        &RngInteger::new(RngAlgorithm::Philox4x32_10, DType::F64, [4]),
+        &Random::integer(RngAlgorithm::Philox4x32_10, DType::F64, [4]),
         &mut engine,
         [&key, &scalar_i64(0), &scalar_i64(4)],
     )
@@ -471,26 +495,26 @@ fn invalid_keys_and_bounds_are_refused() {
     let lo = scalar_i64(0);
     let hi = scalar_i64(4);
     assert!(apply(
-        &RngInteger::new(RngAlgorithm::Philox4x32_10, DType::I32, [4]),
+        &Random::integer(RngAlgorithm::Philox4x32_10, DType::I32, [4]),
         &mut engine,
         [&key, &lo, &hi],
     )
     .is_err());
     assert!(apply(
-        &RngInteger::new(RngAlgorithm::Philox4x32_10, DType::I32, [4]),
+        &Random::integer(RngAlgorithm::Philox4x32_10, DType::I32, [4]),
         &mut engine,
         [&key, &scalar_i32(5), &scalar_i32(5)],
     )
     .is_err());
     assert!(apply(
-        &RngInteger::new(RngAlgorithm::Philox4x32_10, DType::I32, [4]),
+        &Random::integer(RngAlgorithm::Philox4x32_10, DType::I32, [4]),
         &mut engine,
         [&key, &scalar_i32(5), &scalar_i32(4)],
     )
     .is_err());
     let two = Tensor::new([2], &[0_i32, 4]).unwrap().into_dyn();
     assert!(apply(
-        &RngInteger::new(RngAlgorithm::Philox4x32_10, DType::I32, [4]),
+        &Random::integer(RngAlgorithm::Philox4x32_10, DType::I32, [4]),
         &mut engine,
         [&key, &two, &scalar_i32(4)],
     )
@@ -501,7 +525,7 @@ fn invalid_keys_and_bounds_are_refused() {
 fn staged_and_combine_destinations_match_the_compact_result() {
     let mut engine = serial();
     let key = key_tensor();
-    let op = RngUniform::new(RngAlgorithm::Philox4x32_10, DType::F64, [2]);
+    let op = Random::uniform(RngAlgorithm::Philox4x32_10, DType::F64, [2]);
     let expected = logical::<f64>(&apply(&op, &mut engine, [&key]).unwrap());
 
     let padded_layout = Layout::new(&[2], &[2], 0).unwrap();
@@ -517,14 +541,7 @@ fn staged_and_combine_destinations_match_the_compact_result() {
         alpha: Coeff::real(2.0),
         beta: Coeff::real(3.0),
     };
-    run_into_with_modes(
-        &op,
-        &mut engine,
-        [&key],
-        from_mut(&mut combined),
-        &[mode],
-    )
-    .unwrap();
+    run_into_with_modes(&op, &mut engine, [&key], from_mut(&mut combined), &[mode]).unwrap();
     let want: Vec<f64> = expected
         .iter()
         .zip([10.0_f64, 20.0])
@@ -538,7 +555,7 @@ fn inference_reports_the_attribute_shape_and_checks_operands() {
     let mut shapes = Shapes::new();
     let key = Meta::new(DType::I32, Dims::new(&[2]));
     let mut y = Metas::new();
-    RngUniform::new(RngAlgorithm::Philox4x32_10, DType::C64, [2, 3])
+    Random::uniform(RngAlgorithm::Philox4x32_10, DType::C64, [2, 3])
         .infer(&mut shapes, std::slice::from_ref(&key), &mut y)
         .unwrap();
     assert_eq!(y[0].dtype, DType::C64);
@@ -546,14 +563,17 @@ fn inference_reports_the_attribute_shape_and_checks_operands() {
 
     let mut y = Metas::new();
     assert!(matches!(
-        RngSplit::new(RngAlgorithm::Philox4x32_10, [2])
-            .infer(&mut shapes, std::slice::from_ref(&key), &mut y),
+        Random::split(RngAlgorithm::Philox4x32_10, [2]).infer(
+            &mut shapes,
+            std::slice::from_ref(&key),
+            &mut y
+        ),
         Err(Error::Shape)
     ));
     let bound = Meta::new(DType::I64, Dims::new(&[]));
     let mut y = Metas::new();
     assert!(matches!(
-        RngInteger::new(RngAlgorithm::Philox4x32_10, DType::I32, [2]).infer(
+        Random::integer(RngAlgorithm::Philox4x32_10, DType::I32, [2]).infer(
             &mut shapes,
             &[key, bound.clone(), bound],
             &mut y

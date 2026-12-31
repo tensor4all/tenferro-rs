@@ -282,3 +282,17 @@ are staged by the entry and committed by the core combine kernel. The support
 inventory generated from `Op::support` is checked against the frozen
 `docs/design/one-route-stage2/capabilities.json`. The 60 ns paired overhead
 harness is `crates/tenferro-ops/examples/ops_cpu_overhead_gate.rs`.
+
+## Stage 2 T8: random operations
+
+`tenferro-ops` registers the five old core random primitives (`rng_split`,
+`rng_fold_in`, `rng_uniform`, `rng_normal`, `rng_integer`) from the frozen
+capability inventory. Each operation is a pure function of the algorithm
+(`cbrng::RngAlgorithm`), the `I32[2]` key and the logical column-major element
+index, using the scalar `cbrng` sample transforms for `F32`, `F64`, `C32`,
+`C64`, `I32` and `I64` outputs. Keys are read through their strides and never
+written; invalid keys, bounds and empty integer ranges are refused before the
+target is written. The support inventory is generated from `Op::support` and
+its random rows are checked against the frozen
+`docs/design/one-route-stage2/capabilities.json`. Host compact overwrite is
+native; non-compact and combine destinations are staged by the entry.

@@ -11,7 +11,7 @@ use tenferro_core::{
 
 use crate::cast::{Cast, Convert};
 use crate::map::{BinaryOp, Map, MapOp, TernaryOp};
-use crate::random::{RngAlgorithm, RngFoldIn, RngInteger, RngNormal, RngSplit, RngUniform};
+use crate::random::{Random, RngAlgorithm};
 
 /// The random core-op names ported by T8.
 ///
@@ -174,18 +174,14 @@ pub fn support_table() -> Vec<SupportRow> {
             continue;
         };
         let (inputs, output) = match name {
-            "rng_split" => (
-                vec![key.clone()],
-                Meta::new(DType::I32, Dims::new(&[1, 2])),
-            ),
+            "rng_split" => (vec![key.clone()], Meta::new(DType::I32, Dims::new(&[1, 2]))),
             "rng_fold_in" => (
                 vec![key.clone(), bound.clone()],
                 Meta::new(DType::I32, Dims::new(&[2])),
             ),
-            "rng_uniform" | "rng_normal" => (
-                vec![key.clone()],
-                Meta::new(DType::F64, Dims::new(&[2])),
-            ),
+            "rng_uniform" | "rng_normal" => {
+                (vec![key.clone()], Meta::new(DType::F64, Dims::new(&[2])))
+            }
             "rng_integer" => (
                 vec![key.clone(), bound.clone(), bound.clone()],
                 Meta::new(DType::I32, Dims::new(&[2])),
@@ -200,11 +196,11 @@ pub fn support_table() -> Vec<SupportRow> {
 fn t8_op(name: &str) -> Option<Box<dyn Op>> {
     let algorithm = RngAlgorithm::Philox4x32_10;
     let op: Box<dyn Op> = match name {
-        "rng_split" => Box::new(RngSplit::new(algorithm, [1, 2])),
-        "rng_fold_in" => Box::new(RngFoldIn::new(algorithm)),
-        "rng_uniform" => Box::new(RngUniform::new(algorithm, DType::F64, [2])),
-        "rng_normal" => Box::new(RngNormal::new(algorithm, DType::F64, [2])),
-        "rng_integer" => Box::new(RngInteger::new(algorithm, DType::I32, [2])),
+        "rng_split" => Box::new(Random::split(algorithm, [1, 2])),
+        "rng_fold_in" => Box::new(Random::fold_in(algorithm)),
+        "rng_uniform" => Box::new(Random::uniform(algorithm, DType::F64, [2])),
+        "rng_normal" => Box::new(Random::normal(algorithm, DType::F64, [2])),
+        "rng_integer" => Box::new(Random::integer(algorithm, DType::I32, [2])),
         _ => return None,
     };
     Some(op)

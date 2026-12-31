@@ -1,10 +1,13 @@
-//! Elementwise, analytic and conversion operations for the validated route.
+//! Elementwise, analytic, conversion and random operations for the validated
+//! route.
 //!
 //! Stage 2 exposes the elementwise work as one [`Map`] operation without
 //! fusion. It covers the elementwise, analytic and scalar operations of the
 //! frozen core capability inventory, plus the checked [`Convert`] and explicit
 //! [`Cast`] conversions. Conversions use the checked cast table of
-//! `strided-kernel`.
+//! `strided-kernel`. The counter-based random primitives are one [`Random`]
+//! operation with a [`RandomOp`] payload; they read a fixed key and write a
+//! fresh compact result.
 //!
 //! ```
 //! use tenferro_core::op::apply;
@@ -28,6 +31,4 @@ pub mod support;
 
 pub use cast::{can_convert_dtype, promote_dtype, Cast, Convert};
 pub use map::{BinaryOp, CompareDir, FillOp, Map, MapOp, TernaryOp, UnaryOp};
-pub use random::{
-    RngAlgorithm, RngFoldIn, RngInteger, RngNormal, RngSplit, RngUniform,
-};
+pub use random::{Random, RandomOp, RngAlgorithm};
