@@ -36,8 +36,8 @@ use crate::{
 /// Determinants `[batch...]` of a batch of matrices `[n, n, batch...]`.
 ///
 /// The value is the product of the pivots of an LU with partial pivoting. The
-/// product has more range and precision than the elements, and its components
-/// are rounded to the dtype once, at the end. A singular matrix gives zero, one
+/// product is exact, and its components are rounded to the dtype once, at the
+/// end; so the errors of the value are those of the pivots. A singular matrix gives zero, one
 /// of order zero gives one, and one of order one gives its element.
 ///
 /// # Examples
@@ -71,18 +71,21 @@ impl Kernel for Det {
             det.write(|_| T::ONE);
             return Ok(());
         }
+        // One product at a time.
+        let limbs = Product::limbs::<T>(n);
         provide(e, |exec, mut work| {
             let parts = [
                 a.plan_load::<T>()?,
                 part::<i32>(n * batch)?,
                 part::<T>(batch)?,
+                part::<u64>(limbs)?,
             ];
             work.count_packed(a.rearranged());
             run_with_parts(
                 &mut work,
                 exec,
                 parts,
-                |exec, [lu, pivots, parity], workspace| {
+                |exec, [lu, pivots, parity, product], workspace| {
                     let lu = a.load::<T>(lu, exec)?;
                     if n == 1 {
                         for (slot, &x) in det.slots().iter_mut().zip(&*lu) {
@@ -94,10 +97,11 @@ impl Kernel for Det {
                     let parity = filled(parity, batch, T::ONE)?;
                     let op = Provider::LuFactor;
                     tlinalg::packed_lu::factor_into(op, n, n, lu, pivots, parity, workspace, exec)?;
+                    let limbs = filled(product, limbs, 0_u64)?;
                     let factors = lu.chunks_exact(n * n).zip(&*parity);
                     for (slot, (lu, &parity)) in det.slots().iter_mut().zip(factors) {
-                        let pivots = lu.iter().step_by(n + 1);
-                        let product = pivots.fold(Product::new(parity), |y, &u| y.times(u));
+                        let mut product = Product::new(parity, limbs);
+                        lu.iter().step_by(n + 1).for_each(|&u| product.times(u));
                         slot.write(product.finish());
                     }
                     Ok(())

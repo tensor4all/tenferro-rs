@@ -304,6 +304,37 @@ fn a_sum_over_nothing_is_a_real_zero_and_an_extreme_is_refused() {
     }
 }
 
+/// The extreme is over the rows or the columns that the order of `axes` names,
+/// not over the axis that comes first in the tensor.
+#[test]
+fn axes_in_any_order_know_which_extreme_is_over_nothing() {
+    let x = tensor::<f64>(&[3, 4, 0], &[]);
+    let (row_sums, column_sums) = (
+        [NormOrd::Inf, NormOrd::NegInf],
+        [NormOrd::P(1.0), NormOrd::P(-1.0)],
+    );
+    // Three rows without elements, or no row; and the same for the columns.
+    for (axes, zero, refused) in [
+        ([0, 2], row_sums, column_sums),
+        ([2, 0], column_sums, row_sums),
+    ] {
+        for ord in zero {
+            assert_eq!(numbers(&Norm::new(ord).axes(axes), &x), [0.0; 4], "{ord:?}");
+        }
+        for ord in refused {
+            let result = run(&Norm::new(ord).axes(axes), &x);
+            assert!(matches!(result, Err(Error::Shape)), "{ord:?} {axes:?}");
+        }
+        for ord in [NormOrd::Frobenius, NormOrd::Zero, NormOrd::P(3.0)] {
+            assert_eq!(numbers(&Norm::new(ord).axes(axes), &x), [0.0; 4], "{ord:?}");
+        }
+    }
+    // More than two axes, in any order: a sum is zero and an extreme refused.
+    let reduced = |ord| run(&Norm::new(ord).axes([2, 0, 1]), &x);
+    assert_eq!(values(&reduced(NormOrd::P(1.0)).unwrap()), [c(0.0, 0.0)]);
+    assert!(matches!(reduced(NormOrd::Inf), Err(Error::Shape)));
+}
+
 #[test]
 fn axes_and_orders_that_do_not_exist_are_refused() {
     let x = real(&[2, 2], &[1.0; 4]);
