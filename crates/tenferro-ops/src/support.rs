@@ -146,6 +146,13 @@ pub fn support_table() -> Vec<SupportRow> {
 }
 
 /// The set of old core-op names registered by this crate.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_ops::support::registered_names;
+/// assert_eq!(registered_names().len(), 39);
+/// ```
 pub fn registered_names() -> Vec<&'static str> {
     let mut names: Vec<_> = Map::NAMES.to_vec();
     names.extend(["convert", "cast"]);

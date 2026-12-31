@@ -109,6 +109,14 @@ pub struct Cast {
 
 impl Convert {
     /// A checked conversion to `to`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::tensor::DType;
+    /// use tenferro_ops::Convert;
+    /// assert_eq!(Convert::new(DType::F64).to, DType::F64);
+    /// ```
     pub const fn new(to: DType) -> Self {
         Self { to }
     }
@@ -116,6 +124,14 @@ impl Convert {
 
 impl Cast {
     /// An explicit projection to `to`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::tensor::DType;
+    /// use tenferro_ops::Cast;
+    /// assert_eq!(Cast::new(DType::I32).to, DType::I32);
+    /// ```
     pub const fn new(to: DType) -> Self {
         Self { to }
     }

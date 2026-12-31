@@ -181,17 +181,15 @@ tenferro-ad               -> tenferro-runtime, tenferro-internal-ops,
 tenferro-linalg           -> tenferro-runtime,
                               tenferro-tensor, tenferro-cpu
 tenferro-mpi              -> tenferro-tensor
-```
 
-That list covers the published crates. The unpublished crate of the one-route
-redesign has these dependencies, and an optional one on `tenferro-gpu`, enabled by
-its `cuda` feature:
-
-```text
 tenferro-one-route-fft    -> tenferro-core, tenferro-cpu
 tenferro-ops              -> tenferro-core, tenferro-cpu,
                               strided-basic, strided-kernel, strided-view
 ```
+
+That list covers the published crates and the unpublished crates of the
+one-route redesign. `tenferro-one-route-fft` also has an optional dependency on
+`tenferro-gpu`, enabled by its `cuda` feature.
 
 Additional internal dependencies:
 
