@@ -1,18 +1,20 @@
 //! Singular values and vectors, eigenvalues and eigenvectors of Hermitian
 //! matrices.
 
+use strided_view::RawStridedRef;
 use tenferro_core::{
     engine::{EngineTarget, Execution},
     op::{Call, Error, Meta, Metas, Op, Operand, Shapes, Support},
     target::{Target, TargetMeta},
+    tensor::DType,
 };
 use tlinalg::Op as Provider;
 
 use crate::{
     error::failed,
     kernel::{
-        matrix, overwrite_only, provide, push_matrix, push_vector, real, run, scratch, square,
-        Kernel, Scalar, Slots, Source,
+        batch_of, in_place_view, matrix, overwrite_only, provide, push_matrix, push_vector, real,
+        run, run_with_parts, run_workspace, square, Kernel, Scalar, Slots, Source,
     },
     options::{SvdShape, Uplo, VectorGauge},
 };
@@ -46,16 +48,17 @@ pub struct Svd {
     pub gauge: VectorGauge,
 }
 
-impl Kernel for Svd {
-    fn host<T: Scalar>(
+impl Svd {
+    #[cold]
+    #[inline(never)]
+    fn host_copied<T: Scalar>(
         &self,
         e: &mut Execution<'_>,
-        x: &[Operand<'_>],
-        y: &mut [Target<'_>],
+        a: &Operand<'_>,
+        u: &mut Target<'_>,
+        s: &mut Target<'_>,
+        vh: &mut Target<'_>,
     ) -> Result<(), Error> {
-        let ([a], [u, s, vh]) = (x, y) else {
-            return Err(Error::Shape);
-        };
         let mut a = Source::new(a)?;
         let (m, n, batch) = a.matrices()?;
         let mut u = Slots::<T>::new(u)?;
@@ -72,21 +75,81 @@ impl Kernel for Svd {
         provide(e, |exec, mut work| {
             let copied = a.plan::<T>()?;
             work.count_packed(a.copies());
-            let bytes = tlinalg::svd::svd_workspace::<T>(m, n, full, batch, exec);
-            let ([copied], workspace) = scratch(&mut work, [copied], bytes.map_err(failed)?)?;
-            let a = a.read::<T>(copied, exec)?;
-            let (u_slots, s_slots, vh_slots) = (u.slots(), s.slots(), vh.slots());
-            tlinalg::svd::svd_into(
-                Provider::Svd,
-                a,
-                full,
-                u_slots,
-                s_slots,
-                vh_slots,
-                workspace,
-                exec,
-            )
-            .map_err(failed)?;
+            run_with_parts(&mut work, exec, [copied], |exec, [copied], workspace| {
+                let a = a.read::<T>(copied, exec)?;
+                tlinalg::svd::svd_into(
+                    Provider::Svd,
+                    a,
+                    full,
+                    u.slots(),
+                    s.slots(),
+                    vh.slots(),
+                    workspace,
+                    exec,
+                )?;
+                Ok(())
+            })?;
+            if self.gauge == VectorGauge::CanonicalPivot {
+                // SAFETY: the provider wrote every element of its outputs.
+                let (u, vh) = unsafe { (u.written(), vh.written()) };
+                let k = m.min(n);
+                tlinalg::gauge::svd_canonical_pivot(Provider::Svd, u, vh, m, k, n, batch, exec)
+                    .map_err(failed)?;
+            }
+            Ok(())
+        })?;
+        // SAFETY (K2): the provider succeeded, so every element is written.
+        unsafe {
+            u.finish();
+            s.finish();
+            vh.finish();
+        }
+        Ok(())
+    }
+}
+
+impl Kernel for Svd {
+    fn host<T: Scalar>(
+        &self,
+        e: &mut Execution<'_>,
+        x: &[Operand<'_>],
+        y: &mut [Target<'_>],
+    ) -> Result<(), Error> {
+        let ([a], [u, s, vh]) = (x, y) else {
+            return Err(Error::Shape);
+        };
+        let Some(view) = in_place_view(a) else {
+            return self.host_copied::<T>(e, a, u, s, vh);
+        };
+        let [m, n, batch @ ..] = view.layout().dims() else {
+            return Err(Error::Shape);
+        };
+        let (m, n, batch) = (*m, *n, batch_of(batch));
+        let mut u = Slots::<T>::new(u)?;
+        let mut s = Slots::<T::RealElement>::new(s)?;
+        let mut vh = Slots::<T>::new(vh)?;
+        if m == 0 || n == 0 || batch == 0 {
+            u.write_identity(m);
+            s.write_none();
+            vh.write_identity(n);
+            return Ok(());
+        }
+        let guard = view.map()?;
+        let raw = guard.host::<T>()?;
+        let full = self.shape == SvdShape::Full;
+        provide(e, |exec, mut work| {
+            run_workspace(&mut work, exec, |exec, workspace| {
+                tlinalg::svd::svd_into(
+                    Provider::Svd,
+                    raw,
+                    full,
+                    u.slots(),
+                    s.slots(),
+                    vh.slots(),
+                    workspace,
+                    exec,
+                )
+            })?;
             if self.gauge == VectorGauge::CanonicalPivot {
                 // SAFETY: the provider wrote every element of its outputs.
                 let (u, vh) = unsafe { (u.written(), vh.written()) };
@@ -107,6 +170,7 @@ impl Kernel for Svd {
 }
 
 impl Op for Svd {
+    #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         let [a] = x else {
             return Err(Error::Shape);
@@ -126,10 +190,12 @@ impl Op for Svd {
         Ok(())
     }
 
+    #[inline]
     fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
         overwrite_only(target, y)
     }
 
+    #[inline]
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }
@@ -151,6 +217,36 @@ impl Op for Svd {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Svdvals;
 
+impl Svdvals {
+    #[cold]
+    #[inline(never)]
+    fn host_copied<T: Scalar>(
+        &self,
+        e: &mut Execution<'_>,
+        a: &Operand<'_>,
+        s: &mut Target<'_>,
+    ) -> Result<(), Error> {
+        let mut a = Source::new(a)?;
+        let mut s = Slots::<T::RealElement>::new(s)?;
+        if a.is_empty() {
+            s.write_none();
+            return Ok(());
+        }
+        provide(e, |exec, mut work| {
+            let copied = a.plan::<T>()?;
+            work.count_packed(a.copies());
+            run_with_parts(&mut work, exec, [copied], |exec, [copied], workspace| {
+                let a = a.read::<T>(copied, exec)?;
+                tlinalg::svd::svd_values_into(Provider::SvdValues, a, s.slots(), workspace, exec)?;
+                Ok(())
+            })
+        })?;
+        // SAFETY (K2): the provider succeeded, so every element is written.
+        unsafe { s.finish() };
+        Ok(())
+    }
+}
+
 impl Kernel for Svdvals {
     fn host<T: Scalar>(
         &self,
@@ -161,21 +257,23 @@ impl Kernel for Svdvals {
         let ([a], [s]) = (x, y) else {
             return Err(Error::Shape);
         };
-        let mut a = Source::new(a)?;
-        let (m, n, batch) = a.matrices()?;
+        let Some(view) = in_place_view(a) else {
+            return self.host_copied::<T>(e, a, s);
+        };
+        let [m, n, batch @ ..] = view.layout().dims() else {
+            return Err(Error::Shape);
+        };
         let mut s = Slots::<T::RealElement>::new(s)?;
-        if a.is_empty() {
+        if *m == 0 || *n == 0 || batch_of(batch) == 0 {
             s.write_none();
             return Ok(());
         }
+        let guard = view.map()?;
+        let raw = guard.host::<T>()?;
         provide(e, |exec, mut work| {
-            let copied = a.plan::<T>()?;
-            work.count_packed(a.copies());
-            let bytes = tlinalg::svd::svd_values_workspace::<T>(m, n, batch, exec);
-            let ([copied], workspace) = scratch(&mut work, [copied], bytes.map_err(failed)?)?;
-            let a = a.read::<T>(copied, exec)?;
-            tlinalg::svd::svd_values_into(Provider::SvdValues, a, s.slots(), workspace, exec)
-                .map_err(failed)
+            run_workspace(&mut work, exec, |exec, workspace| {
+                tlinalg::svd::svd_values_into(Provider::SvdValues, raw, s.slots(), workspace, exec)
+            })
         })?;
         // SAFETY (K2): the provider succeeded, so every element is written.
         unsafe { s.finish() };
@@ -184,6 +282,7 @@ impl Kernel for Svdvals {
 }
 
 impl Op for Svdvals {
+    #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         let [a] = x else {
             return Err(Error::Shape);
@@ -194,10 +293,12 @@ impl Op for Svdvals {
         Ok(())
     }
 
+    #[inline]
     fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
         overwrite_only(target, y)
     }
 
+    #[inline]
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }
@@ -211,6 +312,70 @@ fn hermitian<'a>(a: &Operand<'a>, uplo: Uplo) -> Result<Source<'a>, Error> {
         Uplo::Lower => Ok(a),
         Uplo::Upper => Ok(a.transposed()?.conjugated()),
     }
+}
+
+/// Checks whether a Hermitian operand can be read in place (with axes 0 and 1
+/// transposed on the stack when `uplo == Uplo::Upper`).
+#[inline]
+fn hermitian_in_place_view<'a, T: Scalar>(
+    a: &Operand<'a>,
+    uplo: Uplo,
+) -> Option<tenferro_core::tensor::View<'a>> {
+    let Operand::Read { view, conj } = *a else {
+        return None;
+    };
+    let is_complex = matches!(T::TYPE, DType::C32 | DType::C64);
+    let effective_conj = (conj && is_complex) ^ (uplo == Uplo::Upper && is_complex);
+    if effective_conj {
+        return None;
+    }
+    let layout = view.layout();
+    if uplo == Uplo::Upper && layout.dims().len() > 8 {
+        return None;
+    }
+    if layout.strides().iter().any(|&stride| stride < 0) {
+        return None;
+    }
+    Some(view)
+}
+
+/// Runs `f` with `raw` transposed along axes 0 and 1 when `uplo == Uplo::Upper`,
+/// using stack-only metadata for rank <= 8 without constructing a `Layout`.
+#[inline]
+fn with_hermitian_raw<T: Scalar, R>(
+    raw: RawStridedRef<'_, T>,
+    uplo: Uplo,
+    f: impl FnOnce(RawStridedRef<'_, T>) -> Result<R, Error>,
+) -> Result<R, Error> {
+    if uplo == Uplo::Lower {
+        return f(raw);
+    }
+    let rank = raw.dims().len();
+    if rank <= 8 {
+        let mut dims = [0_usize; 8];
+        let mut strides = [0_isize; 8];
+        dims[..rank].copy_from_slice(raw.dims());
+        strides[..rank].copy_from_slice(raw.strides());
+        dims.swap(0, 1);
+        strides.swap(0, 1);
+        // INVARIANT: swapping axes 0 and 1 preserves the set of reachable indices
+        // of the validated `raw` descriptor, and `rank <= 8`.
+        // SAFETY: every reachable index lies inside `raw.data()`.
+        let transposed = unsafe {
+            RawStridedRef::new_unchecked(raw.data(), &dims[..rank], &strides[..rank], raw.offset())
+        };
+        return f(transposed);
+    }
+    let mut dims = raw.dims().to_vec();
+    let mut strides = raw.strides().to_vec();
+    dims.swap(0, 1);
+    strides.swap(0, 1);
+    // INVARIANT: swapping axes 0 and 1 preserves the set of reachable indices
+    // of the validated `raw` descriptor.
+    // SAFETY: every reachable index lies inside `raw.data()`.
+    let transposed =
+        unsafe { RawStridedRef::new_unchecked(raw.data(), &dims, &strides, raw.offset()) };
+    f(transposed)
 }
 
 /// Eigendecomposition `a = v diag(w) v^H` of a batch of Hermitian matrices
@@ -241,16 +406,16 @@ pub struct Eigh {
     pub gauge: VectorGauge,
 }
 
-impl Kernel for Eigh {
-    fn host<T: Scalar>(
+impl Eigh {
+    #[cold]
+    #[inline(never)]
+    fn host_copied<T: Scalar>(
         &self,
         e: &mut Execution<'_>,
-        x: &[Operand<'_>],
-        y: &mut [Target<'_>],
+        a: &Operand<'_>,
+        w: &mut Target<'_>,
+        v: &mut Target<'_>,
     ) -> Result<(), Error> {
-        let ([a], [w, v]) = (x, y) else {
-            return Err(Error::Shape);
-        };
         let mut a = hermitian(a, self.uplo)?;
         let (n, _, batch) = a.matrices()?;
         let mut w = Slots::<T::RealElement>::new(w)?;
@@ -263,12 +428,11 @@ impl Kernel for Eigh {
         provide(e, |exec, mut work| {
             let copied = a.plan::<T>()?;
             work.count_packed(a.copies());
-            let bytes = tlinalg::eigh::eigh_workspace::<T>(n, true, batch, exec);
-            let ([copied], workspace) = scratch(&mut work, [copied], bytes.map_err(failed)?)?;
-            let a = a.read::<T>(copied, exec)?;
-            let (w, v_slots) = (w.slots(), v.slots());
-            tlinalg::eigh::eigh_into(Provider::Eigh, a, w, v_slots, workspace, exec)
-                .map_err(failed)?;
+            run_with_parts(&mut work, exec, [copied], |exec, [copied], workspace| {
+                let a = a.read::<T>(copied, exec)?;
+                tlinalg::eigh::eigh_into(Provider::Eigh, a, w.slots(), v.slots(), workspace, exec)?;
+                Ok(())
+            })?;
             if self.gauge == VectorGauge::CanonicalPivot {
                 // SAFETY: the provider wrote every element of its outputs.
                 let v = unsafe { v.written() };
@@ -286,7 +450,64 @@ impl Kernel for Eigh {
     }
 }
 
+impl Kernel for Eigh {
+    fn host<T: Scalar>(
+        &self,
+        e: &mut Execution<'_>,
+        x: &[Operand<'_>],
+        y: &mut [Target<'_>],
+    ) -> Result<(), Error> {
+        let ([a], [w, v]) = (x, y) else {
+            return Err(Error::Shape);
+        };
+        let Some(view) = hermitian_in_place_view::<T>(a, self.uplo) else {
+            return self.host_copied::<T>(e, a, w, v);
+        };
+        let [n, _, batch @ ..] = view.layout().dims() else {
+            return Err(Error::Shape);
+        };
+        let (n, batch) = (*n, batch_of(batch));
+        let mut w = Slots::<T::RealElement>::new(w)?;
+        let mut v = Slots::<T>::new(v)?;
+        if n == 0 || batch == 0 {
+            w.write_none();
+            v.write_none();
+            return Ok(());
+        }
+        let guard = view.map()?;
+        let raw = guard.host::<T>()?;
+        with_hermitian_raw(raw, self.uplo, |raw| {
+            provide(e, |exec, mut work| {
+                run_workspace(&mut work, exec, |exec, workspace| {
+                    tlinalg::eigh::eigh_into(
+                        Provider::Eigh,
+                        raw,
+                        w.slots(),
+                        v.slots(),
+                        workspace,
+                        exec,
+                    )
+                })?;
+                if self.gauge == VectorGauge::CanonicalPivot {
+                    // SAFETY: the provider wrote every element of its outputs.
+                    let v = unsafe { v.written() };
+                    tlinalg::gauge::eigh_canonical_pivot(Provider::Eigh, v, n, batch, exec)
+                        .map_err(failed)?;
+                }
+                Ok(())
+            })
+        })?;
+        // SAFETY (K2): the provider succeeded, so every element is written.
+        unsafe {
+            w.finish();
+            v.finish();
+        }
+        Ok(())
+    }
+}
+
 impl Op for Eigh {
+    #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         let [a] = x else {
             return Err(Error::Shape);
@@ -297,10 +518,12 @@ impl Op for Eigh {
         Ok(())
     }
 
+    #[inline]
     fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
         overwrite_only(target, y)
     }
 
+    #[inline]
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }
@@ -325,6 +548,42 @@ pub struct Eigvalsh {
     pub uplo: Uplo,
 }
 
+impl Eigvalsh {
+    #[cold]
+    #[inline(never)]
+    fn host_copied<T: Scalar>(
+        &self,
+        e: &mut Execution<'_>,
+        a: &Operand<'_>,
+        w: &mut Target<'_>,
+    ) -> Result<(), Error> {
+        let mut a = hermitian(a, self.uplo)?;
+        let mut w = Slots::<T::RealElement>::new(w)?;
+        if a.is_empty() {
+            w.write_none();
+            return Ok(());
+        }
+        provide(e, |exec, mut work| {
+            let copied = a.plan::<T>()?;
+            work.count_packed(a.copies());
+            run_with_parts(&mut work, exec, [copied], |exec, [copied], workspace| {
+                let a = a.read::<T>(copied, exec)?;
+                tlinalg::eigh::eigh_values_into(
+                    Provider::EighValues,
+                    a,
+                    w.slots(),
+                    workspace,
+                    exec,
+                )?;
+                Ok(())
+            })
+        })?;
+        // SAFETY (K2): the provider succeeded, so every element is written.
+        unsafe { w.finish() };
+        Ok(())
+    }
+}
+
 impl Kernel for Eigvalsh {
     fn host<T: Scalar>(
         &self,
@@ -335,21 +594,31 @@ impl Kernel for Eigvalsh {
         let ([a], [w]) = (x, y) else {
             return Err(Error::Shape);
         };
-        let mut a = hermitian(a, self.uplo)?;
-        let (n, _, batch) = a.matrices()?;
+        let Some(view) = hermitian_in_place_view::<T>(a, self.uplo) else {
+            return self.host_copied::<T>(e, a, w);
+        };
+        let [n, _, batch @ ..] = view.layout().dims() else {
+            return Err(Error::Shape);
+        };
         let mut w = Slots::<T::RealElement>::new(w)?;
-        if a.is_empty() {
+        if *n == 0 || batch_of(batch) == 0 {
             w.write_none();
             return Ok(());
         }
-        provide(e, |exec, mut work| {
-            let copied = a.plan::<T>()?;
-            work.count_packed(a.copies());
-            let bytes = tlinalg::eigh::eigh_values_workspace::<T>(n, batch, exec);
-            let ([copied], workspace) = scratch(&mut work, [copied], bytes.map_err(failed)?)?;
-            let a = a.read::<T>(copied, exec)?;
-            tlinalg::eigh::eigh_values_into(Provider::EighValues, a, w.slots(), workspace, exec)
-                .map_err(failed)
+        let guard = view.map()?;
+        let raw = guard.host::<T>()?;
+        with_hermitian_raw(raw, self.uplo, |raw| {
+            provide(e, |exec, mut work| {
+                run_workspace(&mut work, exec, |exec, workspace| {
+                    tlinalg::eigh::eigh_values_into(
+                        Provider::EighValues,
+                        raw,
+                        w.slots(),
+                        workspace,
+                        exec,
+                    )
+                })
+            })
         })?;
         // SAFETY (K2): the provider succeeded, so every element is written.
         unsafe { w.finish() };
@@ -358,6 +627,7 @@ impl Kernel for Eigvalsh {
 }
 
 impl Op for Eigvalsh {
+    #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         let [a] = x else {
             return Err(Error::Shape);
@@ -367,10 +637,12 @@ impl Op for Eigvalsh {
         Ok(())
     }
 
+    #[inline]
     fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
         overwrite_only(target, y)
     }
 
+    #[inline]
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         run(self, call)
     }

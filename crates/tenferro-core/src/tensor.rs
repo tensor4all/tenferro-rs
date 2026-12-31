@@ -1138,9 +1138,10 @@ impl<T: Element, const N: usize> std::ops::Index<[usize; N]> for HostGuard<'_, T
 }
 
 impl<D: Ty, R: Rk> HostGuard<'_, D, R> {
+    #[inline]
     fn raw<T: Element>(&self) -> Result<RawStridedRef<'_, T>, TensorError> {
         let layout = &self.0.layout;
-        Ok(layout.raw_span_ref(self.0.readable_span()?, layout.span().start)?)
+        Ok(layout.raw_span_ref(self.0.readable_span()?)?)
     }
 }
 
@@ -1165,6 +1166,7 @@ impl<R: Rk> HostGuard<'_, Dyn, R> {
     /// let a: Tensor = Tensor::new([1], &[3_i32]).unwrap().cast::<Dyn, Dyn>().unwrap();
     /// assert!(a.map().unwrap().host::<f32>().is_err());
     /// ```
+    #[inline]
     pub fn host<T: Element>(&self) -> Result<RawStridedRef<'_, T>, TensorError> {
         self.raw()
     }
@@ -1185,6 +1187,7 @@ impl<T: Element, R: Rk> HostGuard<'_, T, R> {
     /// let guard = a.map().unwrap();
     /// assert_eq!(guard.host().unwrap().dims(), &[1]);
     /// ```
+    #[inline]
     pub fn host(&self) -> Result<RawStridedRef<'_, T>, TensorError> {
         self.raw()
     }
@@ -1211,20 +1214,20 @@ impl<T: Element, R: Rk> HostGuard<'_, T, R> {
 pub struct HostMutGuard<'a, D: Ty = Dyn, R: Rk = Dyn>(&'a mut Tensor<D, R>);
 
 impl<D: Ty, R: Rk> HostMutGuard<'_, D, R> {
+    #[inline]
     fn raw<T: Element>(&mut self) -> Result<RawStridedMut<'_, T>, TensorError> {
         let tensor = &mut *self.0;
         if tensor.dtype != T::TYPE {
             return Err(TensorError::DType);
         }
         let span = tensor.layout.span();
-        let start = span.start;
         let Storage::Host(block) = &mut tensor.storage else {
             return Err(TensorError::NotHost);
         };
         // SAFETY (S6, K3b): `map_mut` checked that the span is initialised,
         // the dtype names the element type, and `&mut [T]` keeps it valid.
         let values = unsafe { &mut *(ptr::from_mut(block.span_mut::<T>(span)?) as *mut [T]) };
-        Ok(tensor.layout.raw_span_mut(values, start)?)
+        Ok(tensor.layout.raw_span_mut(values)?)
     }
 
     /// States that the update is complete.
@@ -1253,6 +1256,7 @@ impl<R: Rk> HostMutGuard<'_, Dyn, R> {
     /// assert!(a.map_mut()?.host::<f32>().is_err());
     /// # Ok::<(), tenferro_core::tensor::TensorError>(())
     /// ```
+    #[inline]
     pub fn host<T: Element>(&mut self) -> Result<RawStridedMut<'_, T>, TensorError> {
         self.raw()
     }
@@ -1271,6 +1275,7 @@ impl<T: Element, R: Rk> HostMutGuard<'_, T, R> {
     /// assert_eq!(Tensor::new([1], &[1.0])?.map_mut()?.host()?.dims(), &[1]);
     /// # Ok::<(), tenferro_core::tensor::TensorError>(())
     /// ```
+    #[inline]
     pub fn host(&mut self) -> Result<RawStridedMut<'_, T>, TensorError> {
         self.raw()
     }

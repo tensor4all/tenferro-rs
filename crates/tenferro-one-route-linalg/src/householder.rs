@@ -26,7 +26,7 @@ use crate::{
     error::failed,
     kernel::{
         count, in_place, matrix, overwrite_only, provide, push_matrix, push_vector, run,
-        same_batch, scratch, Kernel, Scalar, Slots, Source,
+        run_with_parts, run_workspace, same_batch, scratch, Kernel, Scalar, Slots, Source,
     },
     options::QrGauge,
 };
@@ -322,11 +322,19 @@ impl Kernel for Factor {
                 return Ok(());
             }
             provide(e, |exec, mut work| {
-                let bytes = householder::compact_factor_workspace::<T>(m, n, batch, exec);
-                let ([], workspace) = scratch(&mut work, [], bytes.map_err(failed)?)?;
-                let (op, slots) = (Provider::HouseholderQr, coefficients.slots());
-                householder::compact_factor_into(op, m, n, batch, values, slots, workspace, exec)
-                    .map_err(failed)
+                let op = Provider::HouseholderQr;
+                run_workspace(&mut work, exec, |exec, workspace| {
+                    householder::compact_factor_into(
+                        op,
+                        m,
+                        n,
+                        batch,
+                        values,
+                        coefficients.slots(),
+                        workspace,
+                        exec,
+                    )
+                })
             })
         })?;
         // SAFETY (K2): the provider succeeded, or there is no element.
@@ -383,20 +391,25 @@ impl Kernel for FromFactors {
         provide(e, |exec, mut work| {
             let parts = [q.plan_slice::<T>()?, r.plan_slice::<T>()?];
             work.count_packed(q.copies() + r.copies());
-            let bytes = householder::from_factors_workspace::<T>(shape, batch, exec);
-            let ([q_copy, r_copy], workspace) = scratch(&mut work, parts, bytes.map_err(failed)?)?;
-            householder::from_factors_into(
-                Provider::HouseholderQrFromFactors,
-                shape,
-                batch,
-                q.slice::<T>(q_copy, exec)?,
-                r.slice::<T>(r_copy, exec)?,
-                packed.slots(),
-                coefficients.slots(),
-                workspace,
+            run_with_parts(
+                &mut work,
                 exec,
+                parts,
+                |exec, [q_copy, r_copy], workspace| {
+                    householder::from_factors_into(
+                        Provider::HouseholderQrFromFactors,
+                        shape,
+                        batch,
+                        q.slice::<T>(q_copy, exec)?,
+                        r.slice::<T>(r_copy, exec)?,
+                        packed.slots(),
+                        coefficients.slots(),
+                        workspace,
+                        exec,
+                    )?;
+                    Ok(())
+                },
             )
-            .map_err(failed)
         })?;
         // SAFETY (K2): the provider succeeded, so every element is written.
         unsafe {
@@ -462,22 +475,26 @@ impl Kernel for Append {
                 block.plan_slice::<T>()?,
             ];
             work.count_packed(packed.copies() + coefficients.copies() + block.copies());
-            let bytes = householder::append_workspace::<T>(shape, batch, exec);
-            let ([packed_copy, coefficients_copy, block_copy], workspace) =
-                scratch(&mut work, parts, bytes.map_err(failed)?)?;
-            householder::append_into(
-                Provider::HouseholderQrAppend,
-                shape,
-                batch,
-                packed.slice::<T>(packed_copy, exec)?,
-                coefficients.slice::<T>(coefficients_copy, exec)?,
-                block.slice::<T>(block_copy, exec)?,
-                new_packed.slots(),
-                new_coefficients.slots(),
-                workspace,
+            run_with_parts(
+                &mut work,
                 exec,
+                parts,
+                |exec, [packed_copy, coefficients_copy, block_copy], workspace| {
+                    householder::append_into(
+                        Provider::HouseholderQrAppend,
+                        shape,
+                        batch,
+                        packed.slice::<T>(packed_copy, exec)?,
+                        coefficients.slice::<T>(coefficients_copy, exec)?,
+                        block.slice::<T>(block_copy, exec)?,
+                        new_packed.slots(),
+                        new_coefficients.slots(),
+                        workspace,
+                        exec,
+                    )?;
+                    Ok(())
+                },
             )
-            .map_err(failed)
         })?;
         // SAFETY (K2): the provider succeeded, so every element is written.
         unsafe {
@@ -590,24 +607,27 @@ impl Kernel for QColumns {
             let parts = [packed.plan_slice::<T>()?, coefficients.plan_slice::<T>()?];
             work.count_packed(packed.copies() + coefficients.copies());
             let columns = self.start..self.end;
-            let bytes =
-                householder::q_columns_workspace::<T>(rows, cols, columns.clone(), batch, exec);
-            let ([packed_copy, coefficients_copy], workspace) =
-                scratch(&mut work, parts, bytes.map_err(failed)?)?;
-            householder::q_columns_into(
-                Provider::HouseholderQrQColumns,
-                rows,
-                cols,
-                columns,
-                batch,
-                packed.slice::<T>(packed_copy, exec)?,
-                coefficients.slice::<T>(coefficients_copy, exec)?,
-                self.gauge == QrGauge::PositiveDiagonal,
-                q.slots(),
-                workspace,
+            run_with_parts(
+                &mut work,
                 exec,
+                parts,
+                |exec, [packed_copy, coefficients_copy], workspace| {
+                    householder::q_columns_into(
+                        Provider::HouseholderQrQColumns,
+                        rows,
+                        cols,
+                        columns.clone(),
+                        batch,
+                        packed.slice::<T>(packed_copy, exec)?,
+                        coefficients.slice::<T>(coefficients_copy, exec)?,
+                        self.gauge == QrGauge::PositiveDiagonal,
+                        q.slots(),
+                        workspace,
+                        exec,
+                    )?;
+                    Ok(())
+                },
             )
-            .map_err(failed)
         })?;
         // SAFETY (K2): the provider succeeded, so every element is written.
         unsafe { q.finish() };
@@ -665,24 +685,28 @@ impl Kernel for ApplyQ {
                 block.plan_slice::<T>()?,
             ];
             work.count_packed(packed.copies() + coefficients.copies() + block.copies());
-            let bytes = householder::apply_q_left_workspace::<T>(rows, cols, width, batch, exec);
-            let ([packed_copy, coefficients_copy, block_copy], workspace) =
-                scratch(&mut work, parts, bytes.map_err(failed)?)?;
-            householder::apply_q_left_into(
-                Provider::HouseholderQrApplyQLeft,
-                rows,
-                cols,
-                width,
-                batch,
-                packed.slice::<T>(packed_copy, exec)?,
-                coefficients.slice::<T>(coefficients_copy, exec)?,
-                block.slice::<T>(block_copy, exec)?,
-                self.gauge == QrGauge::PositiveDiagonal,
-                product.slots(),
-                workspace,
+            run_with_parts(
+                &mut work,
                 exec,
+                parts,
+                |exec, [packed_copy, coefficients_copy, block_copy], workspace| {
+                    householder::apply_q_left_into(
+                        Provider::HouseholderQrApplyQLeft,
+                        rows,
+                        cols,
+                        width,
+                        batch,
+                        packed.slice::<T>(packed_copy, exec)?,
+                        coefficients.slice::<T>(coefficients_copy, exec)?,
+                        block.slice::<T>(block_copy, exec)?,
+                        self.gauge == QrGauge::PositiveDiagonal,
+                        product.slots(),
+                        workspace,
+                        exec,
+                    )?;
+                    Ok(())
+                },
             )
-            .map_err(failed)
         })?;
         // SAFETY (K2): the provider succeeded, so every element is written.
         unsafe { product.finish() };

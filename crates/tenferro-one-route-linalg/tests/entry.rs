@@ -240,3 +240,318 @@ fn one_larger_matrix_gives_the_same_factors_with_threads() {
     check(&|engine| apply_outputs(&Lu, engine, [&a]).unwrap());
     check(&|engine| apply_outputs(&Svdvals, engine, [&a]).unwrap());
 }
+
+#[test]
+fn growing_kept_scratch_retries_on_insufficient_workspace_and_updates_usage() {
+    use tcontract_exec::Exec;
+    use tenferro_core::op::apply;
+
+    let hpd = |n: usize| -> Tensor {
+        let a = random::<f64>(n as u64 + 10, n, n);
+        let mut prod = a.dot(&a.h());
+        for i in 0..n {
+            prod.v[i * (n + 1)] = common::c(prod.at(i, i).re + (n as f64), 0.0);
+        }
+        single::<f64>(&prod)
+    };
+
+    let mut engine = serial();
+    let a2 = hpd(2);
+    let a16 = hpd(16);
+    let a24 = hpd(24);
+
+    // Start with a small Cholesky call (leaves kept scratch much smaller than n=16 SVD needs).
+    let l2 = apply(&Cholesky::default(), &mut engine, [&a2]).unwrap();
+    let after_chol2 = engine.cache_usage().scratch_bytes;
+    assert_eq!(engine.usage().scratch_bytes, after_chol2);
+    assert_eq!(dims(&l2), [2, 2]);
+
+    // SVD n=16 with canonical pivot gauge needs far more workspace than kept -> retries and grows.
+    let svd_op = Svd {
+        gauge: VectorGauge::CanonicalPivot,
+        ..Default::default()
+    };
+    let svd_needed = tlinalg::svd::svd_workspace::<f64>(16, 16, false, 1, &Exec::serial()).unwrap();
+    assert!(after_chol2 < svd_needed);
+    let mut svd_out = apply_outputs(&svd_op, &mut engine, [&a16]).unwrap();
+    let after_svd16 = engine.cache_usage().scratch_bytes;
+    assert!(after_svd16 >= svd_needed);
+    assert_eq!(engine.usage().scratch_bytes, after_svd16);
+
+    // `run_into` on the warmed engine uses the kept scratch directly and matches fresh bits.
+    let svd_ref: Vec<_> = svd_out.iter().map(bits).collect();
+    run_into(&svd_op, &mut engine, [&a16], &mut svd_out).unwrap();
+    assert_eq!(svd_out.iter().map(bits).collect::<Vec<_>>(), svd_ref);
+
+    // Clearing caches drops kept scratch back to 0; Cholesky Upper and Eigh Upper retry cleanly.
+    engine.clear_caches();
+    assert_eq!(engine.cache_usage().scratch_bytes, 0);
+    let upper_op = Cholesky { uplo: Uplo::Upper };
+    let mut u24 = apply_outputs(&upper_op, &mut engine, [&a24]).unwrap();
+    assert!(engine.cache_usage().scratch_bytes > 0);
+    assert!(engine.usage().scratch_bytes >= engine.cache_usage().scratch_bytes);
+    let u24_ref = bits(&u24[0]);
+    run_into(&upper_op, &mut engine, [&a24], &mut u24).unwrap();
+    assert_eq!(bits(&u24[0]), u24_ref);
+
+    engine.clear_caches();
+    let eigh_op = Eigh {
+        uplo: Uplo::Upper,
+        gauge: VectorGauge::CanonicalPivot,
+    };
+    let mut eigh_out = apply_outputs(&eigh_op, &mut engine, [&a16]).unwrap();
+    let eigh_ref: Vec<_> = eigh_out.iter().map(bits).collect();
+    run_into(&eigh_op, &mut engine, [&a16], &mut eigh_out).unwrap();
+    assert_eq!(eigh_out.iter().map(bits).collect::<Vec<_>>(), eigh_ref);
+}
+
+#[test]
+fn in_place_operand_matches_copied_operand_across_ops_and_run_into() {
+    use common::{c, strided};
+
+    fn check_dtype<T: Num>() {
+        let n = 4;
+        let batch = 2;
+        let general: Vec<Mat> = (0..batch).map(|b| random::<T>(b + 100, n, n)).collect();
+        let definite: Vec<Mat> = general
+            .iter()
+            .map(|a| {
+                Mat::from_fn(n, n, |i, j| {
+                    let shift = if i == j { 2.0 * n as f64 } else { 0.0 };
+                    (a.at(i, j) + a.at(j, i).conj()) * 0.5 + shift
+                })
+            })
+            .collect();
+        let all_a: Vec<C> = general.iter().flat_map(|m| m.v.iter().copied()).collect();
+        let all_h: Vec<C> = definite.iter().flat_map(|m| m.v.iter().copied()).collect();
+        let all_b = noise::<T>(77, n * 2 * batch as usize);
+
+        let reversed_of = |dims: &[usize], vals: &[C]| -> Tensor {
+            let compact = Layout::compact(dims).unwrap();
+            let rev_strides: Vec<isize> = compact.strides().iter().map(|s| -s).collect();
+            let start = dims.iter().product::<usize>().saturating_sub(1) as isize;
+            let layout = Layout::new(dims, &rev_strides, start).unwrap();
+            strided::<T>(layout, vals)
+        };
+        let padded_of = |dims: &[usize], vals: &[C]| -> Tensor {
+            let gap = (dims[0] + 2) as isize;
+            let strides = vec![1, gap, gap * dims[1] as isize];
+            let layout = Layout::new(dims, &strides, 3).unwrap();
+            strided::<T>(layout, vals)
+        };
+
+        let shape_mat = [n, n, batch as usize];
+        let shape_rhs = [n, 2, batch as usize];
+        let a_compact = tensor::<T>(&shape_mat, &all_a);
+        let a_padded = padded_of(&shape_mat, &all_a);
+        let a_reversed = reversed_of(&shape_mat, &all_a);
+        let h_compact = tensor::<T>(&shape_mat, &all_h);
+        let h_padded = padded_of(&shape_mat, &all_h);
+        let h_reversed = reversed_of(&shape_mat, &all_h);
+        let b_compact = tensor::<T>(&shape_rhs, &all_b);
+        let b_padded = padded_of(&shape_rhs, &all_b);
+        let b_reversed = reversed_of(&shape_rhs, &all_b);
+
+        let compare = |op: &dyn Fn(&mut Engine, bool) -> Vec<Tensor>,
+                       in_place_fn: &dyn Fn(&mut Engine) -> Vec<Tensor>,
+                       expect_in_place_zero_packed: bool| {
+            let mut e_in = serial();
+            let y_in = in_place_fn(&mut e_in);
+            if expect_in_place_zero_packed {
+                assert_eq!(e_in.usage().packed, 0);
+            }
+            let mut e_cp = serial();
+            let y_cp = op(&mut e_cp, true);
+            assert!(e_cp.usage().packed > 0);
+            for (a, b) in y_in.iter().zip(&y_cp) {
+                assert_eq!(bits(a), bits(b));
+            }
+            // Also verify `run_into` via the same in-place path matches copied output.
+            let mut e_pad = serial();
+            let y_pad = op(&mut e_pad, false);
+            for (a, b) in y_pad.iter().zip(&y_cp) {
+                assert_eq!(bits(a), bits(b));
+            }
+        };
+
+        macro_rules! check_unary {
+            ($op:expr, $compact:expr, $padded:expr, $reversed:expr, $zero_packed:expr) => {{
+                let op = $op;
+                compare(
+                    &|e, rev| {
+                        let x = if rev { &$reversed } else { &$padded };
+                        apply_outputs(&op, e, [x]).unwrap()
+                    },
+                    &|e| {
+                        let mut out = apply_outputs(&op, e, [&$compact]).unwrap();
+                        run_into(&op, e, [&$compact], &mut out).unwrap();
+                        out
+                    },
+                    $zero_packed,
+                );
+            }};
+        }
+
+        check_unary!(Svd::default(), a_compact, a_padded, a_reversed, true);
+        check_unary!(
+            Svd {
+                gauge: VectorGauge::CanonicalPivot,
+                ..Default::default()
+            },
+            a_compact,
+            a_padded,
+            a_reversed,
+            true
+        );
+        check_unary!(
+            Svd {
+                shape: SvdShape::Full,
+                ..Default::default()
+            },
+            a_compact,
+            a_padded,
+            a_reversed,
+            true
+        );
+        check_unary!(Svdvals, a_compact, a_padded, a_reversed, true);
+        check_unary!(Eigh::default(), h_compact, h_padded, h_reversed, true);
+        check_unary!(
+            Eigh {
+                uplo: Uplo::Upper,
+                gauge: VectorGauge::CanonicalPivot,
+            },
+            h_compact,
+            h_padded,
+            h_reversed,
+            !T::COMPLEX
+        );
+        check_unary!(Eigvalsh::default(), h_compact, h_padded, h_reversed, true);
+        check_unary!(
+            Eigvalsh { uplo: Uplo::Upper },
+            h_compact,
+            h_padded,
+            h_reversed,
+            !T::COMPLEX
+        );
+        check_unary!(Cholesky::default(), h_compact, h_padded, h_reversed, true);
+        check_unary!(
+            Cholesky { uplo: Uplo::Upper },
+            h_compact,
+            h_padded,
+            h_reversed,
+            true
+        );
+        check_unary!(
+            Qr {
+                gauge: QrGauge::PositiveDiagonal
+            },
+            a_compact,
+            a_padded,
+            a_reversed,
+            true
+        );
+        check_unary!(
+            RankRevealingQr {
+                gauge: QrGauge::PositiveDiagonal,
+                ..Default::default()
+            },
+            a_compact,
+            a_padded,
+            a_reversed,
+            true
+        );
+        check_unary!(Lu, a_compact, a_padded, a_reversed, true);
+        check_unary!(FullPivLu, a_compact, a_padded, a_reversed, true);
+        check_unary!(
+            FullPivLuTruncated {
+                max_rank: Some(2),
+                ..Default::default()
+            },
+            a_compact,
+            a_padded,
+            a_reversed,
+            true
+        );
+
+        // Binary ops: Solve, FullPivLuSolve, TriangularSolve.
+        for op in [Solve { transpose: false }, Solve { transpose: true }] {
+            compare(
+                &|e, rev| {
+                    let (a, b) = if rev {
+                        (&a_reversed, &b_reversed)
+                    } else {
+                        (&a_padded, &b_padded)
+                    };
+                    apply_outputs(&op, e, [a, b]).unwrap()
+                },
+                &|e| {
+                    let mut out = apply_outputs(&op, e, [&a_compact, &b_compact]).unwrap();
+                    run_into(&op, e, [&a_compact, &b_compact], &mut out).unwrap();
+                    out
+                },
+                true,
+            );
+        }
+        compare(
+            &|e, rev| {
+                let (a, b) = if rev {
+                    (&a_reversed, &b_reversed)
+                } else {
+                    (&a_padded, &b_padded)
+                };
+                apply_outputs(&FullPivLuSolve::default(), e, [a, b]).unwrap()
+            },
+            &|e| {
+                let mut out =
+                    apply_outputs(&FullPivLuSolve::default(), e, [&a_compact, &b_compact]).unwrap();
+                run_into(
+                    &FullPivLuSolve::default(),
+                    e,
+                    [&a_compact, &b_compact],
+                    &mut out,
+                )
+                .unwrap();
+                out
+            },
+            true,
+        );
+        for mat_op in [MatOp::None, MatOp::Transpose, MatOp::Adjoint] {
+            let tri = TriangularSolve {
+                op: mat_op,
+                ..Default::default()
+            };
+            compare(
+                &|e, rev| {
+                    let (a, b) = if rev {
+                        (&h_reversed, &b_reversed)
+                    } else {
+                        (&h_padded, &b_padded)
+                    };
+                    apply_outputs(&tri, e, [a, b]).unwrap()
+                },
+                &|e| {
+                    let mut out = apply_outputs(&tri, e, [&h_compact, &b_compact]).unwrap();
+                    run_into(&tri, e, [&h_compact, &b_compact], &mut out).unwrap();
+                    out
+                },
+                !(T::COMPLEX && mat_op == MatOp::Adjoint),
+            );
+        }
+        let _ = c(0.0, 0.0);
+    }
+
+    all_dtypes!(check_dtype());
+
+    // Spilled rank (> 8) with `Uplo::Upper` exercises the heap metadata path in `with_hermitian_raw`.
+    let mut engine = serial();
+    let h2 = Tensor::new([2, 2], &[4.0_f64, 1.0, 1.0, 3.0]).unwrap();
+    let h9 = Tensor::new([2, 2, 1, 1, 1, 1, 1, 1, 1], &[4.0_f64, 1.0, 1.0, 3.0]).unwrap();
+    let op = Eigh {
+        uplo: Uplo::Upper,
+        gauge: VectorGauge::CanonicalPivot,
+    };
+    let out2 = apply_outputs(&op, &mut engine, [&h2]).unwrap();
+    let out9 = apply_outputs(&op, &mut engine, [&h9]).unwrap();
+    assert_eq!(bits(&out9[0]), bits(&out2[0]));
+    assert_eq!(bits(&out9[1]), bits(&out2[1]));
+}

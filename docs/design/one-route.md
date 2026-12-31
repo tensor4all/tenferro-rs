@@ -42,7 +42,7 @@ A kernel gets its plan and its scratch together from `Execution::plan_with_works
 
 **Threads (E1, E2).** `serial()` runs on the calling thread. `engine(pool)` takes the caller's pool and reserves its workers as a `threadteam::Team` for as long as it lives, under the threading contract of [`PERFORMANCE_TIPS.md`](../../PERFORMANCE_TIPS.md). If they stay busy for ten seconds it prints a warning and runs on the calling thread; `CpuEngineExt::threads` tells which. The pool itself is not lent, because a token made from it would compete with the reserved team. A kernel calls `CpuExt::with_exec` and gets the token for all threads of the engine together with its scratch.
 
-**Scratch.** `scratch` lends initialised elements of one type. `byte_scratch` lends uninitialised bytes, aligned to 64, for a provider that takes raw memory; they are `MaybeUninit` (S6) and separate from the typed buffers. Both keep the largest request.
+**Scratch.** `scratch` lends initialised elements of one type. `byte_scratch` lends uninitialised bytes, aligned to 64, for a provider that takes raw memory; they are `MaybeUninit` (S6) and separate from the typed buffers. `Workspace::byte_scratch_at_least` lends the whole kept byte buffer (growing only when smaller than the minimum), so a provider that validates its own workspace can try the kept buffer first without a separate size query. Both keep the largest request.
 
 **Lanes (E4).** `engine.with_lanes(&shares, f)` runs `f(i, lane)` for all lanes at the same time and returns the results in order. A lane is a `&mut Engine` with `shares[i]` threads, so every op runs in it unchanged, and it can be split again.
 
