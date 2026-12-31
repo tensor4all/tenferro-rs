@@ -179,7 +179,7 @@ strip = "symbols"
 # Stage 2 uses the checked cast table merged in tensor4all/strided-rs#655,
 # which is not yet on crates.io. Patch the registry copy for the whole
 # workspace so every strided crate resolves from the one source at the same
-# revision; remove this block when the release containing #655 is published.
+# revision; remove when the strided release with #655 is published; never into main
 [patch.crates-io]
 strided-view = { git = "https://github.com/tensor4all/strided-rs", rev = "05e1942ea5cf83d552a81499f5bfec75841e7a39" }
 strided-perm = { git = "https://github.com/tensor4all/strided-rs", rev = "05e1942ea5cf83d552a81499f5bfec75841e7a39" }
