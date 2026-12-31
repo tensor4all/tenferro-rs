@@ -686,8 +686,8 @@ impl<'a, T: Element> Source<'a, T> {
 /// of the layout `y`, which repeats no element.
 ///
 /// Elements that lie in the same order on both sides need no traversal, and a
-/// small block would pay more for one than for its elements. All arithmetic comes
-/// here, so an element gets the same on every way.
+/// small block would pay more for one than for its elements. Everything that
+/// scales or adds comes here, so an element gets the same arithmetic on every way.
 #[inline]
 pub(crate) fn zip<T: Element, S: Copy + Send + Sync>(
     x: Source<'_, T>,

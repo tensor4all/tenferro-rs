@@ -36,7 +36,7 @@ Outputs are completed where they stay: first the layout, then the storage, then 
 
 A kernel gets its plan and its scratch together from `Execution::plan_with_workspace`. The engine lends the plan it has at hand, so nothing is counted; `Execution::plan` returns an `Arc` for a kernel that keeps the plan. A scratch request that cannot be served is `TensorError::HostAllocation` and not a panic.
 
-**Host copies.** `load`, `Combine` and the staged results use one element loop. Elements in the same order on both sides are walked directly, on an engine with a pool up to 4096 of them. Other layouts go through a one-shot replay of `strided-basic`. No call compiles a plan, because it would be used once.
+**Host copies.** `load`, `Combine` and the staged results use one element loop. Elements in the same order on both sides are walked directly, on an engine with a pool up to 4096 of them. A `load` copies a contiguous operand of any size without a token for the threads. Other layouts go through a one-shot replay of `strided-basic`. No call compiles a plan, because it would be used once.
 
 ## CPU threads, scratch and lanes
 
