@@ -67,7 +67,17 @@ enum Threads {
     Lane(Rc<LaneToken>),
 }
 
-impl Device for Cpu {}
+impl Device for Cpu {
+    fn host_combine(
+        &mut self,
+        x: tenferro_core::tensor::View<'_>,
+        conj: bool,
+        y: &mut tenferro_core::target::Target<'_>,
+        mode: tenferro_core::target::TargetMode,
+    ) -> Result<(), Error> {
+        self.with_token(|exec| Cpu::combine_host(x, conj, y, mode, exec))
+    }
+}
 
 impl std::fmt::Debug for Cpu {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

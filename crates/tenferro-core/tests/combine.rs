@@ -123,6 +123,45 @@ fn every_arithmetic_dtype_and_layout_matches_direct_arithmetic() {
 }
 
 #[test]
+fn beta_zero_does_not_read_a_nan_destination() {
+    let mut engine = Engine::new(Host);
+    let x = Tensor::new(
+        [2, 2],
+        &[
+            Complex64::new(1.0, 2.0),
+            Complex64::new(-3.0, 0.5),
+            Complex64::new(0.0, -1.0),
+            Complex64::new(4.0, 0.0),
+        ],
+    )
+    .unwrap()
+    .into_dyn();
+    let nan = Complex64::new(f64::NAN, f64::NAN);
+    let gap = Complex64::new(7.0, 0.0);
+    let layout = Layout::new(&[2, 2], &[1, 3], 0).unwrap();
+    let mut y = Tensor::from_host_buffer(layout, vec![nan, nan, gap, nan, nan, nan].into())
+        .ok()
+        .unwrap()
+        .into_dyn();
+    let mode = [TargetMode::Combine {
+        alpha: Coeff::real(1.0),
+        beta: Coeff::real(0.0),
+    }];
+    run_into_with_modes(&Combine, &mut engine, [&x], from_mut(&mut y), &mode).unwrap();
+    assert_eq!(
+        logical::<Complex64>(&y),
+        [
+            Complex64::new(1.0, 2.0),
+            Complex64::new(-3.0, 0.5),
+            Complex64::new(0.0, -1.0),
+            Complex64::new(4.0, 0.0),
+        ]
+    );
+    let guard = y.map().unwrap();
+    assert_eq!(guard.host::<Complex64>().unwrap().data()[2], gap);
+}
+
+#[test]
 fn elements_without_arithmetic_are_copied_but_not_combined() {
     let mut engine = Engine::new(Host);
     let x = Tensor::new([2], &[true, false]).unwrap().into_dyn();

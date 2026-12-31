@@ -2,6 +2,8 @@
 
 use std::{fmt, mem::MaybeUninit, num::NonZeroU64, ptr};
 
+use strided_view::RawStridedMut;
+
 use crate::{
     engine::Placement,
     error::Error,
@@ -694,6 +696,17 @@ impl<T: Element> FreshGuard<'_, T> {
         self.values
     }
 
+    /// The checked mutable descriptor of the span, for a prepared strided plan.
+    #[inline]
+    pub(crate) fn raw_mut(&mut self) -> Result<RawStridedMut<'_, MaybeUninit<T>>, Error> {
+        let layout = &*self.layout;
+        let start = layout.span().start;
+        layout
+            .raw_span_mut(self.values, start)
+            .map_err(TensorError::from)
+            .map_err(Error::from)
+    }
+
     /// Sets the actual extents of a bounded output, once (O3). The output
     /// then is the compact tensor of these extents at the start of
     /// [`as_mut_slice`](Self::as_mut_slice).
@@ -860,6 +873,16 @@ impl<T: Element> WriteGuard<'_, T> {
     #[inline]
     pub fn layout(&self) -> &Layout {
         self.layout
+    }
+
+    /// The checked mutable descriptor of the span, for a prepared strided plan.
+    #[inline]
+    pub(crate) fn raw_mut(&mut self) -> Result<RawStridedMut<'_, T>, Error> {
+        let start = self.layout.span().start;
+        self.layout
+            .raw_span_mut(self.values, start)
+            .map_err(TensorError::from)
+            .map_err(Error::from)
     }
 
     /// Declares that every logical element is updated (K2).

@@ -1,13 +1,17 @@
 //! The shared update `y = alpha * x + beta * y` (K4).
 
+use std::ops::{Add, Mul};
+
 use num_complex::{Complex32, Complex64};
+use num_traits::{One, Zero};
+use strided_basic::{CopyPlan, Exec, UpdatePlan};
 
 use crate::{
     engine::EngineTarget,
     error::Error,
     op::{Call, Meta, Metas, Op, Operand, Shapes, Support},
-    target::{gather, Coeff, Target, TargetMeta, TargetMode},
-    tensor::{with_element, DType, Element, View},
+    target::{Coeff, Target, TargetMeta, TargetMode},
+    tensor::{with_element, DType, Element, TensorError, View},
 };
 
 /// Copies its operand into the output, scaled and accumulated as the target
@@ -63,22 +67,14 @@ impl Op for Combine {
 }
 
 /// An element type with the arithmetic of `Combine`.
-trait Arithmetic: Element {
+trait Arithmetic: Element + Add<Output = Self> + Mul<Output = Self> + Zero + One + PartialEq {
     fn coefficient(value: Coeff) -> Self;
-    fn update(alpha: Self, x: Self, beta_y: Option<(Self, Self)>) -> Self;
 }
 
 macro_rules! arithmetic {
     ($($t:ty => $coefficient:expr;)*) => {$(
         impl Arithmetic for $t {
             fn coefficient(value: Coeff) -> Self { $coefficient(value) }
-            #[inline]
-            fn update(alpha: Self, x: Self, beta_y: Option<(Self, Self)>) -> Self {
-                match beta_y {
-                    Some((beta, y)) => alpha * x + beta * y,
-                    None => alpha * x,
-                }
-            }
         }
     )*};
 }
@@ -89,77 +85,149 @@ arithmetic! {
     Complex64 => |c: Coeff| Complex64::new(c.re, c.im);
 }
 
+/// The source element load, conjugated when the operand says so.
+#[inline]
+fn load<T: Element>(conj: bool) -> impl Fn(T) -> T + Send + Sync {
+    move |value| if conj { value.conjugate() } else { value }
+}
+
 pub(crate) fn host(
     x: View<'_>,
     conj: bool,
     y: &mut Target<'_>,
     mode: TargetMode,
+    exec: Exec<'_>,
 ) -> Result<(), Error> {
-    let (alpha, beta) = match mode {
-        TargetMode::Combine { alpha, beta } => (alpha, beta),
-        TargetMode::Overwrite => {
-            return with_element!(y.dtype(), T => copy::<T>(x, conj, y), _ => Err(Error::Unsupported));
-        }
-    };
-    match y.dtype() {
-        DType::F32 => scaled::<f32>(x, conj, y, alpha, beta),
-        DType::F64 => scaled::<f64>(x, conj, y, alpha, beta),
-        DType::C32 => scaled::<Complex32>(x, conj, y, alpha, beta),
-        DType::C64 => scaled::<Complex64>(x, conj, y, alpha, beta),
-        _ => Err(Error::Unsupported),
+    match mode {
+        TargetMode::Overwrite => match y.dtype() {
+            DType::F32 => overwrite::<f32>(x, conj, y, exec),
+            DType::F64 => overwrite::<f64>(x, conj, y, exec),
+            DType::C32 => overwrite::<Complex32>(x, conj, y, exec),
+            DType::C64 => overwrite::<Complex64>(x, conj, y, exec),
+            _ => with_element!(y.dtype(), T => copy::<T>(x, y, exec), _ => Err(Error::Unsupported)),
+        },
+        TargetMode::Combine { alpha, beta } => match y.dtype() {
+            DType::F32 => scaled::<f32>(x, conj, y, alpha, beta, exec),
+            DType::F64 => scaled::<f64>(x, conj, y, alpha, beta, exec),
+            DType::C32 => scaled::<Complex32>(x, conj, y, alpha, beta, exec),
+            DType::C64 => scaled::<Complex64>(x, conj, y, alpha, beta, exec),
+            _ => Err(Error::Unsupported),
+        },
     }
 }
 
-fn copy<T: Element>(x: View<'_>, conj: bool, y: &mut Target<'_>) -> Result<(), Error> {
+/// An overwrite of a type with the arithmetic of `Combine`, conjugated through
+/// `UpdatePlan` and otherwise a plain `CopyPlan`.
+fn overwrite<T: Arithmetic>(
+    x: View<'_>,
+    conj: bool,
+    y: &mut Target<'_>,
+    exec: Exec<'_>,
+) -> Result<(), Error> {
+    if x.layout().dims() != y.layout().dims() {
+        return Err(Error::Shape);
+    }
+    if !conj {
+        return copy::<T>(x, y, exec);
+    }
+    let plan = UpdatePlan::compile(
+        y.layout().dims(),
+        y.layout().strides(),
+        x.layout().strides(),
+    )
+    .map_err(TensorError::from)?;
+    let x_guard = x.map()?;
+    let src = x_guard.host::<T>()?;
+    let f = load(true);
+    let alpha = T::one();
     if y.is_fresh() {
         let mut guard = y.acquire_fresh::<T>()?;
-        gather::<T, _>(x, conj, guard.as_mut_slice())?;
-        // SAFETY (K2): `gather` wrote every element of the target.
+        {
+            let mut dst = guard.raw_mut()?;
+            plan.execute_uninit(&mut dst, &src, alpha, f, exec)
+                .map_err(TensorError::from)?;
+        }
+        // SAFETY (K2): the plan wrote every logical element.
         unsafe { guard.finish() };
-        return Ok(());
+    } else {
+        let mut guard = y.acquire_mut::<T>()?;
+        {
+            let mut dst = guard.raw_mut()?;
+            plan.execute(&mut dst, &src, alpha, T::zero(), f, exec)
+                .map_err(TensorError::from)?;
+        }
+        // SAFETY (K2): the plan updated every logical element.
+        unsafe { guard.finish() };
     }
-    zip::<T>(x, conj, y, |x, _| x)
+    Ok(())
 }
 
-/// `beta == 0` never reads old values, so a NaN there does not survive (K4).
+/// A plain copy for types without the arithmetic of `Combine`.
+fn copy<T: Element>(x: View<'_>, y: &mut Target<'_>, exec: Exec<'_>) -> Result<(), Error> {
+    if x.layout().dims() != y.layout().dims() {
+        return Err(Error::Shape);
+    }
+    let plan = CopyPlan::compile(
+        y.layout().dims(),
+        y.layout().strides(),
+        x.layout().strides(),
+    )
+    .map_err(TensorError::from)?;
+    let x_guard = x.map()?;
+    let src = x_guard.host::<T>()?;
+    if y.is_fresh() {
+        let mut guard = y.acquire_fresh::<T>()?;
+        {
+            let mut dst = guard.raw_mut()?;
+            plan.execute_uninit(&mut dst, &src, exec)
+                .map_err(TensorError::from)?;
+        }
+        // SAFETY (K2): the plan wrote every logical element.
+        unsafe { guard.finish() };
+    } else {
+        let mut guard = y.acquire_mut::<T>()?;
+        {
+            let mut dst = guard.raw_mut()?;
+            plan.execute(&mut dst, &src, exec)
+                .map_err(TensorError::from)?;
+        }
+        // SAFETY (K2): the plan updated every logical element.
+        unsafe { guard.finish() };
+    }
+    Ok(())
+}
+
+/// `UpdatePlan` replays `beta == 0` write-only, so a NaN there never survives
+/// (K4). For `beta == 0` and `alpha == 1` it skips the multiplication by
+/// `alpha`; see the PR note on non-finite complex values.
 fn scaled<T: Arithmetic>(
     x: View<'_>,
     conj: bool,
     y: &mut Target<'_>,
     alpha: Coeff,
     beta: Coeff,
-) -> Result<(), Error> {
-    let alpha = T::coefficient(alpha);
-    if beta.is_zero() {
-        return zip::<T>(x, conj, y, |x, _| T::update(alpha, x, None));
-    }
-    let beta = T::coefficient(beta);
-    zip::<T>(x, conj, y, |x, y| T::update(alpha, x, Some((beta, y))))
-}
-
-/// Updates an initialised target from the operand, element by element.
-fn zip<T: Element>(
-    x: View<'_>,
-    conj: bool,
-    y: &mut Target<'_>,
-    f: impl Fn(T, T) -> T,
+    exec: Exec<'_>,
 ) -> Result<(), Error> {
     if x.layout().dims() != y.layout().dims() {
         return Err(Error::Shape);
     }
-    let values = x.tensor().readable_span::<T>()?;
-    let load = |value: T| if conj { value.conjugate() } else { value };
-    let y = y.acquire_mut::<T>()?;
-    if x.layout().is_contiguous() {
-        y.update(|index, old| f(load(values[index]), old));
-    } else {
-        // Both walks visit the indices in column-major order.
-        let start = x.layout().span().start;
-        let mut offsets = x.layout().offsets();
-        y.update(|_, old| match offsets.next() {
-            Some(offset) => f(load(values[offset - start]), old),
-            None => old,
-        });
+    let plan = UpdatePlan::compile(
+        y.layout().dims(),
+        y.layout().strides(),
+        x.layout().strides(),
+    )
+    .map_err(TensorError::from)?;
+    let alpha = T::coefficient(alpha);
+    let beta = T::coefficient(beta);
+    let x_guard = x.map()?;
+    let src = x_guard.host::<T>()?;
+    let mut guard = y.acquire_mut::<T>()?;
+    {
+        let mut dst = guard.raw_mut()?;
+        plan.execute(&mut dst, &src, alpha, beta, load(conj), exec)
+            .map_err(TensorError::from)?;
     }
+    // SAFETY (K2): the plan updated every logical element.
+    unsafe { guard.finish() };
     Ok(())
 }
