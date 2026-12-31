@@ -213,50 +213,32 @@ fn select_fused_dtype(plan: &ElementwiseFusionPlan) -> Option<FusedDType> {
     }
 }
 
-#[derive(Clone, Copy)]
-enum FusedInputData<'a> {
-    #[cfg(feature = "dtype-f32")]
-    F32(&'a [f32]),
-    #[cfg(feature = "dtype-f64")]
-    F64(&'a [f64]),
-}
-
-struct ErasedFusionInput<'a> {
-    data: FusedInputData<'a>,
+struct FusionInputLayout {
     dims: ShapeVec,
     strides: StrideVec,
 }
 
-fn tensor_host_data(dtype: FusedDType, input: &Tensor) -> crate::Result<FusedInputData<'_>> {
+fn fused_input_ref<'a>(
+    dtype: FusedDType,
+    input: &'a Tensor,
+    dims: &'a [usize],
+    strides: &'a [isize],
+) -> crate::Result<ErasedRawStridedRef<'a>> {
     let op = ELEMENTWISE_FUSION_OP;
     match dtype {
         #[cfg(feature = "dtype-f32")]
-        FusedDType::F32 => Ok(FusedInputData::F32(typed_host_data(
-            op,
-            fused_host::<f32>(op, input)?,
-        )?)),
+        FusedDType::F32 => {
+            let data = typed_host_data(op, fused_host::<f32>(op, input)?)?;
+            ErasedRawStridedRef::from_slice(data, dims, strides, 0)
+                .map_err(|err| crate::Error::backend_source(op, err))
+        }
         #[cfg(feature = "dtype-f64")]
-        FusedDType::F64 => Ok(FusedInputData::F64(typed_host_data(
-            op,
-            fused_host::<f64>(op, input)?,
-        )?)),
+        FusedDType::F64 => {
+            let data = typed_host_data(op, fused_host::<f64>(op, input)?)?;
+            ErasedRawStridedRef::from_slice(data, dims, strides, 0)
+                .map_err(|err| crate::Error::backend_source(op, err))
+        }
     }
-}
-
-fn erased_fusion_ref<'a>(
-    input: &'a ErasedFusionInput<'a>,
-) -> crate::Result<ErasedRawStridedRef<'a>> {
-    let result = match &input.data {
-        #[cfg(feature = "dtype-f32")]
-        FusedInputData::F32(data) => {
-            ErasedRawStridedRef::from_slice(data, &input.dims, &input.strides, 0)
-        }
-        #[cfg(feature = "dtype-f64")]
-        FusedInputData::F64(data) => {
-            ErasedRawStridedRef::from_slice(data, &input.dims, &input.strides, 0)
-        }
-    };
-    result.map_err(|err| crate::Error::backend_source(ELEMENTWISE_FUSION_OP, err))
 }
 /// The typed tensor behind `input`, or the refusal this path produces for one.
 ///
@@ -275,17 +257,14 @@ fn fused_host<'a, T: tenferro_tensor::TensorScalar>(
     })
 }
 
-fn erased_fusion_input<'a>(
-    dtype: FusedDType,
-    input: &'a Tensor,
+fn fusion_input_layout(
+    input: &Tensor,
     view: &ElementwiseFusionInputView,
-) -> crate::Result<ErasedFusionInput<'a>> {
-    let data = tensor_host_data(dtype, input)?;
+) -> crate::Result<FusionInputLayout> {
     let base_shape = input.shape();
     let base_strides = col_major_strides(base_shape)?;
     let ElementwiseFusionInputView::BroadcastInDim { shape, dims } = view else {
-        return Ok(ErasedFusionInput {
-            data,
+        return Ok(FusionInputLayout {
             dims: ShapeVec::from(base_shape),
             strides: base_strides,
         });
@@ -335,8 +314,7 @@ fn erased_fusion_input<'a>(
         }
     }
 
-    Ok(ErasedFusionInput {
-        data,
+    Ok(FusionInputLayout {
         dims: ShapeVec::from(shape.as_slice()),
         strides,
     })
@@ -368,7 +346,7 @@ pub fn elementwise_fusion_with_pool(
     let input_layouts = inputs
         .iter()
         .zip(plan.input_views())
-        .map(|(input, view)| erased_fusion_input(dtype, input, view))
+        .map(|(input, view)| fusion_input_layout(input, view))
         .collect::<crate::Result<Vec<_>>>()?;
     let shape = input_layouts[0].dims.clone();
     if input_layouts
@@ -384,9 +362,10 @@ pub fn elementwise_fusion_with_pool(
         return Ok(None);
     }
 
-    let input_refs = input_layouts
+    let input_refs = inputs
         .iter()
-        .map(erased_fusion_ref)
+        .zip(&input_layouts)
+        .map(|(input, layout)| fused_input_ref(dtype, input, &layout.dims, &layout.strides))
         .collect::<crate::Result<Vec<_>>>()?;
 
     execute_erased_fused_outputs(buffers, dtype, &input_refs, &shape, plan, exec).map(Some)
