@@ -686,8 +686,8 @@ impl<'a, T: Element> Source<'a, T> {
 /// of the layout `y`, which repeats no element.
 ///
 /// Elements that lie in the same order on both sides need no traversal, and a
-/// small block would pay more for one than for its elements. All callers come
-/// here, so an element gets the same arithmetic on every way.
+/// small block would pay more for one than for its elements. All arithmetic comes
+/// here, so an element gets the same on every way.
 #[inline]
 pub(crate) fn zip<T: Element, S: Copy + Send + Sync>(
     x: Source<'_, T>,
@@ -758,22 +758,30 @@ pub(crate) fn gather<T: Element, S: Slot<T>>(
     if layout.element_count() != out.len() {
         return Err(Error::Shape);
     }
-    let exec = Exec::serial();
-    // The compact layout of `out` is that of `x` if `x` is contiguous.
-    let compact;
-    let y = if layout.is_contiguous() {
-        layout
-    } else {
-        compact = Layout::compact(layout.dims()).map_err(TensorError::from)?;
-        &compact
-    };
-    let x = Source::new(x, y.dims())?;
+    let values = x.tensor().readable_span::<T>()?;
+    if layout.is_contiguous() {
+        // The usual operand, whose span is `out` element by element. It needs no
+        // token: that has 200 bytes, and to copy one that was just written
+        // takes longer than to load a small operand.
+        if conj {
+            for (slot, &value) in out.iter_mut().zip(values) {
+                slot.put(value.conjugate());
+            }
+        } else {
+            S::copy(out, values);
+        }
+        return Ok(());
+    }
+    let x = Source { layout, values };
+    let y = Layout::compact(layout.dims()).map_err(TensorError::from)?;
     if conj {
-        zip(x, out, y, exec, |slot: &mut S, value: T| {
+        replay(x, out, &y, Exec::serial(), |slot: &mut S, value: T| {
             slot.put(value.conjugate())
         })
     } else {
-        copy(x, out, y, exec)
+        replay(x, out, &y, Exec::serial(), |slot: &mut S, value: T| {
+            slot.put(value)
+        })
     }
 }
 
