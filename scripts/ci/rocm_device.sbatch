@@ -7,6 +7,7 @@
 #SBATCH --mem=28000M
 #SBATCH --exclusive
 #SBATCH --time=02:00:00
+#SBATCH --nice=30000
 #
 # Run the ROCm device tests on one AMD machine at one commit (issue #3014).
 #
@@ -82,6 +83,8 @@ fi
 if [[ -z "$OUTPUT_DIR" ]]; then
     OUTPUT_DIR="$WORK_ROOT/results/$COMMIT"
 fi
+WORK_ROOT="$(realpath -m -- "$WORK_ROOT")"
+OUTPUT_DIR="$(realpath -m -- "$OUTPUT_DIR")"
 
 if [[ "$DRY_RUN" != 1 && "$LOCAL_REHEARSAL" != 1 ]]; then
     if [[ -z "${SLURM_JOB_ID:-}" ]]; then
@@ -127,7 +130,7 @@ detect_gfx_target() {
 find_library() {
     local name="$1" path=""
     if command -v ldconfig >/dev/null 2>&1; then
-        path="$(ldconfig -p 2>/dev/null | awk -v n="$name" '$1 == n {print $NF; exit}' || true)"
+        path="$(ldconfig -p 2>/dev/null | awk -v n="$name" '$1 == n || index($1, n ".") == 1 {print $NF; exit}' || true)"
     fi
     if [[ -z "$path" ]]; then
         path="$(find "${ROCM_PATH:-/opt/rocm}" /opt/rocm-* /opt/hiptensor-* -maxdepth 4 -name "$name" 2>/dev/null | head -n 1 || true)"
@@ -243,6 +246,7 @@ run_body() {
 
 run_actual() {
     mkdir -p "$OUTPUT_DIR"
+    rm -f "$OUTPUT_DIR/record.json"
     (
         set -e
         on_exit() {

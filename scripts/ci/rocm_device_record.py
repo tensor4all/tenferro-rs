@@ -29,6 +29,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+try:  # imported as `scripts.ci.rocm_device_record`
+    from .check_build_env import isa_flag_errors
+except ImportError:  # run as `python3 scripts/ci/rocm_device_record.py`
+    from check_build_env import isa_flag_errors
+
 # `Summary [   2.898s] 11 tests run: 11 passed, 0 skipped` (nextest), possibly with
 # `, N failed` and other counts in between.
 _SUMMARY = re.compile(r"^\s*Summary \[[^\]]*\] (\d+) tests? run: (.*)$")
@@ -38,8 +43,6 @@ _TEST = re.compile(
     r"^\s*(PASS|FAIL|SKIP|TIMEOUT|LEAK|ERROR)\s+\[\s*([^\]]*?)\s*\]\s+"
     r"(?:\(\s*\d+/\d+\)\s+)?(\S+)\s+(.+?)\s*$"
 )
-# `build-env guard: PASS (run_profile.py/rocm-device)` (run_profile.py).
-_BUILD_ENV = re.compile(r"^build-env guard: (PASS|FAIL) \((.*)\)$")
 # The device profiles accepted by #3014: evo (gfx1150) and EVO-X2 (gfx1151).
 ALLOWED_GFX_TARGETS = ("gfx1150", "gfx1151")
 # glibc `LD_DEBUG=files` prints `calling init: <path>` once per object it initialises.
@@ -96,19 +99,12 @@ def parse_test_results(output: str) -> list[dict[str, str]]:
     return results
 
 
-def check_build_env_result(output: str) -> dict[str, object] | None:
-    """The shared build-env guard line printed before the profile, or None."""
+def build_env_result() -> dict[str, object]:
+    """Evaluate the shared build-env guard directly for this process."""
 
-    found = None
-    for line in output.splitlines():
-        match = _BUILD_ENV.match(line.strip())
-        if match:
-            found = {
-                "line": line.strip(),
-                "passed": match.group(1) == "PASS",
-                "lane": match.group(2),
-            }
-    return found
+    lane = "rocm_device_record.py/rocm-device"
+    errors = isa_flag_errors(os.environ, lane, root=Path.cwd())
+    return {"lane": lane, "passed": not errors, "errors": errors}
 
 
 def gfx_target(device: dict[str, object]) -> str | None:
@@ -196,11 +192,9 @@ def run(command: list[str], output: Path) -> int:
     not_passed = [test for test in tests if test["status"] != "passed"]
     if not_passed:
         problems.append(f"{len(not_passed)} test(s) did not pass")
-    build_env = check_build_env_result(text)
-    if build_env is None:
-        problems.append("no build-env guard line in the output")
-    elif not build_env["passed"]:
-        problems.append(f"build-env guard failed: {build_env['line']}")
+    build_env = build_env_result()
+    if not build_env["passed"]:
+        problems.append(f"build-env guard failed: {'; '.join(build_env['errors'])}")
     device = device_description()
     target = gfx_target(device)
     if target is None:
@@ -210,9 +204,7 @@ def run(command: list[str], output: Path) -> int:
             f"unsupported gfx target {target} (accepted: {', '.join(ALLOWED_GFX_TARGETS)})"
         )
     dirty = worktree_dirty()
-    clean_clone = os.environ.get(
-        "ROCM_DEVICE_CLEAN_CLONE", "0" if dirty else "1"
-    ) == "1"
+    clean_clone = (not dirty) and os.environ.get("ROCM_DEVICE_CLEAN_CLONE") == "1"
     record = {
         "issue": "tensor4all/tenferro-rs#3014",
         "head_sha": head_sha(),

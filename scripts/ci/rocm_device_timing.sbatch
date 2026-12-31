@@ -7,6 +7,7 @@
 #SBATCH --mem=28000M
 #SBATCH --exclusive
 #SBATCH --time=02:00:00
+#SBATCH --nice=30000
 #
 # Before/after timings of the ROCm path in one job, alternating (issue #3014).
 #
@@ -90,6 +91,8 @@ fi
 if [[ -z "$OUTPUT_DIR" ]]; then
     OUTPUT_DIR="$WORK_ROOT/timings/$BEFORE-$AFTER"
 fi
+WORK_ROOT="$(realpath -m -- "$WORK_ROOT")"
+OUTPUT_DIR="$(realpath -m -- "$OUTPUT_DIR")"
 if [[ "$DRY_RUN" != 1 && "$LOCAL_REHEARSAL" != 1 && -z "${SLURM_JOB_ID:-}" ]]; then
     echo "ERROR: must run inside a Slurm job (submit with sbatch); use --dry-run or --local-rehearsal for a rehearsal" >&2
     exit 2
@@ -127,7 +130,7 @@ detect_gfx_target() {
 find_library() {
     local name="$1" path=""
     if command -v ldconfig >/dev/null 2>&1; then
-        path="$(ldconfig -p 2>/dev/null | awk -v n="$name" '$1 == n {print $NF; exit}' || true)"
+        path="$(ldconfig -p 2>/dev/null | awk -v n="$name" '$1 == n || index($1, n ".") == 1 {print $NF; exit}' || true)"
     fi
     if [[ -z "$path" ]]; then
         path="$(find "${ROCM_PATH:-/opt/rocm}" /opt/rocm-* /opt/hiptensor-* -maxdepth 4 -name "$name" 2>/dev/null | head -n 1 || true)"
@@ -243,6 +246,8 @@ run_timings() {
         echo "gfx_target=$GFX_TARGET"
         echo "machine=$GFX_MACHINE"
         echo "host=$(hostname)"
+        echo "governor=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo unknown)"
+        echo "boost=$(cat /sys/devices/system/cpu/cpu0/cpufreq/boost 2>/dev/null || echo unknown)"
         echo "command=$TIMING_CMD"
         echo "start=$(date -u -Is)"
     } >"$OUTPUT_DIR/meta.txt"
@@ -263,6 +268,7 @@ run_timings() {
                 cd "$clone_dir"
                 export CARGO_TARGET_DIR="$target_dir"
                 export ROCM_DEVICE_CLEAN_CLONE=1
+                export TENFERRO_REQUIRE_ROCM=1
                 bash -c "$TIMING_CMD"
             ) >"$out" 2>&1
             rc=$?

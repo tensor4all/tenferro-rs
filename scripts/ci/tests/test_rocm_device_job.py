@@ -131,6 +131,29 @@ class RocmDeviceJobTests(unittest.TestCase):
             self.assertNotEqual(refused.returncode, 0)
             self.assertIn("refusing", refused.stderr)
 
+    def test_device_script_accepts_redesign_one_route_branch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            repo, _, _ = self.make_repo(directory)
+            env, _ = self.make_tools(directory)
+            subprocess.run(
+                ["git", "checkout", "-q", "-b", "redesign/one-route"],
+                cwd=repo,
+                check=True,
+            )
+            (repo / "README.md").write_text("redesign\n")
+            subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "redesign"], cwd=repo, check=True)
+            redesign_sha = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=repo, check=True, text=True, capture_output=True
+            ).stdout.strip()
+            subprocess.run(["git", "checkout", "-q", "main"], cwd=repo, check=True)
+            result = self.run_script(
+                DEVICE_SCRIPT, ["--dry-run", "--repo-dir", str(repo), redesign_sha], env
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("allowed by redesign/one-route", result.stdout)
+
     def test_device_script_stops_when_a_library_or_gfx_target_is_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
@@ -174,6 +197,7 @@ class RocmDeviceJobTests(unittest.TestCase):
         timing = TIMING_SCRIPT.read_text()
         for text in (device, timing):
             self.assertIn("#SBATCH --exclusive", text)
+            self.assertIn("#SBATCH --nice=30000", text)
             self.assertIn("check_build_env.py", text)
         self.assertIn("python3 scripts/ci/run_profile.py rocm-device", device)
         self.assertIn("record.json", device)

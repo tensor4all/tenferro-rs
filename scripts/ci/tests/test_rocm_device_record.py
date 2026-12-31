@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -8,7 +9,6 @@ from unittest.mock import patch
 from scripts.ci import rocm_device_record as recorder
 
 PASSING = (
-    "build-env guard: PASS (run_profile.py/rocm-device)\n"
     "        PASS [   0.393s] ( 1/11) tenferro-gpu::rocm_engine one\n"
     "        PASS [   0.060s] ( 2/11) tenferro-gpu::rocm_engine two\n"
     "        PASS [   0.099s] ( 3/11) tenferro-gpu::rocm_engine three\n"
@@ -44,16 +44,32 @@ class RocmDeviceRecordTests(unittest.TestCase):
                 problems = recorder.summary_problems(recorder.parse_summary(output))
                 self.assertTrue(any(expected in p for p in problems), problems)
 
-    def test_per_test_lines_and_build_env_are_recorded(self):
+    def test_per_test_lines_are_recorded_without_scraping_build_env_from_child_output(self):
         output = PASSING
         tests = recorder.parse_test_results(output)
         self.assertEqual(len(tests), 11)
         self.assertEqual(tests[0], {"status": "passed", "duration": "0.393s", "binary": "tenferro-gpu::rocm_engine", "name": "one"})
         self.assertEqual(recorder.parse_test_results("        FAIL [   0.1s] ( 1/1) a::b c")[0]["status"], "failed")
-        build_env = recorder.check_build_env_result(output)
-        self.assertEqual(build_env["passed"], True)
-        self.assertEqual(build_env["lane"], "run_profile.py/rocm-device")
-        self.assertIsNone(recorder.check_build_env_result("no guard line"))
+        self.assertNotIn("build-env guard", output)
+        with patch.object(recorder, "isa_flag_errors", return_value=[]) as check:
+            build_env = recorder.build_env_result()
+        self.assertEqual(build_env, {"lane": "rocm_device_record.py/rocm-device", "passed": True, "errors": []})
+        self.assertEqual(check.call_args.args[1], "rocm_device_record.py/rocm-device")
+
+    def test_build_env_errors_are_recorded_and_fail_the_run(self):
+        with patch.object(recorder, "isa_flag_errors", return_value=["rocm_device_record.py/rocm-device: RUSTFLAGS contains target-cpu/target-feature; unset it"]):
+            build_env = recorder.build_env_result()
+        self.assertFalse(build_env["passed"])
+        self.assertEqual(len(build_env["errors"]), 1)
+        code, record = self._record(
+            f"print({PASSING!r})",
+            env_patch={"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-cpu=native"},
+            real_build_env=True,
+        )
+        self.assertEqual(code, 1)
+        self.assertFalse(record["passed"])
+        self.assertFalse(record["check_build_env"]["passed"])
+        self.assertTrue(any("build-env guard failed" in p for p in record["problems"]))
 
     def test_gfx_target_accepts_both_rocm_machines_and_rejects_others(self):
         self.assertEqual(recorder.gfx_target({"gfx_targets": ["gfx1150"]}), "gfx1150")
@@ -77,28 +93,56 @@ class RocmDeviceRecordTests(unittest.TestCase):
             ["/nonexistent/hiptensor-0ce76be/lib/libhiptensor.so.1", "/nonexistent/rocm-7.2.1/lib/librocblas.so.5"],
         )
 
-    def _record(self, script):
-        with tempfile.TemporaryDirectory() as directory, patch.object(
-            recorder, "device_description", return_value={"gfx_targets": ["gfx1150"]}
-        ), patch("sys.stdout"):
+    def _record(self, script, env_patch=None, real_build_env=False):
+        environment = {k: v for k, v in os.environ.items() if "RUSTFLAGS" not in k.upper()}
+        if env_patch:
+            environment.update(env_patch)
+        patches = [
+            patch.object(recorder, "device_description", return_value={"gfx_targets": ["gfx1150"]}),
+            patch("sys.stdout"),
+            patch.dict(os.environ, environment, clear=True),
+        ]
+        if not real_build_env:
+            patches.append(patch.object(recorder, "isa_flag_errors", return_value=[]))
+        from contextlib import ExitStack
+
+        with ExitStack() as stack, tempfile.TemporaryDirectory() as directory:
+            for active in patches:
+                stack.enter_context(active)
             output = Path(directory, "record.json")
             code = recorder.main(["--output", str(output), "--", sys.executable, "-c", script])
             return code, json.loads(output.read_text())
 
     def test_record_is_written_for_a_passing_run(self):
-        code, record = self._record(f"print({PASSING!r})")
+        with patch.object(recorder, "worktree_dirty", return_value=False), patch.dict(
+            os.environ, {"ROCM_DEVICE_CLEAN_CLONE": "1"}
+        ):
+            code, record = self._record(f"print({PASSING!r})")
         self.assertEqual(code, 0)
         self.assertTrue(record["passed"])
         self.assertEqual(record["gfx_target"], "gfx1150")
         self.assertEqual(record["nextest_summary"]["run"], 11)
         self.assertEqual(len(record["tests"]), 11)
-        self.assertTrue(record["check_build_env"]["passed"])
+        self.assertEqual(record["check_build_env"], {"lane": "rocm_device_record.py/rocm-device", "passed": True, "errors": []})
         self.assertEqual(record["device"], {"gfx_targets": ["gfx1150"]})
         self.assertIn("head_sha", record)
-        self.assertIn("clean_clone", record)
+        self.assertTrue(record["clean_clone"])
+
+    def test_clean_clone_requires_both_a_clean_tree_and_the_job_marker(self):
+        with patch.dict(os.environ, {"ROCM_DEVICE_CLEAN_CLONE": "0"}):
+            _, record = self._record(f"print({PASSING!r})")
+        self.assertFalse(record["clean_clone"])
+        with patch.object(recorder, "worktree_dirty", return_value=True), patch.dict(
+            os.environ, {"ROCM_DEVICE_CLEAN_CLONE": "1"}
+        ):
+            _, record = self._record(f"print({PASSING!r})")
+        self.assertTrue(record["worktree_dirty"])
+        self.assertFalse(record["clean_clone"])
 
     def test_gfx1151_is_accepted_and_recorded(self):
-        with patch.object(recorder, "device_description", return_value={"gfx_targets": ["gfx1151"]}), patch("sys.stdout"):
+        with patch.object(recorder, "device_description", return_value={"gfx_targets": ["gfx1151"]}), patch("sys.stdout"), patch.object(
+            recorder, "isa_flag_errors", return_value=[]
+        ):
             with tempfile.TemporaryDirectory() as directory:
                 output = Path(directory, "record.json")
                 code = recorder.main(["--output", str(output), "--", sys.executable, "-c", f"print({PASSING!r})"])
@@ -113,14 +157,13 @@ class RocmDeviceRecordTests(unittest.TestCase):
         self.assertFalse(record["passed"])
         self.assertEqual(record["problems"][0], "command exited with 100")
 
-    def test_missing_test_lines_or_build_env_guard_are_problems(self):
+    def test_missing_test_lines_are_problems(self):
         output = (
             "     Summary [   0.010s] 1 tests run: 1 passed, 0 skipped\n"
         )
         code, record = self._record(f"print({output!r})")
         self.assertEqual(code, 1)
         self.assertIn("no per-test result lines in the output", record["problems"])
-        self.assertIn("no build-env guard line in the output", record["problems"])
 
 
 if __name__ == "__main__":
