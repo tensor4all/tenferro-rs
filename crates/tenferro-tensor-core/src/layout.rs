@@ -5,18 +5,6 @@ use crate::{
 };
 use strided_view::is_injective_layout;
 
-#[allow(dead_code)]
-pub(crate) fn reachable_offset_range(
-    shape: &[usize],
-    strides: &[isize],
-    offset: isize,
-) -> Result<Option<(isize, isize)>> {
-    match reachable::reachable_offset_range(shape, strides, offset) {
-        None => Err(ValidationError::IntegerOverflow),
-        Some(range) => Ok(range),
-    }
-}
-
 pub(crate) fn validate_reachable_bounds(
     shape: &[usize],
     strides: &[isize],

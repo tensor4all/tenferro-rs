@@ -25,7 +25,7 @@ name = "tenferro_tensor"
 # so a normal build never sees them or their proc-macro crate. The proof itself
 # lives in `ext/proofs/split-ranges` (#2682).
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(creusot)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(creusot)', 'cfg(kani)'] }
 
 [features]
 default = []

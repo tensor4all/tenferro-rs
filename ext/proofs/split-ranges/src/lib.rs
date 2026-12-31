@@ -45,12 +45,15 @@
 //!
 //! Proved: `reachable::reachable_offset_range` returns no range for an empty
 //! view (checked before any arithmetic), otherwise on success its endpoints
-//! are the exact minimum and maximum reachable offsets over valid indices, and
+//! are the exact minimum and maximum of
+//! `offset + Σ index[i] * stride[i]` over valid index vectors (attained by the
+//! per-axis endpoint choices and bounding every valid index vector), and
 //! failure is reported exactly when a checked conversion, product or addition
 //! cannot be represented in `isize`. `reachable::validate_reachable_bounds`
 //! requires `0 <= offset <= buffer_len` for empty views and
 //! `0 <= min <= max < buffer_len` for nonempty views, with overflow reported
-//! before the bound decision.
+//! before the bound decision. Both functions have contract clients so a
+//! deleted or weakened contract fails `cargo creusot`.
 //!
 //! Not proved: the `Result` adapters and the rank check before zipping in
 //! `layout.rs` (ordinary tests in

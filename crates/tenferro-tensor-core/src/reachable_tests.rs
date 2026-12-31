@@ -6,20 +6,8 @@ use super::{layout, reachable, DynRank, StrideVec, TensorLayout, ValidationError
 
 const MAX_ISIZE: usize = isize::MAX as usize;
 
-fn helper(
-    shape: &[usize],
-    strides: &[isize],
-    offset: isize,
-) -> Option<Option<(isize, isize)>> {
+fn helper(shape: &[usize], strides: &[isize], offset: isize) -> Option<Option<(isize, isize)>> {
     reachable::reachable_offset_range(shape, strides, offset)
-}
-
-fn wrapper(
-    shape: &[usize],
-    strides: &[isize],
-    offset: isize,
-) -> Result<Option<(isize, isize)>, ValidationError> {
-    layout::reachable_offset_range(shape, strides, offset)
 }
 
 /// Enumerate every valid index vector of a small layout and return its exact
@@ -88,10 +76,9 @@ fn small_layouts_match_exhaustive_index_enumeration() {
     ];
     for &(shape, strides, offset) in cases {
         let expected = enumerate_reachable(shape, strides, offset);
-        assert_eq!(helper(shape, strides, offset), Some(expected), "{shape:?}/{strides:?} offset {offset}");
         assert_eq!(
-            wrapper(shape, strides, offset),
-            Ok(expected),
+            helper(shape, strides, offset),
+            Some(expected),
             "{shape:?}/{strides:?} offset {offset}"
         );
     }
@@ -112,10 +99,7 @@ fn overflow_is_reported_for_conversion_product_and_additions() {
     assert_eq!(helper(&[3], &[isize::MAX], 0), None);
     assert_eq!(helper(&[3], &[isize::MIN], 0), None);
     // `isize::MIN` itself is representable when the multiplier is one.
-    assert_eq!(
-        helper(&[2], &[isize::MIN], 0),
-        Some(Some((isize::MIN, 0)))
-    );
+    assert_eq!(helper(&[2], &[isize::MIN], 0), Some(Some((isize::MIN, 0))));
     // Adding a negative delta below isize::MIN overflows.
     assert_eq!(helper(&[2], &[isize::MIN], -1), None);
     assert_eq!(helper(&[2], &[-1], isize::MIN), None);
@@ -130,10 +114,9 @@ fn overflow_is_reported_for_conversion_product_and_additions() {
         (&[2][..], &[-1][..], isize::MIN),
         (&[2][..], &[1][..], isize::MAX),
     ] {
-        assert_eq!(helper(shape, strides, offset), None, "{shape:?}/{strides:?} offset {offset}");
         assert_eq!(
-            wrapper(shape, strides, offset),
-            Err(ValidationError::IntegerOverflow),
+            helper(shape, strides, offset),
+            None,
             "{shape:?}/{strides:?} offset {offset}"
         );
     }
@@ -148,10 +131,13 @@ fn empty_views_return_no_range_before_any_checked_arithmetic() {
         (&[0, usize::MAX][..], &[1, isize::MAX][..], 0),
         (&[usize::MAX, 0][..], &[isize::MAX, 1][..], 0),
         (&[MAX_ISIZE + 2, 0][..], &[1, 1][..], 0),
-        (&[3, 0, 2][..], &[isize::MAX, isize::MAX, isize::MAX][..], isize::MIN),
+        (
+            &[3, 0, 2][..],
+            &[isize::MAX, isize::MAX, isize::MAX][..],
+            isize::MIN,
+        ),
     ] {
         assert_eq!(helper(shape, strides, offset), Some(None));
-        assert_eq!(wrapper(shape, strides, offset), Ok(None));
     }
 }
 
@@ -188,15 +174,33 @@ fn validate_reachable_bounds_enforces_the_rank_check_and_exact_bounds() {
         Err(ValidationError::ViewOutOfBounds)
     );
     // Rank zero has one reachable offset, which still needs room in the buffer.
-    assert_eq!(layout::validate_reachable_bounds(&[], &[], 0, 0), Err(ValidationError::ViewOutOfBounds));
+    assert_eq!(
+        layout::validate_reachable_bounds(&[], &[], 0, 0),
+        Err(ValidationError::ViewOutOfBounds)
+    );
     assert_eq!(layout::validate_reachable_bounds(&[], &[], 0, 1), Ok(()));
-    assert_eq!(layout::validate_reachable_bounds(&[], &[], -1, 1), Err(ValidationError::ViewOutOfBounds));
+    assert_eq!(
+        layout::validate_reachable_bounds(&[], &[], -1, 1),
+        Err(ValidationError::ViewOutOfBounds)
+    );
 
     // Empty view: `0 <= offset <= buffer_len`, so offset == buffer_len is valid.
-    assert_eq!(layout::validate_reachable_bounds(&[0, 3], &[1, 1], 0, 0), Ok(()));
-    assert_eq!(layout::validate_reachable_bounds(&[0, 3], &[1, 1], 4, 4), Ok(()));
-    assert_eq!(layout::validate_reachable_bounds(&[0, 3], &[1, 1], 5, 4), Err(ValidationError::ViewOutOfBounds));
-    assert_eq!(layout::validate_reachable_bounds(&[0, 3], &[1, 1], -1, 4), Err(ValidationError::ViewOutOfBounds));
+    assert_eq!(
+        layout::validate_reachable_bounds(&[0, 3], &[1, 1], 0, 0),
+        Ok(())
+    );
+    assert_eq!(
+        layout::validate_reachable_bounds(&[0, 3], &[1, 1], 4, 4),
+        Ok(())
+    );
+    assert_eq!(
+        layout::validate_reachable_bounds(&[0, 3], &[1, 1], 5, 4),
+        Err(ValidationError::ViewOutOfBounds)
+    );
+    assert_eq!(
+        layout::validate_reachable_bounds(&[0, 3], &[1, 1], -1, 4),
+        Err(ValidationError::ViewOutOfBounds)
+    );
     // Empty views skip arithmetic overflow entirely.
     assert_eq!(
         layout::validate_reachable_bounds(&[usize::MAX, 0], &[isize::MAX, isize::MAX], 4, 4),
@@ -220,7 +224,17 @@ fn validate_reachable_bounds_enforces_the_rank_check_and_exact_bounds() {
 
 #[test]
 fn public_layout_validation_matches_exhaustive_enumeration() {
-    for shape in [vec![], vec![0], vec![1], vec![2], vec![3], vec![0, 2], vec![2, 0], vec![2, 2], vec![2, 3]] {
+    for shape in [
+        vec![],
+        vec![0],
+        vec![1],
+        vec![2],
+        vec![3],
+        vec![0, 2],
+        vec![2, 0],
+        vec![2, 2],
+        vec![2, 3],
+    ] {
         let stride_options: Vec<Vec<isize>> = match shape.len() {
             0 => vec![vec![]],
             1 => (-2isize..=2).map(|s| vec![s]).collect(),

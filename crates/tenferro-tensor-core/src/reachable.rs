@@ -98,12 +98,7 @@ fn reachable_max(shape: Seq<usize>, strides: Seq<isize>, offset: Int, n: Int) ->
 /// final endpoints fit in `isize`.
 #[cfg(creusot)]
 #[logic(open(self))]
-fn representable_bounds(
-    shape: Seq<usize>,
-    strides: Seq<isize>,
-    offset: Int,
-    n: Int,
-) -> bool {
+fn representable_bounds(shape: Seq<usize>, strides: Seq<isize>, offset: Int, n: Int) -> bool {
     pearlite! {
         (forall<i> 0 <= i && i < n ==> shape[i]@ >= 1)
         && (forall<i> 0 <= i && i < n ==> shape[i]@ - 1 <= isize::MAX@)
@@ -125,6 +120,61 @@ fn all_nonzero(shape: Seq<usize>) -> bool {
     }
 }
 
+/// A sequence is a complete valid index vector for `shape`.
+#[cfg(creusot)]
+#[logic(open(self))]
+fn valid_indices(shape: Seq<usize>, indices: Seq<Int>) -> bool {
+    pearlite! {
+        indices.len() == shape.len()
+        && forall<i> 0 <= i && i < shape.len() ==> 0 <= indices[i] && indices[i] < shape[i]@
+    }
+}
+
+/// A sequence is a valid index prefix of length `n`.
+#[cfg(creusot)]
+#[logic(open(self))]
+fn valid_prefix(shape: Seq<usize>, indices: Seq<Int>, n: Int) -> bool {
+    pearlite! {
+        n <= indices.len()
+        && forall<i> 0 <= i && i < n ==> 0 <= indices[i] && indices[i] < shape[i]@
+    }
+}
+
+/// Mathematical offset reached by an index vector over the first `n` axes.
+#[cfg(creusot)]
+#[logic(open(self))]
+#[variant(n)]
+fn index_offset(strides: Seq<isize>, indices: Seq<Int>, offset: Int, n: Int) -> Int {
+    pearlite! {
+        if n <= 0 {
+            offset
+        } else {
+            index_offset(strides, indices, offset, n - 1)
+                + indices[n - 1] * strides[n - 1]@
+        }
+    }
+}
+
+/// Index vector choosing the minimizing endpoint on every axis.
+#[cfg(creusot)]
+#[logic(open(self))]
+fn min_indices(shape: Seq<usize>, strides: Seq<isize>) -> Seq<Int> {
+    pearlite! {
+        Seq::create(shape.len(), |i: Int|
+            if strides[i]@ < 0 { shape[i]@ - 1 } else { 0 })
+    }
+}
+
+/// Index vector choosing the maximizing endpoint on every axis.
+#[cfg(creusot)]
+#[logic(open(self))]
+fn max_indices(shape: Seq<usize>, strides: Seq<isize>) -> Seq<Int> {
+    pearlite! {
+        Seq::create(shape.len(), |i: Int|
+            if strides[i]@ > 0 { shape[i]@ - 1 } else { 0 })
+    }
+}
+
 /// Lemma: the reachable minimum is non-increasing as more axes are added.
 #[cfg(creusot)]
 #[logic]
@@ -132,13 +182,7 @@ fn all_nonzero(shape: Seq<usize>) -> bool {
 #[requires(all_nonzero(shape))]
 #[ensures(reachable_min(shape, strides, offset, n) <= reachable_min(shape, strides, offset, k))]
 #[variant(n - k)]
-fn reachable_min_monotone(
-    shape: Seq<usize>,
-    strides: Seq<isize>,
-    offset: Int,
-    k: Int,
-    n: Int,
-) {
+fn reachable_min_monotone(shape: Seq<usize>, strides: Seq<isize>, offset: Int, k: Int, n: Int) {
     pearlite! {
         if k < n {
             reachable_min_monotone(shape, strides, offset, k, n - 1);
@@ -154,18 +198,90 @@ fn reachable_min_monotone(
 #[requires(all_nonzero(shape))]
 #[ensures(reachable_max(shape, strides, offset, n) >= reachable_max(shape, strides, offset, k))]
 #[variant(n - k)]
-fn reachable_max_monotone(
-    shape: Seq<usize>,
-    strides: Seq<isize>,
-    offset: Int,
-    k: Int,
-    n: Int,
-) {
+fn reachable_max_monotone(shape: Seq<usize>, strides: Seq<isize>, offset: Int, k: Int, n: Int) {
     pearlite! {
         if k < n {
             reachable_max_monotone(shape, strides, offset, k, n - 1);
             // axis_max_delta(shape[n-1], strides[n-1]) >= 0
         }
+    }
+}
+
+/// Lemma: the minimizing index vector attains `reachable_min`.
+#[cfg(creusot)]
+#[logic]
+#[requires(0 <= n && n <= shape.len())]
+#[requires(all_nonzero(shape))]
+#[ensures(index_offset(strides, min_indices(shape, strides), offset, n)
+    == reachable_min(shape, strides, offset, n))]
+#[variant(n)]
+fn min_indices_attain(shape: Seq<usize>, strides: Seq<isize>, offset: Int, n: Int) {
+    pearlite! {
+        if n > 0 {
+            min_indices_attain(shape, strides, offset, n - 1);
+        }
+    }
+}
+
+/// Lemma: the maximizing index vector attains `reachable_max`.
+#[cfg(creusot)]
+#[logic]
+#[requires(0 <= n && n <= shape.len())]
+#[requires(all_nonzero(shape))]
+#[ensures(index_offset(strides, max_indices(shape, strides), offset, n)
+    == reachable_max(shape, strides, offset, n))]
+#[variant(n)]
+fn max_indices_attain(shape: Seq<usize>, strides: Seq<isize>, offset: Int, n: Int) {
+    pearlite! {
+        if n > 0 {
+            max_indices_attain(shape, strides, offset, n - 1);
+        }
+    }
+}
+
+/// Lemma: every valid index vector stays between `reachable_min` and
+/// `reachable_max`.
+#[cfg(creusot)]
+#[logic]
+#[requires(0 <= n && n <= shape.len())]
+#[requires(all_nonzero(shape))]
+#[ensures(forall<indices: Seq<Int>> valid_prefix(shape, indices, n)
+    ==> reachable_min(shape, strides, offset, n)
+            <= index_offset(strides, indices, offset, n)
+        && index_offset(strides, indices, offset, n)
+            <= reachable_max(shape, strides, offset, n))]
+#[variant(n)]
+fn index_offset_bounded(shape: Seq<usize>, strides: Seq<isize>, offset: Int, n: Int) {
+    pearlite! {
+        if n > 0 {
+            index_offset_bounded(shape, strides, offset, n - 1);
+        }
+    }
+}
+
+/// Full success condition: representable checked arithmetic and exact minimum
+/// and maximum reachable offsets over every valid index vector.
+#[cfg(creusot)]
+#[logic(open(self))]
+fn exact_reachable_bounds(
+    shape: Seq<usize>,
+    strides: Seq<isize>,
+    offset: Int,
+    min: Int,
+    max: Int,
+) -> bool {
+    pearlite! {
+        all_nonzero(shape)
+        && representable_bounds(shape, strides, offset, shape.len())
+        && min == reachable_min(shape, strides, offset, shape.len())
+        && max == reachable_max(shape, strides, offset, shape.len())
+        && valid_indices(shape, min_indices(shape, strides))
+        && valid_indices(shape, max_indices(shape, strides))
+        && index_offset(strides, min_indices(shape, strides), offset, shape.len()) == min
+        && index_offset(strides, max_indices(shape, strides), offset, shape.len()) == max
+        && forall<indices: Seq<Int>> valid_indices(shape, indices)
+            ==> min <= index_offset(strides, indices, offset, shape.len())
+                && index_offset(strides, indices, offset, shape.len()) <= max
     }
 }
 
@@ -204,10 +320,8 @@ fn has_zero(shape: &[usize]) -> bool {
     creusot,
     creusot_std::macros::ensures(match result {
         Some(None) => exists<i> 0 <= i && i < shape@.len() && shape@[i]@ == 0,
-        Some(Some((min, max))) => all_nonzero(shape@)
-            && representable_bounds(shape@, strides@, offset@, shape@.len())
-            && min@ == reachable_min(shape@, strides@, offset@, shape@.len())
-            && max@ == reachable_max(shape@, strides@, offset@, shape@.len()),
+        Some(Some((min, max))) => exact_reachable_bounds(
+            shape@, strides@, offset@, min@, max@),
         None => all_nonzero(shape@)
             && !representable_bounds(shape@, strides@, offset@, shape@.len()),
     })
@@ -309,7 +423,8 @@ pub(crate) fn reachable_offset_range(
                         proof_assert! {
                             reachable_min_monotone(
                                 shape@, strides@, offset@, index@ + 1, shape@.len());
-                        }
+                            reachable_min(shape@, strides@, offset@, shape@.len()) < isize::MIN@
+                        };
                     }
                     return None;
                 }
@@ -330,7 +445,8 @@ pub(crate) fn reachable_offset_range(
                         proof_assert! {
                             reachable_max_monotone(
                                 shape@, strides@, offset@, index@ + 1, shape@.len());
-                        }
+                            reachable_max(shape@, strides@, offset@, shape@.len()) > isize::MAX@
+                        };
                     }
                     return None;
                 }
@@ -341,6 +457,15 @@ pub(crate) fn reachable_offset_range(
             shape@, strides@, offset@, index@ + 1));
         index += 1;
     }
+    #[cfg(creusot)]
+    proof_assert! {
+        valid_indices(shape@, min_indices(shape@, strides@));
+        valid_indices(shape@, max_indices(shape@, strides@));
+        min_indices_attain(shape@, strides@, offset@, shape@.len());
+        max_indices_attain(shape@, strides@, offset@, shape@.len());
+        index_offset_bounded(shape@, strides@, offset@, shape@.len());
+        exact_reachable_bounds(shape@, strides@, offset@, min@, max@)
+    };
     Some(Some((min, max)))
 }
 
@@ -417,10 +542,8 @@ pub(crate) fn validate_reachable_bounds(
     creusot,
     creusot_std::macros::ensures(match result {
         Some(None) => exists<i> 0 <= i && i < shape@.len() && shape@[i]@ == 0,
-        Some(Some((min, max))) => all_nonzero(shape@)
-            && representable_bounds(shape@, strides@, offset@, shape@.len())
-            && min@ == reachable_min(shape@, strides@, offset@, shape@.len())
-            && max@ == reachable_max(shape@, strides@, offset@, shape@.len()),
+        Some(Some((min, max))) => exact_reachable_bounds(
+            shape@, strides@, offset@, min@, max@),
         None => all_nonzero(shape@)
             && !representable_bounds(shape@, strides@, offset@, shape@.len()),
     })
@@ -432,4 +555,38 @@ fn reachable_offset_range_contract_client(
     offset: isize,
 ) -> Option<Option<(isize, isize)>> {
     reachable_offset_range(shape, strides, offset)
+}
+
+/// Proof client that re-states the full contract of
+/// [`validate_reachable_bounds`]. A mutant that lets a nonempty view reach
+/// exactly `buffer_len` fails to establish this client's postcondition.
+#[cfg(creusot)]
+#[cfg_attr(creusot, creusot_std::macros::requires(shape@.len() == strides@.len()))]
+#[cfg_attr(
+    creusot,
+    creusot_std::macros::ensures(match result {
+        Some(true) => ((exists<i> 0 <= i && i < shape@.len() && shape@[i]@ == 0)
+                && offset@ >= 0 && offset@ <= buffer_len@)
+            || (all_nonzero(shape@)
+                && representable_bounds(shape@, strides@, offset@, shape@.len())
+                && reachable_min(shape@, strides@, offset@, shape@.len()) >= 0
+                && reachable_max(shape@, strides@, offset@, shape@.len()) < buffer_len@),
+        Some(false) => ((exists<i> 0 <= i && i < shape@.len() && shape@[i]@ == 0)
+                && (offset@ < 0 || offset@ > buffer_len@))
+            || (all_nonzero(shape@)
+                && representable_bounds(shape@, strides@, offset@, shape@.len())
+                && (reachable_min(shape@, strides@, offset@, shape@.len()) < 0
+                    || reachable_max(shape@, strides@, offset@, shape@.len()) >= buffer_len@)),
+        None => all_nonzero(shape@)
+            && !representable_bounds(shape@, strides@, offset@, shape@.len()),
+    })
+)]
+#[allow(dead_code)]
+fn validate_reachable_bounds_contract_client(
+    shape: &[usize],
+    strides: &[isize],
+    offset: isize,
+    buffer_len: usize,
+) -> Option<bool> {
+    validate_reachable_bounds(shape, strides, offset, buffer_len)
 }

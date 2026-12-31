@@ -9,8 +9,10 @@ name: Creusot proofs
 #
 # The same harness proves tensor-core's exact element counts (#3244):
 # `crates/tenferro-tensor-core/src/shape_count.rs`, behind the `Result`
-# adapters in that crate's `lib.rs`, and its compact column-major stride
-# arithmetic (#3482 part 1): `crates/tenferro-tensor-core/src/strides.rs`.
+# adapters in that crate's `lib.rs`, its compact column-major stride
+# arithmetic (#3482 part 1): `crates/tenferro-tensor-core/src/strides.rs`, and
+# its reachable-offset and storage-bound arithmetic (#3482 part 2):
+# `crates/tenferro-tensor-core/src/reachable.rs`.
 #
 # Non-blocking on purpose: the prover toolchain is a pinned nightly plus an opam
 # switch, so a red proof job informs a PR rather than gating it.
@@ -158,6 +160,40 @@ jobs:
           if cargo creusot > "${RUNNER_TEMP}/mutant.log" 2>&1; then
             cat "${RUNNER_TEMP}/mutant.log"
             echo "::error::the mutant with a wrong prefix update was proved"
+            exit 1
+          fi
+          tail -n 60 "${RUNNER_TEMP}/mutant.log"
+          git checkout -- "${src}"
+          cargo creusot
+
+      # #3482 part 2: the reachable-bounds contract is stated against the
+      # exact index-sum model and the strict nonempty storage bound. The
+      # proof clients in `reachable.rs` make `cargo creusot` reject a deleted
+      # or weakened callee contract.
+      - name: The reachable-bounds contract still states the exact extrema and bounds
+        working-directory: ext/proofs/split-ranges
+        run: |
+          set -euo pipefail
+          coma=verif/tenferro_split_proofs_rlib/reachable
+          src=../../../crates/tenferro-tensor-core/src/reachable.rs
+          grep -qF "exact_reachable_bounds" "${coma}/reachable_offset_range.coma"
+          grep -qF "valid_indices shape (min_indices shape strides)" "${coma}/reachable_offset_range.coma"
+          grep -qF "index_offset" "${coma}/reachable_offset_range.coma"
+          grep -qF "exact_reachable_bounds" "${coma}/validate_reachable_bounds.coma"
+          grep -qF "reachable_max(shape@, strides@, offset@, shape@.len()) < buffer_len@" "${src}"
+
+      # A mutant letting a nonempty view reach exactly buffer_len must fail:
+      # the contract requires `max < buffer_len`.
+      - name: A mutant allowing a nonempty view to reach exactly buffer_len is rejected
+        working-directory: ext/proofs/split-ranges
+        run: |
+          set -euo pipefail
+          src=../../../crates/tenferro-tensor-core/src/reachable.rs
+          sed -i 's/                    Ok(max) => Some(max < buffer_len),/                    Ok(max) => Some(max <= buffer_len),/' "${src}"
+          grep -qF "Ok(max) => Some(max <= buffer_len)," "${src}"
+          if cargo creusot > "${RUNNER_TEMP}/mutant.log" 2>&1; then
+            cat "${RUNNER_TEMP}/mutant.log"
+            echo "::error::the mutant allowing max == buffer_len was proved"
             exit 1
           fi
           tail -n 60 "${RUNNER_TEMP}/mutant.log"
