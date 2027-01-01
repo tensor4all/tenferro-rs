@@ -96,6 +96,10 @@ mod host;
 mod indexing;
 mod map;
 mod norm;
+#[cfg(feature = "path-counters")]
+pub mod path_counters;
+#[cfg(not(feature = "path-counters"))]
+mod path_counters;
 mod random;
 mod reduce;
 mod softmax;

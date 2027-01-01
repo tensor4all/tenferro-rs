@@ -174,12 +174,39 @@ pub(crate) fn write_target<T: Element>(
     Ok(())
 }
 
+/// Writes a contiguous target directly as a flat slice without copying dims or
+/// strides.
+///
+/// The caller must ensure `y.layout().is_contiguous()` and that `write`
+/// initializes every slot of the slice it receives.
+#[inline]
+pub(crate) fn write_contiguous_target<T: Element>(
+    y: &mut Target<'_>,
+    write: impl FnOnce(&mut [MaybeUninit<T>]),
+) -> Result<(), Error> {
+    debug_assert!(y.layout().is_contiguous());
+    if y.is_fresh() {
+        let mut guard = y.acquire_fresh::<T>()?;
+        write(guard.as_mut_slice());
+        // SAFETY (K2): `write` filled every slot of the contiguous target.
+        unsafe { guard.finish() };
+    } else {
+        let mut guard = y.acquire_mut::<T>()?;
+        // SAFETY: `write` fills every slot before `guard.finish()`.
+        let values = unsafe { uninit_slice(guard.as_mut_slice()) };
+        write(values);
+        // SAFETY (K2): `write` filled every slot of the contiguous target.
+        unsafe { guard.finish() };
+    }
+    Ok(())
+}
+
 /// Runs a host kernel with the CPU token when the engine is a CPU engine, and
 /// with the serial token for a generic host device.
-pub(crate) fn with_host_exec(
+pub(crate) fn with_host_exec<R>(
     e: &mut Execution<'_>,
-    kernel: impl FnOnce(Exec<'_>) -> Result<(), Error>,
-) -> Result<(), Error> {
+    kernel: impl FnOnce(Exec<'_>) -> Result<R, Error>,
+) -> Result<R, Error> {
     if e.cpu().is_some() {
         return e.with_exec(|exec, _| kernel(exec));
     }

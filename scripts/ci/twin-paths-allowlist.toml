@@ -1845,3 +1845,17 @@ kind = "dead"
 left = "crates/tenferro-cpu-basic/src/lib.rs::erased_raw_strided_uninit_mut"
 issue = "#3481"
 reason = "Retained `#[doc(hidden)] pub unsafe fn` public API of published `tenferro-cpu-basic`; in-tree callers moved to `ErasedRawStridedUninitMut::from_uninit_slice` in #3481. Deleting it needs owner approval by PR number."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/analytic.rs::expm1_elem"
+right = "crates/tenferro-ops/src/analytic.rs::expm1"
+issue = "#3453"
+reason = "One-route stage-2 `tenferro-ops` keeps its own small-argument complex `expm1` scalar formula independent of legacy `tenferro-cpu/src/analytic.rs`, which stage 7 of #3453 deletes. Splitting `AnalyticElem` into per-op methods exposed this pre-existing formula as a standalone function."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/analytic.rs::log1p_elem"
+right = "crates/tenferro-ops/src/analytic.rs::log1p"
+issue = "#3453"
+reason = "One-route stage-2 `tenferro-ops` keeps its own small-argument complex `log1p` scalar formula independent of legacy `tenferro-cpu/src/analytic.rs`, which stage 7 of #3453 deletes. Splitting `AnalyticElem` into per-op methods exposed this pre-existing formula as a standalone function."

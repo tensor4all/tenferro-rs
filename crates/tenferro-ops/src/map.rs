@@ -4,14 +4,20 @@ use std::mem::MaybeUninit;
 
 use num_complex::{Complex32, Complex64};
 use num_traits::Zero;
-use strided_kernel::{Exec, StridedError, StridedView, StridedViewMut};
+use strided_kernel::{KernelStorageElement, StridedError, StridedView, StridedViewMut};
 
-use crate::analytic::{xlogy, AnalyticElem, PowElem};
-use crate::host::{map_strided, read, with_host_exec, write_target, Buf, OperandSpec};
+use crate::analytic::{
+    dispatch_complex_unary, dispatch_real_unary, xlogy, AnalyticElem, ComplexUnaryRunner, PowElem,
+    RealAnalyticElem, RealUnaryRunner,
+};
+use crate::host::{
+    map_strided, read, with_host_exec, write_contiguous_target, write_target, Buf, OperandSpec,
+};
 use tenferro_core::{
+    engine::Execution,
     op::{Call, Dim, Dims, Error, Meta, Metas, Op, Operand, Shapes},
     target::Target,
-    tensor::{DType, TensorError, View},
+    tensor::{DType, Element, TensorError, View},
 };
 
 /// Comparison direction for [`BinaryOp::Compare`].
@@ -538,18 +544,20 @@ impl Op for Map {
         Ok(())
     }
 
+    #[inline]
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
         let (mut e, x, y) = call.open(self)?;
-        with_host_exec(&mut e, |exec| self.run_host(x, y, exec))
+        self.run_host(&mut e, x, y)
     }
 }
 
 impl Map {
+    #[inline]
     fn run_host(
         &self,
+        e: &mut Execution<'_>,
         x: &[Operand<'_>],
         y: &mut [Target<'_>],
-        exec: Exec<'_>,
     ) -> Result<(), Error> {
         let [target] = y else {
             return Err(Error::Shape);
@@ -560,7 +568,7 @@ impl Map {
                     return Err(Error::Shape);
                 };
                 let (view, conj) = read(*operand)?;
-                run_unary(*op, view, conj, target, exec)
+                run_unary(*op, e, view, conj, target)
             }
             MapOp::Binary(op) => {
                 let [a, b] = x else {
@@ -568,7 +576,7 @@ impl Map {
                 };
                 let (a, conj_a) = read(*a)?;
                 let (b, conj_b) = read(*b)?;
-                run_binary(*op, a, conj_a, b, conj_b, target, exec)
+                run_binary(*op, e, a, conj_a, b, conj_b, target)
             }
             MapOp::Ternary(op) => {
                 let [a, b, c] = x else {
@@ -577,21 +585,21 @@ impl Map {
                 let (a, conj_a) = read(*a)?;
                 let (b, conj_b) = read(*b)?;
                 let (c, conj_c) = read(*c)?;
-                run_ternary(*op, a, conj_a, b, conj_b, c, conj_c, target, exec)
+                run_ternary(*op, e, a, conj_a, b, conj_b, c, conj_c, target)
             }
             MapOp::ScaleReal(factor) => {
                 let [operand] = x else {
                     return Err(Error::Shape);
                 };
                 let (view, conj) = read(*operand)?;
-                run_scale_real(*factor, view, conj, target, exec)
+                run_scale_real(*factor, e, view, conj, target)
             }
             MapOp::ScaleComplex(factor) => {
                 let [operand] = x else {
                     return Err(Error::Shape);
                 };
                 let (view, conj) = read(*operand)?;
-                run_scale_complex(*factor, view, conj, target, exec)
+                run_scale_complex(*factor, e, view, conj, target)
             }
             MapOp::Fill(op) => {
                 let [operand] = x else {
@@ -605,12 +613,14 @@ impl Map {
 }
 
 trait ConjElem: Copy + Send + Sync + 'static {
+    const IS_COMPLEX: bool;
     fn conj_elem(self) -> Self;
 }
 
 macro_rules! conj_real {
     ($($ty:ty),* $(,)?) => {$(
         impl ConjElem for $ty {
+            const IS_COMPLEX: bool = false;
             #[inline]
             fn conj_elem(self) -> Self { self }
         }
@@ -618,12 +628,14 @@ macro_rules! conj_real {
 }
 conj_real!(f32, f64, i32, i64, bool);
 impl ConjElem for Complex32 {
+    const IS_COMPLEX: bool = true;
     #[inline]
     fn conj_elem(self) -> Self {
         self.conj()
     }
 }
 impl ConjElem for Complex64 {
+    const IS_COMPLEX: bool = true;
     #[inline]
     fn conj_elem(self) -> Self {
         self.conj()
@@ -768,40 +780,6 @@ impl AbsElem for Complex64 {
     }
 }
 
-trait CompareElem: Copy + Send + Sync + 'static {
-    fn compare(self, rhs: Self, dir: CompareDir) -> bool;
-}
-macro_rules! compare_ordered {
-    ($($ty:ty),* $(,)?) => {$(
-        impl CompareElem for $ty {
-            #[inline]
-            fn compare(self, rhs: Self, dir: CompareDir) -> bool {
-                match dir {
-                    CompareDir::Eq => self == rhs,
-                    CompareDir::Lt => self < rhs,
-                    CompareDir::Le => self <= rhs,
-                    CompareDir::Gt => self > rhs,
-                    CompareDir::Ge => self >= rhs,
-                }
-            }
-        }
-    )*};
-}
-compare_ordered!(f32, f64, i32, i64, bool);
-macro_rules! complex_compare_impl {
-    ($($ty:ty),* $(,)?) => {$(
-        impl CompareElem for $ty {
-            fn compare(self, rhs: Self, dir: CompareDir) -> bool {
-                match dir {
-                    CompareDir::Eq => self == rhs,
-                    _ => unreachable!("complex ordering is refused at inference"),
-                }
-            }
-        }
-    )*};
-}
-complex_compare_impl!(Complex32, Complex64);
-
 trait ScaleRealElem: Copy + Send + Sync + 'static {
     fn factor(value: f64) -> Self;
     fn scale(self, factor: Self) -> Self;
@@ -882,54 +860,336 @@ fn integer_zero_div(op: &'static str) -> Error {
     }))
 }
 
-fn run_unary(
-    op: UnaryOp,
+/// Element count up to which contiguous equal-extent `Map` calls run a direct
+/// slice loop without building strided views or minting a 200-byte `Exec` token.
+/// Measured on Ryzen AI 9 HX 470: the direct loop beats `strided_kernel`
+/// overhead through `n = 1024`, while larger calls (including threaded calls
+/// above `DIRECT_LIMIT`) and strided or broadcast calls stay on
+/// `strided_kernel` for runtime SIMD dispatch and multi-threaded execution.
+const DIRECT_LIMIT: usize = 1024;
+
+#[inline]
+fn is_direct_target(y: &Target<'_>) -> bool {
+    let layout = y.layout();
+    layout.is_contiguous() && layout.span().len() <= DIRECT_LIMIT
+}
+
+#[inline]
+fn is_direct_operand(view: View<'_>, y: &Target<'_>) -> bool {
+    let vl = view.layout();
+    let yl = y.layout();
+    vl.is_contiguous() && vl.dims() == yl.dims()
+}
+
+#[inline]
+fn run_unary_fn<T, O, F>(
+    e: &mut Execution<'_>,
+    input: View<'_>,
+    y: &mut Target<'_>,
+    f: F,
+) -> Result<(), Error>
+where
+    T: Element + KernelStorageElement,
+    O: Element + KernelStorageElement,
+    F: Fn(T) -> O + Send + Sync,
+{
+    if is_direct_target(y) && is_direct_operand(input, y) {
+        crate::path_counters::record_map_direct();
+        let guard = input.map()?;
+        let src = guard.host::<T>()?.data();
+        return write_contiguous_target::<O>(y, |dst| {
+            // INVARIANT: both `input` and `y` are contiguous with equal dims,
+            // so their spans have identical element counts.
+            debug_assert_eq!(dst.len(), src.len());
+            for (slot, &val) in dst.iter_mut().zip(src) {
+                slot.write(f(val));
+            }
+        });
+    }
+    run_unary_strided(e, input, y, f)
+}
+
+#[inline(never)]
+fn run_unary_strided<T, O, F>(
+    e: &mut Execution<'_>,
+    input: View<'_>,
+    y: &mut Target<'_>,
+    f: F,
+) -> Result<(), Error>
+where
+    T: Element + KernelStorageElement,
+    O: Element + KernelStorageElement,
+    F: Fn(T) -> O + Send + Sync,
+{
+    crate::path_counters::record_map_strided();
+    with_host_exec(e, |exec| {
+        let out_dims = Buf::from_slice(y.layout().dims());
+        let guard = input.map()?;
+        let view = guard.host::<T>()?;
+        let spec = OperandSpec::from_view(&view, out_dims.as_slice())?;
+        let src = spec.strided_view()?;
+        write_target::<O>(y, |dest, dims, strides| {
+            let mut dst = StridedViewMut::<MaybeUninit<O>>::new(dest, dims, strides, 0)
+                .map_err(map_strided)?;
+            strided_kernel::map_into(&mut dst, &src, |v| MaybeUninit::new(f(v)), exec)
+                .map_err(map_strided)
+        })
+    })
+}
+
+#[inline]
+fn run_unary_conj<T, O, F>(
+    e: &mut Execution<'_>,
     input: View<'_>,
     conj: bool,
     y: &mut Target<'_>,
-    exec: Exec<'_>,
-) -> Result<(), Error> {
-    match op {
-        UnaryOp::Abs => run_abs(input, conj, y, exec),
-        UnaryOp::Neg | UnaryOp::Sign | UnaryOp::Conj => run_basic_unary(op, input, conj, y, exec),
-        _ => run_analytic_unary(op, input, conj, y, exec),
+    f: F,
+) -> Result<(), Error>
+where
+    T: Element + KernelStorageElement + ConjElem,
+    O: Element + KernelStorageElement,
+    F: Fn(T) -> O + Send + Sync,
+{
+    if T::IS_COMPLEX && conj {
+        run_unary_fn::<T, O, _>(e, input, y, move |v| f(v.conj_elem()))
+    } else {
+        run_unary_fn::<T, O, _>(e, input, y, f)
     }
 }
 
-fn run_basic_unary(
+#[inline]
+fn run_binary_fn<A, B, O, F>(
+    e: &mut Execution<'_>,
+    a: View<'_>,
+    b: View<'_>,
+    y: &mut Target<'_>,
+    f: F,
+) -> Result<(), Error>
+where
+    A: Element + KernelStorageElement,
+    B: Element + KernelStorageElement,
+    O: Element + KernelStorageElement,
+    F: Fn(A, B) -> O + Send + Sync,
+{
+    if is_direct_target(y) && is_direct_operand(a, y) && is_direct_operand(b, y) {
+        crate::path_counters::record_map_direct();
+        let ga = a.map()?;
+        let gb = b.map()?;
+        let sa = ga.host::<A>()?.data();
+        let sb = gb.host::<B>()?.data();
+        return write_contiguous_target::<O>(y, |dst| {
+            // INVARIANT: `a`, `b`, and `y` are contiguous with equal dims, so
+            // all three spans have identical element counts.
+            debug_assert_eq!(dst.len(), sa.len());
+            debug_assert_eq!(dst.len(), sb.len());
+            for (slot, (&l, &r)) in dst.iter_mut().zip(sa.iter().zip(sb)) {
+                slot.write(f(l, r));
+            }
+        });
+    }
+    run_binary_strided(e, a, b, y, f)
+}
+
+#[inline(never)]
+fn run_binary_strided<A, B, O, F>(
+    e: &mut Execution<'_>,
+    a: View<'_>,
+    b: View<'_>,
+    y: &mut Target<'_>,
+    f: F,
+) -> Result<(), Error>
+where
+    A: Element + KernelStorageElement,
+    B: Element + KernelStorageElement,
+    O: Element + KernelStorageElement,
+    F: Fn(A, B) -> O + Send + Sync,
+{
+    crate::path_counters::record_map_strided();
+    with_host_exec(e, |exec| {
+        let out_dims = Buf::from_slice(y.layout().dims());
+        let ga = a.map()?;
+        let gb = b.map()?;
+        let va = ga.host::<A>()?;
+        let vb = gb.host::<B>()?;
+        let sa = OperandSpec::from_view(&va, out_dims.as_slice())?;
+        let sb = OperandSpec::from_view(&vb, out_dims.as_slice())?;
+        let sa = sa.strided_view()?;
+        let sb = sb.strided_view()?;
+        write_target::<O>(y, |dest, dims, strides| {
+            let mut dst = StridedViewMut::<MaybeUninit<O>>::new(dest, dims, strides, 0)
+                .map_err(map_strided)?;
+            strided_kernel::zip_map2_into(
+                &mut dst,
+                &sa,
+                &sb,
+                |l, r| MaybeUninit::new(f(l, r)),
+                exec,
+            )
+            .map_err(map_strided)
+        })
+    })
+}
+
+#[inline]
+fn run_binary_conj<T, O, F>(
+    e: &mut Execution<'_>,
+    a: View<'_>,
+    conj_a: bool,
+    b: View<'_>,
+    conj_b: bool,
+    y: &mut Target<'_>,
+    f: F,
+) -> Result<(), Error>
+where
+    T: Element + KernelStorageElement + ConjElem,
+    O: Element + KernelStorageElement,
+    F: Fn(T, T) -> O + Send + Sync,
+{
+    if T::IS_COMPLEX {
+        match (conj_a, conj_b) {
+            (false, false) => run_binary_fn::<T, T, O, _>(e, a, b, y, f),
+            (true, false) => {
+                run_binary_fn::<T, T, O, _>(e, a, b, y, move |l, r| f(l.conj_elem(), r))
+            }
+            (false, true) => {
+                run_binary_fn::<T, T, O, _>(e, a, b, y, move |l, r| f(l, r.conj_elem()))
+            }
+            (true, true) => {
+                run_binary_fn::<T, T, O, _>(e, a, b, y, move |l, r| f(l.conj_elem(), r.conj_elem()))
+            }
+        }
+    } else {
+        run_binary_fn::<T, T, O, _>(e, a, b, y, f)
+    }
+}
+
+#[inline]
+fn run_ternary_fn<A, B, C, O, F>(
+    e: &mut Execution<'_>,
+    a: View<'_>,
+    b: View<'_>,
+    c: View<'_>,
+    y: &mut Target<'_>,
+    f: F,
+) -> Result<(), Error>
+where
+    A: Element + KernelStorageElement,
+    B: Element + KernelStorageElement,
+    C: Element + KernelStorageElement,
+    O: Element + KernelStorageElement,
+    F: Fn(A, B, C) -> O + Send + Sync,
+{
+    if is_direct_target(y)
+        && is_direct_operand(a, y)
+        && is_direct_operand(b, y)
+        && is_direct_operand(c, y)
+    {
+        crate::path_counters::record_map_direct();
+        let ga = a.map()?;
+        let gb = b.map()?;
+        let gc = c.map()?;
+        let sa = ga.host::<A>()?.data();
+        let sb = gb.host::<B>()?.data();
+        let sc = gc.host::<C>()?.data();
+        return write_contiguous_target::<O>(y, |dst| {
+            // INVARIANT: `a`, `b`, `c`, and `y` are contiguous with equal dims,
+            // so all four spans have identical element counts.
+            debug_assert_eq!(dst.len(), sa.len());
+            debug_assert_eq!(dst.len(), sb.len());
+            debug_assert_eq!(dst.len(), sc.len());
+            for (slot, ((&va, &vb), &vc)) in dst.iter_mut().zip(sa.iter().zip(sb).zip(sc)) {
+                slot.write(f(va, vb, vc));
+            }
+        });
+    }
+    run_ternary_strided(e, a, b, c, y, f)
+}
+
+#[inline(never)]
+fn run_ternary_strided<A, B, C, O, F>(
+    e: &mut Execution<'_>,
+    a: View<'_>,
+    b: View<'_>,
+    c: View<'_>,
+    y: &mut Target<'_>,
+    f: F,
+) -> Result<(), Error>
+where
+    A: Element + KernelStorageElement,
+    B: Element + KernelStorageElement,
+    C: Element + KernelStorageElement,
+    O: Element + KernelStorageElement,
+    F: Fn(A, B, C) -> O + Send + Sync,
+{
+    crate::path_counters::record_map_strided();
+    with_host_exec(e, |exec| {
+        let out_dims = Buf::from_slice(y.layout().dims());
+        let ga = a.map()?;
+        let gb = b.map()?;
+        let gc = c.map()?;
+        let va = ga.host::<A>()?;
+        let vb = gb.host::<B>()?;
+        let vc = gc.host::<C>()?;
+        let sa = OperandSpec::from_view(&va, out_dims.as_slice())?;
+        let sb = OperandSpec::from_view(&vb, out_dims.as_slice())?;
+        let sc = OperandSpec::from_view(&vc, out_dims.as_slice())?;
+        let sa = sa.strided_view()?;
+        let sb = sb.strided_view()?;
+        let sc = sc.strided_view()?;
+        write_target::<O>(y, |dest, dims, strides| {
+            let mut dst = StridedViewMut::<MaybeUninit<O>>::new(dest, dims, strides, 0)
+                .map_err(map_strided)?;
+            strided_kernel::zip_map3_into(
+                &mut dst,
+                &sa,
+                &sb,
+                &sc,
+                |va, vb, vc| MaybeUninit::new(f(va, vb, vc)),
+                exec,
+            )
+            .map_err(map_strided)
+        })
+    })
+}
+
+#[inline]
+fn run_unary(
     op: UnaryOp,
+    e: &mut Execution<'_>,
     input: View<'_>,
     conj: bool,
     y: &mut Target<'_>,
-    exec: Exec<'_>,
+) -> Result<(), Error> {
+    match op {
+        UnaryOp::Abs => run_abs(e, input, conj, y),
+        UnaryOp::Neg | UnaryOp::Sign | UnaryOp::Conj => run_basic_unary(op, e, input, conj, y),
+        _ => run_analytic_unary(op, e, input, conj, y),
+    }
+}
+
+#[inline]
+fn run_basic_unary(
+    op: UnaryOp,
+    e: &mut Execution<'_>,
+    input: View<'_>,
+    conj: bool,
+    y: &mut Target<'_>,
 ) -> Result<(), Error> {
     macro_rules! arm {
-        ($ty:ty) => {{
-            let out_dims = Buf::from_slice(y.layout().dims());
-            let guard = input.map()?;
-            let view = guard.host::<$ty>()?;
-            let spec = OperandSpec::from_view(&view, out_dims.as_slice())?;
-            let src = spec.strided_view()?;
-            let f = move |value: $ty| {
-                let value = if conj {
-                    <$ty as ConjElem>::conj_elem(value)
-                } else {
-                    value
-                };
-                match op {
-                    UnaryOp::Neg => <$ty as BasicElem>::neg(value),
-                    UnaryOp::Sign => <$ty as BasicElem>::sign(value),
-                    UnaryOp::Conj => <$ty as ConjElem>::conj_elem(value),
-                    _ => unreachable!(),
+        ($ty:ty) => {
+            match op {
+                UnaryOp::Neg => {
+                    run_unary_conj::<$ty, $ty, _>(e, input, conj, y, <$ty as BasicElem>::neg)
                 }
-            };
-            write_target::<$ty>(y, |dest, dims, strides| {
-                let mut dst = StridedViewMut::<MaybeUninit<$ty>>::new(dest, dims, strides, 0)
-                    .map_err(map_strided)?;
-                strided_kernel::map_into(&mut dst, &src, |v| MaybeUninit::new(f(v)), exec)
-                    .map_err(map_strided)
-            })
-        }};
+                UnaryOp::Sign => {
+                    run_unary_conj::<$ty, $ty, _>(e, input, conj, y, <$ty as BasicElem>::sign)
+                }
+                UnaryOp::Conj => {
+                    run_unary_conj::<$ty, $ty, _>(e, input, conj, y, <$ty as ConjElem>::conj_elem)
+                }
+                _ => unreachable!(),
+            }
+        };
     }
     match input.dtype() {
         DType::F32 => arm!(f32),
@@ -942,29 +1202,17 @@ fn run_basic_unary(
     }
 }
 
-fn run_abs(input: View<'_>, conj: bool, y: &mut Target<'_>, exec: Exec<'_>) -> Result<(), Error> {
+#[inline]
+fn run_abs(
+    e: &mut Execution<'_>,
+    input: View<'_>,
+    conj: bool,
+    y: &mut Target<'_>,
+) -> Result<(), Error> {
     macro_rules! arm {
-        ($ty:ty, $out:ty) => {{
-            let out_dims = Buf::from_slice(y.layout().dims());
-            let guard = input.map()?;
-            let view = guard.host::<$ty>()?;
-            let spec = OperandSpec::from_view(&view, out_dims.as_slice())?;
-            let src = spec.strided_view()?;
-            let f = move |value: $ty| {
-                let value = if conj {
-                    <$ty as ConjElem>::conj_elem(value)
-                } else {
-                    value
-                };
-                <$ty as AbsElem>::abs_elem(value)
-            };
-            write_target::<$out>(y, |dest, dims, strides| {
-                let mut dst = StridedViewMut::<MaybeUninit<$out>>::new(dest, dims, strides, 0)
-                    .map_err(map_strided)?;
-                strided_kernel::map_into(&mut dst, &src, |v| MaybeUninit::new(f(v)), exec)
-                    .map_err(map_strided)
-            })
-        }};
+        ($ty:ty, $out:ty) => {
+            run_unary_conj::<$ty, $out, _>(e, input, conj, y, <$ty as AbsElem>::abs_elem)
+        };
     }
     match (input.dtype(), y.dtype()) {
         (DType::F32, DType::F32) => arm!(f32, f32),
@@ -977,178 +1225,268 @@ fn run_abs(input: View<'_>, conj: bool, y: &mut Target<'_>, exec: Exec<'_>) -> R
     }
 }
 
+fn run_real_simd_analytic<T, F>(
+    e: &mut Execution<'_>,
+    op: UnaryOp,
+    input: View<'_>,
+    y: &mut Target<'_>,
+    scalar: F,
+) -> Result<(), Error>
+where
+    T: Element + KernelStorageElement,
+    F: Fn(T) -> T + Send + Sync,
+{
+    if is_direct_target(y) && is_direct_operand(input, y) {
+        crate::path_counters::record_map_direct();
+        let guard = input.map()?;
+        let src = guard.host::<T>()?.data();
+        return write_contiguous_target::<T>(y, |dst| {
+            debug_assert_eq!(dst.len(), src.len());
+            if !crate::analytic::simd_unary(op, src, dst) {
+                for (slot, &val) in dst.iter_mut().zip(src) {
+                    slot.write(scalar(val));
+                }
+            }
+        });
+    }
+    crate::path_counters::record_map_strided();
+    with_host_exec(e, |exec| {
+        let out_dims = Buf::from_slice(y.layout().dims());
+        let guard = input.map()?;
+        let view = guard.host::<T>()?;
+        let spec = OperandSpec::from_view(&view, out_dims.as_slice())?;
+        let src = spec.strided_view()?;
+        write_target::<T>(y, |dest, dims, strides| {
+            let mut dst = StridedViewMut::<MaybeUninit<T>>::new(dest, dims, strides, 0)
+                .map_err(map_strided)?;
+            strided_kernel::map_into_uninit_with_kernel(
+                &mut dst,
+                &src,
+                |src: &[T], dst: &mut [MaybeUninit<T>]| crate::analytic::simd_unary(op, src, dst),
+                &scalar,
+                exec,
+            )
+            .map_err(map_strided)
+        })
+    })
+}
+
 fn run_analytic_unary(
     op: UnaryOp,
+    e: &mut Execution<'_>,
     input: View<'_>,
     conj: bool,
     y: &mut Target<'_>,
-    exec: Exec<'_>,
 ) -> Result<(), Error> {
-    macro_rules! arm {
-        ($ty:ty) => {{
-            let out_dims = Buf::from_slice(y.layout().dims());
-            let guard = input.map()?;
-            let view = guard.host::<$ty>()?;
-            let spec = OperandSpec::from_view(&view, out_dims.as_slice())?;
-            let src = spec.strided_view()?;
-            write_target::<$ty>(y, |dest, dims, strides| {
-                let mut dst = StridedViewMut::<MaybeUninit<$ty>>::new(dest, dims, strides, 0)
-                    .map_err(map_strided)?;
-                let scalar = move |value: $ty| {
-                    let value = if conj {
-                        <$ty as ConjElem>::conj_elem(value)
-                    } else {
-                        value
-                    };
-                    <$ty as AnalyticElem>::apply_unary(op, value)
-                };
-                strided_kernel::map_into_uninit_with_kernel(
-                    &mut dst,
-                    &src,
-                    |src: &[$ty], dst: &mut [MaybeUninit<$ty>]| {
-                        if conj {
-                            false
-                        } else {
-                            crate::analytic::simd_unary(op, src, dst)
-                        }
-                    },
-                    scalar,
-                    exec,
-                )
-                .map_err(map_strided)
-            })
-        }};
+    struct RealRunner<'a, 'b, 'c, 'd> {
+        e: &'a mut Execution<'b>,
+        input: View<'c>,
+        y: &'a mut Target<'d>,
     }
+
+    impl<T: RealAnalyticElem + Element + KernelStorageElement> RealUnaryRunner<T>
+        for RealRunner<'_, '_, '_, '_>
+    {
+        #[inline]
+        fn run_scalar<F: Fn(T) -> T + Send + Sync>(self, f: F) -> Result<(), Error> {
+            run_unary_fn::<T, T, _>(self.e, self.input, self.y, f)
+        }
+
+        #[inline]
+        fn run_simd<F: Fn(T) -> T + Send + Sync>(self, op: UnaryOp, f: F) -> Result<(), Error> {
+            run_real_simd_analytic::<T, _>(self.e, op, self.input, self.y, f)
+        }
+    }
+
+    struct ComplexRunner<'a, 'b, 'c, 'd> {
+        e: &'a mut Execution<'b>,
+        input: View<'c>,
+        conj: bool,
+        y: &'a mut Target<'d>,
+    }
+
+    impl<T: AnalyticElem + Element + KernelStorageElement + ConjElem> ComplexUnaryRunner<T>
+        for ComplexRunner<'_, '_, '_, '_>
+    {
+        #[inline]
+        fn run_scalar<F: Fn(T) -> T + Send + Sync>(self, f: F) -> Result<(), Error> {
+            run_unary_conj::<T, T, _>(self.e, self.input, self.conj, self.y, f)
+        }
+    }
+
     match input.dtype() {
-        DType::F32 => arm!(f32),
-        DType::F64 => arm!(f64),
-        DType::C32 => arm!(Complex32),
-        DType::C64 => arm!(Complex64),
+        DType::F32 => dispatch_real_unary::<f32, _>(op, RealRunner { e, input, y }),
+        DType::F64 => dispatch_real_unary::<f64, _>(op, RealRunner { e, input, y }),
+        DType::C32 => {
+            dispatch_complex_unary::<Complex32, _>(op, ComplexRunner { e, input, conj, y })
+        }
+        DType::C64 => {
+            dispatch_complex_unary::<Complex64, _>(op, ComplexRunner { e, input, conj, y })
+        }
         _ => Err(Error::Unsupported),
     }
 }
 
+fn check_integer_divisor_nonzero<T: Element + KernelStorageElement + Zero + PartialEq>(
+    op: BinaryOp,
+    e: &mut Execution<'_>,
+    b: View<'_>,
+    y: &Target<'_>,
+) -> Result<(), Error> {
+    let name = if matches!(op, BinaryOp::Div) {
+        "div"
+    } else {
+        "rem"
+    };
+    if b.layout().dims().is_empty()
+        || (is_direct_operand(b, y) && b.layout().span().len() <= DIRECT_LIMIT)
+    {
+        let gb = b.map()?;
+        let data = gb.host::<T>()?.data();
+        if data.contains(&T::zero()) {
+            return Err(integer_zero_div(name));
+        }
+        return Ok(());
+    }
+    let has_zero = with_host_exec(e, |exec| {
+        let out_dims = Buf::from_slice(y.layout().dims());
+        let gb = b.map()?;
+        let vb = gb.host::<T>()?;
+        let sb = OperandSpec::from_view(&vb, out_dims.as_slice())?;
+        let sb = sb.strided_view()?;
+        strided_kernel::reduce(
+            &sb,
+            |value: T| value == T::zero(),
+            |left, right| left || right,
+            false,
+            exec,
+        )
+        .map_err(map_strided)
+    })?;
+    if has_zero {
+        return Err(integer_zero_div(name));
+    }
+    Ok(())
+}
+
+#[inline]
 fn run_binary(
     op: BinaryOp,
+    e: &mut Execution<'_>,
     a: View<'_>,
     conj_a: bool,
     b: View<'_>,
     conj_b: bool,
     y: &mut Target<'_>,
-    mut exec: Exec<'_>,
 ) -> Result<(), Error> {
     if matches!(op, BinaryOp::Pow | BinaryOp::Xlogy) {
-        return run_pow_or_xlogy(op, a, conj_a, b, conj_b, y, exec);
+        return run_pow_or_xlogy(op, e, a, conj_a, b, conj_b, y);
     }
     if matches!(op, BinaryOp::Compare(_)) {
-        return run_compare(op, a, conj_a, b, conj_b, y, exec);
+        return run_compare(op, e, a, conj_a, b, conj_b, y);
     }
     if a.dtype() != b.dtype() {
-        return run_promoted_binary(op, a, conj_a, b, conj_b, y, exec);
+        return run_promoted_binary(op, e, a, conj_a, b, conj_b, y);
     }
-    let check_zero =
-        matches!(op, BinaryOp::Div | BinaryOp::Rem) && matches!(a.dtype(), DType::I32 | DType::I64);
-    macro_rules! arm {
-        ($ty:ty) => {{
-            let out_dims = Buf::from_slice(y.layout().dims());
-            let ga = a.map()?;
-            let gb = b.map()?;
-            let va = ga.host::<$ty>()?;
-            let vb = gb.host::<$ty>()?;
-            let sa = OperandSpec::from_view(&va, out_dims.as_slice())?;
-            let sb = OperandSpec::from_view(&vb, out_dims.as_slice())?;
-            let sa = sa.strided_view()?;
-            let sb = sb.strided_view()?;
-            if check_zero {
-                let scalar_zero = if vb.dims().is_empty() {
-                    StridedView::<$ty>::new(vb.data(), vb.dims(), vb.strides(), vb.offset())
-                        .map_err(map_strided)?
-                        .get(&[])
-                        == <$ty as Zero>::zero()
-                } else {
-                    false
-                };
-                let has_zero = if scalar_zero {
-                    true
-                } else {
-                    strided_kernel::reduce(
-                        &sb,
-                        |value: $ty| value == <$ty as Zero>::zero(),
-                        |left, right| left || right,
-                        false,
-                        exec.reborrow(),
-                    )
-                    .map_err(map_strided)?
-                };
-                if has_zero {
-                    return Err(integer_zero_div(if matches!(op, BinaryOp::Div) {
-                        "div"
-                    } else {
-                        "rem"
-                    }));
-                }
+    macro_rules! real_or_int_arm {
+        ($ty:ty, $check_zero:expr) => {{
+            if $check_zero && matches!(op, BinaryOp::Div | BinaryOp::Rem) {
+                check_integer_divisor_nonzero::<$ty>(op, e, b, y)?;
             }
-            let f = move |left: $ty, right: $ty| -> $ty {
-                let left = if conj_a {
-                    <$ty as ConjElem>::conj_elem(left)
-                } else {
-                    left
-                };
-                let right = if conj_b {
-                    <$ty as ConjElem>::conj_elem(right)
-                } else {
-                    right
-                };
-                match op {
-                    BinaryOp::Add => <$ty as BasicElem>::add(left, right),
-                    BinaryOp::Sub => <$ty as BasicElem>::sub(left, right),
-                    BinaryOp::Mul => <$ty as BasicElem>::mul(left, right),
-                    BinaryOp::Div => <$ty as BasicElem>::div(left, right),
-                    BinaryOp::Rem => <$ty as BasicElem>::rem(left, right),
-                    BinaryOp::Maximum => <$ty as BasicElem>::maximum(left, right),
-                    BinaryOp::Minimum => <$ty as BasicElem>::minimum(left, right),
-                    _ => unreachable!(),
+            match op {
+                BinaryOp::Add => {
+                    run_binary_fn::<$ty, $ty, $ty, _>(e, a, b, y, <$ty as BasicElem>::add)
                 }
-            };
-            write_target::<$ty>(y, |dest, dims, strides| {
-                let mut dst = StridedViewMut::<MaybeUninit<$ty>>::new(dest, dims, strides, 0)
-                    .map_err(map_strided)?;
-                strided_kernel::zip_map2_into(
-                    &mut dst,
-                    &sa,
-                    &sb,
-                    |l, r| MaybeUninit::new(f(l, r)),
-                    exec,
-                )
-                .map_err(map_strided)
-            })
+                BinaryOp::Sub => {
+                    run_binary_fn::<$ty, $ty, $ty, _>(e, a, b, y, <$ty as BasicElem>::sub)
+                }
+                BinaryOp::Mul => {
+                    run_binary_fn::<$ty, $ty, $ty, _>(e, a, b, y, <$ty as BasicElem>::mul)
+                }
+                BinaryOp::Div => {
+                    run_binary_fn::<$ty, $ty, $ty, _>(e, a, b, y, <$ty as BasicElem>::div)
+                }
+                BinaryOp::Rem => {
+                    run_binary_fn::<$ty, $ty, $ty, _>(e, a, b, y, <$ty as BasicElem>::rem)
+                }
+                BinaryOp::Maximum => {
+                    run_binary_fn::<$ty, $ty, $ty, _>(e, a, b, y, <$ty as BasicElem>::maximum)
+                }
+                BinaryOp::Minimum => {
+                    run_binary_fn::<$ty, $ty, $ty, _>(e, a, b, y, <$ty as BasicElem>::minimum)
+                }
+                _ => unreachable!(),
+            }
         }};
     }
+    macro_rules! complex_arm {
+        ($ty:ty) => {
+            match op {
+                BinaryOp::Add => run_binary_conj::<$ty, $ty, _>(
+                    e,
+                    a,
+                    conj_a,
+                    b,
+                    conj_b,
+                    y,
+                    <$ty as BasicElem>::add,
+                ),
+                BinaryOp::Sub => run_binary_conj::<$ty, $ty, _>(
+                    e,
+                    a,
+                    conj_a,
+                    b,
+                    conj_b,
+                    y,
+                    <$ty as BasicElem>::sub,
+                ),
+                BinaryOp::Mul => run_binary_conj::<$ty, $ty, _>(
+                    e,
+                    a,
+                    conj_a,
+                    b,
+                    conj_b,
+                    y,
+                    <$ty as BasicElem>::mul,
+                ),
+                BinaryOp::Div => run_binary_conj::<$ty, $ty, _>(
+                    e,
+                    a,
+                    conj_a,
+                    b,
+                    conj_b,
+                    y,
+                    <$ty as BasicElem>::div,
+                ),
+                _ => Err(Error::Unsupported),
+            }
+        };
+    }
     match a.dtype() {
-        DType::F32 => arm!(f32),
-        DType::F64 => arm!(f64),
-        DType::I32 => arm!(i32),
-        DType::I64 => arm!(i64),
-        DType::C32 => arm!(Complex32),
-        DType::C64 => arm!(Complex64),
+        DType::F32 => real_or_int_arm!(f32, false),
+        DType::F64 => real_or_int_arm!(f64, false),
+        DType::I32 => real_or_int_arm!(i32, true),
+        DType::I64 => real_or_int_arm!(i64, true),
+        DType::C32 => complex_arm!(Complex32),
+        DType::C64 => complex_arm!(Complex64),
         _ => Err(Error::Unsupported),
     }
 }
 
 fn run_promoted_binary(
     op: BinaryOp,
+    e: &mut Execution<'_>,
     a: View<'_>,
     conj_a: bool,
     b: View<'_>,
     conj_b: bool,
     y: &mut Target<'_>,
-    exec: Exec<'_>,
 ) -> Result<(), Error> {
     let a_complex = matches!(a.dtype(), DType::C32 | DType::C64);
     if a_complex {
-        run_promoted_complex(op, false, a, conj_a, b, conj_b, y, exec)
+        run_promoted_complex(op, false, e, a, conj_a, b, y)
     } else {
-        run_promoted_complex(op, true, b, conj_b, a, conj_a, y, exec)
+        run_promoted_complex(op, true, e, b, conj_b, a, y)
     }
 }
 
@@ -1158,61 +1496,69 @@ fn run_promoted_binary(
 fn run_promoted_complex(
     op: BinaryOp,
     real_on_left: bool,
+    e: &mut Execution<'_>,
     complex: View<'_>,
     conj_complex: bool,
     real: View<'_>,
-    conj_real: bool,
     y: &mut Target<'_>,
-    exec: Exec<'_>,
 ) -> Result<(), Error> {
-    let out_dims = Buf::from_slice(y.layout().dims());
     macro_rules! arm {
         ($real:ty, $complex:ty) => {{
-            let gr = real.map()?;
-            let gc = complex.map()?;
-            let vr = gr.host::<$real>()?;
-            let vc = gc.host::<$complex>()?;
-            let sr = OperandSpec::from_view(&vr, out_dims.as_slice())?;
-            let sc = OperandSpec::from_view(&vc, out_dims.as_slice())?;
-            let sr = sr.strided_view()?;
-            let sc = sc.strided_view()?;
-            let f = move |real: $real, complex: $complex| -> $complex {
-                let real = if conj_real {
-                    <$real as ConjElem>::conj_elem(real)
-                } else {
-                    real
-                };
-                let real = <$complex>::new(real as _, 0.0);
-                let complex = if conj_complex {
-                    <$complex as ConjElem>::conj_elem(complex)
-                } else {
-                    complex
-                };
-                let (left, right) = if real_on_left {
-                    (real, complex)
-                } else {
-                    (complex, real)
-                };
-                match op {
-                    BinaryOp::Add => <$complex as BasicElem>::add(left, right),
-                    BinaryOp::Sub => <$complex as BasicElem>::sub(left, right),
-                    BinaryOp::Mul => <$complex as BasicElem>::mul(left, right),
-                    BinaryOp::Div => <$complex as BasicElem>::div(left, right),
-                    _ => unreachable!(),
+            let scalar = {
+                let gr = real.map()?;
+                let vr = gr.host::<$real>()?;
+                if !vr.dims().is_empty() {
+                    return Err(Error::Unsupported);
                 }
+                let value =
+                    StridedView::<$real>::new(vr.data(), vr.dims(), vr.strides(), vr.offset())
+                        .map_err(map_strided)?
+                        .get(&[]);
+                <$complex>::new(value, 0.0)
             };
-            write_target::<$complex>(y, |dest, dims, strides| {
-                let mut dst = StridedViewMut::<MaybeUninit<$complex>>::new(dest, dims, strides, 0)
-                    .map_err(map_strided)?;
-                strided_kernel::zip_map2_into(
-                    &mut dst,
-                    &sr,
-                    &sc,
-                    |r, c| MaybeUninit::new(f(r, c)),
-                    exec,
-                )
-                .map_err(map_strided)
-            })
+            match (op, real_on_left) {
+                (BinaryOp::Add, true) => {
+                    run_unary_conj::<$complex, $complex, _>(e, complex, conj_complex, y, move |c| {
+                        <$complex as BasicElem>::add(scalar, c)
+                    })
+                }
+                (BinaryOp::Add, false) => {
+                    run_unary_conj::<$complex, $complex, _>(e, complex, conj_complex, y, move |c| {
+                        <$complex as BasicElem>::add(c, scalar)
+                    })
+                }
+                (BinaryOp::Sub, true) => {
+                    run_unary_conj::<$complex, $complex, _>(e, complex, conj_complex, y, move |c| {
+                        <$complex as BasicElem>::sub(scalar, c)
+                    })
+                }
+                (BinaryOp::Sub, false) => {
+                    run_unary_conj::<$complex, $complex, _>(e, complex, conj_complex, y, move |c| {
+                        <$complex as BasicElem>::sub(c, scalar)
+                    })
+                }
+                (BinaryOp::Mul, true) => {
+                    run_unary_conj::<$complex, $complex, _>(e, complex, conj_complex, y, move |c| {
+                        <$complex as BasicElem>::mul(scalar, c)
+                    })
+                }
+                (BinaryOp::Mul, false) => {
+                    run_unary_conj::<$complex, $complex, _>(e, complex, conj_complex, y, move |c| {
+                        <$complex as BasicElem>::mul(c, scalar)
+                    })
+                }
+                (BinaryOp::Div, true) => {
+                    run_unary_conj::<$complex, $complex, _>(e, complex, conj_complex, y, move |c| {
+                        <$complex as BasicElem>::div(scalar, c)
+                    })
+                }
+                (BinaryOp::Div, false) => {
+                    run_unary_conj::<$complex, $complex, _>(e, complex, conj_complex, y, move |c| {
+                        <$complex as BasicElem>::div(c, scalar)
+                    })
+                }
+                _ => Err(Error::Unsupported),
+            }
         }};
     }
     match (real.dtype(), complex.dtype()) {
@@ -1224,192 +1570,116 @@ fn run_promoted_complex(
 
 fn run_compare(
     op: BinaryOp,
+    e: &mut Execution<'_>,
     a: View<'_>,
     conj_a: bool,
     b: View<'_>,
     conj_b: bool,
     y: &mut Target<'_>,
-    exec: Exec<'_>,
 ) -> Result<(), Error> {
     let BinaryOp::Compare(dir) = op else {
         unreachable!()
     };
-    let out_dims = Buf::from_slice(y.layout().dims());
-    macro_rules! arm {
-        ($ty:ty) => {{
-            let ga = a.map()?;
-            let gb = b.map()?;
-            let va = ga.host::<$ty>()?;
-            let vb = gb.host::<$ty>()?;
-            let sa = OperandSpec::from_view(&va, out_dims.as_slice())?;
-            let sb = OperandSpec::from_view(&vb, out_dims.as_slice())?;
-            let sa = sa.strided_view()?;
-            let sb = sb.strided_view()?;
-            let f = move |left: $ty, right: $ty| {
-                let left = if conj_a {
-                    <$ty as ConjElem>::conj_elem(left)
-                } else {
-                    left
-                };
-                let right = if conj_b {
-                    <$ty as ConjElem>::conj_elem(right)
-                } else {
-                    right
-                };
-                <$ty as CompareElem>::compare(left, right, dir)
-            };
-            write_target::<bool>(y, |dest, dims, strides| {
-                let mut dst = StridedViewMut::<MaybeUninit<bool>>::new(dest, dims, strides, 0)
-                    .map_err(map_strided)?;
-                strided_kernel::zip_map2_into(
-                    &mut dst,
-                    &sa,
-                    &sb,
-                    |l, r| MaybeUninit::new(f(l, r)),
-                    exec,
-                )
-                .map_err(map_strided)
-            })
-        }};
+    macro_rules! ordered_arm {
+        ($ty:ty) => {
+            match dir {
+                CompareDir::Eq => run_binary_fn::<$ty, $ty, bool, _>(e, a, b, y, |l, r| l == r),
+                CompareDir::Lt => run_binary_fn::<$ty, $ty, bool, _>(e, a, b, y, |l, r| l < r),
+                CompareDir::Le => run_binary_fn::<$ty, $ty, bool, _>(e, a, b, y, |l, r| l <= r),
+                CompareDir::Gt => run_binary_fn::<$ty, $ty, bool, _>(e, a, b, y, |l, r| l > r),
+                CompareDir::Ge => run_binary_fn::<$ty, $ty, bool, _>(e, a, b, y, |l, r| l >= r),
+            }
+        };
+    }
+    macro_rules! complex_arm {
+        ($ty:ty) => {
+            match dir {
+                CompareDir::Eq => {
+                    run_binary_conj::<$ty, bool, _>(e, a, conj_a, b, conj_b, y, |l, r| l == r)
+                }
+                _ => Err(Error::Unsupported),
+            }
+        };
     }
     match a.dtype() {
-        DType::F32 => arm!(f32),
-        DType::F64 => arm!(f64),
-        DType::I32 => arm!(i32),
-        DType::I64 => arm!(i64),
-        DType::Bool => arm!(bool),
-        DType::C32 => arm!(Complex32),
-        DType::C64 => arm!(Complex64),
+        DType::F32 => ordered_arm!(f32),
+        DType::F64 => ordered_arm!(f64),
+        DType::I32 => ordered_arm!(i32),
+        DType::I64 => ordered_arm!(i64),
+        DType::Bool => ordered_arm!(bool),
+        DType::C32 => complex_arm!(Complex32),
+        DType::C64 => complex_arm!(Complex64),
         _ => Err(Error::Unsupported),
     }
 }
 
+fn check_integer_exponent_nonnegative<T: Element + KernelStorageElement + PowElem>(
+    e: &mut Execution<'_>,
+    b: View<'_>,
+    y: &Target<'_>,
+) -> Result<(), Error> {
+    if b.layout().dims().is_empty()
+        || (is_direct_operand(b, y) && b.layout().span().len() <= DIRECT_LIMIT)
+    {
+        let gb = b.map()?;
+        let data = gb.host::<T>()?.data();
+        if data.iter().any(|&v| PowElem::is_negative_exponent(v)) {
+            return Err(Error::Unsupported);
+        }
+        return Ok(());
+    }
+    let has_negative = with_host_exec(e, |exec| {
+        let out_dims = Buf::from_slice(y.layout().dims());
+        let gb = b.map()?;
+        let vb = gb.host::<T>()?;
+        let sb = OperandSpec::from_view(&vb, out_dims.as_slice())?;
+        let sb = sb.strided_view()?;
+        strided_kernel::reduce(
+            &sb,
+            |value: T| PowElem::is_negative_exponent(value),
+            |left, right| left || right,
+            false,
+            exec,
+        )
+        .map_err(map_strided)
+    })?;
+    if has_negative {
+        return Err(Error::Unsupported);
+    }
+    Ok(())
+}
+
 fn run_pow_or_xlogy(
     op: BinaryOp,
+    e: &mut Execution<'_>,
     a: View<'_>,
     conj_a: bool,
     b: View<'_>,
     conj_b: bool,
     y: &mut Target<'_>,
-    mut exec: Exec<'_>,
 ) -> Result<(), Error> {
     if matches!(op, BinaryOp::Xlogy) {
-        macro_rules! xlogy_arm {
-            ($ty:ty) => {{
-                let out_dims = Buf::from_slice(y.layout().dims());
-                let ga = a.map()?;
-                let gb = b.map()?;
-                let va = ga.host::<$ty>()?;
-                let vb = gb.host::<$ty>()?;
-                let sa = OperandSpec::from_view(&va, out_dims.as_slice())?;
-                let sb = OperandSpec::from_view(&vb, out_dims.as_slice())?;
-                let sa = sa.strided_view()?;
-                let sb = sb.strided_view()?;
-                let f = move |left: $ty, right: $ty| -> $ty {
-                    let left = if conj_a {
-                        <$ty as ConjElem>::conj_elem(left)
-                    } else {
-                        left
-                    };
-                    let right = if conj_b {
-                        <$ty as ConjElem>::conj_elem(right)
-                    } else {
-                        right
-                    };
-                    xlogy(left, right)
-                };
-                write_target::<$ty>(y, |dest, dims, strides| {
-                    let mut dst = StridedViewMut::<MaybeUninit<$ty>>::new(dest, dims, strides, 0)
-                        .map_err(map_strided)?;
-                    strided_kernel::zip_map2_into(
-                        &mut dst,
-                        &sa,
-                        &sb,
-                        |l, r| MaybeUninit::new(f(l, r)),
-                        exec,
-                    )
-                    .map_err(map_strided)
-                })
-            }};
-        }
         return match a.dtype() {
-            DType::F32 => xlogy_arm!(f32),
-            DType::F64 => xlogy_arm!(f64),
+            DType::F32 => run_binary_fn::<f32, f32, f32, _>(e, a, b, y, xlogy),
+            DType::F64 => run_binary_fn::<f64, f64, f64, _>(e, a, b, y, xlogy),
             _ => Err(Error::Unsupported),
         };
     }
-    let check_negative = matches!(a.dtype(), DType::I32 | DType::I64);
     macro_rules! pow_arm {
-        ($ty:ty) => {{
-            let out_dims = Buf::from_slice(y.layout().dims());
-            let ga = a.map()?;
-            let gb = b.map()?;
-            let va = ga.host::<$ty>()?;
-            let vb = gb.host::<$ty>()?;
-            let sa = OperandSpec::from_view(&va, out_dims.as_slice())?;
-            let sb = OperandSpec::from_view(&vb, out_dims.as_slice())?;
-            let sa = sa.strided_view()?;
-            let sb = sb.strided_view()?;
-            if check_negative {
-                let scalar_negative = if vb.dims().is_empty() {
-                    PowElem::is_negative_exponent(
-                        StridedView::<$ty>::new(vb.data(), vb.dims(), vb.strides(), vb.offset())
-                            .map_err(map_strided)?
-                            .get(&[]),
-                    )
-                } else {
-                    false
-                };
-                let has_negative = if scalar_negative {
-                    true
-                } else {
-                    strided_kernel::reduce(
-                        &sb,
-                        |value: $ty| PowElem::is_negative_exponent(value),
-                        |left, right| left || right,
-                        false,
-                        exec.reborrow(),
-                    )
-                    .map_err(map_strided)?
-                };
-                if has_negative {
-                    return Err(Error::Unsupported);
-                }
+        ($ty:ty, $check_negative:expr) => {{
+            if $check_negative {
+                check_integer_exponent_nonnegative::<$ty>(e, b, y)?;
             }
-            let f = move |left: $ty, right: $ty| -> $ty {
-                let left = if conj_a {
-                    <$ty as ConjElem>::conj_elem(left)
-                } else {
-                    left
-                };
-                let right = if conj_b {
-                    <$ty as ConjElem>::conj_elem(right)
-                } else {
-                    right
-                };
-                PowElem::pow_elem(left, right)
-            };
-            write_target::<$ty>(y, |dest, dims, strides| {
-                let mut dst = StridedViewMut::<MaybeUninit<$ty>>::new(dest, dims, strides, 0)
-                    .map_err(map_strided)?;
-                strided_kernel::zip_map2_into(
-                    &mut dst,
-                    &sa,
-                    &sb,
-                    |l, r| MaybeUninit::new(f(l, r)),
-                    exec,
-                )
-                .map_err(map_strided)
-            })
+            run_binary_conj::<$ty, $ty, _>(e, a, conj_a, b, conj_b, y, PowElem::pow_elem)
         }};
     }
     match a.dtype() {
-        DType::F32 => pow_arm!(f32),
-        DType::F64 => pow_arm!(f64),
-        DType::I32 => pow_arm!(i32),
-        DType::I64 => pow_arm!(i64),
-        DType::C32 => pow_arm!(Complex32),
-        DType::C64 => pow_arm!(Complex64),
+        DType::F32 => pow_arm!(f32, false),
+        DType::F64 => pow_arm!(f64, false),
+        DType::I32 => pow_arm!(i32, true),
+        DType::I64 => pow_arm!(i64, true),
+        DType::C32 => pow_arm!(Complex32, false),
+        DType::C64 => pow_arm!(Complex64, false),
         _ => Err(Error::Unsupported),
     }
 }
@@ -1417,63 +1687,73 @@ fn run_pow_or_xlogy(
 #[allow(clippy::too_many_arguments)]
 fn run_ternary(
     op: TernaryOp,
+    e: &mut Execution<'_>,
     a: View<'_>,
-    conj_a: bool,
+    _conj_a: bool,
     b: View<'_>,
     conj_b: bool,
     c: View<'_>,
     conj_c: bool,
     y: &mut Target<'_>,
-    exec: Exec<'_>,
 ) -> Result<(), Error> {
-    let out_dims = Buf::from_slice(y.layout().dims());
     match op {
         TernaryOp::WhereSelect => {
             if a.dtype() != DType::Bool {
                 return Err(Error::Unsupported);
             }
-            let _ = conj_a;
             macro_rules! arm {
-                ($ty:ty) => {{
-                    let ga = a.map()?;
-                    let gb = b.map()?;
-                    let gc = c.map()?;
-                    let va = ga.host::<bool>()?;
-                    let vb = gb.host::<$ty>()?;
-                    let vc = gc.host::<$ty>()?;
-                    let sa = OperandSpec::from_view(&va, out_dims.as_slice())?;
-                    let sb = OperandSpec::from_view(&vb, out_dims.as_slice())?;
-                    let sc = OperandSpec::from_view(&vc, out_dims.as_slice())?;
-                    let sa = sa.strided_view()?;
-                    let sb = sb.strided_view()?;
-                    let sc = sc.strided_view()?;
-                    write_target::<$ty>(y, |dest, dims, strides| {
-                        let mut dst =
-                            StridedViewMut::<MaybeUninit<$ty>>::new(dest, dims, strides, 0)
-                                .map_err(map_strided)?;
-                        strided_kernel::zip_map3_into(
-                            &mut dst,
-                            &sa,
-                            &sb,
-                            &sc,
-                            |cond, t, f| {
-                                let t = if conj_b {
-                                    <$ty as ConjElem>::conj_elem(t)
-                                } else {
-                                    t
-                                };
-                                let f = if conj_c {
-                                    <$ty as ConjElem>::conj_elem(f)
-                                } else {
-                                    f
-                                };
-                                MaybeUninit::new(if cond { t } else { f })
-                            },
-                            exec,
-                        )
-                        .map_err(map_strided)
-                    })
-                }};
+                ($ty:ty) => {
+                    if <$ty as ConjElem>::IS_COMPLEX {
+                        match (conj_b, conj_c) {
+                            (false, false) => run_ternary_fn::<bool, $ty, $ty, $ty, _>(
+                                e,
+                                a,
+                                b,
+                                c,
+                                y,
+                                |cond, t, f| if cond { t } else { f },
+                            ),
+                            (true, false) => run_ternary_fn::<bool, $ty, $ty, $ty, _>(
+                                e,
+                                a,
+                                b,
+                                c,
+                                y,
+                                |cond, t, f| if cond { t.conj_elem() } else { f },
+                            ),
+                            (false, true) => run_ternary_fn::<bool, $ty, $ty, $ty, _>(
+                                e,
+                                a,
+                                b,
+                                c,
+                                y,
+                                |cond, t, f| if cond { t } else { f.conj_elem() },
+                            ),
+                            (true, true) => run_ternary_fn::<bool, $ty, $ty, $ty, _>(
+                                e,
+                                a,
+                                b,
+                                c,
+                                y,
+                                |cond, t, f| {
+                                    if cond {
+                                        t.conj_elem()
+                                    } else {
+                                        f.conj_elem()
+                                    }
+                                },
+                            ),
+                        }
+                    } else {
+                        run_ternary_fn::<bool, $ty, $ty, $ty, _>(e, a, b, c, y, |cond, t, f| {
+                            if cond {
+                                t
+                            } else {
+                                f
+                            }
+                        })
+                    }
+                };
             }
             match b.dtype() {
                 DType::F32 => arm!(f32),
@@ -1488,53 +1768,12 @@ fn run_ternary(
         }
         TernaryOp::Clamp => {
             macro_rules! arm {
-                ($ty:ty) => {{
-                    let ga = a.map()?;
-                    let gb = b.map()?;
-                    let gc = c.map()?;
-                    let va = ga.host::<$ty>()?;
-                    let vb = gb.host::<$ty>()?;
-                    let vc = gc.host::<$ty>()?;
-                    let sa = OperandSpec::from_view(&va, out_dims.as_slice())?;
-                    let sb = OperandSpec::from_view(&vb, out_dims.as_slice())?;
-                    let sc = OperandSpec::from_view(&vc, out_dims.as_slice())?;
-                    let sa = sa.strided_view()?;
-                    let sb = sb.strided_view()?;
-                    let sc = sc.strided_view()?;
-                    write_target::<$ty>(y, |dest, dims, strides| {
-                        let mut dst =
-                            StridedViewMut::<MaybeUninit<$ty>>::new(dest, dims, strides, 0)
-                                .map_err(map_strided)?;
-                        strided_kernel::zip_map3_into(
-                            &mut dst,
-                            &sa,
-                            &sb,
-                            &sc,
-                            |x, lo, hi| {
-                                let x = if conj_a {
-                                    <$ty as ConjElem>::conj_elem(x)
-                                } else {
-                                    x
-                                };
-                                let lo = if conj_b {
-                                    <$ty as ConjElem>::conj_elem(lo)
-                                } else {
-                                    lo
-                                };
-                                let hi = if conj_c {
-                                    <$ty as ConjElem>::conj_elem(hi)
-                                } else {
-                                    hi
-                                };
-                                let raised = <$ty as BasicElem>::maximum(lo, x);
-                                let clamped = <$ty as BasicElem>::minimum(hi, raised);
-                                MaybeUninit::new(clamped)
-                            },
-                            exec,
-                        )
-                        .map_err(map_strided)
+                ($ty:ty) => {
+                    run_ternary_fn::<$ty, $ty, $ty, $ty, _>(e, a, b, c, y, |x, lo, hi| {
+                        let raised = <$ty as BasicElem>::maximum(lo, x);
+                        <$ty as BasicElem>::minimum(hi, raised)
                     })
-                }};
+                };
             }
             match a.dtype() {
                 DType::F32 => arm!(f32),
@@ -1547,36 +1786,16 @@ fn run_ternary(
 
 fn run_scale_real(
     factor: f64,
+    e: &mut Execution<'_>,
     input: View<'_>,
     conj: bool,
     y: &mut Target<'_>,
-    exec: Exec<'_>,
 ) -> Result<(), Error> {
     macro_rules! arm {
         ($ty:ty) => {{
-            let out_dims = Buf::from_slice(y.layout().dims());
-            let guard = input.map()?;
-            let view = guard.host::<$ty>()?;
-            let spec = OperandSpec::from_view(&view, out_dims.as_slice())?;
-            let src = spec.strided_view()?;
             let scalar = <$ty as ScaleRealElem>::factor(factor);
-            write_target::<$ty>(y, |dest, dims, strides| {
-                let mut dst = StridedViewMut::<MaybeUninit<$ty>>::new(dest, dims, strides, 0)
-                    .map_err(map_strided)?;
-                strided_kernel::map_into(
-                    &mut dst,
-                    &src,
-                    |value| {
-                        let value = if conj {
-                            <$ty as ConjElem>::conj_elem(value)
-                        } else {
-                            value
-                        };
-                        MaybeUninit::new(<$ty as ScaleRealElem>::scale(value, scalar))
-                    },
-                    exec,
-                )
-                .map_err(map_strided)
+            run_unary_conj::<$ty, $ty, _>(e, input, conj, y, move |value| {
+                <$ty as ScaleRealElem>::scale(value, scalar)
             })
         }};
     }
@@ -1593,36 +1812,16 @@ fn run_scale_real(
 
 fn run_scale_complex(
     factor: Complex64,
+    e: &mut Execution<'_>,
     input: View<'_>,
     conj: bool,
     y: &mut Target<'_>,
-    exec: Exec<'_>,
 ) -> Result<(), Error> {
     macro_rules! arm {
         ($ty:ty) => {{
-            let out_dims = Buf::from_slice(y.layout().dims());
-            let guard = input.map()?;
-            let view = guard.host::<$ty>()?;
-            let spec = OperandSpec::from_view(&view, out_dims.as_slice())?;
-            let src = spec.strided_view()?;
             let scalar = <$ty as ScaleComplexElem>::factor(factor);
-            write_target::<$ty>(y, |dest, dims, strides| {
-                let mut dst = StridedViewMut::<MaybeUninit<$ty>>::new(dest, dims, strides, 0)
-                    .map_err(map_strided)?;
-                strided_kernel::map_into(
-                    &mut dst,
-                    &src,
-                    |value| {
-                        let value = if conj {
-                            <$ty as ConjElem>::conj_elem(value)
-                        } else {
-                            value
-                        };
-                        MaybeUninit::new(<$ty as ScaleComplexElem>::scale(value, scalar))
-                    },
-                    exec,
-                )
-                .map_err(map_strided)
+            run_unary_conj::<$ty, $ty, _>(e, input, conj, y, move |value| {
+                <$ty as ScaleComplexElem>::scale(value, scalar)
             })
         }};
     }
