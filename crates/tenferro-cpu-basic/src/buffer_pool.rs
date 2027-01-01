@@ -38,97 +38,6 @@ pub const DEFAULT_MAX_RETAINED_CAPACITY_BYTES: usize = 100 * 1024 * 1024;
 
 static DEFAULT_MAX_RETAINED_CAPACITY_FROM_ENV: OnceLock<usize> = OnceLock::new();
 
-/// Minimum fresh output size in bytes from which first-touch applies.
-///
-/// Prototype measurement knob: override with `TENFERRO_FIRST_TOUCH_MIN_BYTES`.
-const DEFAULT_FIRST_TOUCH_MIN_BYTES: usize = 1024 * 1024;
-const FIRST_TOUCH_MIN_BYTES_ENV: &str = "TENFERRO_FIRST_TOUCH_MIN_BYTES";
-const FIRST_TOUCH_MODE_ENV: &str = "TENFERRO_FIRST_TOUCH_MODE";
-
-#[derive(Clone, Copy)]
-pub(crate) struct FirstTouchMode {
-    pub(crate) touch: bool,
-    pub(crate) madvise: bool,
-}
-
-pub(crate) fn first_touch_min_bytes() -> usize {
-    static VALUE: OnceLock<usize> = OnceLock::new();
-    *VALUE.get_or_init(|| {
-        env::var_os(FIRST_TOUCH_MIN_BYTES_ENV)
-            .and_then(|value| value.into_string().ok())
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(DEFAULT_FIRST_TOUCH_MIN_BYTES)
-    })
-}
-
-pub(crate) fn first_touch_mode() -> FirstTouchMode {
-    static VALUE: OnceLock<FirstTouchMode> = OnceLock::new();
-    *VALUE.get_or_init(|| match env::var(FIRST_TOUCH_MODE_ENV).as_deref() {
-        Ok("off") | Ok("none") => FirstTouchMode {
-            touch: false,
-            madvise: false,
-        },
-        Ok("madvise") => FirstTouchMode {
-            touch: false,
-            madvise: true,
-        },
-        Ok("touch+madvise") | Ok("both") => FirstTouchMode {
-            touch: true,
-            madvise: true,
-        },
-        _ => FirstTouchMode {
-            touch: true,
-            madvise: false,
-        },
-    })
-}
-
-pub(crate) fn page_size() -> usize {
-    static VALUE: OnceLock<usize> = OnceLock::new();
-    *VALUE.get_or_init(|| {
-        #[cfg(target_os = "linux")]
-        {
-            // SAFETY: sysconf has no preconditions.
-            let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-            if size > 0 {
-                size as usize
-            } else {
-                4096
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            4096
-        }
-    })
-}
-
-#[cfg(any(target_os = "linux", test))]
-pub(crate) fn hugepage_range(base: usize, len: usize, page: usize) -> Option<(usize, usize)> {
-    if len == 0 || page == 0 {
-        return None;
-    }
-    let end = base.checked_add(len)?;
-    let start = base.checked_add(page - 1)? & !(page - 1);
-    let aligned_end = end & !(page - 1);
-    (aligned_end > start).then_some((start, aligned_end))
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn madvise_hugepage(bytes: &mut [MaybeUninit<u8>]) {
-    let page = page_size();
-    let base = bytes.as_mut_ptr() as usize;
-    let Some((start, end)) = hugepage_range(base, bytes.len(), page) else {
-        return;
-    };
-    // SAFETY: `madvise` only advises the kernel about this mapped range, and
-    // `hugepage_range` keeps the whole range inside this allocation's pages.
-    let _ = unsafe { libc::madvise(start as *mut libc::c_void, end - start, libc::MADV_HUGEPAGE) };
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn madvise_hugepage(_bytes: &mut [MaybeUninit<u8>]) {}
-
 /// Snapshot of host buffers retained by a [`BufferPool`].
 ///
 /// `buffers` counts retained allocations, while `capacity_bytes` counts their
@@ -255,25 +164,15 @@ pub trait PoolScalar:
 /// Raw storage checked out for a full-overwrite output.
 pub(crate) enum UninitStorage<T> {
     /// Storage leased from the hostbuf pool; dropping it returns the block.
-    Pooled {
-        buffer: UninitBuffer<T>,
-        fresh: bool,
-    },
+    Pooled(UninitBuffer<T>),
     /// A fresh allocation above the retention cap; dropping frees it directly.
     Fresh(Vec<MaybeUninit<T>>),
 }
 
 impl<T: Copy + 'static> UninitStorage<T> {
-    pub(crate) fn is_fresh(&self) -> bool {
-        match self {
-            Self::Pooled { fresh, .. } => *fresh,
-            Self::Fresh(_) => true,
-        }
-    }
-
     pub(crate) fn as_mut_slice(&mut self) -> &mut [MaybeUninit<T>] {
         match self {
-            Self::Pooled { buffer, .. } => buffer.as_mut_slice(),
+            Self::Pooled(buffer) => buffer.as_mut_slice(),
             Self::Fresh(buffer) => buffer.as_mut_slice(),
         }
     }
@@ -293,7 +192,7 @@ impl<T: Copy + 'static> UninitStorage<T> {
     /// Every element must be fully initialized as a valid `T`.
     pub(crate) unsafe fn into_host_buffer(self) -> HostBuffer<T> {
         match self {
-            Self::Pooled { buffer, .. } => {
+            Self::Pooled(buffer) => {
                 // SAFETY: forwarded caller contract.
                 unsafe { buffer.assume_init() }
             }
@@ -343,21 +242,12 @@ macro_rules! impl_pool_scalar {
                 pool: &BufferPool,
                 len: usize,
             ) -> crate::Result<UninitStorage<Self>> {
-                // hostbuf 0.1.1 exposes no per-checkout reuse flag, so compare
-                // the shared misses counter around this checkout. A concurrent
-                // miss can make a reused checkout look fresh (a redundant but
-                // safe touch), while a fresh checkout always observes its own
-                // miss increment and is never treated as reused.
-                let misses_before = pool.state.pool.stats().misses();
                 match pool
                     .state
                     .pool
                     .acquire_uninit_with_retention::<Self>(len, false)
                 {
-                    Ok(buffer) => {
-                        let fresh = pool.state.pool.stats().misses() != misses_before;
-                        Ok(UninitStorage::Pooled { buffer, fresh })
-                    }
+                    Ok(buffer) => Ok(UninitStorage::Pooled(buffer)),
                     Err(hostbuf::Error::LimitExceeded) => {
                         let mut buffer = Vec::<MaybeUninit<Self>>::new();
                         buffer.try_reserve_exact(len).map_err(|err| {

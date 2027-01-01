@@ -245,15 +245,13 @@ fn run_into<O>(
     dtype: DType,
     buffers: &mut BufferPool,
     shape: &[usize],
-    mut exec: Exec<'_>,
-    write: impl FnOnce(&mut ErasedRawStridedUninitMut<'_>, Exec<'_>) -> Result<(), StridedError>,
+    write: impl FnOnce(&mut ErasedRawStridedUninitMut<'_>) -> Result<(), StridedError>,
 ) -> crate::Result<TypedTensor<O>>
 where
     O: PoolScalar + KernelStorageElement,
 {
     let strides = col_major_strides(shape)?;
     let mut out = PooledUninitOutput::<O>::new(buffers, shape)?;
-    out.touch_fresh_pages(&mut exec);
     {
         tenferro_cpu_basic::count_injectivity_validation();
         let mut dest = ErasedRawStridedUninitMut::from_uninit_slice(
@@ -263,7 +261,7 @@ where
             0,
         )
         .map_err(|err| crate::Error::backend_source(op, err))?;
-        write(&mut dest, exec).map_err(|err| strided_error(op, dtype, err))?;
+        write(&mut dest).map_err(|err| strided_error(op, dtype, err))?;
     }
     // SAFETY: a successful erased strided entry initializes every element of its dense column-major destination, and the destination descriptor is dropped above.
     unsafe { out.assume_init_recycled() }
@@ -313,7 +311,7 @@ where
     let rhs = Operand::broadcast_to(&rhs_view, shape);
     let lhs = lhs.erased(op)?;
     let rhs = rhs.erased(op)?;
-    run_into::<T>(op, T::dtype(), buffers, shape, exec, |dest, exec| {
+    run_into::<T>(op, T::dtype(), buffers, shape, |dest| {
         erased_zip_into_uninit(
             T::DTYPE,
             zip,
@@ -383,7 +381,7 @@ where
     let view = input.strided(op)?;
     let source = Operand::new(&view);
     let source = source.erased(op)?;
-    run_into::<O>(op, O::dtype(), buffers, view.dims(), exec, |dest, exec| {
+    run_into::<O>(op, O::dtype(), buffers, view.dims(), |dest| {
         erased_map_into_uninit(
             T::DTYPE,
             map,
@@ -424,23 +422,16 @@ where
     let rhs = Operand::new(&rhs_view);
     let lhs = lhs.erased(op)?;
     let rhs = rhs.erased(op)?;
-    run_into::<bool>(
-        op,
-        DType::Bool,
-        buffers,
-        lhs_view.dims(),
-        exec,
-        |dest, exec| {
-            erased_compare_into_uninit(
-                T::DTYPE,
-                compare_op(dir),
-                dest,
-                &ErasedRawStridedPtr::from_ref(&lhs),
-                &ErasedRawStridedPtr::from_ref(&rhs),
-                exec,
-            )
-        },
-    )
+    run_into::<bool>(op, DType::Bool, buffers, lhs_view.dims(), |dest| {
+        erased_compare_into_uninit(
+            T::DTYPE,
+            compare_op(dir),
+            dest,
+            &ErasedRawStridedPtr::from_ref(&lhs),
+            &ErasedRawStridedPtr::from_ref(&rhs),
+            exec,
+        )
+    })
 }
 
 fn typed_select_with_pool<T, P, A, B>(
@@ -468,23 +459,16 @@ where
     let pred = pred.erased(op)?;
     let on_true = on_true.erased(op)?;
     let on_false = on_false.erased(op)?;
-    run_into::<T>(
-        op,
-        T::dtype(),
-        buffers,
-        pred_view.dims(),
-        exec,
-        |dest, exec| {
-            erased_select_into_uninit(
-                T::DTYPE,
-                dest,
-                &ErasedRawStridedPtr::from_ref(&pred),
-                &ErasedRawStridedPtr::from_ref(&on_true),
-                &ErasedRawStridedPtr::from_ref(&on_false),
-                exec,
-            )
-        },
-    )
+    run_into::<T>(op, T::dtype(), buffers, pred_view.dims(), |dest| {
+        erased_select_into_uninit(
+            T::DTYPE,
+            dest,
+            &ErasedRawStridedPtr::from_ref(&pred),
+            &ErasedRawStridedPtr::from_ref(&on_true),
+            &ErasedRawStridedPtr::from_ref(&on_false),
+            exec,
+        )
+    })
 }
 
 fn typed_clamp_with_pool<T, I, L, U>(
@@ -512,23 +496,16 @@ where
     let input = input.erased(op)?;
     let lower = lower.erased(op)?;
     let upper = upper.erased(op)?;
-    run_into::<T>(
-        op,
-        T::dtype(),
-        buffers,
-        input_view.dims(),
-        exec,
-        |dest, exec| {
-            erased_clamp_into_uninit(
-                T::DTYPE,
-                dest,
-                &ErasedRawStridedPtr::from_ref(&input),
-                &ErasedRawStridedPtr::from_ref(&lower),
-                &ErasedRawStridedPtr::from_ref(&upper),
-                exec,
-            )
-        },
-    )
+    run_into::<T>(op, T::dtype(), buffers, input_view.dims(), |dest| {
+        erased_clamp_into_uninit(
+            T::DTYPE,
+            dest,
+            &ErasedRawStridedPtr::from_ref(&input),
+            &ErasedRawStridedPtr::from_ref(&lower),
+            &ErasedRawStridedPtr::from_ref(&upper),
+            exec,
+        )
+    })
 }
 
 // One typed entry per operation serves the float, complex, and integer arms:
@@ -1380,7 +1357,7 @@ where
     let rhs = Operand::new(&rhs_view);
     let lhs = lhs.erased(op)?;
     let rhs = rhs.erased(op)?;
-    run_into::<T>(op, T::dtype(), buffers, lhs_shape, exec, |dest, exec| {
+    run_into::<T>(op, T::dtype(), buffers, lhs_shape, |dest| {
         erased_broadcast_mul_into_uninit(
             T::DTYPE,
             dest,
@@ -1412,7 +1389,7 @@ fn try_lazy_outer_product_with_pool<T>(
     rhs: &TypedTensorView<'_, T>,
     rhs_shape: &[usize],
     rhs_dims: &[usize],
-    mut exec: Exec<'_>,
+    exec: Exec<'_>,
 ) -> crate::Result<Option<LazyOuterProduct<T>>>
 where
     T: PoolScalar + KernelStorageElement,
@@ -1447,7 +1424,6 @@ where
     let lhs_source = lhs_operand.erased(op)?;
     let rhs_source = rhs_operand.erased(op)?;
     let mut base = PooledUninitOutput::<T>::new(buffers, layout.base_dims)?;
-    base.touch_fresh_pages(&mut exec);
     {
         let mut dest = ErasedRawStridedUninitMut::from_uninit_slice(
             base.as_uninit_slice_mut(),

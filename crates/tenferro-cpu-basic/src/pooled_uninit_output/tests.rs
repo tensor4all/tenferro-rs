@@ -1,5 +1,5 @@
 use super::{checked_compact_strides, PooledUninitOutput};
-use crate::buffer_pool::{BufferPool, PoolScalar};
+use crate::buffer_pool::BufferPool;
 
 fn recycled(pool: &mut BufferPool) -> tenferro_tensor::TypedTensor<f64> {
     let mut output = PooledUninitOutput::<f64>::new(pool, vec![4]).unwrap();
@@ -200,43 +200,4 @@ fn output_above_the_retention_limit_is_fresh_and_never_retained() {
     assert_eq!(tensor.host_data().unwrap(), &[0.0, 1.0, 2.0, 3.0]);
     drop(tensor);
     assert!(pool.is_empty());
-}
-
-#[test]
-fn concurrent_checkouts_never_report_a_fresh_buffer_as_reused() {
-    const REUSED: usize = 8;
-    const THREADS: usize = 16;
-
-    let mut pool = BufferPool::new();
-    for _ in 0..REUSED {
-        <f64 as PoolScalar>::pool_release(&mut pool, vec![0.0; 4]);
-    }
-    let start = std::sync::Barrier::new(THREADS);
-    let acquired = std::sync::Barrier::new(THREADS);
-    let fresh = std::thread::scope(|scope| {
-        let pool = &pool;
-        let start = &start;
-        let acquired = &acquired;
-        let handles: Vec<_> = (0..THREADS)
-            .map(|_| {
-                scope.spawn(move || {
-                    start.wait();
-                    let output = PooledUninitOutput::<f64>::new(pool, vec![4]).unwrap();
-                    let is_fresh = output.is_fresh();
-                    acquired.wait();
-                    drop(output);
-                    is_fresh
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().unwrap())
-            .filter(|is_fresh| *is_fresh)
-            .count()
-    });
-    // A concurrent miss can conservatively mark a reused checkout fresh, but a
-    // fresh checkout must never be reported as reused.
-    assert!(fresh >= THREADS - REUSED, "fresh checkouts: {fresh}");
-    assert!(fresh <= THREADS, "fresh checkouts: {fresh}");
 }

@@ -365,7 +365,7 @@ impl SoftmaxFloat for f32 {
         }
         let scratch_len = softmax_axis_scratch_len::<f32>(axis_shape, exec.budget().get());
         let mut scratch = PooledScratch::<f32>::acquire_zeroed(buffers, scratch_len);
-        try_fill_pooled(scratch.pool, shape, exec, |out, exec| {
+        try_fill_pooled(scratch.pool, shape, |out| {
             softmax_axis_f32(axis_shape, input, out, &mut scratch.buf, exec)
                 .map_err(|err| Error::backend_source("softmax", err))
         })
@@ -466,7 +466,7 @@ impl SoftmaxFloat for f64 {
         // so uninitialized spare capacity from the buffer pool needs no zero-fill.
         let mut scratch = PooledScratch::<f64>::acquire_with_capacity(buffers, scratch_len);
         let scratch_buf = &mut scratch.buf.spare_capacity_mut()[..scratch_len];
-        try_fill_pooled(scratch.pool, shape, exec, |out, exec| {
+        try_fill_pooled(scratch.pool, shape, |out| {
             softmax_row_forward(spec, axis_shape, input, row_mask, out, scratch_buf, exec)
                 .map_err(|err| Error::backend_source("softmax", err))?;
             if let Some(mask) = mask {
@@ -738,7 +738,7 @@ pub(crate) fn empty_tensor<T: PoolScalar + TensorScalar>(
     buffers: &BufferPool,
     shape: &[usize],
 ) -> crate::Result<Tensor> {
-    fill_pooled::<T>(buffers, shape, Exec::serial(), |out, _exec| {
+    fill_pooled::<T>(buffers, shape, |out| {
         debug_assert!(out.is_empty());
     })
 }
@@ -1014,12 +1014,10 @@ fn softmax_row_forward_typed<T: SoftmaxFloat>(
 fn try_fill_pooled<T: PoolScalar + TensorScalar>(
     buffers: &BufferPool,
     shape: &[usize],
-    mut exec: Exec<'_>,
-    fill: impl FnOnce(&mut [MaybeUninit<T>], Exec<'_>) -> crate::Result<()>,
+    fill: impl FnOnce(&mut [MaybeUninit<T>]) -> crate::Result<()>,
 ) -> crate::Result<Tensor> {
     let mut out = PooledUninitOutput::<T>::new(buffers, shape.to_vec())?;
-    out.touch_fresh_pages(&mut exec);
-    fill(out.as_uninit_slice_mut(), exec)?;
+    fill(out.as_uninit_slice_mut())?;
     // SAFETY: `fill` returned `Ok(())`, so every element is initialized.
     unsafe { out.assume_init_recycled() }.map(Tensor::from_typed::<T>)
 }
@@ -1194,7 +1192,7 @@ fn softmax_forward_contiguous_short<T: SoftmaxFloat>(
     let mut scratch = PooledScratch::<T>::acquire_zeroed(buffers, tasks * group_elems);
     let scratch_ptr = SendPtr(scratch.as_mut_slice().as_mut_ptr());
 
-    fill_pooled(scratch.pool, shape, exec, |out, exec| {
+    fill_pooled(scratch.pool, shape, |out| {
         let out_ptr = SendPtr(out.as_mut_ptr());
         let body = ShortForward {
             x,
@@ -1548,7 +1546,7 @@ fn softmax_forward_contiguous_long<T: SoftmaxFloat>(
     let mut scratch = PooledScratch::<T>::acquire_zeroed(buffers, tasks * chunk_elems);
     let scratch_ptr = SendPtr(scratch.as_mut_slice().as_mut_ptr());
 
-    fill_pooled(scratch.pool, shape, exec, |out, mut exec| {
+    fill_pooled(scratch.pool, shape, |out| {
         let out_ptr = SendPtr(out.as_mut_ptr());
         let body = LongExpSum {
             x,
@@ -1858,7 +1856,7 @@ fn softmax_forward_tiled<T: SoftmaxFloat>(
     let mut wide = PooledScratch::<f64>::acquire_zeroed(scratch.pool, plan.tasks * plan.block);
     let wide_ptr = SendPtr(wide.as_mut_slice().as_mut_ptr());
 
-    fill_pooled(wide.pool, shape, exec, |out, exec| {
+    fill_pooled(wide.pool, shape, |out| {
         let out_ptr = SendPtr(out.as_mut_ptr());
         let body = TiledForward {
             x,
@@ -2028,7 +2026,7 @@ fn softmax_row_vjp_typed<T: SoftmaxFloat + row::RowFloat>(
     let mut scratch = PooledScratch::<T>::acquire_with_capacity(buffers, scratch_len);
     let scratch_buf = &mut scratch.buf.spare_capacity_mut()[..scratch_len];
     let mask = mask.map(MaskRef::as_row_mask);
-    try_fill_pooled(scratch.pool, shape, exec, |dx, exec| {
+    try_fill_pooled(scratch.pool, shape, |dx| {
         row::softmax_row_vjp(spec, axis_shape, y, mask, dy, dx, scratch_buf, exec)
             .map_err(|err| Error::backend_source("softmax_row_vjp", err))
     })
@@ -2131,7 +2129,7 @@ fn softmax_vjp_contiguous_long<T: SoftmaxFloat>(
     let mut scratch = PooledScratch::<T>::acquire_zeroed(buffers, tasks * scratch_per_task);
     let scratch_ptr = SendPtr(scratch.as_mut_slice().as_mut_ptr());
 
-    fill_pooled(scratch.pool, shape, exec, |dx, exec| {
+    fill_pooled(scratch.pool, shape, |dx| {
         let dx_ptr = SendPtr(dx.as_mut_ptr());
         fan_out(tasks, exec, |task| {
             let u_start = task * units_per_task;

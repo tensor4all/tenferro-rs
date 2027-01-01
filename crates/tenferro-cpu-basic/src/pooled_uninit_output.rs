@@ -2,7 +2,6 @@ use std::alloc::Layout;
 use std::cell::Cell;
 use std::fmt;
 use std::mem::MaybeUninit;
-use std::num::NonZeroUsize;
 
 use strided_basic::StridedViewMut;
 use tenferro_tensor::{
@@ -162,100 +161,6 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
             storage: Some(storage),
             byte_len,
         })
-    }
-
-    /// Whether the destination storage was freshly allocated for this output.
-    pub fn is_fresh(&self) -> bool {
-        self.storage.as_ref().is_some_and(UninitStorage::is_fresh)
-    }
-
-    /// Byte length of the destination storage.
-    pub fn byte_len(&self) -> usize {
-        self.byte_len
-    }
-
-    /// Touch each page of a fresh large destination once, split over the
-    /// workers of `exec`.
-    ///
-    /// Memory returned from the pool is not touched. Destinations below
-    /// `TENFERRO_FIRST_TOUCH_MIN_BYTES` (1 MiB by default), a mode that
-    /// disables touching, and a serial `exec` (budget 1) are skipped; with a
-    /// serial budget the caller's own kernel writes fault the pages. When the
-    /// touch runs, the pages are split into contiguous ranges, one per
-    /// participant (threadteam's `for_ranges` assigns contiguous chunks),
-    /// which matches how the kernels partition their output. On a multi-node
-    /// host the per-NUMA-node engines pin their workers to one node, so first
-    /// touch places each engine's output on that node; a single engine
-    /// spanning nodes places each worker's pages on the worker's own node.
-    /// When the selected mode asks for it, `madvise(MADV_HUGEPAGE)` is
-    /// applied before the touch.
-    ///
-    /// Only one byte per OS page intersecting the allocation is written: that
-    /// is enough to fault the page mapping, while the kernel fills the rest.
-    /// This assumes the kernel later partitions its output across the same
-    /// participants in the same contiguous ranges as `for_ranges`; kernels
-    /// whose output partitioning differs (for example light-kernel map or
-    /// broadcast, or a blocked `dot_general`) may fault some pages on another
-    /// thread, so first-touch placement is best effort for those paths.
-    pub fn touch_fresh_pages(&mut self, exec: &mut threadteam::Exec<'_>) {
-        let Some(storage) = self.storage.as_mut() else {
-            return;
-        };
-        if !storage.is_fresh() || self.byte_len == 0 {
-            return;
-        }
-        let min_bytes = crate::buffer_pool::first_touch_min_bytes();
-        if self.byte_len < min_bytes {
-            return;
-        }
-        let mode = crate::buffer_pool::first_touch_mode();
-        if mode.madvise {
-            crate::buffer_pool::madvise_hugepage(storage.as_bytes_mut());
-        }
-        if !mode.touch || exec.budget().get() < 2 {
-            return;
-        }
-        let bytes = storage.as_bytes_mut();
-        let len = bytes.len();
-        let page = crate::buffer_pool::page_size();
-        assert!(page > 0, "OS page size must be positive");
-        let base_addr = bytes.as_mut_ptr() as usize;
-        let offset_in_page = base_addr % page;
-        let pages = len
-            .checked_add(offset_in_page)
-            .expect("allocation span exceeds address space")
-            .div_ceil(page);
-        if pages == 0 {
-            return;
-        }
-        #[derive(Clone, Copy)]
-        struct SyncPtr(*mut MaybeUninit<u8>);
-        // SAFETY: the pages are partitioned across the tasks; each task writes
-        // only its own page offsets.
-        unsafe impl Send for SyncPtr {}
-        unsafe impl Sync for SyncPtr {}
-        impl SyncPtr {
-            /// # Safety
-            /// `offset` must be within the allocation and unique to this task.
-            unsafe fn touch(self, offset: usize) {
-                // SAFETY: forwarded caller contract.
-                unsafe { (*self.0.add(offset)).write(0) };
-            }
-        }
-        let base = SyncPtr(bytes.as_mut_ptr());
-        exec.reborrow()
-            .for_ranges(pages, NonZeroUsize::MIN, move |range| {
-                for page_index in range {
-                    let offset = if page_index == 0 {
-                        0
-                    } else {
-                        page_index.checked_mul(page).expect("page offset overflow") - offset_in_page
-                    };
-                    // SAFETY: `offset < len` for every page in `0..pages`, and
-                    // each offset belongs to exactly one task's range.
-                    unsafe { base.touch(offset) };
-                }
-            });
     }
 
     /// Borrows the destination as `MaybeUninit` elements.

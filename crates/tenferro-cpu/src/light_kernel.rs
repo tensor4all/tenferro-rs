@@ -573,8 +573,8 @@ fn run_unary_analytic_inner<T: LightReadScalar>(
     let eff_offset = check_input_span(&kernel.inputs[0], src_slice.len(), base_offset)?;
 
     let (exec_bundle, buffers, _, _) = engine.parts();
+    let exec = exec_bundle.into_token();
     // SAFETY: output metadata was validated once at build time.
-    let mut exec = exec_bundle.into_token();
     let mut out = unsafe {
         PooledUninitOutput::<T>::new_prevalidated(
             buffers,
@@ -584,7 +584,6 @@ fn run_unary_analytic_inner<T: LightReadScalar>(
             kernel.output_byte_len,
         )?
     };
-    out.touch_fresh_pages(&mut exec);
 
     if kernel.output_len > 0 {
         let vector = plan.vector;
@@ -1006,8 +1005,8 @@ where
     let eff_offset = check_input_span(&kernel.inputs[0], src_slice.len(), base_offset)?;
 
     let (exec_bundle, buffers, _, _) = engine.parts();
+    let exec = exec_bundle.into_token();
     // SAFETY: output metadata was validated once at build time.
-    let mut exec = exec_bundle.into_token();
     let mut out = unsafe {
         PooledUninitOutput::<O>::new_prevalidated(
             buffers,
@@ -1017,7 +1016,6 @@ where
             kernel.output_byte_len,
         )?
     };
-    out.touch_fresh_pages(&mut exec);
     if kernel.output_len > 0 {
         let is_par = parallel_width(&exec, KernelClass::Map, kernel.output_len).get() > 1;
         if plan.contiguous && !is_par {
@@ -1503,7 +1501,6 @@ where
     }
 
     // SAFETY: output metadata was validated once at build time.
-    let mut exec = exec;
     let mut out = unsafe {
         PooledUninitOutput::<T>::new_prevalidated(
             buffers,
@@ -1513,7 +1510,6 @@ where
             kernel.output_byte_len,
         )?
     };
-    out.touch_fresh_pages(&mut exec);
     if kernel.output_len > 0 {
         let is_par = parallel_width(&exec, KernelClass::Map, kernel.output_len).get() > 1;
         if plan.contiguous && plan.op_kind == PrimitiveOpKind::Xlogy && simd_math::has_xlogy::<T>()
@@ -1739,8 +1735,8 @@ fn exec_structural_copy<T: LightReadScalar>(
     let eff_offset = check_input_span(&kernel.inputs[0], src_slice.len(), base_offset)?;
 
     let (exec_bundle, buffers, _, _) = engine.parts();
+    let exec = exec_bundle.into_token();
     // SAFETY: output metadata was validated once at build time.
-    let mut exec = exec_bundle.into_token();
     let mut out = unsafe {
         PooledUninitOutput::<T>::new_prevalidated(
             buffers,
@@ -1750,7 +1746,6 @@ fn exec_structural_copy<T: LightReadScalar>(
             kernel.output_byte_len,
         )?
     };
-    out.touch_fresh_pages(&mut exec);
     if kernel.output_len > 0 {
         // SAFETY: `check_input_span` proved `src` offsets are in bounds and
         // `CopyPlan::compile` validated the exact layout pair and destination
@@ -1894,8 +1889,8 @@ fn exec_light_broadcast<T: LightReadScalar>(
     let eff_offset = check_input_span(&kernel.inputs[0], src_slice.len(), base_offset)?;
 
     let (exec_bundle, buffers, _, _) = engine.parts();
+    let exec = exec_bundle.into_token();
     // SAFETY: output metadata was validated once at build time.
-    let mut exec = exec_bundle.into_token();
     let mut out = unsafe {
         PooledUninitOutput::<T>::new_prevalidated(
             buffers,
@@ -1905,7 +1900,6 @@ fn exec_light_broadcast<T: LightReadScalar>(
             kernel.output_byte_len,
         )?
     };
-    out.touch_fresh_pages(&mut exec);
     if kernel.output_len > 0 {
         // SAFETY: `check_input_span` proved all reachable offsets stay in bounds
         // (broadcast axes have stride 0 so they never expand the reachable set).

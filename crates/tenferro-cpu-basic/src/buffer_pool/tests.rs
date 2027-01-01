@@ -1,7 +1,7 @@
 use std::mem::size_of;
 
 use super::{
-    hugepage_range, parse_default_max_retained_capacity_bytes, BufferPool, PoolScalar,
+    parse_default_max_retained_capacity_bytes, BufferPool, PoolScalar,
     DEFAULT_MAX_RETAINED_CAPACITY_BYTES,
 };
 use crate::PooledUninitOutput;
@@ -821,14 +821,4 @@ fn reclaim_buffer_preserves_pool_and_foreign_owners_for_short_logical_lengths() 
     assert!(target_pool.is_empty());
     assert_eq!(target_pool.retained_capacity_bytes(), 0);
     assert_eq!(releases.load(Ordering::SeqCst), 2);
-}
-
-#[test]
-fn hugepage_range_only_covers_pages_fully_inside_the_allocation() {
-    let page = 4096;
-    assert_eq!(hugepage_range(0, page, page), Some((0, page)));
-    assert_eq!(hugepage_range(16, 2 * page, page), Some((page, 2 * page)));
-    assert_eq!(hugepage_range(16, page, page), None);
-    assert_eq!(hugepage_range(0, page + 1, page), Some((0, page)));
-    assert_eq!(hugepage_range(0, 0, page), None);
 }
