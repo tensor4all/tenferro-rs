@@ -68,14 +68,14 @@ values. The measurement and its condition are reported in the PR body.
 ## Where the old tests went
 
 New tests are in `crates/tenferro-ops/tests/` (the file is named where it is not
-`elementwise.rs`). Old tests are in `crates/tenferro-cpu/` unless another file
-or crate is named.
+`elementwise.rs`, `analytic.rs` or `conversion.rs`). Old tests are in
+`crates/tenferro-cpu/` unless another file or crate is named.
 
 | Old test in `tenferro-cpu` | Counterpart |
 | --- | --- |
 | `test_add_mul`, `test_add_mul_i64`, `test_cpu_backend_dispatches_tensor_backend_ops`, `test_backend_mul_neg_conj_dispatch` | `basic_binary_arithmetic_covers_layouts_and_dtypes`, `binary_and_compare_cover_remaining_dtypes_and_directions` |
 | `test_integer_add_mul_wrap_on_overflow`, `test_integer_add_mul_read_views_wrap_on_overflow`, `test_integer_unary_ops_use_wrapping_semantics`, `test_integer_unary_read_views_use_wrapping_semantics` | `integer_arithmetic_wraps_and_unary_wraps`, `strided_inputs_match_compact_inputs` |
-| `test_integer_maximum_minimum_and_reductions`, `test_integer_maximum_minimum_and_reduction_read_views` | `maximum_and_minimum_propagate_nan_independently_of_order`; the reduction part is in `reductions_cover_axes_dtypes_and_keepdims` ([T7](2026-12-31-one-route-stage2-t7-reductions-softmax-norm.md)) |
+| `test_integer_maximum_minimum_and_reductions`, `test_integer_maximum_minimum_and_reduction_read_views` | `binary_and_compare_cover_remaining_dtypes_and_directions` (integer `Maximum`/`Minimum`); the reduction part is in `reductions_cover_axes_dtypes_and_keepdims` ([T7](2026-12-31-one-route-stage2-t7-reductions-softmax-norm.md)) |
 | `test_integer_div_rem_pow_contract`, `test_integer_div_rem_pow_read_views_contract`, `test_integer_div_rem_pow_domain_errors_are_structured`, `test_pow_accepts_rank_zero_operands`, `test_pow_rank_zero_read_views_and_domain_contracts` | `integer_division_and_remainder_by_zero_are_refused`, `pow_and_xlogy_match_definitions_and_refuse_negative_integer_exponents`, `binary_and_compare_cover_remaining_dtypes_and_directions`, `analytic_ops_read_strided_inputs_and_honor_operand_conjugation` |
 | `float_div_rem_preserve_ieee_special_values`, `test_float_rem_matches_rust_remainder_sign` | `binary_and_compare_cover_remaining_dtypes_and_directions` covers the division and remainder values; the explicit IEEE special-value table is not repeated |
 | `test_add_mul_rank0_broadcast`, `test_mul_rank0_real_scalar_broadcasts_over_complex_tensor`, `test_mul_rank0_complex_scalar_broadcasts_over_complex_tensor`, `test_rank0_typed_tensor_behaves_like_scalar` | `broadcasting_covers_general_and_scalar_shapes`, `rank_zero_real_scalar_promotes_against_complex_tensor`, `broadcasting_above_eight_dimensions_uses_the_vector_path` |
