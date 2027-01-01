@@ -146,6 +146,52 @@ engine.reset_buffer_pool();
         Ok(())
     }
 
+    snippet_parallelism_and_caching_9()?;
+
+    // snippet source: docs/guides/parallelism-and-caching.md
+    fn snippet_parallelism_and_caching_9() -> Result<(), Box<dyn std::error::Error>> {
+        // snippet-start:parallelism_and_caching_9
+use num_complex::Complex64;
+use tenferro_cpu::CpuEngine;
+use tenferro_runtime::CoreOps;
+use tenferro_tensor::{
+    Dest, DotGeneralConfig, DotGeneralOptions, TypedTensorView, TypedTensorViewMut,
+};
+
+let mut cpu = CpuEngine::serial();
+cpu.set_buffer_pool_limit_bytes(1 << 20);
+let cfg = DotGeneralConfig {
+    lhs_contracting_dims: [1].as_slice().into(),
+    rhs_contracting_dims: [1].as_slice().into(),
+    lhs_batch_dims: Default::default(),
+    rhs_batch_dims: Default::default(),
+};
+
+// A large complex contraction leaves a 1 MiB buffer in the pool when dropped.
+let a = vec![Complex64::new(1.0, 0.0); 256 * 2];
+let x = TypedTensorView::from_col_major(&[256, 2], &a)?;
+drop(x.dot_general(&x, cfg.clone(), &mut cpu)?);
+let retained_before = cpu.buffer_pool_cache_stats().retained_bytes;
+
+// Write the small result into caller-owned memory so no pool buffer leaves.
+let b = vec![1_f64; 64 * 2];
+let y = TypedTensorView::from_col_major(&[64, 2], &b)?;
+let mut out = vec![0_f64; 64 * 64];
+let small = TypedTensorViewMut::from_col_major(&[64, 64], &mut out)?;
+y.dot_general_into(
+    &y,
+    cfg,
+    &DotGeneralOptions::default(),
+    &mut cpu,
+    Dest::overwrite(small),
+)?;
+assert!(out.iter().all(|&v| v == 2.0));
+assert_eq!(out.capacity(), out.len());
+assert_eq!(cpu.buffer_pool_cache_stats().retained_bytes, retained_before);
+        // snippet-end:parallelism_and_caching_9
+        Ok(())
+    }
+
     snippet_choosing_a_backend_engine_id()?;
 
     // snippet source: docs/guides/choosing-a-backend.md (custom engine id)
