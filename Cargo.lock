@@ -1961,6 +1961,7 @@ dependencies = [
  "cpueinsum",
  "criterion",
  "elem-simd-math",
+ "libc",
  "libm",
  "lru",
  "num-complex",
