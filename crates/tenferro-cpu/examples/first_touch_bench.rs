@@ -8,13 +8,26 @@ use tenferro_tensor::{
     TensorWrite,
 };
 
+#[cfg(target_os = "linux")]
 fn ru_minflt() -> i64 {
-    // SAFETY: getrusage writes the struct on success.
-    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
-    let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
-    assert_eq!(rc, 0, "getrusage(RUSAGE_SELF) failed");
-    // SAFETY: getrusage succeeded and initialized `usage`.
-    unsafe { usage.assume_init().ru_minflt as i64 }
+    let stat = std::fs::read_to_string("/proc/self/stat").expect("read /proc/self/stat");
+    let (_, after_comm) = stat
+        .rsplit_once(')')
+        .expect("/proc/self/stat has a comm field");
+    // Field 10 of /proc/self/stat is minflt; after the comm field it is the
+    // eighth whitespace-separated field (state, ppid, pgrp, session, tty_nr,
+    // tpgid, flags, minflt).
+    after_comm
+        .split_whitespace()
+        .nth(7)
+        .and_then(|value| value.parse::<i64>().ok())
+        .expect("/proc/self/stat has a minflt field")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn ru_minflt() -> i64 {
+    eprintln!("first_touch_bench counts minor faults via /proc/self/stat and runs on Linux only");
+    std::process::exit(2);
 }
 
 fn engine(threads: usize, fresh: bool) -> CpuEngine {

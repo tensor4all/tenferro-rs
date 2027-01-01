@@ -16,7 +16,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fmt;
 use std::mem::{ManuallyDrop, MaybeUninit};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use hostbuf::{Buffer as HostBuffer, Pool as HostPool, Stats as HostPoolStats, UninitBuffer};
 use num_complex::{Complex32, Complex64};
@@ -163,6 +163,18 @@ pub struct BufferPool {
 
 struct SharedPool {
     pool: HostPool,
+    /// Serializes checkouts while `pool_acquire_uninit` reads the misses
+    /// counter before and after its checkout, so the delta identifies that
+    /// checkout rather than a concurrent thread's.
+    acquire_lock: Mutex<()>,
+}
+
+impl SharedPool {
+    fn lock_acquire(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.acquire_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 impl fmt::Debug for SharedPool {
@@ -333,6 +345,7 @@ macro_rules! impl_pool_scalar {
                 pool: &BufferPool,
                 len: usize,
             ) -> crate::Result<UninitStorage<Self>> {
+                let _acquire = pool.state.lock_acquire();
                 let misses_before = pool.state.pool.stats().misses();
                 match pool
                     .state
@@ -366,6 +379,7 @@ macro_rules! impl_pool_scalar {
                 if len == 0 {
                     return Vec::new();
                 }
+                let _acquire = pool.state.lock_acquire();
                 match pool.state.pool.acquire_vec_filled(len, Self::pool_zero()) {
                     Ok(buffer) => buffer,
                     Err(_) => vec![Self::pool_zero(); len],
@@ -423,6 +437,7 @@ impl BufferPool {
         Self {
             state: Arc::new(SharedPool {
                 pool: HostPool::new(max_retained_capacity_bytes),
+                acquire_lock: Mutex::new(()),
             }),
         }
     }
@@ -584,6 +599,7 @@ impl BufferPool {
         if cap == 0 {
             return Vec::new();
         }
+        let _acquire = self.state.lock_acquire();
         match self.state.pool.acquire_vec::<T>(cap) {
             Ok(buffer) => buffer,
             Err(_) => Vec::with_capacity(cap),

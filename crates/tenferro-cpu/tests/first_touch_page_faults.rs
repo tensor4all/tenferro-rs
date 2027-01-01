@@ -1,6 +1,9 @@
 //! Regression test for #3527: a large product with a new output must not fault
 //! far more than once per page.
 
+// `libc::getrusage` is Unix-only; on other targets this test target is empty.
+#![cfg(unix)]
+
 use tenferro_cpu::{CpuEngine, Pool};
 use tenferro_tensor::{DotGeneralConfig, Tensor, TensorDot, TensorRead};
 
@@ -10,7 +13,7 @@ fn ru_minflt() -> i64 {
     let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
     assert_eq!(rc, 0, "getrusage(RUSAGE_SELF) failed");
     // SAFETY: getrusage succeeded and initialized `usage`.
-    unsafe { usage.assume_init().ru_minflt as i64 }
+    unsafe { usage.assume_init().ru_minflt }
 }
 
 #[test]
