@@ -247,6 +247,66 @@ small scratch. The cap stays a bound either way; only its value is
 workload-specific, and `TENFERRO_BUFFER_POOL_MAX_RETAINED_BYTES` sets it once for
 every engine the process creates.
 
+## Pooled Buffers and Owned Results
+
+An operation's output is backed by the engine's buffer pool. Taking it out as
+an owned `Vec` with `into_vec_col_major()` transfers the whole pooled
+allocation, not just the logical result: a 32 KiB result can carry a 1 MiB
+allocation into the `Vec`, leaving the next large operation without the buffer
+it could have reused. Borrowing the values and dropping the tensor returns the
+buffer to the pool, but a consumer that needs an owned `Vec` copies in that
+case.
+
+To keep the large buffers in the pool and still end with an owned `Vec`, write
+the small result into memory you own with `dot_general_into` and
+`Dest::overwrite`:
+
+<!-- snippet-source: docs/tutorial-code/src/bin/execution_snippets.rs#parallelism_and_caching_9 -->
+```rust
+use num_complex::Complex64;
+use tenferro_cpu::CpuEngine;
+use tenferro_runtime::CoreOps;
+use tenferro_tensor::{
+    Dest, DotGeneralConfig, DotGeneralOptions, TypedTensorView, TypedTensorViewMut,
+};
+
+let mut cpu = CpuEngine::serial();
+cpu.set_buffer_pool_limit_bytes(1 << 20);
+let cfg = DotGeneralConfig {
+    lhs_contracting_dims: [1].as_slice().into(),
+    rhs_contracting_dims: [1].as_slice().into(),
+    lhs_batch_dims: Default::default(),
+    rhs_batch_dims: Default::default(),
+};
+
+// A large complex contraction leaves a 1 MiB buffer in the pool when dropped.
+let a = vec![Complex64::new(1.0, 0.0); 256 * 2];
+let x = TypedTensorView::from_col_major(&[256, 2], &a)?;
+drop(x.dot_general(&x, cfg.clone(), &mut cpu)?);
+let retained_before = cpu.buffer_pool_cache_stats().retained_bytes;
+
+// Write the small result into caller-owned memory so no pool buffer leaves.
+let b = vec![1_f64; 64 * 2];
+let y = TypedTensorView::from_col_major(&[64, 2], &b)?;
+let mut out = vec![0_f64; 64 * 64];
+let small = TypedTensorViewMut::from_col_major(&[64, 64], &mut out)?;
+y.dot_general_into(
+    &y,
+    cfg,
+    &DotGeneralOptions::default(),
+    &mut cpu,
+    Dest::overwrite(small),
+)?;
+assert!(out.iter().all(|&v| v == 2.0));
+assert_eq!(out.capacity(), out.len());
+assert_eq!(cpu.buffer_pool_cache_stats().retained_bytes, retained_before);
+```
+<!-- end-snippet-source -->
+
+`out` is an ordinary `Vec` whose capacity matches its length, the 1 MiB buffer
+stays in the pool for the next large contraction, and the same `out` can be
+reused between steps to save its allocation as well.
+
 ## Clearing Cached Memory
 
 Clear caches when a long-running process changes workload phase, when a
