@@ -434,6 +434,14 @@ pub trait Device: Any {
         combine::host(x, conj, y, mode, Exec::serial())
     }
 
+    /// Lends this backend's host execution token to a core-side host helper.
+    ///
+    /// The default runs on the calling thread. A backend that owns a pool lends
+    /// its team here, as it does for kernels.
+    fn with_host_exec(&mut self, f: &mut dyn FnMut(Exec<'_>)) {
+        f(Exec::serial());
+    }
+
     /// Runs the shared host combine kernel with a caller-supplied execution
     /// token (K4), for a backend that lends its own.
     ///
@@ -922,7 +930,13 @@ impl Engine {
     #[inline]
     pub(crate) fn allocate(&mut self, dtype: DType, count: usize) -> Result<Storage, Error> {
         let Some(domain) = self.target.domain else {
-            let block = Native::uninit_mut(dtype, count, &mut self.pool)?;
+            let mut block = Native::uninit_mut(dtype, count, &mut self.pool)?;
+            if let Some(bytes) = block.fresh_bytes_mut() {
+                let device = self.device.get_mut();
+                device.with_host_exec(&mut |mut exec| {
+                    crate::storage::first_touch::touch(bytes, &mut exec);
+                });
+            }
             return Ok(Storage::Host(block));
         };
         let size = dtype.size().ok_or(Error::Unsupported)?;

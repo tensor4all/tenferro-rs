@@ -1,8 +1,9 @@
 use std::{
     alloc::{self, Layout},
     fmt,
-    mem::ManuallyDrop,
+    mem::{ManuallyDrop, MaybeUninit},
     ptr::{self, NonNull},
+    slice,
     sync::{
         atomic::{AtomicPtr, Ordering},
         Arc, Mutex, MutexGuard,
@@ -417,6 +418,8 @@ impl Drop for Block {
 /// both then release their count and the block is freed instead of reused.
 pub(crate) struct Native {
     block: ManuallyDrop<Counted<Block>>,
+    /// This handle owns a newly allocated block, not one reused from the pool.
+    fresh: bool,
 }
 
 impl Native {
@@ -442,11 +445,11 @@ impl Native {
         pool: Option<&HostPool>,
     ) -> Result<HostBlock, TensorError> {
         let bytes = Self::bytes(dtype, len)?;
-        let block = match pool.and_then(|pool| pool.take(bytes)) {
-            Some(block) => block,
-            None => Self::allocate(bytes, pool)?,
+        let (block, fresh) = match pool.and_then(|pool| pool.take(bytes)) {
+            Some(block) => (block, false),
+            None => (Self::allocate(bytes, pool)?, true),
         };
-        Ok(Self::own(block, len))
+        Ok(Self::own(block, len, fresh))
     }
 
     /// [`uninit`](Self::uninit) from a pool that the caller holds exclusively.
@@ -457,11 +460,11 @@ impl Native {
         pool: &mut HostPool,
     ) -> Result<HostBlock, TensorError> {
         let bytes = Self::bytes(dtype, len)?;
-        let block = match pool.take_mut(bytes) {
-            Some(block) => block,
-            None => Self::allocate(bytes, Some(pool))?,
+        let (block, fresh) = match pool.take_mut(bytes) {
+            Some(block) => (block, false),
+            None => (Self::allocate(bytes, Some(pool))?, true),
         };
-        Ok(Self::own(block, len))
+        Ok(Self::own(block, len, fresh))
     }
 
     #[inline]
@@ -474,9 +477,9 @@ impl Native {
     }
 
     #[inline]
-    fn own(block: Counted<Block>, len: usize) -> HostBlock {
+    fn own(block: Counted<Block>, len: usize, fresh: bool) -> HostBlock {
         let block = ManuallyDrop::new(block);
-        HostBlock::native(Self { block }, len)
+        HostBlock::native(Self { block, fresh }, len)
     }
 
     #[cold]
@@ -506,12 +509,28 @@ impl Native {
     pub(super) fn base(&self) -> NonNull<u8> {
         self.block.base
     }
+
+    /// The payload bytes of a freshly allocated block, once.
+    ///
+    /// Returns `None` for a block reused from a pool, a shared block, or a
+    /// block whose fresh bytes were already handed out.
+    pub(super) fn fresh_bytes_mut(&mut self) -> Option<&mut [MaybeUninit<u8>]> {
+        if !self.fresh || !self.is_exclusive() {
+            return None;
+        }
+        self.fresh = false;
+        let bytes = self.block.layout.size();
+        // SAFETY: the block is exclusive, its allocation has exactly `bytes`
+        // bytes at `base`, and `MaybeUninit<u8>` has no validity requirement.
+        Some(unsafe { slice::from_raw_parts_mut(self.block.base.as_ptr().cast(), bytes) })
+    }
 }
 
 impl Clone for Native {
     fn clone(&self) -> Self {
         Self {
             block: ManuallyDrop::new(Counted::clone(&self.block)),
+            fresh: self.fresh,
         }
     }
 }

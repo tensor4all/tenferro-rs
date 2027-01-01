@@ -2,6 +2,7 @@
 
 mod allocation;
 mod counted;
+pub(crate) mod first_touch;
 mod native;
 pub use allocation::AllocationId;
 use allocation::Extent;
@@ -411,6 +412,14 @@ impl HostBlock {
     #[inline]
     fn is_native(&self) -> bool {
         matches!(self.owner, Owner::Native(_))
+    }
+
+    /// The payload bytes of a freshly allocated native block, once.
+    pub(crate) fn fresh_bytes_mut(&mut self) -> Option<&mut [MaybeUninit<u8>]> {
+        match &mut self.owner {
+            Owner::Native(owner) => owner.fresh_bytes_mut(),
+            Owner::Adopted(_) | Owner::ReadOnly(_) => None,
+        }
     }
 
     /// K3b: whether a write would be admitted now. It gives no access; the
