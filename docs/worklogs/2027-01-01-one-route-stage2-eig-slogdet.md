@@ -26,7 +26,7 @@ Contract: [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453), sectio
 
 ## Where the old tests went
 
-New tests are in `crates/tenferro-one-route-linalg/tests/eig.rs` (G), `slogdet.rs` (S), `entry.rs` (E) and `allocations.rs` (A). No bound is wider than that of the old test of the same case.
+New tests are in `crates/tenferro-one-route-linalg/tests/eig.rs` (G), `slogdet.rs` (S), `entry.rs` (E) and `allocations.rs` (A). No bound is wider than that of the `tenferro-linalg` test of the same case. The double eigenvalue of the nilpotent matrix, a case of `tlinalg`, has the bound 1e-7, because an error `e` of the elements moves it by `sqrt(e)`.
 
 | Old test in `tenferro-linalg` | Counterpart |
 | --- | --- |
