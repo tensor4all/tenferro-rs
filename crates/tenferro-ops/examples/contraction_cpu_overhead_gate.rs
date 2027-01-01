@@ -40,7 +40,7 @@ use tenferro_core::{
 use tenferro_cpu::faer::{
     linalg::matmul::matmul_with_conj_uninit, Conj, MatRef, MatUninitMut, Par,
 };
-use tenferro_cpu::one_route::{engine, serial};
+use tenferro_cpu::one_route::{engine, serial, CpuEngineExt};
 use tenferro_cpu::threadteam;
 use tenferro_route_ops::{DotGeneral, MatMul};
 
@@ -116,7 +116,7 @@ fn median(values: &mut [f64]) -> f64 {
 }
 
 fn route_engine(threads: usize) -> tenferro_core::engine::Engine {
-    if threads == 1 {
+    let engine = if threads == 1 {
         serial()
     } else {
         let pool = threadteam::Pool::builder()
@@ -125,7 +125,13 @@ fn route_engine(threads: usize) -> tenferro_core::engine::Engine {
             .build()
             .expect("pool");
         engine(pool)
-    }
+    };
+    assert_eq!(
+        engine.threads(),
+        threads,
+        "route engine fell back from {threads} threads"
+    );
+    engine
 }
 
 fn colmat_team(threads: usize) -> Option<threadteam::Team> {
@@ -149,13 +155,116 @@ fn time_cycle(reps: usize, shapes: usize, f: &mut dyn FnMut(usize)) -> f64 {
     start.elapsed().as_nanos() as f64 / reps as f64
 }
 
+#[derive(Clone, Copy)]
+enum BaselineMode {
+    Seq,
+    TeamKept,
+    TokenPerCall,
+}
+
+impl BaselineMode {
+    fn label(self) -> &'static str {
+        match self {
+            BaselineMode::Seq => "seq",
+            BaselineMode::TeamKept => "team-kept",
+            BaselineMode::TokenPerCall => "token-per-call",
+        }
+    }
+}
+
+trait BareArm {
+    fn call(&mut self, idx: usize);
+    fn cycle(&mut self, reps: usize, shapes: usize) -> f64;
+}
+
+struct BareRunner<'a, F> {
+    mode: BaselineMode,
+    team: &'a mut Option<threadteam::Team>,
+    threads: usize,
+    call: F,
+}
+
+impl<F> BareRunner<'_, F>
+where
+    F: FnMut(usize, Par<'_>),
+{
+    fn call_one(&mut self, idx: usize) {
+        match self.mode {
+            BaselineMode::Seq => (self.call)(idx, Par::Seq),
+            BaselineMode::TeamKept | BaselineMode::TokenPerCall => {
+                let threads = self.threads;
+                let call = &mut self.call;
+                let team = self.team.as_mut().expect("colmat team");
+                let mut token = team.exec_mut(threads);
+                token
+                    .team(|team| call(idx, Par::Team(team)))
+                    .expect("team scope");
+            }
+        }
+    }
+
+    fn run_cycle(&mut self, reps: usize, shapes: usize) -> f64 {
+        match self.mode {
+            BaselineMode::Seq => {
+                let call = &mut self.call;
+                let start = Instant::now();
+                for i in 0..reps {
+                    call(i % shapes, Par::Seq);
+                }
+                start.elapsed().as_nanos() as f64 / reps as f64
+            }
+            BaselineMode::TeamKept => {
+                let threads = self.threads;
+                let call = &mut self.call;
+                let team = self.team.as_mut().expect("colmat team");
+                let mut token = team.exec_mut(threads);
+                token
+                    .team(|mut team| {
+                        let start = Instant::now();
+                        for i in 0..reps {
+                            call(i % shapes, Par::Team(team.reborrow()));
+                        }
+                        start.elapsed().as_nanos() as f64 / reps as f64
+                    })
+                    .expect("team scope")
+            }
+            BaselineMode::TokenPerCall => {
+                let threads = self.threads;
+                let call = &mut self.call;
+                let team = self.team.as_mut().expect("colmat team");
+                let start = Instant::now();
+                for i in 0..reps {
+                    let mut token = team.exec_mut(threads);
+                    token
+                        .team(|team| call(i % shapes, Par::Team(team)))
+                        .expect("team scope");
+                }
+                start.elapsed().as_nanos() as f64 / reps as f64
+            }
+        }
+    }
+}
+
+impl<F> BareArm for BareRunner<'_, F>
+where
+    F: FnMut(usize, Par<'_>),
+{
+    fn call(&mut self, idx: usize) {
+        self.call_one(idx);
+    }
+
+    fn cycle(&mut self, reps: usize, shapes: usize) -> f64 {
+        self.run_cycle(reps, shapes)
+    }
+}
+
 fn measure_dense(
     name: &str,
     limit: Option<f64>,
     base_reps: usize,
     shapes: usize,
     ours: &mut dyn FnMut(usize),
-    bare: &mut dyn FnMut(usize),
+    bare: &mut dyn BareArm,
 ) -> String {
     let reps = if shapes == 1 {
         base_reps
@@ -164,7 +273,7 @@ fn measure_dense(
     };
     for i in 0..(shapes * 2).max(20) {
         ours(i % shapes);
-        bare(i % shapes);
+        bare.call(i % shapes);
     }
     let blocks = 30usize;
     let (mut ours_v, mut bare_v, mut aa_a, mut aa_b) = (
@@ -176,13 +285,13 @@ fn measure_dense(
     for block in 0..blocks {
         let (a, b) = if block % 2 == 0 {
             let a = time_cycle(reps, shapes, ours);
-            (a, time_cycle(reps, shapes, bare))
+            (a, bare.cycle(reps, shapes))
         } else {
-            let b = time_cycle(reps, shapes, bare);
+            let b = bare.cycle(reps, shapes);
             (time_cycle(reps, shapes, ours), b)
         };
-        let c = time_cycle(reps, shapes, bare);
-        let d = time_cycle(reps, shapes, bare);
+        let c = bare.cycle(reps, shapes);
+        let d = bare.cycle(reps, shapes);
         println!(
             "RAW {name} block={block} ours_ns={a:.2} bare_ns={b:.2} control_a_ns={c:.2} control_b_ns={d:.2}"
         );
@@ -210,7 +319,7 @@ fn measure_dense(
     let ours_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / samples as f64;
     ALLOCS.store(0, Ordering::Relaxed);
     for i in 0..samples {
-        bare(i % shapes);
+        bare.call(i % shapes);
     }
     let bare_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / samples as f64;
     let gate = match limit {
@@ -225,34 +334,13 @@ fn measure_dense(
 }
 
 macro_rules! bare_gemm {
-    ($ty:ty, $one:expr, $conj:expr, $dst_m:expr, $dst_n:expr, $lhs:expr, $rhs:expr, $token:expr) => {{
-        if let Some(token) = $token.as_mut() {
-            token
-                .team(|team| {
-                    let mut out = vec![MaybeUninit::<$ty>::uninit(); $dst_m * $dst_n];
-                    let dst = MatUninitMut::from_column_major_slice_mut(&mut out, $dst_m, $dst_n);
-                    let lhs = $lhs;
-                    let rhs = $rhs;
-                    let _ = matmul_with_conj_uninit(
-                        dst,
-                        lhs,
-                        $conj,
-                        rhs,
-                        Conj::No,
-                        $one,
-                        Par::Team(team),
-                    );
-                    black_box(out);
-                })
-                .unwrap();
-        } else {
-            let mut out = vec![MaybeUninit::<$ty>::uninit(); $dst_m * $dst_n];
-            let dst = MatUninitMut::from_column_major_slice_mut(&mut out, $dst_m, $dst_n);
-            let lhs = $lhs;
-            let rhs = $rhs;
-            let _ = matmul_with_conj_uninit(dst, lhs, $conj, rhs, Conj::No, $one, Par::Seq);
-            black_box(out);
-        }
+    ($ty:ty, $one:expr, $conj:expr, $dst_m:expr, $dst_n:expr, $lhs:expr, $rhs:expr, $par:expr) => {{
+        let mut out = vec![MaybeUninit::<$ty>::uninit(); $dst_m * $dst_n];
+        let dst = MatUninitMut::from_column_major_slice_mut(&mut out, $dst_m, $dst_n);
+        let lhs = $lhs;
+        let rhs = $rhs;
+        let _ = matmul_with_conj_uninit(dst, lhs, $conj, rhs, Conj::No, $one, $par);
+        black_box(out);
     }};
 }
 
@@ -278,8 +366,10 @@ fn make_c64(rows: usize, cols: usize, salt: f64) -> (Vec<Complex64>, Tensor) {
 }
 
 macro_rules! run_matmul_rows {
-    ($rows:ident, $ty:ty, $dtype:expr, $one:expr, $make:ident, $threads:expr, $engine:ident, $token:ident) => {{
+    ($rows:ident, $ty:ty, $dtype:expr, $one:expr, $make:ident, $threads:expr, $mode:expr, $engine:ident, $team:ident) => {{
         let op = MatMul;
+        let mode = $mode;
+        let threads = $threads;
         for shape_count in [1usize, 8, 64] {
             let shapes: Vec<(Vec<$ty>, Tensor, Vec<$ty>, Tensor)> = (0..shape_count)
                 .map(|s| {
@@ -292,20 +382,34 @@ macro_rules! run_matmul_rows {
             $engine.clear_caches();
             let mut ours = |idx: usize| {
                 let (_, a, _, b) = &shapes[idx];
-                let out = apply(&op, &mut $engine, [Input::from(a), Input::from(b)]).unwrap();
+                let out = apply(
+                    &op,
+                    &mut $engine,
+                    [Input::from(black_box(a)), Input::from(black_box(b))],
+                )
+                .unwrap();
                 black_box(out);
             };
-            let mut bare = |idx: usize| {
+            let call = |idx: usize, par: Par<'_>| {
                 let (av, _, bv, _) = &shapes[idx];
                 let m = 400 + idx;
                 let lhs = MatRef::from_column_major_slice(black_box(av), m, 12);
                 let rhs = MatRef::from_column_major_slice(black_box(bv), 12, 4);
-                bare_gemm!($ty, $one, Conj::No, m, 4, lhs, rhs, $token);
+                bare_gemm!($ty, $one, Conj::No, m, 4, lhs, rhs, par);
+            };
+            let mut bare = BareRunner {
+                mode,
+                team: &mut $team,
+                threads,
+                call,
             };
             $rows.push(measure_dense(
                 &format!(
-                    "matmul m=400 k=12 n=4 dtype={} shapes={} threads={}",
-                    $dtype, shape_count, $threads
+                    "matmul m=400 k=12 n=4 dtype={} shapes={} threads={} baseline={}",
+                    $dtype,
+                    shape_count,
+                    threads,
+                    mode.label()
                 ),
                 None,
                 100,
@@ -318,26 +422,47 @@ macro_rules! run_matmul_rows {
 }
 
 macro_rules! run_dot_rows {
-    ($rows:ident, $ty:ty, $dtype:expr, $one:expr, $make:ident, $threads:expr, $engine:ident, $token:ident) => {{
+    ($rows:ident, $ty:ty, $dtype:expr, $one:expr, $make:ident, $threads:expr, $mode:expr, $engine:ident, $team:ident) => {{
         let op = DotGeneral::new(&[0], &[0], &[], &[]);
+        let mode = $mode;
+        let threads = $threads;
         for (m, k, n) in [(400usize, 12usize, 4usize), (400, 60, 60)] {
             let (av, a) = $make(m, k, 0.5);
             let (bv, b) = $make(m, n, 0.75);
             $engine.clear_caches();
             let mut ours = |_idx: usize| {
-                let out =
-                    apply(&op, &mut $engine, [Input::from(&a).conj(), Input::from(&b)]).unwrap();
+                let out = apply(
+                    &op,
+                    &mut $engine,
+                    [
+                        Input::from(black_box(&a)).conj(),
+                        Input::from(black_box(&b)),
+                    ],
+                )
+                .unwrap();
                 black_box(out);
             };
-            let mut bare = |_idx: usize| {
+            let call = |_idx: usize, par: Par<'_>| {
                 let lhs = MatRef::from_column_major_slice(black_box(&av), m, k).transpose();
                 let rhs = MatRef::from_column_major_slice(black_box(&bv), m, n);
-                bare_gemm!($ty, $one, Conj::Yes, k, n, lhs, rhs, $token);
+                bare_gemm!($ty, $one, Conj::Yes, k, n, lhs, rhs, par);
+            };
+            let mut bare = BareRunner {
+                mode,
+                team: &mut $team,
+                threads,
+                call,
             };
             $rows.push(measure_dense(
                 &format!(
-                    "dot_general A^H B A={}x{} B={}x{} dtype={} threads={}",
-                    m, k, m, n, $dtype, $threads
+                    "dot_general A^H B A={}x{} B={}x{} dtype={} threads={} baseline={}",
+                    m,
+                    k,
+                    m,
+                    n,
+                    $dtype,
+                    threads,
+                    mode.label()
                 ),
                 None,
                 100,
@@ -456,28 +581,36 @@ fn main() {
     for threads in [1usize, 2, 4] {
         let mut engine = route_engine(threads);
         let mut team = colmat_team(threads);
-        let mut token = team.as_mut().map(|team| team.exec_mut(threads));
-        run_matmul_rows!(rows, f64, "f64", 1.0_f64, make_f64, threads, engine, token);
-        run_matmul_rows!(
-            rows,
-            Complex64,
-            "c64",
-            Complex64::new(1.0, 0.0),
-            make_c64,
-            threads,
-            engine,
-            token
-        );
-        run_dot_rows!(
-            rows,
-            Complex64,
-            "c64",
-            Complex64::new(1.0, 0.0),
-            make_c64,
-            threads,
-            engine,
-            token
-        );
+        let modes: &[BaselineMode] = if threads == 1 {
+            &[BaselineMode::Seq]
+        } else {
+            &[BaselineMode::TeamKept, BaselineMode::TokenPerCall]
+        };
+        for &mode in modes {
+            run_matmul_rows!(rows, f64, "f64", 1.0_f64, make_f64, threads, mode, engine, team);
+            run_matmul_rows!(
+                rows,
+                Complex64,
+                "c64",
+                Complex64::new(1.0, 0.0),
+                make_c64,
+                threads,
+                mode,
+                engine,
+                team
+            );
+            run_dot_rows!(
+                rows,
+                Complex64,
+                "c64",
+                Complex64::new(1.0, 0.0),
+                make_c64,
+                threads,
+                mode,
+                engine,
+                team
+            );
+        }
     }
     println!("DECISION");
     for row in rows {

@@ -62,9 +62,15 @@ the harness rows and their baselines are in the [T14 row list](2027-01-01-one-ro
 
 | Row | Shapes and dtypes | Threads | Bare baseline | Limit |
 | --- | --- | --- | --- | --- |
-| `Eigh` | n = 10, 20, 40, 60, `f64` and `c64` | 1, 2, 4 | `tlinalg::eigh::eigh_into` with a kept workspace | — |
-| `MatMul` | `(400x12)(12x4)`, `f64` and `c64`, with 1, 8 and 64 shapes in turn (the plan cache) | 1, 2, 4 | colmat `matmul_with_conj_uninit` | — |
-| `DotGeneral` `A^H B` with a conjugated input | A 400x12, B 400x4 and A 400x60, B 400x60, `c64` | 1, 2, 4 | colmat `matmul_with_conj_uninit` with `Conj::Yes` on `A` | — |
+| `Eigh` | n = 10, 20, 40, 60, `f64` and `c64` | 1, 2, 4 | `tlinalg::eigh::eigh_into` with a kept workspace and a reserved `threadteam::Team` (`Exec::from_token`); at 2 and 4 threads both the kept-team-over-loop and new-token-per-call modes | — |
+| `MatMul` | `(400x12)(12x4)`, `f64` and `c64`, with 1, 8 and 64 shapes in turn (the plan cache) | 1, 2, 4 | colmat `matmul_with_conj_uninit`; at 2 and 4 threads both the kept-team-over-loop and new-token-per-call modes | — |
+| `DotGeneral` `A^H B` with a conjugated input | A 400x12, B 400x4 and A 400x60, B 400x60, `c64` | 1, 2, 4 | colmat `matmul_with_conj_uninit` with `Conj::Yes` on `A`; at 2 and 4 threads both the kept-team-over-loop and new-token-per-call modes | — |
+
+At 2 and 4 threads the three families report both baseline modes, labelled
+`baseline=team-kept` and `baseline=token-per-call`; at 1 thread they report
+`baseline=seq`. Each bare token is dropped before the route arm runs, the worker
+pools of both arms are dedicated and built once per thread count, and both
+harnesses assert that the route engine has the labelled thread count.
 
 For orientation, the same harnesses on the development host at `0edec2ca`: one build, 40 launches in turns on one small core. The host is shared and had boost on, so this is no gate result ([samples](2027-01-01-one-route-stage2-closing-overhead-raw.txt)).
 

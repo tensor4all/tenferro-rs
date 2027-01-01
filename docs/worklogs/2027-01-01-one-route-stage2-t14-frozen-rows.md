@@ -17,7 +17,7 @@ added by the owner's comment on #3453 of 2027-01-01. Each row is one
 | `tenferro-one-route-linalg/examples/cpu_overhead_gate.rs` | `svd n=8`, `svd n=32` | 1 | same as above | — |
 | `tenferro-one-route-linalg/examples/cpu_overhead_gate.rs` | `cholesky n=2` | 1 | `tlinalg::cholesky::cholesky_into` with a fresh output `Vec` and kept workspace | 60 ns |
 | `tenferro-one-route-linalg/examples/cpu_overhead_gate.rs` | `cholesky n=8`, `cholesky n=32` | 1 | same as above | — |
-| `tenferro-one-route-linalg/examples/cpu_overhead_gate.rs` | `eigh n=10`, `n=20`, `n=40`, `n=60` (`f64` and `c64`) | 1, 2, 4 | `tlinalg::eigh::eigh_into` with fresh output `Vec`s and kept workspace | — |
+| `tenferro-one-route-linalg/examples/cpu_overhead_gate.rs` | `eigh n=10`, `n=20`, `n=40`, `n=60` (`f64` and `c64`) | 1, 2, 4 | `tlinalg::eigh::eigh_into` with fresh output `Vec`s and kept workspace; at 2 and 4 threads a reserved `threadteam::Team` through `Exec::from_token`, with the team kept over the timed loop (`baseline=team-kept`) and a new token in every call (`baseline=token-per-call`); `baseline=seq` at 1 thread | — |
 | `tenferro-ops/examples/ops_cpu_overhead_gate.rs` | `length=4` (`neg`, `f64`) | 1 | `strided_kernel::map_into` with a fresh output `Vec` | 60 ns |
 | `tenferro-ops/examples/ops_cpu_overhead_gate.rs` | `length=64`, `length=1024` (`neg`, `f64`) | 1 | same as above | — |
 | `tenferro-ops/examples/structural_cpu_overhead_gate.rs` | `length=4` (`Reshape`, `f64`) | 1 | `strided_kernel::copy_into_uninit` with a fresh output `Vec` | 60 ns |
@@ -31,9 +31,18 @@ added by the owner's comment on #3453 of 2027-01-01. Each row is one
 | `tenferro-ops/examples/norm_cpu_overhead_gate.rs` | `length=4` (`Norm` layer, `f64`) | 1 | `strided_nn::row::norm_row_forward` with a fresh output `Vec` | 60 ns |
 | `tenferro-ops/examples/norm_cpu_overhead_gate.rs` | `length=64`, `length=1024` | 1 | same as above | — |
 | `tenferro-ops/examples/contraction_cpu_overhead_gate.rs` | `length=2` (`MatMul` 2x2, `f64`) | 1 | precompiled `cpueinsum::BinaryPlan` | 60 ns |
-| `tenferro-ops/examples/contraction_cpu_overhead_gate.rs` | `matmul m=400 k=12 n=4`, `f64` and `c64`, `shapes=1`, `8`, `64` | 1, 2, 4 | colmat `matmul_with_conj_uninit` (`Conj::No`), `Par::Seq` at 1 thread and `Par::Team` at 2 and 4 | — |
-| `tenferro-ops/examples/contraction_cpu_overhead_gate.rs` | `dot_general A^H B A=400x12 B=400x4`, `c64` | 1, 2, 4 | colmat `matmul_with_conj_uninit` with `Conj::Yes` on `A` (`Par::Seq` at 1 thread, `Par::Team` at 2 and 4) | — |
-| `tenferro-ops/examples/contraction_cpu_overhead_gate.rs` | `dot_general A^H B A=400x60 B=400x60`, `c64` | 1, 2, 4 | same as above | — |
+| `tenferro-ops/examples/contraction_cpu_overhead_gate.rs` | `matmul m=400 k=12 n=4`, `f64` and `c64`, `shapes=1`, `8`, `64` | 1, 2, 4 | colmat `matmul_with_conj_uninit` (`Conj::No`): `Par::Seq` at 1 thread (`baseline=seq`); `Par::Team` at 2 and 4 threads with the team kept over the timed loop (`baseline=team-kept`) and a new token in every call (`baseline=token-per-call`) | — |
+| `tenferro-ops/examples/contraction_cpu_overhead_gate.rs` | `dot_general A^H B A=400x12 B=400x4`, `c64` | 1, 2, 4 | colmat `matmul_with_conj_uninit` with `Conj::Yes` on `A`: `Par::Seq` at 1 thread (`baseline=seq`); `Par::Team` at 2 and 4 threads with the same two baseline modes | — |
+| `tenferro-ops/examples/contraction_cpu_overhead_gate.rs` | `dot_general A^H B A=400x60 B=400x60`, `c64` | 1, 2, 4 | same as above (`baseline=seq` at 1 thread, `baseline=team-kept` and `baseline=token-per-call` at 2 and 4 threads) | — |
+
+At 2 and 4 threads every `Eigh`, `MatMul` and `DotGeneral` row is emitted
+twice, once per colmat/tlinalg baseline mode, labelled `baseline=team-kept` and
+`baseline=token-per-call`; at 1 thread each row is emitted once with
+`baseline=seq`. Each bare token is dropped at the end of its bare block before
+the route arm runs. The two arms use dedicated worker pools (`gate-route-*` and
+`gate-bare-*`) built once per thread count, and each harness asserts that the
+route engine has the labelled number of threads rather than accepting the
+serial fallback of `one_route::engine`.
 
 The `MatMul` rows with 8 and 64 shapes in turn cycle through `m = 400..` with
 `k = 12`, `n = 4` to exercise the engine's plan cache. The `DotGeneral` rows
