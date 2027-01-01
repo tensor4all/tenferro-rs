@@ -1,0 +1,413 @@
+op,dtype,size_bucket,size_label,threads,suite,case,group,backend,median,unit,median_ms,shape
+abs,f64,small,33554432,4,cpu/public_api,abs,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=33554432,tenferro-direct,17.022308,ms,17.022308,33554432
+abs,f64,small,33554432,8,cpu/public_api,abs,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=33554432,tenferro-direct,11.280117,ms,11.280117,33554432
+add,f64,small,33554432,4,cpu/public_api,add,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=33554432,tenferro-direct,20.75131,ms,20.75131,33554432
+add,f64,small,33554432,8,cpu/public_api,add,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=33554432,tenferro-direct,15.984589,ms,15.984589,33554432
+add,f64,unlabelled,n1048576,1,cpu/perf_issues,erased_add_f64_session-add_n1048576,threads=1 / steady_state,tenferro-rs,318469.0,ns/op,0.318469,n1048576
+add,f64,unlabelled,n1048576,4,cpu/perf_issues,erased_add_f64_session-add_n1048576,threads=4 / steady_state,tenferro-rs,148792.875,ns/op,0.148792875,n1048576
+add,f64,unlabelled,n1048576,8,cpu/perf_issues,erased_add_f64_session-add_n1048576,threads=8 / steady_state,tenferro-rs,138339.25,ns/op,0.13833925,n1048576
+broadcast_in_dim,f64,small,8192x1 -> 8192x4096,4,cpu/public_api,broadcast_in_dim,suite=cpu/structural_shape / dtype=f64 / threads=4 / shape=8192x1 -> 8192x4096,tenferro-direct,19.141911,ms,19.141911,8192x1 -> 8192x4096
+broadcast_in_dim,f64,small,8192x1 -> 8192x4096,8,cpu/public_api,broadcast_in_dim,suite=cpu/structural_shape / dtype=f64 / threads=8 / shape=8192x1 -> 8192x4096,tenferro-direct,10.010006,ms,10.010006,8192x1 -> 8192x4096
+broadcast_in_dim,f64,unlabelled,unlabelled,1,cpu/perf_issues,followup_structural_broadcast_in_dim_direct-shared,threads=1 / steady_state,tenferro-rs,54207843.0,ns/op,54.207843,
+broadcast_in_dim,f64,unlabelled,unlabelled,4,cpu/perf_issues,followup_structural_broadcast_in_dim_direct-shared,threads=4 / steady_state,tenferro-rs,19151638.0,ns/op,19.151638,
+broadcast_in_dim,f64,unlabelled,unlabelled,8,cpu/perf_issues,followup_structural_broadcast_in_dim_direct-shared,threads=8 / steady_state,tenferro-rs,10347034.0,ns/op,10.347034,
+cast,f64->f32,small,33554432,4,cpu/public_api,cast_f64_f32,suite=cpu/structural_shape / dtype=f64->f32 / threads=4 / shape=33554432,tenferro-direct,10.668276,ms,10.668276,33554432
+cast,f64->f32,small,33554432,8,cpu/public_api,cast_f64_f32,suite=cpu/structural_shape / dtype=f64->f32 / threads=8 / shape=33554432,tenferro-direct,8.208112,ms,8.208112,33554432
+cholesky,c64,small,448x448,4,cpu/public_api,cholesky,suite=cpu/complex / dtype=c64 / threads=4 / shape=448x448,tenferro-direct,0.790955,ms,0.790955,448x448
+cholesky,c64,small,448x448,8,cpu/public_api,cholesky,suite=cpu/complex / dtype=c64 / threads=8 / shape=448x448,tenferro-direct,0.670839,ms,0.670839,448x448
+cholesky,f64,large,1536x1536,4,cpu/public_api,cholesky,suite=cpu/linalg_uncovered / dtype=f64 / threads=4 / shape=1536x1536,tenferro-direct,7.190285,ms,7.190285,1536x1536
+cholesky,f64,large,1536x1536,8,cpu/public_api,cholesky,suite=cpu/linalg_uncovered / dtype=f64 / threads=8 / shape=1536x1536,tenferro-direct,4.607466,ms,4.607466,1536x1536
+cholesky,f64,medium,4x8x8,4,cpu/public_api,batched_cholesky,suite=cpu/linalg_batch_families / dtype=f64 / threads=4 / shape=4x8x8,tenferro-direct,0.00236,ms,0.00236,4x8x8
+cholesky,f64,medium,4x8x8,8,cpu/public_api,batched_cholesky,suite=cpu/linalg_batch_families / dtype=f64 / threads=8 / shape=4x8x8,tenferro-direct,0.00254,ms,0.00254,4x8x8
+cholesky,f64,small,1x2x2,4,cpu/public_api,batched_cholesky,suite=cpu/linalg_batch_families / dtype=f64 / threads=4 / shape=1x2x2,tenferro-direct,0.00131,ms,0.00131,1x2x2
+cholesky,f64,small,1x2x2,8,cpu/public_api,batched_cholesky,suite=cpu/linalg_batch_families / dtype=f64 / threads=8 / shape=1x2x2,tenferro-direct,0.00151,ms,0.00151,1x2x2
+clamp,f64,small,8388608,4,cpu/public_api,clamp,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=8388608,tenferro-direct,4.174949,ms,4.174949,8388608
+clamp,f64,small,8388608,8,cpu/public_api,clamp,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=8388608,tenferro-direct,4.370843,ms,4.370843,8388608
+compare,f64,small,33554432,4,cpu/public_api,compare_lt,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=33554432,tenferro-direct,9.348047,ms,9.348047,33554432
+compare,f64,small,33554432,8,cpu/public_api,compare_lt,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=33554432,tenferro-direct,9.454704,ms,9.454704,33554432
+concatenate,f64,small,1048576+1048576,4,cpu/public_api,concatenate,suite=cpu/indexing_layout / dtype=f64 / threads=4 / shape=1048576+1048576,tenferro-direct,0.161375,ms,0.161375,1048576+1048576
+concatenate,f64,small,1048576+1048576,8,cpu/public_api,concatenate,suite=cpu/indexing_layout / dtype=f64 / threads=8 / shape=1048576+1048576,tenferro-direct,0.094397,ms,0.094397,1048576+1048576
+concatenate,f64,unlabelled,8x8x8,1,cpu/overhead_smoke,concatenate_axis1_f64_8x8x8,threads=1 / scope=steady_state_host_api,tenferro-rs,2590.0419921875,ns,0.002590042,8x8x8
+conj,c64,small,16777216,4,cpu/public_api,conj,suite=cpu/complex / dtype=c64 / threads=4 / shape=16777216,tenferro-direct,17.440025,ms,17.440025,16777216
+conj,c64,small,16777216,8,cpu/public_api,conj,suite=cpu/complex / dtype=c64 / threads=8 / shape=16777216,tenferro-direct,11.470951,ms,11.470951,16777216
+cos,f64,small,8388608,4,cpu/public_api,cos,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=8388608,tenferro-direct,3.025705,ms,3.025705,8388608
+cos,f64,small,8388608,8,cpu/public_api,cos,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=8388608,tenferro-direct,1.818203,ms,1.818203,8388608
+cos,f64,unlabelled,unlabelled,1,cpu/perf_issues,followup_real_cos_direct-shared,threads=1 / steady_state,tenferro-rs,11952571.0,ns/op,11.952571,
+cos,f64,unlabelled,unlabelled,4,cpu/perf_issues,followup_real_cos_direct-shared,threads=4 / steady_state,tenferro-rs,3026795.0,ns/op,3.026795,
+cos,f64,unlabelled,unlabelled,8,cpu/perf_issues,followup_real_cos_direct-shared,threads=8 / steady_state,tenferro-rs,1800093.0,ns/op,1.800093,
+det,f64,small,1024x1024,4,cpu/public_api,det,suite=cpu/linalg_uncovered / dtype=f64 / threads=4 / shape=1024x1024,tenferro-direct,6.186127,ms,6.186127,1024x1024
+det,f64,small,1024x1024,8,cpu/public_api,det,suite=cpu/linalg_uncovered / dtype=f64 / threads=8 / shape=1024x1024,tenferro-direct,5.018613,ms,5.018613,1024x1024
+div,c64,small,8388608,4,cpu/public_api,div,suite=cpu/complex / dtype=c64 / threads=4 / shape=8388608,tenferro-direct,17.096575,ms,17.096575,8388608
+div,c64,small,8388608,8,cpu/public_api,div,suite=cpu/complex / dtype=c64 / threads=8 / shape=8388608,tenferro-direct,9.413205,ms,9.413205,8388608
+div,f64,small,33554432,4,cpu/public_api,div,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=33554432,tenferro-direct,20.485948,ms,20.485948,33554432
+div,f64,small,33554432,8,cpu/public_api,div,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=33554432,tenferro-direct,15.889031,ms,15.889031,33554432
+dot_general,c32,unlabelled,unlabelled,1,cpu/perf_issues,dot_general_l1_c32_mm16_t1,threads=1 / steady_state,tenferro-rs,770.357666015625,ns/op,0.000770358,
+dot_general,c32,unlabelled,unlabelled,4,cpu/perf_issues,dot_general_l1_c32_mm16_t4,threads=4 / steady_state,tenferro-rs,770.691162109375,ns/op,0.000770691,
+dot_general,c64,small,640x640,4,cpu/public_api,dot_general,suite=cpu/complex / dtype=c64 / threads=4 / shape=640x640,tenferro-direct,6.263844,ms,6.263844,640x640
+dot_general,c64,small,640x640,8,cpu/public_api,dot_general,suite=cpu/complex / dtype=c64 / threads=8 / shape=640x640,tenferro-direct,3.18649,ms,3.18649,640x640
+dot_general,c64,unlabelled,len100,1,cpu/perf_issues,conj_dot_c64_dot-general-rank1_len100,threads=1 / steady_state,tenferro-rs,1210.47900390625,ns/op,0.001210479,len100
+dot_general,c64,unlabelled,len100,4,cpu/perf_issues,conj_dot_c64_dot-general-rank1_len100,threads=4 / steady_state,tenferro-rs,1297.22021484375,ns/op,0.00129722,len100
+dot_general,c64,unlabelled,len100,8,cpu/perf_issues,conj_dot_c64_dot-general-rank1_len100,threads=8 / steady_state,tenferro-rs,1268.724609375,ns/op,0.001268725,len100
+dot_general,f32,unlabelled,unlabelled,1,cpu/perf_issues,dot_general_l1_f32_mm16_t1,threads=1 / steady_state,tenferro-rs,238.7135009765625,ns/op,0.000238714,
+dot_general,f32,unlabelled,unlabelled,4,cpu/perf_issues,dot_general_l1_f32_mm16_t4,threads=4 / steady_state,tenferro-rs,235.489501953125,ns/op,0.00023549,
+dot_general,f64,small,1024x1024,4,cpu/public_api,dot_general_read_into,suite=cpu/output_reuse / dtype=f64 / threads=4 / shape=1024x1024,tenferro-direct,6.233695,ms,6.233695,1024x1024
+dot_general,f64,small,1024x1024,8,cpu/public_api,dot_general_read_into,suite=cpu/output_reuse / dtype=f64 / threads=8 / shape=1024x1024,tenferro-direct,3.159771,ms,3.159771,1024x1024
+dot_general,f64,unlabelled,len100,1,cpu/perf_issues,conj_dot_f64_dot-general-rank1_len100,threads=1 / steady_state,tenferro-rs,1087.89501953125,ns/op,0.001087895,len100
+dot_general,f64,unlabelled,len100,4,cpu/perf_issues,conj_dot_f64_dot-general-rank1_len100,threads=4 / steady_state,tenferro-rs,1149.00732421875,ns/op,0.001149007,len100
+dot_general,f64,unlabelled,len100,8,cpu/perf_issues,conj_dot_f64_dot-general-rank1_len100,threads=8 / steady_state,tenferro-rs,1184.62060546875,ns/op,0.001184621,len100
+dynamic_slice,f64,small,4194304 -> 2097152,4,cpu/public_api,dynamic_slice,suite=cpu/indexing_layout / dtype=f64 / threads=4 / shape=4194304 -> 2097152,tenferro-direct,0.164015,ms,0.164015,4194304 -> 2097152
+dynamic_slice,f64,small,4194304 -> 2097152,8,cpu/public_api,dynamic_slice,suite=cpu/indexing_layout / dtype=f64 / threads=8 / shape=4194304 -> 2097152,tenferro-direct,0.092037,ms,0.092037,4194304 -> 2097152
+dynamic_update_slice,f64,small,2097152,4,cpu/public_api,dynamic_update_slice,suite=cpu/indexing_layout / dtype=f64 / threads=4 / shape=2097152,tenferro-direct,0.29706,ms,0.29706,2097152
+dynamic_update_slice,f64,small,2097152,8,cpu/public_api,dynamic_update_slice,suite=cpu/indexing_layout / dtype=f64 / threads=8 / shape=2097152,tenferro-direct,0.212053,ms,0.212053,2097152
+dynamic_update_slice,f64,unlabelled,unlabelled,1,cpu/perf_issues,followup_index_dynamic_update_slice_direct-shared,threads=1 / steady_state,tenferro-rs,937427.0,ns/op,0.937427,
+dynamic_update_slice,f64,unlabelled,unlabelled,4,cpu/perf_issues,followup_index_dynamic_update_slice_direct-shared,threads=4 / steady_state,tenferro-rs,475215.5,ns/op,0.4752155,
+dynamic_update_slice,f64,unlabelled,unlabelled,8,cpu/perf_issues,followup_index_dynamic_update_slice_direct-shared,threads=8 / steady_state,tenferro-rs,438278.25,ns/op,0.43827825,
+eig,c64,small,112x112,4,cpu/public_api,eig,suite=cpu/complex / dtype=c64 / threads=4 / shape=112x112,tenferro-direct,5.40305,ms,5.40305,112x112
+eig,c64,small,112x112,8,cpu/public_api,eig,suite=cpu/complex / dtype=c64 / threads=8 / shape=112x112,tenferro-direct,5.377212,ms,5.377212,112x112
+eig,f64,small,160x160,4,cpu/public_api,eig,suite=cpu/linalg_uncovered / dtype=f64 / threads=4 / shape=160x160,tenferro-direct,5.522857,ms,5.522857,160x160
+eig,f64,small,160x160,8,cpu/public_api,eig,suite=cpu/linalg_uncovered / dtype=f64 / threads=8 / shape=160x160,tenferro-direct,5.500648,ms,5.500648,160x160
+eigh,c64,large,8x128x128,4,cpu/public_api,batched_eigh,suite=cpu/linalg_batch_families / dtype=c64 / threads=4 / shape=8x128x128,tenferro-direct,1.950359,ms,1.950359,8x128x128
+eigh,c64,large,8x128x128,8,cpu/public_api,batched_eigh,suite=cpu/linalg_batch_families / dtype=c64 / threads=8 / shape=8x128x128,tenferro-direct,0.997429,ms,0.997429,8x128x128
+eigh,c64,medium,3x8x8,4,cpu/public_api,batched_eigh,suite=cpu/linalg_batch_families / dtype=c64 / threads=4 / shape=3x8x8,tenferro-direct,0.019359,ms,0.019359,3x8x8
+eigh,c64,medium,3x8x8,8,cpu/public_api,batched_eigh,suite=cpu/linalg_batch_families / dtype=c64 / threads=8 / shape=3x8x8,tenferro-direct,0.01917,ms,0.01917,3x8x8
+eigh,c64,small,1x2x2,4,cpu/public_api,batched_eigh,suite=cpu/linalg_batch_families / dtype=c64 / threads=4 / shape=1x2x2,tenferro-direct,0.00231,ms,0.00231,1x2x2
+eigh,c64,small,1x2x2,8,cpu/public_api,batched_eigh,suite=cpu/linalg_batch_families / dtype=c64 / threads=8 / shape=1x2x2,tenferro-direct,0.0024,ms,0.0024,1x2x2
+eigh,f64,large,1024x1024,1,cpu/cpu_ops,eigh,suite=large / dtype=f64 / threads=1 / shape=1024x1024,tenferro-eager,98.581374,ms,98.581374,1024x1024
+eigh,f64,large,1024x1024,4,cpu/cpu_ops,eigh,suite=large / dtype=f64 / threads=4 / shape=1024x1024,tenferro-eager,31.564328,ms,31.564328,1024x1024
+eigh,f64,large,1024x1024,8,cpu/cpu_ops,eigh,suite=large / dtype=f64 / threads=8 / shape=1024x1024,tenferro-eager,21.470874,ms,21.470874,1024x1024
+eigh,f64,medium,64x64,1,cpu/cpu_ops,eigh,suite=large / dtype=f64 / threads=1 / shape=64x64,tenferro-eager,0.179018,ms,0.179018,64x64
+eigh,f64,medium,64x64,4,cpu/cpu_ops,eigh,suite=large / dtype=f64 / threads=4 / shape=64x64,tenferro-eager,0.180275,ms,0.180275,64x64
+eigh,f64,medium,64x64,8,cpu/cpu_ops,eigh,suite=large / dtype=f64 / threads=8 / shape=64x64,tenferro-eager,0.183215,ms,0.183215,64x64
+eigh,f64,small,2x2,1,cpu/cpu_ops,eigh,suite=small / dtype=f64 / threads=1 / shape=2x2,tenferro-eager,0.006248,ms,0.006248,2x2
+eigh,f64,small,2x2,4,cpu/cpu_ops,eigh,suite=small / dtype=f64 / threads=4 / shape=2x2,tenferro-eager,0.006387,ms,0.006387,2x2
+eigh,f64,small,2x2,8,cpu/cpu_ops,eigh,suite=small / dtype=f64 / threads=8 / shape=2x2,tenferro-eager,0.006447,ms,0.006447,2x2
+eigvals,f64,small,192x192,4,cpu/public_api,eigvals,suite=cpu/linalg_uncovered / dtype=f64 / threads=4 / shape=192x192,tenferro-direct,7.02399,ms,7.02399,192x192
+eigvals,f64,small,192x192,8,cpu/public_api,eigvals,suite=cpu/linalg_uncovered / dtype=f64 / threads=8 / shape=192x192,tenferro-direct,7.108467,ms,7.108467,192x192
+eigvalsh,f64,large,512x512,4,cpu/public_api,eigvalsh,suite=cpu/linalg_uncovered / dtype=f64 / threads=4 / shape=512x512,tenferro-direct,7.478446,ms,7.478446,512x512
+eigvalsh,f64,large,512x512,8,cpu/public_api,eigvalsh,suite=cpu/linalg_uncovered / dtype=f64 / threads=8 / shape=512x512,tenferro-direct,7.233333,ms,7.233333,512x512
+eigvalsh,f64,medium,4x8x8,4,cpu/public_api,batched_eigvalsh,suite=cpu/linalg_batch_families / dtype=f64 / threads=4 / shape=4x8x8,tenferro-direct,0.01518,ms,0.01518,4x8x8
+eigvalsh,f64,medium,4x8x8,8,cpu/public_api,batched_eigvalsh,suite=cpu/linalg_batch_families / dtype=f64 / threads=8 / shape=4x8x8,tenferro-direct,0.01522,ms,0.01522,4x8x8
+eigvalsh,f64,small,1x2x2,4,cpu/public_api,batched_eigvalsh,suite=cpu/linalg_batch_families / dtype=f64 / threads=4 / shape=1x2x2,tenferro-direct,0.00174,ms,0.00174,1x2x2
+eigvalsh,f64,small,1x2x2,8,cpu/public_api,batched_eigvalsh,suite=cpu/linalg_batch_families / dtype=f64 / threads=8 / shape=1x2x2,tenferro-direct,0.00184,ms,0.00184,1x2x2
+embed_diag,f64,small,8192 -> 8192x8192,4,cpu/public_api,embed_diagonal,suite=cpu/structural_shape / dtype=f64 / threads=4 / shape=8192 -> 8192x8192,tenferro-direct,28.253446,ms,28.253446,8192 -> 8192x8192
+embed_diag,f64,small,8192 -> 8192x8192,8,cpu/public_api,embed_diagonal,suite=cpu/structural_shape / dtype=f64 / threads=8 / shape=8192 -> 8192x8192,tenferro-direct,15.154505,ms,15.154505,8192 -> 8192x8192
+erf,f32,large,4096x256,4,cpu/public_api,erf,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=4096x256,tenferro-direct,0.24753,ms,0.24753,4096x256
+erf,f32,large,4096x256,8,cpu/public_api,erf,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=4096x256,tenferro-direct,0.128284,ms,0.128284,4096x256
+erf,f32,small,1024x64,1,cpu/perf_issues,activation_erf_f32_session-single-call_1024x64,threads=1 / steady_state,tenferro-rs,135160.6875,ns/op,0.135160687,1024x64
+erf,f32,small,1024x64,4,cpu/public_api,erf,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=1024x64,tenferro-direct,0.020637,ms,0.020637,1024x64
+erf,f32,small,1024x64,8,cpu/public_api,erf,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=1024x64,tenferro-direct,0.013767,ms,0.013767,1024x64
+exp,c64,small,4194304,4,cpu/public_api,exp,suite=cpu/complex / dtype=c64 / threads=4 / shape=4194304,tenferro-direct,17.661688,ms,17.661688,4194304
+exp,c64,small,4194304,8,cpu/public_api,exp,suite=cpu/complex / dtype=c64 / threads=8 / shape=4194304,tenferro-direct,8.873202,ms,8.873202,4194304
+exp,c64,unlabelled,unlabelled,1,cpu/perf_issues,followup_complex_exp_direct-shared,threads=1 / steady_state,tenferro-rs,70596835.0,ns/op,70.596835,
+exp,c64,unlabelled,unlabelled,4,cpu/perf_issues,followup_complex_exp_direct-shared,threads=4 / steady_state,tenferro-rs,17682838.0,ns/op,17.682838,
+exp,c64,unlabelled,unlabelled,8,cpu/perf_issues,followup_complex_exp_direct-shared,threads=8 / steady_state,tenferro-rs,8848022.0,ns/op,8.848022,
+exp,f64,large,8388608,4,cpu/public_api,exp,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=8388608,tenferro-direct,1.870762,ms,1.870762,8388608
+exp,f64,large,8388608,8,cpu/public_api,exp,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=8388608,tenferro-direct,1.806464,ms,1.806464,8388608
+exp,f64,small,4194304,4,cpu/public_api,chain_log1p_exp_mul,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=4194304,tenferro-direct,3.902638,ms,3.902638,4194304
+exp,f64,small,4194304,8,cpu/public_api,chain_log1p_exp_mul,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=4194304,tenferro-direct,3.297126,ms,3.297126,4194304
+exp,f64,unlabelled,unlabelled,1,cpu/perf_issues,followup_real_exp_direct-shared,threads=1 / steady_state,tenferro-rs,6198759.0,ns/op,6.198759,
+exp,f64,unlabelled,unlabelled,4,cpu/perf_issues,followup_real_exp_direct-shared,threads=4 / steady_state,tenferro-rs,1843087.0,ns/op,1.843087,
+exp,f64,unlabelled,unlabelled,8,cpu/perf_issues,followup_real_exp_direct-shared,threads=8 / steady_state,tenferro-rs,1791714.0,ns/op,1.791714,
+expm1,f64,small,4194304,4,cpu/public_api,expm1,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=4194304,tenferro-direct,2.271709,ms,2.271709,4194304
+expm1,f64,small,4194304,8,cpu/public_api,expm1,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=4194304,tenferro-direct,1.149584,ms,1.149584,4194304
+expm1,f64,unlabelled,unlabelled,1,cpu/perf_issues,followup_real_expm1_direct-shared,threads=1 / steady_state,tenferro-rs,8948333.0,ns/op,8.948333,
+expm1,f64,unlabelled,unlabelled,4,cpu/perf_issues,followup_real_expm1_direct-shared,threads=4 / steady_state,tenferro-rs,2261362.0,ns/op,2.261362,
+expm1,f64,unlabelled,unlabelled,8,cpu/perf_issues,followup_real_expm1_direct-shared,threads=8 / steady_state,tenferro-rs,1134024.5,ns/op,1.1340245,
+extract_diag,f64,small,8388608x2x2 -> 8388608x2,4,cpu/public_api,extract_diagonal,suite=cpu/structural_shape / dtype=f64 / threads=4 / shape=8388608x2x2 -> 8388608x2,tenferro-direct,8.263001,ms,8.263001,8388608x2x2 -> 8388608x2
+extract_diag,f64,small,8388608x2x2 -> 8388608x2,8,cpu/public_api,extract_diagonal,suite=cpu/structural_shape / dtype=f64 / threads=8 / shape=8388608x2x2 -> 8388608x2,tenferro-direct,5.729071,ms,5.729071,8388608x2x2 -> 8388608x2
+extract_diag,f64,unlabelled,unlabelled,1,cpu/perf_issues,followup_structural_extract_diagonal_direct-shared,threads=1 / steady_state,tenferro-rs,30414162.0,ns/op,30.414162,
+extract_diag,f64,unlabelled,unlabelled,4,cpu/perf_issues,followup_structural_extract_diagonal_direct-shared,threads=4 / steady_state,tenferro-rs,8429075.0,ns/op,8.429075,
+extract_diag,f64,unlabelled,unlabelled,8,cpu/perf_issues,followup_structural_extract_diagonal_direct-shared,threads=8 / steady_state,tenferro-rs,5861550.0,ns/op,5.86155,
+gather,f64,small,262144,4,cpu/public_api,gather,suite=cpu/indexing_layout / dtype=f64 / threads=4 / shape=262144,tenferro-direct,0.126236,ms,0.126236,262144
+gather,f64,small,262144,8,cpu/public_api,gather,suite=cpu/indexing_layout / dtype=f64 / threads=8 / shape=262144,tenferro-direct,0.068768,ms,0.068768,262144
+gather,f64,unlabelled,unlabelled,1,cpu/perf_issues,followup_index_gather_direct-shared,threads=1 / steady_state,tenferro-rs,286158.75,ns/op,0.28615875,
+gather,f64,unlabelled,unlabelled,4,cpu/perf_issues,followup_index_gather_direct-shared,threads=4 / steady_state,tenferro-rs,121524.4375,ns/op,0.121524437,
+gather,f64,unlabelled,unlabelled,8,cpu/perf_issues,followup_index_gather_direct-shared,threads=8 / steady_state,tenferro-rs,65321.59375,ns/op,0.065321594,
+gelu,f32,large,4096x256,4,cpu/public_api,gelu,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=4096x256,tenferro-direct,0.116925,ms,0.116925,4096x256
+gelu,f32,large,4096x256,8,cpu/public_api,gelu,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=4096x256,tenferro-direct,0.062248,ms,0.062248,4096x256
+gelu,f32,small,1024x64,1,cpu/perf_issues,activation_gelu_f32_session-single-call_1024x64,threads=1 / steady_state,tenferro-rs,28743.15625,ns/op,0.028743156,1024x64
+gelu,f32,small,1024x64,4,cpu/public_api,gelu,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=1024x64,tenferro-direct,0.010896,ms,0.010896,1024x64
+gelu,f32,small,1024x64,8,cpu/public_api,gelu,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=1024x64,tenferro-direct,0.007547,ms,0.007547,1024x64
+gelu_tanh,f32,large,4096x256,4,cpu/public_api,gelu_tanh,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=4096x256,tenferro-direct,0.414951,ms,0.414951,4096x256
+gelu_tanh,f32,large,4096x256,8,cpu/public_api,gelu_tanh,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=4096x256,tenferro-direct,0.20929,ms,0.20929,4096x256
+gelu_tanh,f32,small,1024x64,1,cpu/perf_issues,activation_gelu_tanh_f32_session-single-call_1024x64,threads=1 / steady_state,tenferro-rs,102603.625,ns/op,0.102603625,1024x64
+gelu_tanh,f32,small,1024x64,4,cpu/public_api,gelu_tanh,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=1024x64,tenferro-direct,0.029472,ms,0.029472,1024x64
+gelu_tanh,f32,small,1024x64,8,cpu/public_api,gelu_tanh,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=1024x64,tenferro-direct,0.016754,ms,0.016754,1024x64
+householder_qr,f64,large,768x384,4,cpu/public_api,householder_qr,suite=cpu/linalg_uncovered / dtype=f64 / threads=4 / shape=768x384,tenferro-direct,1.636984,ms,1.636984,768x384
+householder_qr,f64,large,768x384,8,cpu/public_api,householder_qr,suite=cpu/linalg_uncovered / dtype=f64 / threads=8 / shape=768x384,tenferro-direct,1.408343,ms,1.408343,768x384
+householder_qr,f64,small,256x128,4,cpu/public_api,householder_qr,suite=cpu/linalg_uncovered / dtype=f64 / threads=4 / shape=256x128,tenferro-direct,0.155703,ms,0.155703,256x128
+householder_qr,f64,small,256x128,8,cpu/public_api,householder_qr,suite=cpu/linalg_uncovered / dtype=f64 / threads=8 / shape=256x128,tenferro-direct,0.151662,ms,0.151662,256x128
+inv,f64,small,768x768,4,cpu/public_api,inv,suite=cpu/linalg_uncovered / dtype=f64 / threads=4 / shape=768x768,tenferro-direct,5.922375,ms,5.922375,768x768
+inv,f64,small,768x768,8,cpu/public_api,inv,suite=cpu/linalg_uncovered / dtype=f64 / threads=8 / shape=768x768,tenferro-direct,3.898038,ms,3.898038,768x768
+layer_norm,f32,large,4096x256,4,cpu/public_api,layer_norm_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=4096x256,tenferro-direct,0.100946,ms,0.100946,4096x256
+layer_norm,f32,large,4096x256,8,cpu/public_api,layer_norm_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=4096x256,tenferro-direct,0.062843,ms,0.062843,4096x256
+layer_norm,f32,small,1024x64,4,cpu/public_api,layer_norm_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=1024x64,tenferro-direct,0.018673,ms,0.018673,1024x64
+layer_norm,f32,small,1024x64,8,cpu/public_api,layer_norm_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=1024x64,tenferro-direct,0.018708,ms,0.018708,1024x64
+log,c64,small,4194304,4,cpu/public_api,log,suite=cpu/complex / dtype=c64 / threads=4 / shape=4194304,tenferro-direct,22.661881,ms,22.661881,4194304
+log,c64,small,4194304,8,cpu/public_api,log,suite=cpu/complex / dtype=c64 / threads=8 / shape=4194304,tenferro-direct,11.329825,ms,11.329825,4194304
+log,f64,small,8388608,4,cpu/public_api,log,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=8388608,tenferro-direct,2.985796,ms,2.985796,8388608
+log,f64,small,8388608,8,cpu/public_api,log,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=8388608,tenferro-direct,1.812684,ms,1.812684,8388608
+log,f64,unlabelled,unlabelled,1,cpu/perf_issues,followup_real_log_direct-shared,threads=1 / steady_state,tenferro-rs,11842963.0,ns/op,11.842963,
+log,f64,unlabelled,unlabelled,4,cpu/perf_issues,followup_real_log_direct-shared,threads=4 / steady_state,tenferro-rs,2995257.0,ns/op,2.995257,
+log,f64,unlabelled,unlabelled,8,cpu/perf_issues,followup_real_log_direct-shared,threads=8 / steady_state,tenferro-rs,1798013.0,ns/op,1.798013,
+log1p,f64,small,4194304,4,cpu/public_api,log1p,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=4194304,tenferro-direct,1.57719,ms,1.57719,4194304
+log1p,f64,small,4194304,8,cpu/public_api,log1p,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=4194304,tenferro-direct,0.844603,ms,0.844603,4194304
+log1p,f64,unlabelled,unlabelled,1,cpu/perf_issues,followup_real_log1p_direct-shared,threads=1 / steady_state,tenferro-rs,6229663.0,ns/op,6.229663,
+log1p,f64,unlabelled,unlabelled,4,cpu/perf_issues,followup_real_log1p_direct-shared,threads=4 / steady_state,tenferro-rs,1570505.5,ns/op,1.5705055,
+log1p,f64,unlabelled,unlabelled,8,cpu/perf_issues,followup_real_log1p_direct-shared,threads=8 / steady_state,tenferro-rs,945010.0,ns/op,0.94501,
+log_softmax,f32,large,4096x256,4,cpu/public_api,log_softmax_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=4096x256,tenferro-direct,0.148658,ms,0.148658,4096x256
+log_softmax,f32,large,4096x256,8,cpu/public_api,log_softmax_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=4096x256,tenferro-direct,0.106884,ms,0.106884,4096x256
+log_softmax,f32,small,1024x64,4,cpu/public_api,log_softmax_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=1024x64,tenferro-direct,0.031453,ms,0.031453,1024x64
+log_softmax,f32,small,1024x64,8,cpu/public_api,log_softmax_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=1024x64,tenferro-direct,0.047127,ms,0.047127,1024x64
+log_softmax,f32,unlabelled,len512,1,cpu/perf_issues,log_softmax_f32_session-single-call_len512_b8,threads=1 / steady_state,tenferro-rs,941665.0,ns/op,0.941665,len512
+log_softmax,f32,unlabelled,len512,4,cpu/perf_issues,log_softmax_f32_session-single-call_len512_b8,threads=4 / steady_state,tenferro-rs,276504.0,ns/op,0.276504,len512
+log_softmax,f32,unlabelled,len512,8,cpu/perf_issues,log_softmax_f32_session-single-call_len512_b8,threads=8 / steady_state,tenferro-rs,213717.0,ns/op,0.213717,len512
+lstsq,f64,small,"768x384,rhs=16",4,cpu/public_api,lstsq,"suite=cpu/linalg_uncovered / dtype=f64 / threads=4 / shape=768x384,rhs=16",tenferro-eager,2.833931,ms,2.833931,"768x384,rhs=16"
+lstsq,f64,small,"768x384,rhs=16",8,cpu/public_api,lstsq,"suite=cpu/linalg_uncovered / dtype=f64 / threads=8 / shape=768x384,rhs=16",tenferro-eager,2.336397,ms,2.336397,"768x384,rhs=16"
+lu,f64,large,1024x1024,4,cpu/public_api,lu,suite=cpu/linalg_uncovered / dtype=f64 / threads=4 / shape=1024x1024,tenferro-direct,6.088739,ms,6.088739,1024x1024
+lu,f64,large,1024x1024,8,cpu/public_api,lu,suite=cpu/linalg_uncovered / dtype=f64 / threads=8 / shape=1024x1024,tenferro-direct,5.076931,ms,5.076931,1024x1024
+lu,f64,medium,1x32x32,4,cpu/public_api,batched_lu,suite=cpu/linalg_batch_families / dtype=f64 / threads=4 / shape=1x32x32,tenferro-direct,0.00856,ms,0.00856,1x32x32
+lu,f64,medium,1x32x32,8,cpu/public_api,batched_lu,suite=cpu/linalg_batch_families / dtype=f64 / threads=8 / shape=1x32x32,tenferro-direct,0.00875,ms,0.00875,1x32x32
+lu,f64,small,1x2x2,4,cpu/public_api,batched_lu,suite=cpu/linalg_batch_families / dtype=f64 / threads=4 / shape=1x2x2,tenferro-direct,0.00249,ms,0.00249,1x2x2
+lu,f64,small,1x2x2,8,cpu/public_api,batched_lu,suite=cpu/linalg_batch_families / dtype=f64 / threads=8 / shape=1x2x2,tenferro-direct,0.0027,ms,0.0027,1x2x2
+lu,f64,unlabelled,n16,1,cpu/perf_issues,lu_batched_f64_factor_n16_b1024,threads=1 / steady_state,tenferro-rs,1166364.5,ns/op,1.1663645,n16
+lu,f64,unlabelled,n16,4,cpu/perf_issues,lu_batched_f64_factor_n16_b1024,threads=4 / steady_state,tenferro-rs,348094.0,ns/op,0.348094,n16
+masked_log_softmax,f64,small,1024x64,4,cpu/public_api,masked_log_softmax_contiguous_axis,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=1024x64,tenferro-direct,0.040267,ms,0.040267,1024x64
+masked_log_softmax,f64,small,1024x64,8,cpu/public_api,masked_log_softmax_contiguous_axis,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=1024x64,tenferro-direct,0.036174,ms,0.036174,1024x64
+masked_softmax,f32,large,4096x256,4,cpu/public_api,masked_softmax_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=4096x256,tenferro-direct,0.177486,ms,0.177486,4096x256
+masked_softmax,f32,large,4096x256,8,cpu/public_api,masked_softmax_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=4096x256,tenferro-direct,0.119542,ms,0.119542,4096x256
+masked_softmax,f32,small,1024x64,4,cpu/public_api,masked_softmax_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=1024x64,tenferro-direct,0.035559,ms,0.035559,1024x64
+masked_softmax,f32,small,1024x64,8,cpu/public_api,masked_softmax_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=1024x64,tenferro-direct,0.047353,ms,0.047353,1024x64
+masked_softmax,f32,unlabelled,len512,1,cpu/perf_issues,masked_softmax_f32_session-single-call_len512_b8,threads=1 / steady_state,tenferro-rs,1235045.5,ns/op,1.2350455,len512
+masked_softmax,f32,unlabelled,len512,4,cpu/perf_issues,masked_softmax_f32_session-single-call_len512_b8,threads=4 / steady_state,tenferro-rs,361528.5,ns/op,0.3615285,len512
+masked_softmax,f32,unlabelled,len512,8,cpu/perf_issues,masked_softmax_f32_session-single-call_len512_b8,threads=8 / steady_state,tenferro-rs,243718.5,ns/op,0.2437185,len512
+matmul,c32,unlabelled,unlabelled,1,cpu/perf_issues,gemm_c32_mm256_t1,threads=1 / steady_state,tenferro-rs,731540.5,ns/op,0.7315405,
+matmul,c32,unlabelled,unlabelled,4,cpu/perf_issues,gemm_c32_mm256_t4,threads=4 / steady_state,tenferro-rs,187661.0,ns/op,0.187661,
+matmul,c64,unlabelled,unlabelled,1,cpu/perf_issues,gemm_c64_mm256_t1,threads=1 / steady_state,tenferro-rs,1471883.5,ns/op,1.4718835,
+matmul,c64,unlabelled,unlabelled,4,cpu/perf_issues,gemm_c64_mm256_t1,threads=4 / steady_state,tenferro-rs,1463794.0,ns/op,1.463794,
+matmul,c64,unlabelled,unlabelled,8,cpu/perf_issues,gemm_c64_mm256_t1,threads=8 / steady_state,tenferro-rs,1457439.0,ns/op,1.457439,
+matmul,f32,unlabelled,unlabelled,1,cpu/perf_issues,gemm_f32_mm256_t1,threads=1 / steady_state,tenferro-rs,185698.125,ns/op,0.185698125,
+matmul,f32,unlabelled,unlabelled,4,cpu/perf_issues,gemm_f32_mm256_t4,threads=4 / steady_state,tenferro-rs,54089.09375,ns/op,0.054089094,
+matmul,f64,large,1024x1024,1,cpu/cpu_ops,matmul,suite=large / dtype=f64 / threads=1 / shape=1024x1024,tenferro-eager,24.029998,ms,24.029998,1024x1024
+matmul,f64,large,1024x1024,4,cpu/cpu_ops,matmul,suite=large / dtype=f64 / threads=4 / shape=1024x1024,tenferro-eager,6.224705,ms,6.224705,1024x1024
+matmul,f64,large,1024x1024,8,cpu/cpu_ops,matmul,suite=large / dtype=f64 / threads=8 / shape=1024x1024,tenferro-eager,3.168824,ms,3.168824,1024x1024
+matmul,f64,medium,64x64,1,cpu/cpu_ops,matmul,suite=small / dtype=f64 / threads=1 / shape=64x64,tenferro-eager,0.008224,ms,0.008224,64x64
+matmul,f64,medium,64x64,4,cpu/cpu_ops,matmul,suite=small / dtype=f64 / threads=4 / shape=64x64,tenferro-eager,0.007342,ms,0.007342,64x64
+matmul,f64,medium,64x64,8,cpu/cpu_ops,matmul,suite=small / dtype=f64 / threads=8 / shape=64x64,tenferro-eager,0.007799,ms,0.007799,64x64
+matmul,f64,small,2x2,1,cpu/cpu_ops,matmul,suite=small / dtype=f64 / threads=1 / shape=2x2,tenferro-eager,0.002201,ms,0.002201,2x2
+matmul,f64,small,2x2,4,cpu/cpu_ops,matmul,suite=small / dtype=f64 / threads=4 / shape=2x2,tenferro-eager,0.002302,ms,0.002302,2x2
+matmul,f64,small,2x2,8,cpu/cpu_ops,matmul,suite=small / dtype=f64 / threads=8 / shape=2x2,tenferro-eager,0.002339,ms,0.002339,2x2
+matmul,f64,unlabelled,unlabelled,1,cpu/perf_issues,gemm_bound_f64_t1_t8_scaling,threads=1 / steady_state,tenferro-rs,83034957.0,ns/op,83.034957,
+matmul,f64,unlabelled,unlabelled,8,cpu/perf_issues,gemm_bound_f64_t1_t8_scaling,threads=8 / steady_state,tenferro-rs,11388494.0,ns/op,11.388494,
+maximum,f64,small,33554432,4,cpu/public_api,maximum,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=33554432,tenferro-direct,20.941684,ms,20.941684,33554432
+maximum,f64,small,33554432,8,cpu/public_api,maximum,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=33554432,tenferro-direct,15.990709,ms,15.990709,33554432
+minimum,f64,small,33554432,4,cpu/public_api,minimum,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=33554432,tenferro-direct,20.834978,ms,20.834978,33554432
+minimum,f64,small,33554432,8,cpu/public_api,minimum,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=33554432,tenferro-direct,15.95848,ms,15.95848,33554432
+mul,c64,small,8388608,4,cpu/public_api,mul,suite=cpu/complex / dtype=c64 / threads=4 / shape=8388608,tenferro-direct,10.774303,ms,10.774303,8388608
+mul,c64,small,8388608,8,cpu/public_api,mul,suite=cpu/complex / dtype=c64 / threads=8 / shape=8388608,tenferro-direct,8.162274,ms,8.162274,8388608
+mul,f64,small,33554432,4,cpu/public_api,mul,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=33554432,tenferro-direct,20.660333,ms,20.660333,33554432
+mul,f64,small,33554432,8,cpu/public_api,mul,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=33554432,tenferro-direct,15.969709,ms,15.969709,33554432
+mul,f64,unlabelled,32x32x32,1,cpu/overhead_smoke,prepared_mul_add_f64_budget1_32x32x32_session_entry_diagnostic,threads=1 / scope=public_path_latency_including_internal_session_entry,tenferro-rs,20516.28125,ns,0.020516281,32x32x32
+neg,f64,small,33554432,4,cpu/public_api,neg,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=33554432,tenferro-direct,16.724776,ms,16.724776,33554432
+neg,f64,small,33554432,8,cpu/public_api,neg,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=33554432,tenferro-direct,11.334165,ms,11.334165,33554432
+neg,f64,unlabelled,unlabelled,1,cpu/perf_issues,analytic_neg_f64_sweep_32MiB_t1,threads=1 / steady_state,tenferro-rs,1356110.0,ns/op,1.35611,
+norm,c64,small,2048x1536,4,cpu/public_api,norm_fro,suite=cpu/complex / dtype=c64 / threads=4 / shape=2048x1536,tenferro-direct,0.509944,ms,0.509944,2048x1536
+norm,c64,small,2048x1536,8,cpu/public_api,norm_fro,suite=cpu/complex / dtype=c64 / threads=8 / shape=2048x1536,tenferro-direct,0.479844,ms,0.479844,2048x1536
+norm,c64,unlabelled,unlabelled,1,cpu/perf_issues,followup_complex_norm_fro_direct-shared,threads=1 / steady_state,tenferro-rs,1218438.0,ns/op,1.218438,
+norm,c64,unlabelled,unlabelled,4,cpu/perf_issues,followup_complex_norm_fro_direct-shared,threads=4 / steady_state,tenferro-rs,424163.375,ns/op,0.424163375,
+norm,c64,unlabelled,unlabelled,8,cpu/perf_issues,followup_complex_norm_fro_direct-shared,threads=8 / steady_state,tenferro-rs,374912.75,ns/op,0.37491275,
+norm,f64,small,2048x2048,4,cpu/public_api,norm_fro,suite=cpu/linalg_uncovered / dtype=f64 / threads=4 / shape=2048x2048,tenferro-direct,0.165815,ms,0.165815,2048x2048
+norm,f64,small,2048x2048,8,cpu/public_api,norm_fro,suite=cpu/linalg_uncovered / dtype=f64 / threads=8 / shape=2048x2048,tenferro-direct,0.092547,ms,0.092547,2048x2048
+pad,f64,small,2097152,4,cpu/public_api,pad,suite=cpu/indexing_layout / dtype=f64 / threads=4 / shape=2097152,tenferro-direct,0.162465,ms,0.162465,2097152
+pad,f64,small,2097152,8,cpu/public_api,pad,suite=cpu/indexing_layout / dtype=f64 / threads=8 / shape=2097152,tenferro-direct,0.082317,ms,0.082317,2097152
+pinv,f64,small,512x256,4,cpu/public_api,pinv,suite=cpu/linalg_uncovered / dtype=f64 / threads=4 / shape=512x256,tenferro-direct,8.960729,ms,8.960729,512x256
+pinv,f64,small,512x256,8,cpu/public_api,pinv,suite=cpu/linalg_uncovered / dtype=f64 / threads=8 / shape=512x256,tenferro-direct,8.670299,ms,8.670299,512x256
+pow,f64,small,4194304,4,cpu/public_api,pow,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=4194304,tenferro-direct,12.357263,ms,12.357263,4194304
+pow,f64,small,4194304,8,cpu/public_api,pow,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=4194304,tenferro-direct,6.246764,ms,6.246764,4194304
+pow,f64,unlabelled,unlabelled,1,cpu/perf_issues,followup_real_pow_direct-shared,threads=1 / steady_state,tenferro-rs,49113080.0,ns/op,49.11308,
+pow,f64,unlabelled,unlabelled,4,cpu/perf_issues,followup_real_pow_direct-shared,threads=4 / steady_state,tenferro-rs,12351625.0,ns/op,12.351625,
+pow,f64,unlabelled,unlabelled,8,cpu/perf_issues,followup_real_pow_direct-shared,threads=8 / steady_state,tenferro-rs,6185056.0,ns/op,6.185056,
+qr,c64,small,256x256,4,cpu/public_api,qr,suite=cpu/complex / dtype=c64 / threads=4 / shape=256x256,tenferro-direct,1.427235,ms,1.427235,256x256
+qr,c64,small,256x256,8,cpu/public_api,qr,suite=cpu/complex / dtype=c64 / threads=8 / shape=256x256,tenferro-direct,1.240551,ms,1.240551,256x256
+qr,f64,large,1024x1024,1,cpu/cpu_ops,qr,suite=large / dtype=f64 / threads=1 / shape=1024x1024,tenferro-eager,42.047964,ms,42.047964,1024x1024
+qr,f64,large,1024x1024,4,cpu/cpu_ops,qr,suite=large / dtype=f64 / threads=4 / shape=1024x1024,tenferro-eager,14.487445,ms,14.487445,1024x1024
+qr,f64,large,1024x1024,8,cpu/cpu_ops,qr,suite=large / dtype=f64 / threads=8 / shape=1024x1024,tenferro-eager,8.723254,ms,8.723254,1024x1024
+qr,f64,medium,64x64,1,cpu/cpu_ops,qr,suite=large / dtype=f64 / threads=1 / shape=64x64,tenferro-eager,0.055453,ms,0.055453,64x64
+qr,f64,medium,64x64,4,cpu/cpu_ops,qr,suite=large / dtype=f64 / threads=4 / shape=64x64,tenferro-eager,0.058631,ms,0.058631,64x64
+qr,f64,medium,64x64,8,cpu/cpu_ops,qr,suite=large / dtype=f64 / threads=8 / shape=64x64,tenferro-eager,0.055291,ms,0.055291,64x64
+qr,f64,small,2x2,1,cpu/cpu_ops,qr,suite=small / dtype=f64 / threads=1 / shape=2x2,tenferro-eager,0.006019,ms,0.006019,2x2
+qr,f64,small,2x2,4,cpu/cpu_ops,qr,suite=small / dtype=f64 / threads=4 / shape=2x2,tenferro-eager,0.006265,ms,0.006265,2x2
+qr,f64,small,2x2,8,cpu/cpu_ops,qr,suite=small / dtype=f64 / threads=8 / shape=2x2,tenferro-eager,0.00628,ms,0.00628,2x2
+rank_revealing_qr,f64,large,768x384,4,cpu/public_api,rank_revealing_qr,suite=cpu/linalg_uncovered / dtype=f64 / threads=4 / shape=768x384,tenferro-direct,4.603643,ms,4.603643,768x384
+rank_revealing_qr,f64,large,768x384,8,cpu/public_api,rank_revealing_qr,suite=cpu/linalg_uncovered / dtype=f64 / threads=8 / shape=768x384,tenferro-direct,3.431114,ms,3.431114,768x384
+rank_revealing_qr,f64,small,256x128,4,cpu/public_api,rank_revealing_qr,suite=cpu/linalg_uncovered / dtype=f64 / threads=4 / shape=256x128,tenferro-direct,0.474866,ms,0.474866,256x128
+rank_revealing_qr,f64,small,256x128,8,cpu/public_api,rank_revealing_qr,suite=cpu/linalg_uncovered / dtype=f64 / threads=8 / shape=256x128,tenferro-direct,0.473574,ms,0.473574,256x128
+reduce_max,f64,large,8192x4096,4,cpu/public_api,reduce_max_all,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=8192x4096,tenferro-direct,6.036751,ms,6.036751,8192x4096
+reduce_max,f64,large,8192x4096,8,cpu/public_api,reduce_max_all,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=8192x4096,tenferro-direct,4.750531,ms,4.750531,8192x4096
+reduce_max,f64,small,2048x2048,4,cpu/public_api,reduce_max_contiguous_axis,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=2048x2048,tenferro-direct,0.290811,ms,0.290811,2048x2048
+reduce_max,f64,small,2048x2048,8,cpu/public_api,reduce_max_contiguous_axis,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=2048x2048,tenferro-direct,0.150766,ms,0.150766,2048x2048
+reduce_max,f64,unlabelled,unlabelled,1,cpu/perf_issues,followup_real_reduce_max_all_direct-shared,threads=1 / steady_state,tenferro-rs,8243932.0,ns/op,8.243932,
+reduce_max,f64,unlabelled,unlabelled,4,cpu/perf_issues,followup_real_reduce_max_all_direct-shared,threads=4 / steady_state,tenferro-rs,4945579.0,ns/op,4.945579,
+reduce_max,f64,unlabelled,unlabelled,8,cpu/perf_issues,followup_real_reduce_max_all_direct-shared,threads=8 / steady_state,tenferro-rs,4728045.0,ns/op,4.728045,
+reduce_mean,f32,large,4096x256,4,cpu/public_api,reduce_mean_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=4096x256,tenferro-direct,0.023499,ms,0.023499,4096x256
+reduce_mean,f32,large,4096x256,8,cpu/public_api,reduce_mean_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=4096x256,tenferro-direct,0.017346,ms,0.017346,4096x256
+reduce_mean,f32,small,1024x64,1,cpu/perf_issues,reduce_mean_f32_session-single-call_1024x64_axis0,threads=1 / steady_state,tenferro-rs,5987.54296875,ns/op,0.005987543,1024x64
+reduce_mean,f32,small,1024x64,4,cpu/public_api,reduce_mean_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=1024x64,tenferro-direct,0.00963,ms,0.00963,1024x64
+reduce_mean,f32,small,1024x64,8,cpu/public_api,reduce_mean_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=1024x64,tenferro-direct,0.009822,ms,0.009822,1024x64
+reduce_min,f64,large,8192x4096,4,cpu/public_api,reduce_min_all,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=8192x4096,tenferro-direct,5.996112,ms,5.996112,8192x4096
+reduce_min,f64,large,8192x4096,8,cpu/public_api,reduce_min_all,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=8192x4096,tenferro-direct,4.747611,ms,4.747611,8192x4096
+reduce_min,f64,small,2048x2048,4,cpu/public_api,reduce_min_contiguous_axis,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=2048x2048,tenferro-direct,0.290431,ms,0.290431,2048x2048
+reduce_min,f64,small,2048x2048,8,cpu/public_api,reduce_min_contiguous_axis,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=2048x2048,tenferro-direct,0.149466,ms,0.149466,2048x2048
+reduce_min,f64,unlabelled,unlabelled,1,cpu/perf_issues,followup_real_reduce_min_all_direct-shared,threads=1 / steady_state,tenferro-rs,8232142.0,ns/op,8.232142,
+reduce_min,f64,unlabelled,unlabelled,4,cpu/perf_issues,followup_real_reduce_min_all_direct-shared,threads=4 / steady_state,tenferro-rs,4409137.0,ns/op,4.409137,
+reduce_min,f64,unlabelled,unlabelled,8,cpu/perf_issues,followup_real_reduce_min_all_direct-shared,threads=8 / steady_state,tenferro-rs,4713855.0,ns/op,4.713855,
+reduce_prod,f64,large,8192x4096,4,cpu/public_api,reduce_prod_all,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=8192x4096,tenferro-direct,4.945205,ms,4.945205,8192x4096
+reduce_prod,f64,large,8192x4096,8,cpu/public_api,reduce_prod_all,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=8192x4096,tenferro-direct,4.677513,ms,4.677513,8192x4096
+reduce_prod,f64,small,2048x2048,4,cpu/public_api,reduce_prod_contiguous_axis,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=2048x2048,tenferro-direct,0.182104,ms,0.182104,2048x2048
+reduce_prod,f64,small,2048x2048,8,cpu/public_api,reduce_prod_contiguous_axis,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=2048x2048,tenferro-direct,0.095727,ms,0.095727,2048x2048
+reduce_prod,f64,unlabelled,unlabelled,1,cpu/perf_issues,followup_real_reduce_prod_strided_axis_direct-shared,threads=1 / steady_state,tenferro-rs,1019578.5,ns/op,1.0195785,
+reduce_prod,f64,unlabelled,unlabelled,4,cpu/perf_issues,followup_real_reduce_prod_strided_axis_direct-shared,threads=4 / steady_state,tenferro-rs,412511.25,ns/op,0.41251125,
+reduce_prod,f64,unlabelled,unlabelled,8,cpu/perf_issues,followup_real_reduce_prod_strided_axis_direct-shared,threads=8 / steady_state,tenferro-rs,245717.3125,ns/op,0.245717312,
+reduce_sum,f64,large,8192x4096,4,cpu/public_api,reduce_sum_all,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=8192x4096,tenferro-direct,4.932246,ms,4.932246,8192x4096
+reduce_sum,f64,large,8192x4096,8,cpu/public_api,reduce_sum_all,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=8192x4096,tenferro-direct,4.673303,ms,4.673303,8192x4096
+reduce_sum,f64,small,2048x2048,4,cpu/public_api,reduce_sum_contiguous_axis,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=2048x2048,tenferro-direct,0.155965,ms,0.155965,2048x2048
+reduce_sum,f64,small,2048x2048,8,cpu/public_api,reduce_sum_contiguous_axis,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=2048x2048,tenferro-direct,0.092847,ms,0.092847,2048x2048
+reduce_sum,f64,unlabelled,unlabelled,1,cpu/perf_issues,followup_real_reduce_sum_strided_axis_direct-shared,threads=1 / steady_state,tenferro-rs,1020893.5,ns/op,1.0208935,
+reduce_sum,f64,unlabelled,unlabelled,4,cpu/perf_issues,followup_real_reduce_sum_strided_axis_direct-shared,threads=4 / steady_state,tenferro-rs,405295.25,ns/op,0.40529525,
+reduce_sum,f64,unlabelled,unlabelled,8,cpu/perf_issues,followup_real_reduce_sum_strided_axis_direct-shared,threads=8 / steady_state,tenferro-rs,241604.3125,ns/op,0.241604313,
+reduce_sum_squares,f64,small,2048x2048,4,cpu/public_api,reduce_sum_squares_contiguous_axis,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=2048x2048,tenferro-direct,0.158054,ms,0.158054,2048x2048
+reduce_sum_squares,f64,small,2048x2048,8,cpu/public_api,reduce_sum_squares_contiguous_axis,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=2048x2048,tenferro-direct,0.085968,ms,0.085968,2048x2048
+rem,f64,small,8388608,4,cpu/public_api,rem,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=8388608,tenferro-direct,10.674466,ms,10.674466,8388608
+rem,f64,small,8388608,8,cpu/public_api,rem,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=8388608,tenferro-direct,4.648275,ms,4.648275,8388608
+reshape,f64,small,33554432 -> 8192x4096,4,cpu/public_api,reshape,suite=cpu/structural_shape / dtype=f64 / threads=4 / shape=33554432 -> 8192x4096,tenferro-direct,17.031857,ms,17.031857,33554432 -> 8192x4096
+reshape,f64,small,33554432 -> 8192x4096,8,cpu/public_api,reshape,suite=cpu/structural_shape / dtype=f64 / threads=8 / shape=33554432 -> 8192x4096,tenferro-direct,11.432871,ms,11.432871,33554432 -> 8192x4096
+reshape,f64,unlabelled,unlabelled,1,cpu/perf_issues,followup_metadata_reshape_view_metadata,threads=1 / steady_state,tenferro-rs,278.913818359375,ns/op,0.000278914,
+reshape,f64,unlabelled,unlabelled,4,cpu/perf_issues,followup_metadata_reshape_view_metadata,threads=4 / steady_state,tenferro-rs,281.30712890625,ns/op,0.000281307,
+reshape,f64,unlabelled,unlabelled,8,cpu/perf_issues,followup_metadata_reshape_view_metadata,threads=8 / steady_state,tenferro-rs,273.483642578125,ns/op,0.000273484,
+reverse,f64,small,2097152,4,cpu/public_api,reverse,suite=cpu/indexing_layout / dtype=f64 / threads=4 / shape=2097152,tenferro-direct,0.153525,ms,0.153525,2097152
+reverse,f64,small,2097152,8,cpu/public_api,reverse,suite=cpu/indexing_layout / dtype=f64 / threads=8 / shape=2097152,tenferro-direct,0.089158,ms,0.089158,2097152
+reverse,f64,unlabelled,unlabelled,1,cpu/perf_issues,followup_perm_reverse_15d_3_materialize,threads=1 / steady_state,tenferro-rs,59396500.0,ns/op,59.3965,
+reverse,f64,unlabelled,unlabelled,4,cpu/perf_issues,followup_perm_reverse_15d_3_materialize,threads=4 / steady_state,tenferro-rs,30047498.0,ns/op,30.047498,
+reverse,f64,unlabelled,unlabelled,8,cpu/perf_issues,followup_perm_reverse_15d_3_materialize,threads=8 / steady_state,tenferro-rs,29929159.0,ns/op,29.929159,
+rms_norm,f32,large,4096x256,4,cpu/public_api,rms_norm_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=4096x256,tenferro-direct,0.061037,ms,0.061037,4096x256
+rms_norm,f32,large,4096x256,8,cpu/public_api,rms_norm_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=4096x256,tenferro-direct,0.039225,ms,0.039225,4096x256
+rms_norm,f32,small,1024x64,4,cpu/public_api,rms_norm_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=1024x64,tenferro-direct,0.011941,ms,0.011941,1024x64
+rms_norm,f32,small,1024x64,8,cpu/public_api,rms_norm_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=1024x64,tenferro-direct,0.012178,ms,0.012178,1024x64
+rsqrt,f64,small,33554432,4,cpu/public_api,rsqrt,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=33554432,tenferro-direct,17.411275,ms,17.411275,33554432
+rsqrt,f64,small,33554432,8,cpu/public_api,rsqrt,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=33554432,tenferro-direct,11.134731,ms,11.134731,33554432
+scatter,f64,small,262144,4,cpu/public_api,scatter,suite=cpu/indexing_layout / dtype=f64 / threads=4 / shape=262144,tenferro-direct,0.662119,ms,0.662119,262144
+scatter,f64,small,262144,8,cpu/public_api,scatter,suite=cpu/indexing_layout / dtype=f64 / threads=8 / shape=262144,tenferro-direct,0.669139,ms,0.669139,262144
+scatter,f64,unlabelled,unlabelled,1,cpu/perf_issues,followup_index_scatter_direct-shared,threads=1 / steady_state,tenferro-rs,678532.0,ns/op,0.678532,
+scatter,f64,unlabelled,unlabelled,4,cpu/perf_issues,followup_index_scatter_direct-shared,threads=4 / steady_state,tenferro-rs,664327.25,ns/op,0.66432725,
+scatter,f64,unlabelled,unlabelled,8,cpu/perf_issues,followup_index_scatter_direct-shared,threads=8 / steady_state,tenferro-rs,666630.5,ns/op,0.6666305,
+select,f64,small,33554432,4,cpu/public_api,select,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=33554432,tenferro-direct,21.819507,ms,21.819507,33554432
+select,f64,small,33554432,8,cpu/public_api,select,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=33554432,tenferro-direct,17.572149,ms,17.572149,33554432
+sigmoid,f32,large,4096x256,4,cpu/public_api,sigmoid,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=4096x256,tenferro-direct,0.083162,ms,0.083162,4096x256
+sigmoid,f32,large,4096x256,8,cpu/public_api,sigmoid,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=4096x256,tenferro-direct,0.044992,ms,0.044992,4096x256
+sigmoid,f32,small,1024x64,1,cpu/perf_issues,activation_sigmoid_f32_session-single-call_1024x64,threads=1 / steady_state,tenferro-rs,20304.046875,ns/op,0.020304047,1024x64
+sigmoid,f32,small,1024x64,4,cpu/public_api,sigmoid,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=1024x64,tenferro-direct,0.008744,ms,0.008744,1024x64
+sigmoid,f32,small,1024x64,8,cpu/public_api,sigmoid,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=1024x64,tenferro-direct,0.006413,ms,0.006413,1024x64
+sign,f64,small,33554432,4,cpu/public_api,sign,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=33554432,tenferro-direct,17.317438,ms,17.317438,33554432
+sign,f64,small,33554432,8,cpu/public_api,sign,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=33554432,tenferro-direct,11.478321,ms,11.478321,33554432
+silu,f32,large,4096x256,4,cpu/public_api,silu,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=4096x256,tenferro-direct,0.087174,ms,0.087174,4096x256
+silu,f32,large,4096x256,8,cpu/public_api,silu,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=4096x256,tenferro-direct,0.046975,ms,0.046975,4096x256
+silu,f32,small,1024x64,1,cpu/perf_issues,activation_silu_f32_session-single-call_1024x64,threads=1 / steady_state,tenferro-rs,21153.703125,ns/op,0.021153703,1024x64
+silu,f32,small,1024x64,4,cpu/public_api,silu,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=1024x64,tenferro-direct,0.008991,ms,0.008991,1024x64
+silu,f32,small,1024x64,8,cpu/public_api,silu,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=1024x64,tenferro-direct,0.006548,ms,0.006548,1024x64
+sin,f64,small,8388608,4,cpu/public_api,sin,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=8388608,tenferro-direct,2.262749,ms,2.262749,8388608
+sin,f64,small,8388608,8,cpu/public_api,sin,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=8388608,tenferro-direct,1.807493,ms,1.807493,8388608
+sin,f64,unlabelled,unlabelled,1,cpu/perf_issues,followup_real_sin_direct-shared,threads=1 / steady_state,tenferro-rs,8977082.0,ns/op,8.977082,
+sin,f64,unlabelled,unlabelled,4,cpu/perf_issues,followup_real_sin_direct-shared,threads=4 / steady_state,tenferro-rs,2266412.0,ns/op,2.266412,
+sin,f64,unlabelled,unlabelled,8,cpu/perf_issues,followup_real_sin_direct-shared,threads=8 / steady_state,tenferro-rs,1796943.0,ns/op,1.796943,
+slice,f64,small,4194304 -> 2096128,4,cpu/public_api,slice,suite=cpu/indexing_layout / dtype=f64 / threads=4 / shape=4194304 -> 2096128,tenferro-direct,0.504615,ms,0.504615,4194304 -> 2096128
+slice,f64,small,4194304 -> 2096128,8,cpu/public_api,slice,suite=cpu/indexing_layout / dtype=f64 / threads=8 / shape=4194304 -> 2096128,tenferro-direct,0.379568,ms,0.379568,4194304 -> 2096128
+slice,f64,unlabelled,unlabelled,1,cpu/perf_issues,followup_metadata_slice_view_metadata,threads=1 / steady_state,tenferro-rs,264.957763671875,ns/op,0.000264958,
+slice,f64,unlabelled,unlabelled,4,cpu/perf_issues,followup_metadata_slice_view_metadata,threads=4 / steady_state,tenferro-rs,257.6605224609375,ns/op,0.000257661,
+slice,f64,unlabelled,unlabelled,8,cpu/perf_issues,followup_metadata_slice_view_metadata,threads=8 / steady_state,tenferro-rs,265.203857421875,ns/op,0.000265204,
+slogdet,f64,small,1024x1024,4,cpu/public_api,slogdet,suite=cpu/linalg_uncovered / dtype=f64 / threads=4 / shape=1024x1024,tenferro-direct,6.202076,ms,6.202076,1024x1024
+slogdet,f64,small,1024x1024,8,cpu/public_api,slogdet,suite=cpu/linalg_uncovered / dtype=f64 / threads=8 / shape=1024x1024,tenferro-direct,5.10409,ms,5.10409,1024x1024
+softmax,f32,large,4096x256,4,cpu/public_api,softmax_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=4096x256,tenferro-direct,0.130548,ms,0.130548,4096x256
+softmax,f32,large,4096x256,8,cpu/public_api,softmax_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=4096x256,tenferro-direct,0.09521,ms,0.09521,4096x256
+softmax,f32,small,1024x64,4,cpu/public_api,softmax_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=1024x64,tenferro-direct,0.029366,ms,0.029366,1024x64
+softmax,f32,small,1024x64,8,cpu/public_api,softmax_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=1024x64,tenferro-direct,0.046033,ms,0.046033,1024x64
+softmax,f32,unlabelled,len512,1,cpu/perf_issues,softmax_f32_session-single-call_len512_b8,threads=1 / steady_state,tenferro-rs,877332.5,ns/op,0.8773325,len512
+softmax,f32,unlabelled,len512,4,cpu/perf_issues,softmax_f32_session-single-call_len512_b8,threads=4 / steady_state,tenferro-rs,262289.25,ns/op,0.26228925,len512
+softmax,f32,unlabelled,len512,8,cpu/perf_issues,softmax_f32_session-single-call_len512_b8,threads=8 / steady_state,tenferro-rs,211248.25,ns/op,0.21124825,len512
+softmax,f64,unlabelled,1024x4096,1,cpu/perf_issues,softmax_f64_pool_serial_1024x4096,threads=1 / steady_state,tenferro-rs,7977959.0,ns/op,7.977959,1024x4096
+softmax,f64,unlabelled,1024x4096,4,cpu/perf_issues,softmax_f64_pool_pool4_1024x4096,threads=4 / steady_state,tenferro-rs,2075105.0,ns/op,2.075105,1024x4096
+softplus,f32,large,4096x256,4,cpu/public_api,softplus,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=4096x256,tenferro-direct,0.367265,ms,0.367265,4096x256
+softplus,f32,large,4096x256,8,cpu/public_api,softplus,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=4096x256,tenferro-direct,0.185538,ms,0.185538,4096x256
+softplus,f32,small,1024x64,1,cpu/perf_issues,activation_softplus_f32_session-single-call_1024x64,threads=1 / steady_state,tenferro-rs,90042.46875,ns/op,0.090042469,1024x64
+softplus,f32,small,1024x64,4,cpu/public_api,softplus,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=1024x64,tenferro-direct,0.026501,ms,0.026501,1024x64
+softplus,f32,small,1024x64,8,cpu/public_api,softplus,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=1024x64,tenferro-direct,0.015301,ms,0.015301,1024x64
+solve,c64,small,"384x384,rhs=8",4,cpu/public_api,solve,"suite=cpu/complex / dtype=c64 / threads=4 / shape=384x384,rhs=8",tenferro-direct,1.166513,ms,1.166513,"384x384,rhs=8"
+solve,c64,small,"384x384,rhs=8",8,cpu/public_api,solve,"suite=cpu/complex / dtype=c64 / threads=8 / shape=384x384,rhs=8",tenferro-direct,0.978619,ms,0.978619,"384x384,rhs=8"
+solve,f64,large,"1024x1024,rhs=1",1,cpu/cpu_ops,solve,"suite=large / dtype=f64 / threads=1 / shape=1024x1024,rhs=1",tenferro-eager,10.845631,ms,10.845631,"1024x1024,rhs=1"
+solve,f64,large,"1024x1024,rhs=1",4,cpu/cpu_ops,solve,"suite=large / dtype=f64 / threads=4 / shape=1024x1024,rhs=1",tenferro-eager,4.019813,ms,4.019813,"1024x1024,rhs=1"
+solve,f64,large,"1024x1024,rhs=1",8,cpu/cpu_ops,solve,"suite=large / dtype=f64 / threads=8 / shape=1024x1024,rhs=1",tenferro-eager,2.985759,ms,2.985759,"1024x1024,rhs=1"
+solve,f64,medium,"64x64,rhs=1",1,cpu/cpu_ops,solve,"suite=large / dtype=f64 / threads=1 / shape=64x64,rhs=1",tenferro-eager,0.022302,ms,0.022302,"64x64,rhs=1"
+solve,f64,medium,"64x64,rhs=1",4,cpu/cpu_ops,solve,"suite=large / dtype=f64 / threads=4 / shape=64x64,rhs=1",tenferro-eager,0.02952,ms,0.02952,"64x64,rhs=1"
+solve,f64,medium,"64x64,rhs=1",8,cpu/cpu_ops,solve,"suite=large / dtype=f64 / threads=8 / shape=64x64,rhs=1",tenferro-eager,0.028809,ms,0.028809,"64x64,rhs=1"
+solve,f64,small,"2x2,rhs=1",1,cpu/cpu_ops,solve,"suite=small / dtype=f64 / threads=1 / shape=2x2,rhs=1",tenferro-eager,0.005839,ms,0.005839,"2x2,rhs=1"
+solve,f64,small,"2x2,rhs=1",4,cpu/cpu_ops,solve,"suite=small / dtype=f64 / threads=4 / shape=2x2,rhs=1",tenferro-eager,0.005939,ms,0.005939,"2x2,rhs=1"
+solve,f64,small,"2x2,rhs=1",8,cpu/cpu_ops,solve,"suite=small / dtype=f64 / threads=8 / shape=2x2,rhs=1",tenferro-eager,0.005977,ms,0.005977,"2x2,rhs=1"
+solve,f64,unlabelled,k16_b64,1,cpu/perf_issues,small_solve_f64_solve-batched_k16_b64,threads=1 / steady_state,tenferro-rs,135126.9375,ns/op,0.135126937,k16_b64
+solve,f64,unlabelled,k16_b64,4,cpu/perf_issues,small_solve_f64_solve-batched_k16_b64,threads=4 / steady_state,tenferro-rs,40809.03125,ns/op,0.040809031,k16_b64
+solve,f64,unlabelled,k16_b64,8,cpu/perf_issues,small_solve_f64_solve-batched_k16_b64,threads=8 / steady_state,tenferro-rs,25548.890625,ns/op,0.025548891,k16_b64
+sqrt,f64,small,33554432,4,cpu/public_api,sqrt,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=33554432,tenferro-direct,16.577511,ms,16.577511,33554432
+sqrt,f64,small,33554432,8,cpu/public_api,sqrt,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=33554432,tenferro-direct,11.15246,ms,11.15246,33554432
+sub,f64,small,33554432,4,cpu/public_api,sub,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=33554432,tenferro-direct,20.847077,ms,20.847077,33554432
+sub,f64,small,33554432,8,cpu/public_api,sub,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=33554432,tenferro-direct,15.94152,ms,15.94152,33554432
+svd,c64,large,8x128x128,4,cpu/public_api,batched_svd,suite=cpu/linalg_batch_families / dtype=c64 / threads=4 / shape=8x128x128,tenferro-direct,4.672054,ms,4.672054,8x128x128
+svd,c64,large,8x128x128,8,cpu/public_api,batched_svd,suite=cpu/linalg_batch_families / dtype=c64 / threads=8 / shape=8x128x128,tenferro-direct,2.374465,ms,2.374465,8x128x128
+svd,c64,medium,4x8x8,4,cpu/public_api,batched_svd,suite=cpu/linalg_batch_families / dtype=c64 / threads=4 / shape=4x8x8,tenferro-direct,0.040348,ms,0.040348,4x8x8
+svd,c64,medium,4x8x8,8,cpu/public_api,batched_svd,suite=cpu/linalg_batch_families / dtype=c64 / threads=8 / shape=4x8x8,tenferro-direct,0.039159,ms,0.039159,4x8x8
+svd,c64,small,1x2x2,4,cpu/public_api,batched_svd,suite=cpu/linalg_batch_families / dtype=c64 / threads=4 / shape=1x2x2,tenferro-direct,0.003429,ms,0.003429,1x2x2
+svd,c64,small,1x2x2,8,cpu/public_api,batched_svd,suite=cpu/linalg_batch_families / dtype=c64 / threads=8 / shape=1x2x2,tenferro-direct,0.00353,ms,0.00353,1x2x2
+svd,f64,large,1024x1024,1,cpu/cpu_ops,svd,suite=large / dtype=f64 / threads=1 / shape=1024x1024,tenferro-eager,324.84611,ms,324.84611,1024x1024
+svd,f64,large,1024x1024,4,cpu/cpu_ops,svd,suite=large / dtype=f64 / threads=4 / shape=1024x1024,tenferro-eager,119.423608,ms,119.423608,1024x1024
+svd,f64,large,1024x1024,8,cpu/cpu_ops,svd,suite=large / dtype=f64 / threads=8 / shape=1024x1024,tenferro-eager,89.352723,ms,89.352723,1024x1024
+svd,f64,medium,64x64,1,cpu/cpu_ops,svd,suite=large / dtype=f64 / threads=1 / shape=64x64,tenferro-eager,0.370494,ms,0.370494,64x64
+svd,f64,medium,64x64,4,cpu/cpu_ops,svd,suite=large / dtype=f64 / threads=4 / shape=64x64,tenferro-eager,0.369813,ms,0.369813,64x64
+svd,f64,medium,64x64,8,cpu/cpu_ops,svd,suite=large / dtype=f64 / threads=8 / shape=64x64,tenferro-eager,0.368581,ms,0.368581,64x64
+svd,f64,small,2x2,1,cpu/cpu_ops,svd,suite=small / dtype=f64 / threads=1 / shape=2x2,tenferro-eager,0.008033,ms,0.008033,2x2
+svd,f64,small,2x2,4,cpu/cpu_ops,svd,suite=small / dtype=f64 / threads=4 / shape=2x2,tenferro-eager,0.008125,ms,0.008125,2x2
+svd,f64,small,2x2,8,cpu/cpu_ops,svd,suite=small / dtype=f64 / threads=8 / shape=2x2,tenferro-eager,0.008225,ms,0.008225,2x2
+svdvals,f64,large,8x128x128,4,cpu/public_api,batched_svdvals,suite=cpu/linalg_batch_families / dtype=f64 / threads=4 / shape=8x128x128,tenferro-direct,2.156153,ms,2.156153,8x128x128
+svdvals,f64,large,8x128x128,8,cpu/public_api,batched_svdvals,suite=cpu/linalg_batch_families / dtype=f64 / threads=8 / shape=8x128x128,tenferro-direct,1.076186,ms,1.076186,8x128x128
+svdvals,f64,medium,4x8x8,4,cpu/public_api,batched_svdvals,suite=cpu/linalg_batch_families / dtype=f64 / threads=4 / shape=4x8x8,tenferro-direct,0.021739,ms,0.021739,4x8x8
+svdvals,f64,medium,4x8x8,8,cpu/public_api,batched_svdvals,suite=cpu/linalg_batch_families / dtype=f64 / threads=8 / shape=4x8x8,tenferro-direct,0.0218,ms,0.0218,4x8x8
+svdvals,f64,small,1x2x2,4,cpu/public_api,batched_svdvals,suite=cpu/linalg_batch_families / dtype=f64 / threads=4 / shape=1x2x2,tenferro-direct,0.00202,ms,0.00202,1x2x2
+svdvals,f64,small,1x2x2,8,cpu/public_api,batched_svdvals,suite=cpu/linalg_batch_families / dtype=f64 / threads=8 / shape=1x2x2,tenferro-direct,0.00218,ms,0.00218,1x2x2
+take_along_axis,f32,large,4096x256,4,cpu/public_api,take_along_axis_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=4096x256,tenferro-direct,3.507604,ms,3.507604,4096x256
+take_along_axis,f32,large,4096x256,8,cpu/public_api,take_along_axis_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=4096x256,tenferro-direct,2.382,ms,2.382,4096x256
+take_along_axis,f32,small,1024x64,4,cpu/public_api,take_along_axis_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=4 / shape=1024x64,tenferro-direct,0.255612,ms,0.255612,1024x64
+take_along_axis,f32,small,1024x64,8,cpu/public_api,take_along_axis_contiguous_axis,suite=cpu/neural_public_api / dtype=f32 / threads=8 / shape=1024x64,tenferro-direct,0.245722,ms,0.245722,1024x64
+take_along_axis,f64,unlabelled,n64,1,cpu/perf_issues,take_along_axis_rows_f64_session-single-call_n64_b256,threads=1 / steady_state,tenferro-rs,6208003.0,ns/op,6.208003,n64
+take_along_axis,f64,unlabelled,n64,4,cpu/perf_issues,take_along_axis_rows_f64_session-single-call_n64_b256,threads=4 / steady_state,tenferro-rs,2017116.0,ns/op,2.017116,n64
+take_along_axis,f64,unlabelled,n64,8,cpu/perf_issues,take_along_axis_rows_f64_session-single-call_n64_b256,threads=8 / steady_state,tenferro-rs,1032657.5,ns/op,1.0326575,n64
+tanh,f64,small,8388608,4,cpu/public_api,tanh,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=8388608,tenferro-direct,5.43512,ms,5.43512,8388608
+tanh,f64,small,8388608,8,cpu/public_api,tanh,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=8388608,tenferro-direct,2.728344,ms,2.728344,8388608
+tanh,f64,unlabelled,unlabelled,1,cpu/perf_issues,followup_real_tanh_direct-shared,threads=1 / steady_state,tenferro-rs,21566147.0,ns/op,21.566147,
+tanh,f64,unlabelled,unlabelled,4,cpu/perf_issues,followup_real_tanh_direct-shared,threads=4 / steady_state,tenferro-rs,5427470.0,ns/op,5.42747,
+tanh,f64,unlabelled,unlabelled,8,cpu/perf_issues,followup_real_tanh_direct-shared,threads=8 / steady_state,tenferro-rs,2726134.0,ns/op,2.726134,
+transpose,f64,small,4096x4096,4,cpu/public_api,transpose,suite=cpu/structural_shape / dtype=f64 / threads=4 / shape=4096x4096,tenferro-direct,16.771655,ms,16.771655,4096x4096
+transpose,f64,small,4096x4096,8,cpu/public_api,transpose,suite=cpu/structural_shape / dtype=f64 / threads=8 / shape=4096x4096,tenferro-direct,9.169473,ms,9.169473,4096x4096
+transpose,f64,unlabelled,unlabelled,1,cpu/perf_issues,followup_metadata_transpose_view_metadata,threads=1 / steady_state,tenferro-rs,165.51080322265625,ns/op,0.000165511,
+transpose,f64,unlabelled,unlabelled,4,cpu/perf_issues,followup_metadata_transpose_view_metadata,threads=4 / steady_state,tenferro-rs,179.37060546875,ns/op,0.000179371,
+transpose,f64,unlabelled,unlabelled,8,cpu/perf_issues,followup_metadata_transpose_view_metadata,threads=8 / steady_state,tenferro-rs,169.95050048828125,ns/op,0.000169951,
+triangular_solve,f64,large,"4096x4096,rhs=64",4,cpu/public_api,triangular_solve,"suite=cpu/linalg_uncovered / dtype=f64 / threads=4 / shape=4096x4096,rhs=64",tenferro-direct,6.220256,ms,6.220256,"4096x4096,rhs=64"
+triangular_solve,f64,large,"4096x4096,rhs=64",8,cpu/public_api,triangular_solve,"suite=cpu/linalg_uncovered / dtype=f64 / threads=8 / shape=4096x4096,rhs=64",tenferro-direct,5.526747,ms,5.526747,"4096x4096,rhs=64"
+triangular_solve,f64,medium,"1024x8x8,rhs=1",4,cpu/public_api,batched_triangular_solve,"suite=cpu/linalg_batched / dtype=f64 / threads=4 / shape=1024x8x8,rhs=1",tenferro-direct,0.036219,ms,0.036219,"1024x8x8,rhs=1"
+triangular_solve,f64,medium,"1024x8x8,rhs=1",8,cpu/public_api,batched_triangular_solve,"suite=cpu/linalg_batched / dtype=f64 / threads=8 / shape=1024x8x8,rhs=1",tenferro-direct,0.02093,ms,0.02093,"1024x8x8,rhs=1"
+triangular_solve,f64,small,"1024x2x2,rhs=1",4,cpu/public_api,batched_triangular_solve,"suite=cpu/linalg_batched / dtype=f64 / threads=4 / shape=1024x2x2,rhs=1",tenferro-direct,0.037259,ms,0.037259,"1024x2x2,rhs=1"
+triangular_solve,f64,small,"1024x2x2,rhs=1",8,cpu/public_api,batched_triangular_solve,"suite=cpu/linalg_batched / dtype=f64 / threads=8 / shape=1024x2x2,rhs=1",tenferro-direct,0.037089,ms,0.037089,"1024x2x2,rhs=1"
+triangular_solve,f64,unlabelled,k16_b64,1,cpu/perf_issues,small_solve_f64_triangular-solve-loop_k16_b64,threads=1 / steady_state,tenferro-rs,136373.8125,ns/op,0.136373812,k16_b64
+triangular_solve,f64,unlabelled,k16_b64,4,cpu/perf_issues,small_solve_f64_triangular-solve-loop_k16_b64,threads=4 / steady_state,tenferro-rs,144630.5,ns/op,0.1446305,k16_b64
+triangular_solve,f64,unlabelled,k16_b64,8,cpu/perf_issues,small_solve_f64_triangular-solve-loop_k16_b64,threads=8 / steady_state,tenferro-rs,145901.0,ns/op,0.145901,k16_b64
+tril,f64,small,4096x4096,4,cpu/public_api,tril,suite=cpu/structural_shape / dtype=f64 / threads=4 / shape=4096x4096,tenferro-direct,8.515804,ms,8.515804,4096x4096
+tril,f64,small,4096x4096,8,cpu/public_api,tril,suite=cpu/structural_shape / dtype=f64 / threads=8 / shape=4096x4096,tenferro-direct,4.748351,ms,4.748351,4096x4096
+triu,f64,small,4096x4096,4,cpu/public_api,triu,suite=cpu/structural_shape / dtype=f64 / threads=4 / shape=4096x4096,tenferro-direct,8.564792,ms,8.564792,4096x4096
+triu,f64,small,4096x4096,8,cpu/public_api,triu,suite=cpu/structural_shape / dtype=f64 / threads=8 / shape=4096x4096,tenferro-direct,4.708322,ms,4.708322,4096x4096
+where_select,f64,small,33554432,4,cpu/public_api,where_select,suite=cpu/elementwise_reduction / dtype=f64 / threads=4 / shape=33554432,tenferro-direct,21.775818,ms,21.775818,33554432
+where_select,f64,small,33554432,8,cpu/public_api,where_select,suite=cpu/elementwise_reduction / dtype=f64 / threads=8 / shape=33554432,tenferro-direct,17.387205,ms,17.387205,33554432
