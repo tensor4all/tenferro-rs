@@ -187,7 +187,6 @@ impl ReduceKey {
     fn rank(self) -> usize {
         ((self.meta >> 8) & 0xF) as usize
     }
-
 }
 
 impl PartialEq for ReduceKey {

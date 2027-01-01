@@ -49,13 +49,10 @@ fn reshape_handles_layouts_scalars_and_errors() {
 fn reshape_shape_product_overflow_border() {
     let mut e = engine();
     let huge = 1usize << (usize::BITS - 2);
-    let empty = Tensor::from_host_buffer(
-        Layout::compact(&[0]).unwrap(),
-        Vec::<f64>::new().into(),
-    )
-    .ok()
-    .unwrap()
-    .into_dyn();
+    let empty = Tensor::from_host_buffer(Layout::compact(&[0]).unwrap(), Vec::<f64>::new().into())
+        .ok()
+        .unwrap()
+        .into_dyn();
     let x = Tensor::new([2, 3], &[1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0])
         .unwrap()
         .into_dyn();
@@ -66,7 +63,11 @@ fn reshape_shape_product_overflow_border() {
         Err(Error::Shape)
     ));
     assert!(matches!(
-        apply(&Reshape::new([1usize << (usize::BITS - 1), 2]), &mut e, [&empty]),
+        apply(
+            &Reshape::new([1usize << (usize::BITS - 1), 2]),
+            &mut e,
+            [&empty]
+        ),
         Err(Error::Shape)
     ));
     assert!(matches!(

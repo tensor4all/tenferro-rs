@@ -41,6 +41,14 @@ fn unary(x: &[Meta]) -> Result<&Meta, Error> {
 fn output_dims(values: &[Dim]) -> Dims {
     Dims::from(values)
 }
+#[inline(always)]
+fn plain_product(dims: &[usize]) -> usize {
+    let mut count = 1usize;
+    for &dim in dims {
+        count = count.wrapping_mul(dim);
+    }
+    count
+}
 
 /// Reinterprets the logical element order under a new shape.
 ///
@@ -100,8 +108,8 @@ impl Op for Reshape {
         if !conj && view.layout().is_contiguous() && target.layout().is_contiguous() {
             // INVARIANT: the compact layout bounds the input count to `isize`,
             // and `infer` checked the target shape product for overflow.
-            let count = view.layout().dims().iter().product::<usize>();
-            if count != self.shape.iter().product::<usize>() {
+            let count = plain_product(view.layout().dims());
+            if count != plain_product(&self.shape) {
                 return Err(Error::Shape);
             }
             crate::path_counters::record_reshape_direct();
@@ -137,8 +145,8 @@ fn run_reshape_fallback(
     let view = prepared.view();
     // INVARIANT: the compact layout bounds the input count to `isize`, and
     // `infer` checked the target shape product for overflow.
-    let count = view.layout().dims().iter().product::<usize>();
-    if count != shape.iter().product::<usize>() {
+    let count = plain_product(view.layout().dims());
+    if count != plain_product(shape) {
         return Err(Error::Shape);
     }
     crate::path_counters::record_reshape_strided();
@@ -954,9 +962,8 @@ impl Op for Slice {
                     return run_cached_slice1(&mut e, key, view, out_dim, target);
                 }
                 let mut out_dims = [0usize; 8];
-                for axis in 0..rank {
-                    out_dims[axis] =
-                        (self.limits[axis] - self.starts[axis]).div_ceil(self.strides[axis]);
+                for (axis, slot) in out_dims.iter_mut().enumerate().take(rank) {
+                    *slot = (self.limits[axis] - self.starts[axis]).div_ceil(self.strides[axis]);
                 }
                 if &out_dims[..rank] != target.layout().dims() {
                     return Err(Error::Shape);
@@ -1108,14 +1115,7 @@ fn execute_cached_slice1<T: KernelStorageElement + Element>(
             .map_err(map_strided)?;
     let operand_ptr = ErasedRawStridedPtr::from_ref(&operand);
     try_write_contiguous_target::<T>(y, |dest| {
-        execute_slice_into_uninit::<T>(
-            plan,
-            &operand_ptr,
-            dest,
-            &[out_dim],
-            &[1isize],
-            exec,
-        )
+        execute_slice_into_uninit::<T>(plan, &operand_ptr, dest, &[out_dim], &[1isize], exec)
     })
 }
 

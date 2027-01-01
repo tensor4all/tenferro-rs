@@ -1,6 +1,7 @@
 //! Layer normalization and RMS normalization along one axis.
 
 use std::mem::MaybeUninit;
+use std::sync::Arc;
 
 use strided_kernel::Exec;
 use strided_nn::row::{norm_row_forward, norm_row_scratch_len, NormEntry, NormRow, NormStats};
@@ -11,10 +12,10 @@ use crate::host::{
     with_host_workspace, write_contiguous_target, write_target, Arena,
 };
 use crate::softmax::{
-    axis_shape_inline, grow_row_scratch, RowScalar, RowScratchKey, ROW_SCRATCH_NORM,
+    axis_shape_inline, grow_row_scratch, RowScalar, RowScratch, RowScratchKey, ROW_SCRATCH_NORM,
 };
 use tenferro_core::{
-    engine::{Execution, Lease, Workspace},
+    engine::{Execution, Workspace},
     op::{Call, Error, Meta, Metas, Op, Shapes},
     target::Target,
     tensor::{DType, View},
@@ -236,18 +237,15 @@ fn run_norm_direct_serial<T: RowScalar>(
     let x_slice = contiguous_slice(&view, len)?;
     let spec = NormRow { center: op.center };
     let eps = T::from_f64(op.eps);
+    if axis_shape.inner == 1 {
+        // Contiguous rows need no kernel scratch.
+        let mut scratch = Vec::new();
+        return execute_norm_row_serial(spec, axis_shape, eps, x_slice, len, target, &mut scratch);
+    }
     let key = RowScratchKey::new::<T>(ROW_SCRATCH_NORM, op.center, axis_shape);
-    let scratch = e.lease(key, || Ok::<_, Error>(Vec::new()))?;
-    execute_norm_row(
-        spec,
-        axis_shape,
-        eps,
-        x_slice,
-        len,
-        target,
-        Exec::serial(),
-        scratch,
-    )
+    let (state, _) = e.plan_with_workspace(key, || Ok(Arc::new(RowScratch::<T>::new())))?;
+    let mut scratch = state.lock();
+    execute_norm_row_serial(spec, axis_shape, eps, x_slice, len, target, &mut scratch)
 }
 
 #[inline(never)]
@@ -269,52 +267,66 @@ fn run_norm_direct_parallel<T: RowScalar>(
     let x_slice = contiguous_slice(&view, len)?;
     let spec = NormRow { center: op.center };
     let eps = T::from_f64(op.eps);
+    if axis_shape.inner == 1 {
+        let mut scratch = Vec::new();
+        return with_host_exec(e, |exec| {
+            execute_norm_row_parallel(
+                spec,
+                axis_shape,
+                eps,
+                x_slice,
+                len,
+                target,
+                exec,
+                &mut scratch,
+            )
+        });
+    }
     let key = RowScratchKey::new::<T>(ROW_SCRATCH_NORM, op.center, axis_shape);
-    let scratch = e.lease(key, || Ok::<_, Error>(Vec::new()))?;
+    let state = e.plan(key, || Ok(Arc::new(RowScratch::<T>::new())))?;
     with_host_exec(e, |exec| {
-        execute_norm_row(spec, axis_shape, eps, x_slice, len, target, exec, scratch)
-    })
-}
-
-#[inline]
-#[allow(clippy::too_many_arguments)]
-fn execute_norm_row<T: RowScalar>(
-    spec: NormRow,
-    axis_shape: strided_nn::row::AxisShape,
-    eps: T,
-    x_slice: &[T],
-    len: usize,
-    target: &mut Target<'_>,
-    exec: Exec<'_>,
-    mut scratch: Lease<Vec<MaybeUninit<T>>>,
-) -> Result<(), Error> {
-    let mut exec = exec;
-    try_write_contiguous_target::<T>(target, |dest| {
-        if dest.len() != len {
-            return Err(Error::Shape);
-        }
-        norm_row_forward_retry(
+        let mut scratch = state.lock();
+        execute_norm_row_parallel(
             spec,
             axis_shape,
             eps,
             x_slice,
-            dest,
+            len,
+            target,
+            exec,
             &mut scratch,
-            &mut exec,
         )
     })
 }
 
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn norm_row_forward_retry<T: RowScalar>(
+fn execute_norm_row_serial<T: RowScalar>(
+    spec: NormRow,
+    axis_shape: strided_nn::row::AxisShape,
+    eps: T,
+    x_slice: &[T],
+    len: usize,
+    target: &mut Target<'_>,
+    scratch: &mut Vec<MaybeUninit<T>>,
+) -> Result<(), Error> {
+    try_write_contiguous_target::<T>(target, |dest| {
+        if dest.len() != len {
+            return Err(Error::Shape);
+        }
+        norm_row_forward_retry_serial(spec, axis_shape, eps, x_slice, dest, scratch)
+    })
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn norm_row_forward_retry_serial<T: RowScalar>(
     spec: NormRow,
     axis_shape: strided_nn::row::AxisShape,
     eps: T,
     x_slice: &[T],
     dest: &mut [MaybeUninit<T>],
     scratch: &mut Vec<MaybeUninit<T>>,
-    exec: &mut Exec<'_>,
 ) -> Result<(), Error> {
     loop {
         match norm_row_forward(
@@ -327,22 +339,64 @@ fn norm_row_forward_retry<T: RowScalar>(
             dest,
             Option::<NormStats<'_, T>>::None,
             scratch.as_mut_slice(),
-            exec.reborrow(),
+            Exec::serial(),
         ) {
             Ok(()) => return Ok(()),
             Err(NormError::ScratchTooSmall { need, .. }) => {
-                let required = norm_row_scratch_len::<T>(
-                    spec,
-                    axis_shape,
-                    NormEntry::Forward,
-                    exec.budget().get(),
-                )
-                .max(need);
+                let required =
+                    norm_row_scratch_len::<T>(spec, axis_shape, NormEntry::Forward, 1).max(need);
                 grow_row_scratch(scratch, required)?;
             }
             Err(error) => return Err(map_norm_error(error)),
         }
     }
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn execute_norm_row_parallel<T: RowScalar>(
+    spec: NormRow,
+    axis_shape: strided_nn::row::AxisShape,
+    eps: T,
+    x_slice: &[T],
+    len: usize,
+    target: &mut Target<'_>,
+    exec: Exec<'_>,
+    scratch: &mut Vec<MaybeUninit<T>>,
+) -> Result<(), Error> {
+    let mut exec = exec;
+    try_write_contiguous_target::<T>(target, |dest| {
+        if dest.len() != len {
+            return Err(Error::Shape);
+        }
+        loop {
+            match norm_row_forward(
+                spec,
+                axis_shape,
+                eps,
+                x_slice,
+                None,
+                None,
+                dest,
+                Option::<NormStats<'_, T>>::None,
+                scratch.as_mut_slice(),
+                exec.reborrow(),
+            ) {
+                Ok(()) => return Ok(()),
+                Err(NormError::ScratchTooSmall { need, .. }) => {
+                    let required = norm_row_scratch_len::<T>(
+                        spec,
+                        axis_shape,
+                        NormEntry::Forward,
+                        exec.budget().get(),
+                    )
+                    .max(need);
+                    grow_row_scratch(scratch, required)?;
+                }
+                Err(error) => return Err(map_norm_error(error)),
+            }
+        }
+    })
 }
 
 #[inline(never)]
@@ -509,17 +563,7 @@ mod tests {
         let spec = NormRow { center: true };
         let mut got = [MaybeUninit::<f64>::uninit(); 4];
         let mut scratch = Vec::new();
-        let mut exec = Exec::serial();
-        norm_row_forward_retry(
-            spec,
-            shape,
-            1e-5,
-            &values,
-            &mut got,
-            &mut scratch,
-            &mut exec,
-        )
-        .unwrap();
+        norm_row_forward_retry_serial(spec, shape, 1e-5, &values, &mut got, &mut scratch).unwrap();
         let required = norm_row_scratch_len::<f64>(spec, shape, NormEntry::Forward, 1);
         assert!(scratch.len() >= required);
         let mut want = [MaybeUninit::<f64>::uninit(); 4];
