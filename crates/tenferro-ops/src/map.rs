@@ -859,9 +859,10 @@ fn integer_zero_div(op: &'static str) -> Error {
 
 /// Element count up to which contiguous equal-extent `Map` calls run a direct
 /// slice loop without building strided views or minting a 200-byte `Exec` token.
-/// Larger, strided, broadcast, or threaded calls keep `strided_kernel` for
-/// runtime SIMD dispatch and multi-threaded execution.
-const DIRECT_LIMIT: usize = 256;
+/// Measured on Ryzen AI 9 HX 470: direct loop beats `strided_kernel` overhead
+/// through `n = 1024`, while larger, strided, broadcast, or threaded calls keep
+/// `strided_kernel` for runtime SIMD dispatch and multi-threaded execution.
+const DIRECT_LIMIT: usize = 1024;
 
 #[inline]
 fn is_direct_target(y: &Target<'_>) -> bool {
@@ -1402,7 +1403,7 @@ fn check_integer_divisor_nonzero<T: Element + KernelStorageElement + Zero + Part
     } else {
         "rem"
     };
-    if b.layout().is_contiguous() {
+    if b.layout().dims().is_empty() || is_direct_operand(b, y) {
         let gb = b.map()?;
         let data = gb.host::<T>()?.data();
         if data.contains(&T::zero()) {
@@ -1691,7 +1692,7 @@ fn check_integer_exponent_nonnegative<T: Element + KernelStorageElement + PowEle
     b: View<'_>,
     y: &Target<'_>,
 ) -> Result<(), Error> {
-    if b.layout().is_contiguous() {
+    if b.layout().dims().is_empty() || is_direct_operand(b, y) {
         let gb = b.map()?;
         let data = gb.host::<T>()?.data();
         if data.iter().any(|&v| PowElem::is_negative_exponent(v)) {

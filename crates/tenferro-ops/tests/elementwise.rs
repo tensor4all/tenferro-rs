@@ -705,3 +705,117 @@ fn operand_conjugation_is_honored_across_operations() {
     let clamped = apply(&Map::ternary(TernaryOp::Clamp), &mut e, [&x, &lo, &hi]).unwrap();
     assert_eq!(logical::<f32>(&clamped), [1.0, 2.0]);
 }
+
+#[test]
+fn direct_and_strided_paths_are_bit_identical_on_special_floats_and_long_arrays() {
+    let mut e = engine();
+    let specials = [
+        0.0_f64,
+        -0.0,
+        1.0,
+        -1.0,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+        f64::MIN_POSITIVE / 2.0,
+    ];
+    let rhs_specials = [
+        -0.0_f64,
+        0.0,
+        2.5,
+        -3.5,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        1.0,
+        -f64::MIN_POSITIVE / 2.0,
+    ];
+
+    // Small direct path (n = 8) and large strided_kernel path (n = 2048).
+    for repeat in [1usize, 256] {
+        let a_vals: Vec<f64> = specials
+            .iter()
+            .copied()
+            .cycle()
+            .take(specials.len() * repeat)
+            .collect();
+        let b_vals: Vec<f64> = rhs_specials
+            .iter()
+            .copied()
+            .cycle()
+            .take(rhs_specials.len() * repeat)
+            .collect();
+        let n = a_vals.len();
+        let a = Tensor::new([n], &a_vals).unwrap().into_dyn();
+        let b = Tensor::new([n], &b_vals).unwrap().into_dyn();
+
+        let neg_out = apply(&Map::unary(UnaryOp::Neg), &mut e, [&a]).unwrap();
+        let neg_got = logical::<f64>(&neg_out);
+        for (i, (&got, &x)) in neg_got.iter().zip(&a_vals).enumerate() {
+            assert_eq!(got.to_bits(), (-x).to_bits(), "neg n={n} idx={i}");
+        }
+
+        let add_out = apply(&Map::binary(BinaryOp::Add), &mut e, [&a, &b]).unwrap();
+        let add_got = logical::<f64>(&add_out);
+        for (i, (&got, (&x, &y))) in add_got.iter().zip(a_vals.iter().zip(&b_vals)).enumerate() {
+            let want = x + y;
+            if want.is_nan() {
+                assert!(got.is_nan(), "add NaN n={n} idx={i}");
+            } else {
+                assert_eq!(got.to_bits(), want.to_bits(), "add n={n} idx={i}");
+            }
+        }
+
+        let max_out = apply(&Map::binary(BinaryOp::Maximum), &mut e, [&a, &b]).unwrap();
+        let max_got = logical::<f64>(&max_out);
+        for (i, (&got, (&x, &y))) in max_got.iter().zip(a_vals.iter().zip(&b_vals)).enumerate() {
+            if x.is_nan() || y.is_nan() {
+                assert!(got.is_nan(), "max NaN n={n} idx={i}");
+            } else {
+                let want = strided_basic::nan_propagating_maximum(x, y);
+                assert_eq!(got.to_bits(), want.to_bits(), "max n={n} idx={i}");
+            }
+        }
+    }
+
+    // Contiguous nonzero-offset sliced input and caller destination.
+    let base = Tensor::new([6], &[10.0_f64, 20.0, 30.0, 40.0, 50.0, 60.0])
+        .unwrap()
+        .into_dyn();
+    let sliced = base.slice(0, 2..6, 1).unwrap();
+    let out = apply(&Map::unary(UnaryOp::Neg), &mut e, [&sliced]).unwrap();
+    assert_eq!(logical::<f64>(&out), [-30.0, -40.0, -50.0, -60.0]);
+
+    // Broadcast empty output with a zero in a broadcast divisor is allowed.
+    let empty = Tensor::new([0, 2], &[] as &[i32]).unwrap().into_dyn();
+    let div_with_zero = Tensor::new([1, 2], &[2_i32, 0]).unwrap().into_dyn();
+    let out = apply(
+        &Map::binary(BinaryOp::Div),
+        &mut e,
+        [&empty, &div_with_zero],
+    )
+    .unwrap();
+    assert_eq!(out.layout().dims(), &[0, 2]);
+    assert!(logical::<i32>(&out).is_empty());
+
+    // Multi-threaded CPU engine handles both small (direct) and large (threaded) Map calls.
+    let pool = tenferro_cpu::Pool::builder().threads(2).build().unwrap();
+    let mut par = tenferro_cpu::one_route::engine(pool);
+    for n in [4usize, 4096] {
+        let xs: Vec<f64> = (0..n).map(|i| i as f64 * 0.5 - 1.0).collect();
+        let ys: Vec<f64> = (0..n).map(|i| (i as f64) * 0.25 + 2.0).collect();
+        let tx = Tensor::new([n], &xs).unwrap().into_dyn();
+        let ty = Tensor::new([n], &ys).unwrap().into_dyn();
+        let out_neg = apply(&Map::unary(UnaryOp::Neg), &mut par, [&tx]).unwrap();
+        let out_add = apply(&Map::binary(BinaryOp::Add), &mut par, [&tx, &ty]).unwrap();
+        for (i, (&gn, &x)) in logical::<f64>(&out_neg).iter().zip(&xs).enumerate() {
+            assert_eq!(gn.to_bits(), (-x).to_bits(), "par neg n={n} idx={i}");
+        }
+        for (i, (&ga, (&x, &y))) in logical::<f64>(&out_add)
+            .iter()
+            .zip(xs.iter().zip(&ys))
+            .enumerate()
+        {
+            assert_eq!(ga.to_bits(), (x + y).to_bits(), "par add n={n} idx={i}");
+        }
+    }
+}

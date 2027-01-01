@@ -429,3 +429,83 @@ fn contraction_dtypes_report_fresh_output_dtype() {
     assert_eq!(out.dtype(), DType::C64);
     assert!((logical::<Complex64>(&out)[0] - Complex64::new(3.0, 1.0)).norm() < 1e-12);
 }
+
+#[test]
+fn matmul_compact_fast_key_matches_general_path_across_sizes_alternation_and_threads() {
+    let mut e = engine();
+    for (m, k, n) in [
+        (2, 2, 2),
+        (3, 3, 3),
+        (4, 4, 4),
+        (8, 8, 8),
+        (16, 16, 16),
+        (3, 2, 2),
+        (1, 4, 1),
+    ] {
+        let a_vals: Vec<f64> = (0..m * k)
+            .map(|i| ((i * 7 + 3) % 13) as f64 * 0.25 + 0.5)
+            .collect();
+        let b_vals: Vec<f64> = (0..k * n)
+            .map(|i| ((i * 5 + 1) % 11) as f64 * 0.25 - 0.25)
+            .collect();
+        let a = Tensor::new([m, k], &a_vals).unwrap().into_dyn();
+        let b = Tensor::new([k, n], &b_vals).unwrap().into_dyn();
+        let got_mm = apply(&MatMul, &mut e, [&a, &b]).unwrap();
+        let got_dg = apply(&matmul_config(), &mut e, [&a, &b]).unwrap();
+        let mm = logical::<f64>(&got_mm);
+        let dg = logical::<f64>(&got_dg);
+        assert_eq!(mm.len(), m * n);
+        for (i, (&x, &y)) in mm.iter().zip(&dg).enumerate() {
+            assert_eq!(x.to_bits(), y.to_bits(), "({m},{k},{n}) idx={i}");
+        }
+        // Verify numerical values against column-major reference product.
+        for col in 0..n {
+            for row in 0..m {
+                let mut acc = 0.0;
+                for p in 0..k {
+                    acc += a_vals[row + m * p] * b_vals[p + k * col];
+                }
+                assert!((mm[row + m * col] - acc).abs() < 1e-11);
+            }
+        }
+    }
+
+    // Alternating 2x2 and 3x2 shapes cache two compact keys and hit on repeat.
+    let mut alt_e = engine();
+    let a1 = Tensor::new([2, 2], &[1.0_f64, 2.0, 3.0, 4.0])
+        .unwrap()
+        .into_dyn();
+    let b1 = Tensor::new([2, 2], &[5.0_f64, 6.0, 7.0, 8.0])
+        .unwrap()
+        .into_dyn();
+    let a2 = Tensor::new([3, 2], &[1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0])
+        .unwrap()
+        .into_dyn();
+    let b2 = Tensor::new([2, 2], &[2.0_f64, 1.0, 0.0, 3.0])
+        .unwrap()
+        .into_dyn();
+    for _ in 0..4 {
+        let c1 = apply(&MatMul, &mut alt_e, [&a1, &b1]).unwrap();
+        let c2 = apply(&MatMul, &mut alt_e, [&a2, &b2]).unwrap();
+        assert_eq!(logical::<f64>(&c1), [23.0, 34.0, 31.0, 46.0]);
+        assert_eq!(logical::<f64>(&c2), [6.0, 9.0, 12.0, 12.0, 15.0, 18.0]);
+    }
+    assert_eq!(alt_e.plan_cache().stats().cached, 2);
+    assert_eq!(alt_e.plan_cache().stats().misses, 2);
+
+    // Contiguous nonzero-offset sliced operands.
+    let big = Tensor::new([2, 4], &[9.0_f64, 9.0, 1.0, 2.0, 3.0, 4.0, 9.0, 9.0])
+        .unwrap()
+        .into_dyn();
+    let slice_a = big.slice(1, 1..3, 1).unwrap();
+    let c = apply(&MatMul, &mut alt_e, [&slice_a, &b1]).unwrap();
+    assert_eq!(logical::<f64>(&c), [23.0, 34.0, 31.0, 46.0]);
+
+    // Multi-threaded engine shares the same correctness with budget > 1.
+    let pool = tenferro_cpu::Pool::builder().threads(2).build().unwrap();
+    let mut par = tenferro_cpu::one_route::engine(pool);
+    let a16 = Tensor::new([16, 16], &[1.5_f64; 256]).unwrap().into_dyn();
+    let b16 = Tensor::new([16, 16], &[2.0_f64; 256]).unwrap().into_dyn();
+    let c16 = apply(&MatMul, &mut par, [&a16, &b16]).unwrap();
+    assert_eq!(logical::<f64>(&c16), vec![48.0; 256]);
+}

@@ -117,6 +117,7 @@ const MATMUL_AXES: Axes<'static> = Axes {
     rhs_batch: &[],
 };
 
+#[inline]
 fn contract_dtype(dtype: DType) -> Result<ContractDType, Error> {
     match dtype {
         DType::F32 => Ok(ContractDType::F32),
@@ -218,6 +219,7 @@ fn infer_dot(cx: &mut Shapes, x: &[Meta], y: &mut Metas, axes: &Axes<'_>) -> Res
     Ok(())
 }
 
+#[inline]
 fn contraction_support(target: &EngineTarget, x: &[Meta], y: &[TargetMeta<'_>]) -> Support {
     if !target.is_host() || x.len() != 2 || y.len() != 1 {
         return Support::Unsupported;
@@ -280,7 +282,7 @@ impl Op for MatMul {
     }
 }
 
-/// Compact 40-byte plan key for contiguous rank-2 matrix products
+/// Compact 32-byte plan key for contiguous rank-2 matrix products
 /// (`lhs[m, k] * rhs[k, n] -> out[m, n]`, column-major, span-relative offset 0).
 ///
 /// Every non-contiguous, higher-rank, batched, or non-standard-axis contraction
@@ -290,13 +292,62 @@ struct MatMulKey {
     m: usize,
     k: usize,
     n: usize,
-    budget: usize,
-    dtype: ContractDType,
-    lhs_conj: bool,
-    rhs_conj: bool,
+    /// Packed `(budget << 4) | (lhs_conj << 3) | (rhs_conj << 2) | dtype_bits`.
+    meta: usize,
 }
 
 const _: () = assert!(std::mem::size_of::<MatMulKey>() <= 40);
+
+impl MatMulKey {
+    const MAX_BUDGET: usize = usize::MAX >> 4;
+
+    #[inline]
+    fn new(
+        m: usize,
+        k: usize,
+        n: usize,
+        budget: usize,
+        dtype: ContractDType,
+        lhs_conj: bool,
+        rhs_conj: bool,
+    ) -> Option<Self> {
+        if budget > Self::MAX_BUDGET {
+            return None;
+        }
+        let dtype_bits = match dtype {
+            ContractDType::F32 => 0usize,
+            ContractDType::F64 => 1usize,
+            ContractDType::C32 => 2usize,
+            ContractDType::C64 => 3usize,
+        };
+        let meta = (budget << 4)
+            | (usize::from(lhs_conj) << 3)
+            | (usize::from(rhs_conj) << 2)
+            | dtype_bits;
+        Some(Self { m, k, n, meta })
+    }
+
+    fn budget(self) -> usize {
+        self.meta >> 4
+    }
+
+    fn lhs_conj(self) -> bool {
+        (self.meta & 0b1000) != 0
+    }
+
+    fn rhs_conj(self) -> bool {
+        (self.meta & 0b0100) != 0
+    }
+
+    fn dtype(self) -> ContractDType {
+        match self.meta & 0b11 {
+            0 => ContractDType::F32,
+            1 => ContractDType::F64,
+            2 => ContractDType::C32,
+            _ => ContractDType::C64,
+        }
+    }
+}
 
 fn compact_2d_operand(rows: usize, cols: usize, conj: bool) -> Result<OperandSpec, Error> {
     let layout =
@@ -308,18 +359,25 @@ fn compact_2d_operand(rows: usize, cols: usize, conj: bool) -> Result<OperandSpe
     Ok(spec)
 }
 
-fn build_compact_matmul_problem(key: MatMulKey) -> Result<Problem, Error> {
-    let lhs = compact_2d_operand(key.m, key.k, key.lhs_conj)?;
-    let rhs = compact_2d_operand(key.k, key.n, key.rhs_conj)?;
+#[cold]
+#[inline(never)]
+fn make_compact_matmul_plan<T: ContractionElem>(
+    key: MatMulKey,
+) -> Result<Arc<BinaryPlan<T>>, Error> {
+    let lhs = compact_2d_operand(key.m, key.k, key.lhs_conj())?;
+    let rhs = compact_2d_operand(key.k, key.n, key.rhs_conj())?;
     let out = compact_2d_operand(key.m, key.n, false)?;
     let dot = ContractDotGeneral::new(&[1], &[0], &[], &[]);
-    Problem::from_dot_general(key.dtype, lhs, rhs, out, &dot).map_err(|error| {
+    let problem = Problem::from_dot_general(key.dtype(), lhs, rhs, out, &dot).map_err(|error| {
         if error.is_unsupported() {
             Error::Unsupported
         } else {
             Error::Shape
         }
-    })
+    })?;
+    let plan = BinaryPlan::<T>::new(&problem, &plan_config(key.budget()))
+        .map_err(|_| Error::Unsupported)?;
+    Ok(Arc::new(plan))
 }
 
 #[inline]
@@ -333,10 +391,8 @@ fn is_matmul_axes(axes: Axes<'_>) -> bool {
 #[inline]
 fn compact_matmul_key(
     dtype: ContractDType,
-    lhs: &View<'_>,
-    lhs_conj: bool,
-    rhs: &View<'_>,
-    rhs_conj: bool,
+    lhs: (&View<'_>, bool),
+    rhs: (&View<'_>, bool),
     out: &Layout,
     axes: Axes<'_>,
     budget: usize,
@@ -344,8 +400,8 @@ fn compact_matmul_key(
     if !is_matmul_axes(axes) {
         return None;
     }
-    let lhs_layout = lhs.layout();
-    let rhs_layout = rhs.layout();
+    let lhs_layout = lhs.0.layout();
+    let rhs_layout = rhs.0.layout();
     if !(lhs_layout.is_contiguous() && rhs_layout.is_contiguous() && out.is_contiguous()) {
         return None;
     }
@@ -356,15 +412,7 @@ fn compact_matmul_key(
         return None;
     }
     debug_assert_eq!(out.offset() - out.span().start as isize, 0);
-    Some(MatMulKey {
-        m: *m,
-        k: *k,
-        n: *n,
-        budget,
-        dtype,
-        lhs_conj,
-        rhs_conj,
-    })
+    MatMulKey::new(*m, *k, *n, budget, dtype, lhs.1, rhs.1)
 }
 
 #[derive(Clone)]
@@ -568,10 +616,8 @@ fn run_contraction<O: Op>(op: &O, axes: Axes<'_>, call: Call<'_>) -> Result<(), 
     let budget = e.cpu().map_or(1, |cpu| cpu.threads());
     if let Some(key) = compact_matmul_key(
         dtype,
-        &lhs_view,
-        lhs_conj,
-        &rhs_view,
-        rhs_conj,
+        (&lhs_view, lhs_conj),
+        (&rhs_view, rhs_conj),
         target.layout(),
         axes,
         budget,
@@ -600,18 +646,20 @@ fn run_compact_typed<T: ContractionElem>(
     rhs: View<'_>,
     target: &mut Target<'_>,
 ) -> Result<(), Error> {
-    let make = move || {
-        let problem = build_compact_matmul_problem(key)?;
-        let plan = BinaryPlan::<T>::new(&problem, &plan_config(key.budget))
-            .map_err(|_| Error::Unsupported)?;
-        Ok(Arc::new(plan))
-    };
-    if key.budget == 1 {
-        let (plan, _) = e.plan_with_workspace(key, make)?;
+    if key.budget() == 1 {
+        let (plan, _) = e.plan_with_workspace(key, || make_compact_matmul_plan::<T>(key))?;
         let mut exec = cpueinsum::Exec::serial();
         return execute_typed(&plan, &mut exec, lhs, rhs, target, 0);
     }
-    run_parallel(e, key, make, lhs, rhs, target, 0)
+    run_parallel(
+        e,
+        key,
+        || make_compact_matmul_plan::<T>(key),
+        lhs,
+        rhs,
+        target,
+        0,
+    )
 }
 
 #[inline(never)]
@@ -719,6 +767,7 @@ fn run_parallel<T: ContractionElem, K: PlanKey>(
     })
 }
 
+#[inline]
 fn execute_typed<T: ContractionElem>(
     plan: &BinaryPlan<T>,
     exec: &mut cpueinsum::Exec<'_>,
