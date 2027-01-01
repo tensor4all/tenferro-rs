@@ -9,10 +9,10 @@ or nightly execution rather than default PR CI.
 ## Summary
 
 - Total published records: 9653
-- Supported success records: 2158
-- Supported success records with HVP payloads: 1347
+- Supported success records: 2230
+- Supported success records with HVP payloads: 1371
 - Expected error records: 2
-- Unsupported success records: 7493
+- Unsupported success records: 7421
 
 ## Solve Size And Conditioning Coverage
 
@@ -142,7 +142,7 @@ finite-difference tests because the public oracle family is not yet replayable.
 | pinv | identity | identity | 72 |
 | qr | identity | identity | 36 |
 | slogdet | identity | identity | 36 |
-| solve | identity | identity | 28 |
+| solve | identity | identity | 100 |
 | solve_ex | identity | identity | 24 |
 | solve_triangular | identity | identity | 436 |
 | svd | s | svd_s | 216 |
@@ -297,7 +297,6 @@ finite-difference tests because the public oracle family is not yet replayable.
 | sin | identity | identity | 4 | tenferro replay does not implement this oracle family yet |
 | sinc | identity | identity | 12 | tenferro replay does not implement this oracle family yet |
 | sinh | identity | identity | 4 | tenferro replay does not implement this oracle family yet |
-| solve | identity | identity | 72 | tenferro replay currently supports this family only for float64 |
 | solve_ex | identity | identity | 72 | tenferro replay currently supports this family only for float64 |
 | solve_triangular | identity | identity | 1296 | tenferro replay currently supports this family only for float64 |
 | special_entr | identity | identity | 4 | tenferro replay does not implement this oracle family yet |

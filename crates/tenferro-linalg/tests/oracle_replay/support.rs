@@ -377,8 +377,12 @@ pub fn classify_record(record: &CaseRecord) -> RecordSupport {
         record.observable.kind.as_str(),
         record.expected_behavior.as_str(),
     ) {
-        ("solve", "identity", "identity", "success")
-        | ("solve_ex", "identity", "identity", "success") => supported_if(
+        ("solve", "identity", "identity", "success") => supported_if(
+            svd_replay_dtype(&record.dtype),
+            ReplayKind::SolveIdentity,
+            "tenferro replay currently supports this family only for float32/float64/complex64/complex128",
+        ),
+        ("solve_ex", "identity", "identity", "success") => supported_if(
             float64_only(&record.dtype),
             ReplayKind::SolveIdentity,
             "tenferro replay currently supports this family only for float64",
