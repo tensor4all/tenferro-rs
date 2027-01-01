@@ -1,4 +1,5 @@
-//! Non-timed "Count before you time" path verification for `Map` and `MatMul`.
+//! Non-timed "Count before you time" path verification for `Map`, `MatMul`,
+//! `Reduce`, `Slice`, `Reshape`, `Softmax`, and `Norm`.
 //!
 //! Run with default runtime settings and the non-default `path-counters`
 //! feature:
@@ -8,14 +9,14 @@
 //! ```
 //!
 //! Counts how often the new fast paths actually execute for every shape
-//! measured by `ops_cpu_overhead_gate` and `contraction_cpu_overhead_gate`,
-//! plus explicit control shapes where the fast path must record zero hits.
+//! measured by the CPU overhead gate harnesses, plus explicit control shapes
+//! where the fast path must record zero hits.
 
 use tenferro_core::{layout::Layout, op::apply, tensor::Tensor};
 use tenferro_cpu::one_route::serial;
 use tenferro_route_ops::{
-    path_counters::{reset, snapshot},
-    BinaryOp, DotGeneral, Map, MatMul, UnaryOp,
+    path_counters::{ops_snapshot, reset, snapshot},
+    BinaryOp, DotGeneral, Map, MatMul, Norm, Reduce, ReduceKind, Reshape, Slice, Softmax, UnaryOp,
 };
 
 fn make_vec(n: usize, salt: f64) -> Tensor {
@@ -159,6 +160,135 @@ fn count_matmul_row(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
+fn count_reduce_row(
+    shape: &str,
+    role: &str,
+    warmup: usize,
+    measured: usize,
+    expect_cached: bool,
+    mut run_once: impl FnMut(&mut tenferro_core::engine::Engine),
+) {
+    let mut engine = serial();
+    let total = (warmup + measured) as u64;
+    reset();
+    for _ in 0..warmup {
+        run_once(&mut engine);
+    }
+    let after_warmup = engine.plan_cache().stats();
+    for _ in 0..measured {
+        run_once(&mut engine);
+    }
+    let c = ops_snapshot();
+    let total_stats = engine.plan_cache().stats();
+    assert_eq!(c.reduce_cached_plan + c.reduce_fallback, total);
+    if expect_cached {
+        assert_eq!(c.reduce_cached_plan, total, "{shape} expected cached");
+        assert_eq!(c.reduce_fallback, 0, "{shape} expected 0 fallback");
+        assert_eq!(total_stats.misses, 1, "{shape} expected 1 cache miss");
+        assert_eq!(
+            total_stats.misses - after_warmup.misses,
+            0,
+            "{shape} expected 0 measured misses"
+        );
+        assert_eq!(
+            total_stats.hits - after_warmup.hits,
+            0,
+            "{shape} expected 100% lent hits in measured window"
+        );
+    } else {
+        assert_eq!(c.reduce_cached_plan, 0, "{shape} expected 0 cached");
+        assert_eq!(c.reduce_fallback, total, "{shape} expected fallback");
+        assert_eq!(total_stats.cached, 0, "{shape} expected 0 cached plans");
+    }
+    let lent = if expect_cached {
+        total - total_stats.hits - total_stats.misses
+    } else {
+        0
+    };
+    println!(
+        "| `Reduce` | `{shape}` | {role} | {total} | {} | {} | {lent} | {} |",
+        c.reduce_cached_plan, c.reduce_fallback, total_stats.misses
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn count_slice_row(
+    shape: &str,
+    role: &str,
+    warmup: usize,
+    measured: usize,
+    expected_mode: &str,
+    mut run_once: impl FnMut(&mut tenferro_core::engine::Engine),
+) {
+    let mut engine = serial();
+    let total = (warmup + measured) as u64;
+    reset();
+    for _ in 0..warmup {
+        run_once(&mut engine);
+    }
+    let after_warmup = engine.plan_cache().stats();
+    for _ in 0..measured {
+        run_once(&mut engine);
+    }
+    let c = ops_snapshot();
+    let total_stats = engine.plan_cache().stats();
+    assert_eq!(c.slice_cached_plan + c.slice_fallback, total);
+    match expected_mode {
+        "cached" => {
+            assert_eq!(c.slice_cached_plan, total, "{shape} expected cached");
+            assert_eq!(c.slice_fallback, 0);
+            assert_eq!(total_stats.misses, 1);
+            assert_eq!(total_stats.misses - after_warmup.misses, 0);
+            assert_eq!(total_stats.hits - after_warmup.hits, 0);
+        }
+        "fallback" => {
+            assert_eq!(c.slice_cached_plan, 0);
+            assert_eq!(c.slice_fallback, total, "{shape} expected fallback");
+            assert_eq!(total_stats.cached, 0);
+        }
+        _ => unreachable!(),
+    }
+    let lent = if expected_mode == "cached" {
+        total - total_stats.hits - total_stats.misses
+    } else {
+        0
+    };
+    println!(
+        "| `Slice` | `{shape}` | {role} | {total} | {} | {} | {lent} | {} |",
+        c.slice_cached_plan, c.slice_fallback, total_stats.misses
+    );
+}
+
+fn count_two_way_row(
+    op_name: &str,
+    shape: &str,
+    role: &str,
+    calls: usize,
+    expect_fast: bool,
+    read_counts: fn() -> (u64, u64),
+    mut run_once: impl FnMut(),
+) {
+    reset();
+    for _ in 0..calls {
+        run_once();
+    }
+    let (fast, fallback) = read_counts();
+    let total = fast + fallback;
+    assert_eq!(total, calls as u64, "{op_name} {shape} total mismatch");
+    if expect_fast {
+        assert_eq!(fast, calls as u64, "{op_name} {shape} expected fast");
+        assert_eq!(fallback, 0, "{op_name} {shape} expected 0 fallback");
+    } else {
+        assert_eq!(fast, 0, "{op_name} {shape} expected 0 fast");
+        assert_eq!(
+            fallback, calls as u64,
+            "{op_name} {shape} expected fallback"
+        );
+    }
+    println!("| `{op_name}` | `{shape}` | {role} | {total} | {fast} | {fallback} |");
+}
+
 fn main() {
     let neg_op = Map::unary(UnaryOp::Neg);
     let add_op = Map::binary(BinaryOp::Add);
@@ -190,7 +320,6 @@ fn main() {
         );
     }
 
-    // Strided control for `neg` (n = 64 <= DIRECT_LIMIT, step-2 slice).
     {
         let base = make_vec(128, 1.0);
         let strided = base.slice(0, 0..128, 2).expect("strided slice");
@@ -229,7 +358,6 @@ fn main() {
         );
     }
 
-    // Strided and broadcast controls for `add` (both <= DIRECT_LIMIT elements).
     {
         let base_a = make_vec(128, 1.0);
         let base_b = make_vec(128, -3.0);
@@ -311,7 +439,6 @@ fn main() {
         );
     }
 
-    // General controls where compact MatMulKey count must be 0.
     {
         let a4 = make_matrix(4, 4, 0.5);
         let b4 = make_matrix(4, 4, -0.25);
@@ -370,6 +497,292 @@ fn main() {
             |engine| {
                 let _ = apply(&batched_op, engine, [&a_batched, &b_batched])
                     .expect("batched contraction");
+            },
+        );
+    }
+
+    println!();
+    println!("### Reduce path and plan-cache counts");
+    println!();
+    println!("| Op | Shape | Role | Calls | Cached plan | Fallback | Lent hits | Cache misses |");
+    println!("|---|---|---|---:|---:|---:|---:|---:|");
+
+    let reduce_sum = Reduce::new(ReduceKind::Sum, [0]);
+    let reduce_kd = Reduce::new(ReduceKind::Sum, [0]).with_keepdims(true);
+    for (n, warmup, measured) in [
+        (4usize, 20, 200),
+        (64, 20, 200),
+        (1024, 20, 100),
+        (16384, 10, 40),
+        (262144, 5, 10),
+    ] {
+        let x = make_vec(n, 1.0);
+        count_reduce_row(
+            &format!("sum n={n}"),
+            "measured (cached plan)",
+            warmup,
+            measured,
+            true,
+            |e| {
+                let _ = apply(&reduce_sum, e, [&x]).expect("reduce sum");
+            },
+        );
+    }
+    for (n, warmup, measured) in [(4usize, 20usize, 200usize), (1024, 20, 100)] {
+        let x = make_vec(n, 1.0);
+        count_reduce_row(
+            &format!("sum_keepdims n={n}"),
+            "measured (cached plan)",
+            warmup,
+            measured,
+            true,
+            |e| {
+                let _ = apply(&reduce_kd, e, [&x]).expect("reduce keepdims");
+            },
+        );
+    }
+    {
+        let base = make_vec(128, 1.0);
+        let strided = base.slice(0, 0..128, 2).expect("strided slice");
+        count_reduce_row(
+            "sum n=64 (stride=2)",
+            "control (strided fallback)",
+            20,
+            100,
+            false,
+            |e| {
+                let _ = apply(&reduce_sum, e, [&strided]).expect("strided reduce");
+            },
+        );
+    }
+
+    println!();
+    println!("### Slice path and plan-cache counts");
+    println!();
+    println!("| Op | Shape | Role | Calls | Cached plan | Fallback | Lent hits | Cache misses |");
+    println!("|---|---|---|---:|---:|---:|---:|---:|");
+
+    for (n, warmup, measured) in [
+        (4usize, 20, 200),
+        (64, 20, 200),
+        (1024, 20, 100),
+        (16384, 10, 40),
+        (262144, 5, 10),
+    ] {
+        let x = make_vec(n, 1.0);
+        let op = Slice::new([0], [n], [2]);
+        count_slice_row(
+            &format!("step2 n={n}"),
+            "measured (cached plan)",
+            warmup,
+            measured,
+            "cached",
+            |e| {
+                let _ = apply(&op, e, [&x]).expect("slice");
+            },
+        );
+    }
+    {
+        let x2d = make_matrix(8, 8, 1.0);
+        let op2d = Slice::new([0, 0], [8, 8], [2, 2]);
+        count_slice_row(
+            "2D 8x8 step=[2,2]",
+            "measured (cached plan rank>1)",
+            20,
+            100,
+            "cached",
+            |e| {
+                let _ = apply(&op2d, e, [&x2d]).expect("slice 2d");
+            },
+        );
+        let base = make_vec(128, 1.0);
+        let strided = base.slice(0, 0..128, 2).expect("strided slice");
+        let op = Slice::new([0], [64], [2]);
+        count_slice_row(
+            "n=64 (stride=2)",
+            "control (strided fallback)",
+            20,
+            100,
+            "fallback",
+            |e| {
+                let _ = apply(&op, e, [&strided]).expect("strided slice");
+            },
+        );
+    }
+
+    println!();
+    println!("### Reshape, Softmax, and Norm path counts");
+    println!();
+    println!("| Op | Shape | Role | Calls | Direct hits | Fallback hits |");
+    println!("|---|---|---|---:|---:|---:|");
+
+    for (n, calls, expect_fast, role) in [
+        (4usize, 200, true, "measured (contiguous 1D copy)"),
+        (64, 200, true, "measured (contiguous 1D copy)"),
+        (1024, 100, true, "measured (contiguous 1D copy)"),
+        (16384, 40, true, "measured (contiguous 1D copy)"),
+        (262144, 10, true, "measured (contiguous 1D copy)"),
+    ] {
+        let x = make_vec(n, 1.0);
+        let op = Reshape::new([2, n / 2]);
+        let mut engine = serial();
+        count_two_way_row(
+            "Reshape",
+            &format!("n={n}"),
+            role,
+            calls,
+            expect_fast,
+            || {
+                let c = ops_snapshot();
+                (c.reshape_direct, c.reshape_strided)
+            },
+            || {
+                let _ = apply(&op, &mut engine, [&x]).expect("reshape");
+            },
+        );
+    }
+    {
+        let base = make_vec(128, 1.0);
+        let strided = base.slice(0, 0..128, 2).expect("strided");
+        let op = Reshape::new([2, 32]);
+        let mut engine = serial();
+        count_two_way_row(
+            "Reshape",
+            "n=64 (stride=2)",
+            "control (strided)",
+            100,
+            false,
+            || {
+                let c = ops_snapshot();
+                (c.reshape_direct, c.reshape_strided)
+            },
+            || {
+                let _ = apply(&op, &mut engine, [&strided]).expect("strided reshape");
+            },
+        );
+    }
+
+    let sm_op = Softmax::plain(0);
+    for (n, calls) in [
+        (4usize, 200),
+        (64, 200),
+        (1024, 50),
+        (16384, 10),
+        (262144, 3),
+    ] {
+        let x = make_vec(n, 1.0);
+        let mut engine = serial();
+        count_two_way_row(
+            "Softmax",
+            &format!("n={n}"),
+            "measured (direct)",
+            calls,
+            true,
+            || {
+                let c = ops_snapshot();
+                (c.softmax_direct, c.softmax_fallback)
+            },
+            || {
+                let _ = apply(&sm_op, &mut engine, [&x]).expect("softmax");
+            },
+        );
+    }
+    {
+        let base = make_vec(128, 1.0);
+        let strided = base.slice(0, 0..128, 2).expect("strided");
+        let mut engine = serial();
+        count_two_way_row(
+            "Softmax",
+            "n=64 (stride=2)",
+            "control (strided)",
+            100,
+            false,
+            || {
+                let c = ops_snapshot();
+                (c.softmax_direct, c.softmax_fallback)
+            },
+            || {
+                let _ = apply(&sm_op, &mut engine, [&strided]).expect("strided softmax");
+            },
+        );
+        let x = make_vec(64, 1.0);
+        let mask_vals: Vec<bool> = (0..64).map(|i| i % 4 != 0).collect();
+        let mask = Tensor::new([64], &mask_vals).expect("mask").into_dyn();
+        let masked_op = Softmax::masked(0);
+        count_two_way_row(
+            "Softmax",
+            "n=64 (masked)",
+            "control (masked)",
+            100,
+            false,
+            || {
+                let c = ops_snapshot();
+                (c.softmax_direct, c.softmax_fallback)
+            },
+            || {
+                let _ = apply(&masked_op, &mut engine, [&x, &mask]).expect("masked softmax");
+            },
+        );
+    }
+
+    let norm_op = Norm::layer(0, 1e-5);
+    for (n, calls) in [
+        (4usize, 200),
+        (64, 200),
+        (1024, 100),
+        (16384, 20),
+        (262144, 5),
+    ] {
+        let x = make_vec(n, 1.0);
+        let mut engine = serial();
+        count_two_way_row(
+            "Norm",
+            &format!("n={n}"),
+            "measured (direct)",
+            calls,
+            true,
+            || {
+                let c = ops_snapshot();
+                (c.norm_direct, c.norm_fallback)
+            },
+            || {
+                let _ = apply(&norm_op, &mut engine, [&x]).expect("norm");
+            },
+        );
+    }
+    {
+        let base = make_vec(128, 1.0);
+        let strided = base.slice(0, 0..128, 2).expect("strided");
+        let mut engine = serial();
+        count_two_way_row(
+            "Norm",
+            "n=64 (stride=2)",
+            "control (strided)",
+            100,
+            false,
+            || {
+                let c = ops_snapshot();
+                (c.norm_direct, c.norm_fallback)
+            },
+            || {
+                let _ = apply(&norm_op, &mut engine, [&strided]).expect("strided norm");
+            },
+        );
+        let x = make_vec(64, 1.0);
+        let w = make_vec(64, 1.0);
+        let affine_op = Norm::layer(0, 1e-5).with_affine(true, false);
+        count_two_way_row(
+            "Norm",
+            "n=64 (affine)",
+            "control (affine)",
+            100,
+            false,
+            || {
+                let c = ops_snapshot();
+                (c.norm_direct, c.norm_fallback)
+            },
+            || {
+                let _ = apply(&affine_op, &mut engine, [&x, &w]).expect("affine norm");
             },
         );
     }

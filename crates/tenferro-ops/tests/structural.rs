@@ -716,3 +716,274 @@ fn plan_ops_write_noncanonical_compact_destinations() {
     run_into(&reverse, &mut e, [&single], from_mut(&mut dest)).unwrap();
     assert_eq!(logical::<f64>(&dest), logical::<f64>(&expected));
 }
+
+fn strided_1d_f64(vals: &[f64]) -> Tensor {
+    let mut buf = Vec::with_capacity(vals.len() * 2);
+    for &v in vals {
+        buf.push(v);
+        buf.push(999.0);
+    }
+    Tensor::from_host_buffer(Layout::new(&[vals.len()], &[2], 0).unwrap(), buf.into())
+        .ok()
+        .unwrap()
+        .into_dyn()
+}
+
+fn assert_f64_bits_exact(got: &[f64], want: &[f64], label: &str) {
+    assert_eq!(got.len(), want.len(), "{label}: length mismatch");
+    for (i, (&g, &w)) in got.iter().zip(want).enumerate() {
+        assert_eq!(
+            g.to_bits(),
+            w.to_bits(),
+            "{label}[{i}]: bits {:#x} vs {:#x}",
+            g.to_bits(),
+            w.to_bits()
+        );
+    }
+}
+
+#[test]
+fn slice_direct_and_cached_paths_match_fallback_bit_for_bit() {
+    let mut e = engine();
+    let nan1 = f64::from_bits(0x7ff8_0000_0000_0123);
+    let nan2 = f64::from_bits(0xfff8_0000_0000_0456);
+    let special = [
+        -0.0_f64,
+        0.0,
+        nan1,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        nan2,
+        f64::MIN_POSITIVE / 2.0,
+        -1.5,
+    ];
+
+    // Empty, length-1, special values, boundary 1024 (direct) and 1025 (cached plan).
+    for (n, start, limit, step) in [
+        (0usize, 0usize, 0usize, 1usize),
+        (4, 2, 2, 1),
+        (1, 0, 1, 1),
+        (1, 0, 1, 2),
+        (8, 0, 8, 1),
+        (8, 0, 8, 2),
+        (8, 1, 7, 2),
+        (1024, 0, 1024, 1),
+        (2048, 0, 2048, 2), // out_len = 1024 (direct)
+        (1025, 0, 1025, 1), // out_len = 1025 (cached plan)
+        (2050, 0, 2050, 2), // out_len = 1025 (cached plan)
+    ] {
+        let vals: Vec<f64> = (0..n).map(|i| special[i % special.len()]).collect();
+        let compact = Tensor::new([n], &vals).unwrap().into_dyn();
+        let strided = strided_1d_f64(&vals);
+        let op = Slice::new([start], [limit], [step]);
+        let got = apply(&op, &mut e, [&compact]).unwrap();
+        let want = apply(&op, &mut e, [&strided]).unwrap();
+        assert_eq!(got.layout().dims(), want.layout().dims());
+        assert_f64_bits_exact(
+            &logical::<f64>(&got),
+            &logical::<f64>(&want),
+            &format!("slice n={n} {start}..{limit}:{step}"),
+        );
+    }
+
+    // Verify PlanCache caches SliceKey on both small/large 1D and 2D contiguous slices,
+    // and stays untouched on strided fallback inputs.
+    let mut ce = engine();
+    let x8 = Tensor::new([8], &special).unwrap().into_dyn();
+    let _ = apply(&Slice::new([0], [8], [2]), &mut ce, [&x8]).unwrap();
+    assert_eq!(ce.plan_cache().stats().cached, 1);
+    assert_eq!(ce.plan_cache().stats().misses, 1);
+    for _ in 0..4 {
+        let _ = apply(&Slice::new([0], [8], [2]), &mut ce, [&x8]).unwrap();
+    }
+    assert_eq!(ce.plan_cache().stats().misses, 1);
+
+    let x1025 = Tensor::new([1025], &vec![1.0_f64; 1025])
+        .unwrap()
+        .into_dyn();
+    let _ = apply(&Slice::new([0], [1025], [1]), &mut ce, [&x1025]).unwrap();
+    assert_eq!(ce.plan_cache().stats().cached, 2);
+    assert_eq!(ce.plan_cache().stats().misses, 2);
+    for _ in 0..4 {
+        let _ = apply(&Slice::new([0], [1025], [1]), &mut ce, [&x1025]).unwrap();
+    }
+    assert_eq!(ce.plan_cache().stats().misses, 2);
+
+    // 2D slice cached plan vs padded fallback bit-for-bit.
+    let mat_vals = [-0.0_f64, nan1, 0.0, nan2, f64::NEG_INFINITY, 3.5];
+    let mat = Tensor::new([2, 3], &mat_vals).unwrap().into_dyn();
+    let mat_padded = padded(&mat_vals, 999.0);
+    let op2d = Slice::new([0, 1], [2, 3], [1, 1]);
+    let got2d = apply(&op2d, &mut ce, [&mat]).unwrap();
+    assert_eq!(ce.plan_cache().stats().cached, 3);
+    let want2d = apply(&op2d, &mut ce, [&mat_padded]).unwrap();
+    assert_eq!(ce.plan_cache().stats().cached, 3);
+    assert_f64_bits_exact(
+        &logical::<f64>(&got2d),
+        &logical::<f64>(&want2d),
+        "slice 2d",
+    );
+
+    // Nonzero-offset contiguous sliced input + fresh and run_into destinations.
+    let base = Tensor::new([10], &[9.0, 9.0, -0.0, nan1, 0.0, nan2, 1.0, 2.0, 9.0, 9.0])
+        .unwrap()
+        .into_dyn();
+    let view = base.slice(0, 2..8, 1).unwrap();
+    let op = Slice::new([0], [6], [2]);
+    let expected = apply(
+        &op,
+        &mut ce,
+        [&strided_1d_f64(&[-0.0, nan1, 0.0, nan2, 1.0, 2.0])],
+    )
+    .unwrap();
+    let got_fresh = apply(&op, &mut ce, [&view]).unwrap();
+    assert_f64_bits_exact(
+        &logical::<f64>(&got_fresh),
+        &logical::<f64>(&expected),
+        "slice nonzero-offset fresh",
+    );
+    let mut dst = Tensor::new([3], &[77.0_f64; 3]).unwrap().into_dyn();
+    run_into(&op, &mut ce, [&view], from_mut(&mut dst)).unwrap();
+    assert_f64_bits_exact(
+        &logical::<f64>(&dst),
+        &logical::<f64>(&expected),
+        "slice nonzero-offset run_into",
+    );
+
+    // Multi-threaded CPU engine handles both direct and cached-plan Slice.
+    let pool = tenferro_cpu::Pool::builder().threads(2).build().unwrap();
+    let mut par = tenferro_cpu::one_route::engine(pool);
+    let x4096_vals: Vec<f64> = (0..4096).map(|i| i as f64).collect();
+    let x4096 = Tensor::new([4096], &x4096_vals).unwrap().into_dyn();
+    let out_par = apply(&Slice::new([0], [4096], [2]), &mut par, [&x4096]).unwrap();
+    let want_par: Vec<f64> = x4096_vals.iter().step_by(2).copied().collect();
+    assert_f64_bits_exact(&logical::<f64>(&out_par), &want_par, "slice parallel");
+}
+
+#[test]
+fn reshape_direct_path_matches_strided_fallback_bit_for_bit() {
+    let mut e = engine();
+    let nan1 = f64::from_bits(0x7ff8_0000_0000_0123);
+    let nan2 = f64::from_bits(0xfff8_0000_0000_0456);
+    let special = [-0.0_f64, 0.0, nan1, f64::INFINITY, nan2, -2.5];
+
+    // Empty, length-1, special values, boundary 1024 (direct) and 1025 (strided).
+    for (n, target_shape) in [
+        (0usize, vec![0usize, 3]),
+        (1, vec![]),
+        (1, vec![1, 1]),
+        (6, vec![3, 2]),
+        (1024, vec![32, 32]),
+        (1025, vec![25, 41]),
+        (2048, vec![2, 1024]),
+    ] {
+        let vals: Vec<f64> = (0..n).map(|i| special[i % special.len()]).collect();
+        let compact = Tensor::new([n], &vals).unwrap().into_dyn();
+        let strided = strided_1d_f64(&vals);
+        let op = Reshape::new(target_shape.clone());
+        let got = apply(&op, &mut e, [&compact]).unwrap();
+        let want = apply(&op, &mut e, [&strided]).unwrap();
+        assert_eq!(got.layout().dims(), target_shape.as_slice());
+        assert_f64_bits_exact(
+            &logical::<f64>(&got),
+            &logical::<f64>(&want),
+            &format!("reshape n={n} -> {target_shape:?}"),
+        );
+    }
+
+    // Nonzero-offset contiguous sliced input + fresh and run_into caller destinations.
+    let base = Tensor::new([8], &[9.0, -0.0, nan1, 0.0, nan2, 1.5, -2.5, 9.0])
+        .unwrap()
+        .into_dyn();
+    let sliced = base.slice(0, 1..7, 1).unwrap();
+    let op = Reshape::new([2, 3]);
+    let want_vals = [-0.0, nan1, 0.0, nan2, 1.5, -2.5];
+    let got_fresh = apply(&op, &mut e, [&sliced]).unwrap();
+    assert_f64_bits_exact(
+        &logical::<f64>(&got_fresh),
+        &want_vals,
+        "reshape sliced fresh",
+    );
+    let mut dst = Tensor::new([2, 3], &[77.0_f64; 6]).unwrap().into_dyn();
+    run_into(&op, &mut e, [&sliced], from_mut(&mut dst)).unwrap();
+    assert_f64_bits_exact(&logical::<f64>(&dst), &want_vals, "reshape sliced run_into");
+
+    // Multi-threaded CPU engine handles both direct and large Reshape.
+    let pool = tenferro_cpu::Pool::builder().threads(2).build().unwrap();
+    let mut par = tenferro_cpu::one_route::engine(pool);
+    for n in [4usize, 4096] {
+        let vals: Vec<f64> = (0..n).map(|i| special[i % special.len()]).collect();
+        let x = Tensor::new([n], &vals).unwrap().into_dyn();
+        let out = apply(&Reshape::new([2, n / 2]), &mut par, [&x]).unwrap();
+        assert_f64_bits_exact(&logical::<f64>(&out), &vals, &format!("reshape par n={n}"));
+    }
+}
+
+#[test]
+fn reshape_and_slice_nonzero_offset_contiguous_views() {
+    let mut e = engine();
+    let pool = tenferro_cpu::Pool::builder().threads(2).build().unwrap();
+    let mut par = tenferro_cpu::one_route::engine(pool);
+
+    // Reshape direct path: base [0..8], slice 2..6 (contiguous, offset 2, count 4) -> [2, 2].
+    let base8 = Tensor::new([8], &[0.0_f64, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+        .unwrap()
+        .into_dyn();
+    let view4 = base8.slice(0, 2..6, 1).unwrap();
+    assert!(view4.layout().is_contiguous());
+    assert_eq!(view4.layout().offset(), 2);
+    let reshaped = apply(&Reshape::new([2, 2]), &mut e, [&view4]).unwrap();
+    assert_eq!(reshaped.layout().dims(), &[2, 2]);
+    assert_eq!(logical::<f64>(&reshaped), [2.0, 3.0, 4.0, 5.0]);
+
+    // Reshape 2D nonzero-offset contiguous view and large (> DIRECT_LIMIT) view.
+    let base_2d_vals: Vec<f64> = (0..10).map(|i| i as f64).collect();
+    let base_2d = Tensor::new([2, 5], &base_2d_vals).unwrap().into_dyn();
+    let view_2d = base_2d.slice(1, 1..4, 1).unwrap();
+    assert!(view_2d.layout().is_contiguous());
+    assert_eq!(view_2d.layout().offset(), 2);
+    let reshaped_2d = apply(&Reshape::new([3, 2]), &mut e, [&view_2d]).unwrap();
+    assert_eq!(reshaped_2d.layout().dims(), &[3, 2]);
+    assert_eq!(logical::<f64>(&reshaped_2d), [2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+
+    let big_vals: Vec<f64> = (0..1200).map(|i| i as f64).collect();
+    let base_big = Tensor::new([1200], &big_vals).unwrap().into_dyn();
+    let view_big = base_big.slice(0, 50..1150, 1).unwrap();
+    assert!(view_big.layout().is_contiguous());
+    assert_eq!(view_big.layout().offset(), 50);
+    let reshaped_big = apply(&Reshape::new([10, 110]), &mut e, [&view_big]).unwrap();
+    assert_eq!(reshaped_big.layout().dims(), &[10, 110]);
+    assert_eq!(logical::<f64>(&reshaped_big), &big_vals[50..1150]);
+
+    // Slice direct 1D path (step == 1 and step > 1) on nonzero-offset contiguous view.
+    let base10 = Tensor::new([10], &(0..10).map(|i| i as f64).collect::<Vec<_>>())
+        .unwrap()
+        .into_dyn();
+    let view8 = base10.slice(0, 2..10, 1).unwrap();
+    assert!(view8.layout().is_contiguous());
+    assert_eq!(view8.layout().offset(), 2);
+    let sliced_step1 = apply(&Slice::new([1], [3], [1]), &mut e, [&view8]).unwrap();
+    assert_eq!(logical::<f64>(&sliced_step1), [3.0, 4.0]);
+    let sliced_step2 = apply(&Slice::new([1], [7], [2]), &mut e, [&view8]).unwrap();
+    assert_eq!(logical::<f64>(&sliced_step2), [3.0, 5.0, 7.0]);
+
+    // Slice cached-plan 1D path (out_len > DIRECT_LIMIT) on serial and parallel engines.
+    let op_big = Slice::new([10], [1060], [1]);
+    let sliced_big = apply(&op_big, &mut e, [&view_big]).unwrap();
+    assert_eq!(logical::<f64>(&sliced_big), &big_vals[60..1110]);
+    let sliced_big_par = apply(&op_big, &mut par, [&view_big]).unwrap();
+    assert_eq!(logical::<f64>(&sliced_big_par), &big_vals[60..1110]);
+
+    // Slice cached-plan 2D path on nonzero-offset contiguous view.
+    let base3x5 = Tensor::new([3, 5], &(0..15).map(|i| i as f64).collect::<Vec<_>>())
+        .unwrap()
+        .into_dyn();
+    let view3x3 = base3x5.slice(1, 1..4, 1).unwrap();
+    assert!(view3x3.layout().is_contiguous());
+    assert_eq!(view3x3.layout().offset(), 3);
+    let sliced_2d = apply(&Slice::new([1, 1], [3, 3], [1, 1]), &mut e, [&view3x3]).unwrap();
+    assert_eq!(sliced_2d.layout().dims(), &[2, 2]);
+    assert_eq!(logical::<f64>(&sliced_2d), [7.0, 8.0, 10.0, 11.0]);
+    let sliced_2d_par = apply(&Slice::new([1, 1], [3, 3], [1, 1]), &mut par, [&view3x3]).unwrap();
+    assert_eq!(logical::<f64>(&sliced_2d_par), [7.0, 8.0, 10.0, 11.0]);
+}

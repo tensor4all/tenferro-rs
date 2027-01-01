@@ -7,7 +7,7 @@
 //!   slices the same f64 row with stride two into a fresh output `Vec`; the
 //!   route arm calls `apply` with
 //!   `Slice { starts: [0], limits: [n], strides: [2] }`.
-//! - 30 balanced blocks per length; order alternates inside each block. Each
+//! - 30 balanced blocks per case; order alternates inside each block. Each
 //!   sample is the mean per call of one block. The reported difference is the
 //!   median of the 30 paired per-call differences.
 //! - A/A control is two identical bare arms. A run is valid when the median
@@ -58,19 +58,23 @@ unsafe impl GlobalAlloc for CountingAlloc {
 #[global_allocator]
 static GLOBAL: CountingAlloc = CountingAlloc;
 
-fn bare_call(values: &[f64], plan: &ErasedSlicePlan) {
-    let n = values.len();
-    let out_dims = [n.div_ceil(2)];
-    let src_dims = [n];
-    let src_strides = [1isize];
+const BEYOND_L2_LEN: usize = 262_144;
+
+fn bare_call(
+    values: &[f64],
+    src_dims: &[usize],
+    src_strides: &[isize],
+    out_dims: &[usize],
+    plan: &ErasedSlicePlan,
+) {
     let dst_strides = [1isize];
     let source =
-        ErasedRawStridedRef::from_slice::<f64>(black_box(values), &src_dims, &src_strides, 0)
+        ErasedRawStridedRef::from_slice::<f64>(black_box(values), src_dims, src_strides, 0)
             .unwrap();
     let source_ptr = ErasedRawStridedPtr::from_ref(&source);
     let mut out = vec![MaybeUninit::<f64>::uninit(); out_dims[0]];
     let mut destination =
-        ErasedRawStridedUninitMut::from_uninit_slice::<f64>(&mut out, &out_dims, &dst_strides, 0)
+        ErasedRawStridedUninitMut::from_uninit_slice::<f64>(&mut out, out_dims, &dst_strides, 0)
             .unwrap();
     plan.execute_uninit(&mut destination, &source_ptr, Exec::serial())
         .unwrap();
@@ -87,14 +91,116 @@ fn median(values: &mut [f64]) -> f64 {
     values[values.len() / 2]
 }
 
+#[allow(clippy::too_many_arguments)]
+fn measure_row(
+    label: &str,
+    n: usize,
+    reps: usize,
+    warmup: usize,
+    alloc_reps: usize,
+    blocks: usize,
+    gate_limit_ns: Option<f64>,
+    mut run_ours: impl FnMut(),
+    mut run_bare: impl FnMut(),
+) -> String {
+    for _ in 0..warmup {
+        run_ours();
+        run_bare();
+    }
+    let mut ours = Vec::with_capacity(blocks);
+    let mut bare = Vec::with_capacity(blocks);
+    let mut aa_a = Vec::with_capacity(blocks);
+    let mut aa_b = Vec::with_capacity(blocks);
+    println!("RAW case={label} length={n} block arm ours_ns bare_ns aa_a_ns aa_b_ns");
+    for block in 0..blocks {
+        let (a, b) = if block % 2 == 0 {
+            let t = Instant::now();
+            for _ in 0..reps {
+                run_ours();
+            }
+            let a = t.elapsed().as_nanos() as f64 / reps as f64;
+            let t = Instant::now();
+            for _ in 0..reps {
+                run_bare();
+            }
+            let b = t.elapsed().as_nanos() as f64 / reps as f64;
+            (a, b)
+        } else {
+            let t = Instant::now();
+            for _ in 0..reps {
+                run_bare();
+            }
+            let b = t.elapsed().as_nanos() as f64 / reps as f64;
+            let t = Instant::now();
+            for _ in 0..reps {
+                run_ours();
+            }
+            let a = t.elapsed().as_nanos() as f64 / reps as f64;
+            (a, b)
+        };
+        let t = Instant::now();
+        for _ in 0..reps {
+            run_bare();
+        }
+        let aa1 = t.elapsed().as_nanos() as f64 / reps as f64;
+        let t = Instant::now();
+        for _ in 0..reps {
+            run_bare();
+        }
+        let aa2 = t.elapsed().as_nanos() as f64 / reps as f64;
+        println!(
+            "RAW case={label} length={n} block={block} order={} ours_ns={a:.2} bare_ns={b:.2} aa_a_ns={aa1:.2} aa_b_ns={aa2:.2}",
+            if block % 2 == 0 { "AB" } else { "BA" }
+        );
+        ours.push(a);
+        bare.push(b);
+        aa_a.push(aa1);
+        aa_b.push(aa2);
+    }
+    let mut diffs: Vec<f64> = ours.iter().zip(&bare).map(|(a, b)| a - b).collect();
+    let diff_median = median(&mut diffs);
+    let mut aa_diffs: Vec<f64> = aa_a.iter().zip(&aa_b).map(|(a, b)| (a - b).abs()).collect();
+    let aa_median_abs = median(&mut aa_diffs);
+    let mut bare_copy = bare.clone();
+    let bare_median = median(&mut bare_copy);
+    let mut ours_copy = ours.clone();
+    let ours_median = median(&mut ours_copy);
+    let validity = (bare_median * 0.10).max(5.0);
+    let valid = aa_median_abs <= validity;
+
+    ALLOCS.store(0, Ordering::Relaxed);
+    for _ in 0..alloc_reps {
+        run_ours();
+    }
+    let ours_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / alloc_reps as f64;
+    ALLOCS.store(0, Ordering::Relaxed);
+    for _ in 0..alloc_reps {
+        run_bare();
+    }
+    let bare_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / alloc_reps as f64;
+    let gate = match (gate_limit_ns, valid) {
+        (_, false) => "INVALID",
+        (Some(limit), true) if diff_median <= limit => "PASS",
+        (Some(_), true) => "FAIL",
+        (None, true) => "REPORT",
+    };
+    let line = format!(
+        "SUMMARY case={label} length={n} reps={reps} blocks={blocks} ours_median_ns={ours_median:.2} bare_median_ns={bare_median:.2} diff_median_ns={diff_median:.2} aa_median_abs_ns={aa_median_abs:.2} aa_limit_ns={validity:.2} valid={valid} ours_alloc_per_call={ours_alloc:.2} bare_alloc_per_call={bare_alloc:.2} gate={gate}"
+    );
+    println!("{line}");
+    line
+}
+
 fn main() {
     let blocks = 30usize;
     let mut decision = Vec::new();
-    for n in [4usize, 64, 1024] {
-        let reps = match n {
-            4 => 2000,
-            64 => 300,
-            _ => 20,
+    for n in [4usize, 64, 1024, 16384, BEYOND_L2_LEN] {
+        let (reps, warmup, alloc_reps) = match n {
+            4 => (2000, 200, 100),
+            64 => (300, 200, 100),
+            1024 => (100, 100, 100),
+            16384 => (40, 40, 40),
+            _ => (10, 10, 10),
         };
         let op = Slice::new([0], [n], [2]);
         let values: Vec<f64> = (0..n).map(|i| i as f64 * 0.5 + 1.0).collect();
@@ -115,93 +221,56 @@ fn main() {
             &[2],
         )
         .unwrap();
-        for _ in 0..200 {
-            ours_call(&op, &mut engine, &input);
-            bare_call(&values, &plan);
-        }
-        let mut ours = Vec::with_capacity(blocks);
-        let mut bare = Vec::with_capacity(blocks);
-        let mut aa_a = Vec::with_capacity(blocks);
-        let mut aa_b = Vec::with_capacity(blocks);
-        println!("RAW length={n} block arm ours_ns bare_ns aa_a_ns aa_b_ns");
-        for block in 0..blocks {
-            let (a, b) = if block % 2 == 0 {
-                let t = Instant::now();
-                for _ in 0..reps {
-                    ours_call(&op, &mut engine, &input);
-                }
-                let a = t.elapsed().as_nanos() as f64 / reps as f64;
-                let t = Instant::now();
-                for _ in 0..reps {
-                    bare_call(&values, &plan);
-                }
-                let b = t.elapsed().as_nanos() as f64 / reps as f64;
-                (a, b)
-            } else {
-                let t = Instant::now();
-                for _ in 0..reps {
-                    bare_call(&values, &plan);
-                }
-                let b = t.elapsed().as_nanos() as f64 / reps as f64;
-                let t = Instant::now();
-                for _ in 0..reps {
-                    ours_call(&op, &mut engine, &input);
-                }
-                let a = t.elapsed().as_nanos() as f64 / reps as f64;
-                (a, b)
-            };
-            let t = Instant::now();
-            for _ in 0..reps {
-                bare_call(&values, &plan);
-            }
-            let aa1 = t.elapsed().as_nanos() as f64 / reps as f64;
-            let t = Instant::now();
-            for _ in 0..reps {
-                bare_call(&values, &plan);
-            }
-            let aa2 = t.elapsed().as_nanos() as f64 / reps as f64;
-            println!(
-                "RAW length={n} block={block} order={} ours_ns={a:.2} bare_ns={b:.2} aa_a_ns={aa1:.2} aa_b_ns={aa2:.2}",
-                if block % 2 == 0 { "AB" } else { "BA" }
-            );
-            ours.push(a);
-            bare.push(b);
-            aa_a.push(aa1);
-            aa_b.push(aa2);
-        }
-        let mut diffs: Vec<f64> = ours.iter().zip(&bare).map(|(a, b)| a - b).collect();
-        let diff_median = median(&mut diffs);
-        let mut aa_diffs: Vec<f64> = aa_a.iter().zip(&aa_b).map(|(a, b)| (a - b).abs()).collect();
-        let aa_median_abs = median(&mut aa_diffs);
-        let mut bare_copy = bare.clone();
-        let bare_median = median(&mut bare_copy);
-        let mut ours_copy = ours.clone();
-        let ours_median = median(&mut ours_copy);
-        let validity = (bare_median * 0.10).max(5.0);
-        let valid = aa_median_abs <= validity;
-
-        ALLOCS.store(0, Ordering::Relaxed);
-        for _ in 0..100 {
-            ours_call(&op, &mut engine, &input);
-        }
-        let ours_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / 100.0;
-        ALLOCS.store(0, Ordering::Relaxed);
-        for _ in 0..100 {
-            bare_call(&values, &plan);
-        }
-        let bare_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / 100.0;
-        let gate = match (n, valid) {
-            (4, false) => "INVALID",
-            (4, true) if diff_median <= 60.0 => "PASS",
-            (4, true) => "FAIL",
-            _ => "REPORT",
-        };
-        let line = format!(
-            "SUMMARY length={n} reps={reps} blocks={blocks} ours_median_ns={ours_median:.2} bare_median_ns={bare_median:.2} diff_median_ns={diff_median:.2} aa_median_abs_ns={aa_median_abs:.2} aa_limit_ns={validity:.2} valid={valid} ours_alloc_per_call={ours_alloc:.2} bare_alloc_per_call={bare_alloc:.2} gate={gate}"
-        );
-        println!("{line}");
-        decision.push(line);
+        let gate_limit = if n == 4 { Some(60.0) } else { None };
+        decision.push(measure_row(
+            "slice_step2",
+            n,
+            reps,
+            warmup,
+            alloc_reps,
+            blocks,
+            gate_limit,
+            || ours_call(&op, &mut engine, &input),
+            || bare_call(&values, &src_dims, &src_strides, &out_dims, &plan),
+        ));
     }
+
+    // Strided-input case taking the fallback compile path (n = 64, input stride = 2).
+    {
+        let n = 64usize;
+        let op = Slice::new([0], [n], [2]);
+        let values: Vec<f64> = (0..n * 2).map(|i| i as f64 * 0.5 + 1.0).collect();
+        let base: Tensor = Tensor::new([n * 2], &values).unwrap().cast().unwrap();
+        let strided = base.slice(0, 0..n * 2, 2).unwrap();
+        let mut engine = serial();
+        let out_dims = [n.div_ceil(2)];
+        let src_dims = [n];
+        let src_strides = [2isize];
+        let dst_strides = [1isize];
+        let plan = ErasedSlicePlan::compile(
+            <f64 as KernelStorageElement>::DTYPE,
+            &src_dims,
+            &src_strides,
+            &out_dims,
+            &dst_strides,
+            &[0],
+            &[n],
+            &[2],
+        )
+        .unwrap();
+        decision.push(measure_row(
+            "slice_strided_in",
+            n,
+            300,
+            200,
+            100,
+            blocks,
+            None,
+            || ours_call(&op, &mut engine, &strided),
+            || bare_call(&values, &src_dims, &src_strides, &out_dims, &plan),
+        ));
+    }
+
     println!("DECISION");
     for line in decision {
         println!("{line}");
