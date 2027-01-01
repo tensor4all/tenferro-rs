@@ -1,0 +1,137 @@
+{
+  "exceptions": {
+    "lstsq_first_order": [
+      "lstsq_grad_oriented_f32_identity_014",
+      "lstsq_grad_oriented_f32_identity_020",
+      "lstsq_grad_oriented_f32_identity_021",
+      "lstsq_grad_oriented_f32_identity_027",
+      "lstsq_grad_oriented_f32_identity_033",
+      "lstsq_grad_oriented_f32_identity_035",
+      "lstsq_grad_oriented_f32_identity_036"
+    ],
+    "svd_first_order": [
+      "svd_f32_u_abs_017",
+      "svd_f32_u_abs_053",
+      "svd_f32_u_abs_054",
+      "svd_c64_u_abs_017",
+      "svd_c64_u_abs_018",
+      "svd_c64_u_abs_054",
+      "svd_f32_vh_abs_017",
+      "svd_f32_vh_abs_018",
+      "svd_f32_vh_abs_053",
+      "svd_f32_vh_abs_054",
+      "svd_c64_vh_abs_018",
+      "svd_c64_vh_abs_054"
+    ],
+    "total": 27,
+    "x86_first_order_atol": {
+      "lstsq_grad_oriented_f32_identity_002": 1.5e-06,
+      "lstsq_grad_oriented_f32_identity_026": 1.2e-06,
+      "svd_c64_u_abs_045": 1.2e-06,
+      "svd_c64_u_abs_053": 1.8e-06,
+      "svd_c64_uvh_product_017": 1.3e-06,
+      "svd_c64_vh_abs_017": 2.6e-06,
+      "svd_c64_vh_abs_053": 1.3e-06,
+      "svd_f32_u_abs_018": 1.2e-06
+    }
+  },
+  "expected": {
+    "expected_error_case_ids": [
+      "eigh_c128_gauge_ill_defined_001",
+      "svd_c128_gauge_ill_defined_001"
+    ],
+    "supported_hvp_records": 1347,
+    "supported_records": 2158,
+    "total_records": 9653,
+    "unsupported_records": 7493
+  },
+  "oracle_repository": {
+    "case_bytes": 83102213,
+    "case_file_count": 183,
+    "case_record_count": 9653,
+    "cases_listing_sha256": "98eb1afaf6a20c1a680d75804f82ad5c23ee710fbd7b2bc1e90797acd24900ce",
+    "cases_path": "third_party/tensor-ad-oracles/cases",
+    "cases_tree_sha": "d52a546b85c05152a7f008f563e4068005ef95cc",
+    "path": "third_party/tensor-ad-oracles",
+    "tree_sha": "9153448db1226d8333d43887540e47351bb99d66"
+  },
+  "purpose": "Frozen oracle replay and linalg AD support manifest reference at the start of one-route stage 3 (#3519).",
+  "replay_harness": {
+    "crates/tenferro-linalg/tests/integration/ad_support_manifest.rs": {
+      "sha256": "4135c46138cfe2e0b75713792f4a68c3a248c142b67edd42bf98231fd3706a57",
+      "test_count": 13
+    },
+    "crates/tenferro-linalg/tests/integration/oracle_replay.rs": {
+      "sha256": "f3b1dfc51e5798fb6990ff9aad265dc6958853eb60599782b772816010db7600",
+      "test_count": 10
+    },
+    "crates/tenferro-linalg/tests/oracle_replay/db.rs": {
+      "sha256": "0d7028d595311f812d0bc7380856bb4b1c51e960521922f06244b572d8bed068",
+      "test_count": 0
+    },
+    "crates/tenferro-linalg/tests/oracle_replay/replay.rs": {
+      "sha256": "147031dec5f93e1964c4b3d50b7f8d5474b66d0bf68c04d158b9b50671c5e739",
+      "test_count": 4
+    },
+    "crates/tenferro-linalg/tests/oracle_replay/support.rs": {
+      "sha256": "4931ec254b42877b477de6d391bc871dbc3c315b9cba9707ffef50393fb47634",
+      "test_count": 0
+    }
+  },
+  "replay_kinds": [
+    "SolveIdentity",
+    "SolveTriangularIdentity",
+    "LstsqIdentity",
+    "CholeskyIdentity",
+    "InvIdentity",
+    "DetIdentity",
+    "SlogdetIdentity",
+    "LuFactorIdentity",
+    "LuIdentity",
+    "NormIdentity",
+    "PinvIdentity",
+    "NumericalIdentity",
+    "QrIdentity",
+    "SvdUAbs",
+    "SvdS",
+    "SvdVhAbs",
+    "SvdUvhProduct",
+    "EighValuesVectorsAbs",
+    "PinvSingularIdentity",
+    "IncrementalHouseholderQr"
+  ],
+  "schema_version": 1,
+  "support_manifest": {
+    "op_kind_count": 26,
+    "op_kinds": [
+      "Cholesky",
+      "Lu",
+      "LuFactor",
+      "SignDetFromLuFactor",
+      "LogAbsDetFromLuFactor",
+      "LuSolvePrepared",
+      "FullPivLu",
+      "FullPivLuSolve",
+      "Svd",
+      "SvdVals",
+      "Qr",
+      "Eigh",
+      "EighVals",
+      "Eig",
+      "EigVals",
+      "TriangularSolve",
+      "SvdFull",
+      "HouseholderQrFactor",
+      "HouseholderQrFromFactors",
+      "HouseholderQrAppend",
+      "HouseholderQrR",
+      "HouseholderQrQColumns",
+      "HouseholderQrThinQ",
+      "HouseholderQrAppendTangent",
+      "HouseholderQrSplitTangent",
+      "RankRevealingQr"
+    ],
+    "path": "crates/tenferro-linalg/tests/integration/ad_support_manifest.rs"
+  },
+  "tenferro_rs_commit": "39797dbbe1e7f9bee944c6672a69f06e577c036b"
+}

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """List the packages the one-route host job must test.
 
-The stage-2 host job covers the one-route crates that exist at each head:
-the stage-1 crates, the published CPU crate they extend, and every new crate
-that appears under `crates/` for the redesign (for example `tenferro-ops`).
-Old crates stay out until stage 7 deletes them.
+The one-route host job covers the one-route crates that exist at each head:
+the stage-1 crates, the published CPU crate they extend, the stage-3 AD crate
+and every new crate that appears under `crates/` for the redesign (for example
+`tenferro-ops`). Old crates stay out until stage 7 deletes them.
 
 Usage:
   python3 scripts/one-route-ci-packages.py             # one package name per line
@@ -20,7 +20,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BASE_COMMIT = "99666418ed3522d8b4369101ccf3826fdb006a39"
-ALWAYS = ("tenferro-core", "tenferro-one-route-fft", "tenferro-cpu")
+ALWAYS = (
+    "tenferro-core",
+    "tenferro-one-route-fft",
+    "tenferro-route-ad",
+    "tenferro-cpu",
+)
 # Existing unpublished crates that are not part of the one-route work.
 EXCLUDE = {"tenferro-mpi-capi"}
 

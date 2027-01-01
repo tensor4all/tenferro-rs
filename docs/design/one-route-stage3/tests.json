@@ -1,0 +1,1109 @@
+{
+  "purpose": "Frozen old AD test inventory at the start of one-route stage 3 (#3519): every #[test] annotation in tenferro-ad and tenferro-linalg/src/ad on main.",
+  "reference": {
+    "by_area": {
+      "tenferro-ad": {
+        "file_count": 102,
+        "test_count": 846
+      },
+      "tenferro-linalg/src/ad": {
+        "file_count": 5,
+        "test_count": 22
+      }
+    },
+    "commit": "39797dbbe1e7f9bee944c6672a69f06e577c036b",
+    "file_count": 107,
+    "files": {
+      "crates/tenferro-ad/src/ad_emitter/tests.rs": [
+        "mul_vjp_emits_one_product_per_input_and_no_conj_for_reals",
+        "mul_vjp_conjugates_both_coefficients_for_complex",
+        "mul_vjp_returns_absent_for_the_inactive_input",
+        "add_vjp_emits_nothing_it_forwards_the_cotangent",
+        "sub_vjp_negates_only_the_rhs_cotangent",
+        "div_vjp_emits_the_quotient_rule_in_order",
+        "mul_linearize_is_the_product_rule",
+        "recorder_and_concrete_builder_agree_on_the_emitted_operation_count"
+      ],
+      "crates/tenferro-ad/src/api/tests.rs": [
+        "eager_ad_rows_declare_their_session_signature",
+        "exception_table_lists_exact_signatures",
+        "api_docs_are_current"
+      ],
+      "crates/tenferro-ad/src/axis.rs": [
+        "axis_normalization_handles_ranks_larger_than_isize_max"
+      ],
+      "crates/tenferro-ad/src/eager/semantic/tests.rs": [
+        "semantic_values_and_nodes_are_send_and_sync",
+        "one_node_is_recorded_per_applied_op",
+        "multi_output_values_share_a_node_and_keep_distinct_identities",
+        "replay_rejects_a_recorded_output_count_the_op_cannot_produce",
+        "replayed_program_binds_each_leaf_once"
+      ],
+      "crates/tenferro-ad/src/eager/tests.rs": [
+        "eager_materialization_uses_the_engine",
+        "untracked_standard_op_results_do_not_enter_value_record_registry",
+        "a_tracked_op_takes_one_registry_lock",
+        "leaf_registry_pruning_is_amortized_constant_time",
+        "eager_runtime_gradient_helpers_do_not_unwrap_poisoned_locks",
+        "tensor_read_extension_path_errors_when_runtime_family_is_missing",
+        "eager_extension_dispatch_does_not_initialize_lazy_view_materialization_cache",
+        "eager_op_profile_helpers_cover_enabled_paths",
+        "eager_op_profile_start_respects_enabled_gate",
+        "standard_graph_op_executes_untracked_outputs_without_trace",
+        "standard_graph_op_records_one_tracked_graph_and_backpropagates",
+        "eager_recording_retains_symbolic_semantic_trace_for_shape_churn",
+        "eager_journal_replay_matches_the_traced_path",
+        "eager_runtime_vjp_can_use_semantic_trace_when_gate_enabled",
+        "eager_runtime_vjp_uses_semantic_trace_for_multi_input_graph_when_gate_enabled",
+        "eager_backward_with_accepts_vector_cotangent_seed",
+        "eager_backward_with_rejects_mismatched_seed_shape",
+        "eager_runtime_vjp_returns_composable_tensor_without_touching_grad_slot",
+        "eager_functional_ad_reports_inactive_inputs_and_accepts_explicit_rule_context",
+        "eager_runtime_jvp_returns_composable_semantic_trace",
+        "eager_runtime_ad_transform_cache_reuses_recorded_graph_linearization",
+        "eager_prepared_derivative_cache_reuses_runtime_preparation",
+        "eager_prepared_derivative_cache_fingerprint_hit_requires_exact_equality",
+        "eager_prepared_derivative_cache_is_visible_and_clearable",
+        "eager_prepared_derivative_cache_limit_evicts_lru_entries",
+        "eager_prepared_derivative_cache_does_not_reuse_another_projection",
+        "eager_prepared_derivative_cache_separates_staged_input_signatures",
+        "eager_prepared_derivative_cache_separates_copied_input_signatures",
+        "eager_prepared_derivative_cache_reuses_tracked_jvp_program",
+        "eager_prepared_derivative_cache_jvp_hit_is_bit_identical_to_cold_run",
+        "eager_prepared_derivative_cache_jvp_misses_on_target_epoch_metadata_and_active_input",
+        "eager_prepared_derivative_cache_jvp_limits_clear_and_split_stats",
+        "eager_prepared_derivative_cache_empty_saved_charges_graph_and_semantic_once",
+        "eager_prepared_derivative_cache_with_saved_residual_charges_distinct_graphs_once_each",
+        "eager_prepared_derivative_cache_charges_both_semantics_on_runtime_structural_cache_hit",
+        "eager_functional_grad_can_feed_jvp",
+        "eager_jvp_of_functional_grad_matches_cubic_hvp",
+        "eager_no_grad_scope_suppresses_operation_recording",
+        "standard_graph_op_rejects_empty_and_cross_context_inputs",
+        "zero_like_tensor_covers_non_f64_dtypes",
+        "ones_on_engine_covers_integer_and_bool_dtypes_without_analytic_backend_ops",
+        "untracked_nary_ops_consume_lazy_views_without_materializing_inputs",
+        "eager_retention_exposes_borrowed_values_and_explicit_duplication",
+        "warm_extension_install_skips_install_lock",
+        "dropped_values_do_not_accumulate_in_the_runtime_registries",
+        "untracked_results_are_retained_without_an_allocation_group",
+        "untracked_op_result_reads_back_from_inline_storage",
+        "clone_view_and_trace_capture_promote_inline_untracked_results",
+        "group_backed_tensor_promotion_keeps_outstanding_borrows_valid",
+        "into_value_refuses_while_structural_view_is_alive_and_succeeds_after_drop",
+        "foreign_host_buffer_tensor_promotion_releases_once_and_keeps_borrows_valid",
+        "concurrent_clone_and_reads_on_unpromoted_inline_tensor_succeed",
+        "inline_tensor_drop_after_owner_transfer_does_not_double_free",
+        "a_panicking_extension_callback_restores_the_lent_cache_and_breaks_the_engine",
+        "backward_replays_no_journal",
+        "compact_same_domain_device_reads_are_staged_without_materialization",
+        "compact_same_domain_device_leaf_retains_descriptor_view_without_materialization"
+      ],
+      "crates/tenferro-ad/src/eager/tests/availability.rs": [
+        "semantic_ad_returns_gradients_without_an_enable_switch",
+        "semantic_ad_ignores_retired_switch_in_fresh_processes",
+        "backward_rejects_empty_gradients_but_storage_allows_empty_groups",
+        "backward_rejects_absent_derivative_before_accumulating_any_target"
+      ],
+      "crates/tenferro-ad/src/eager/tests/higher_order.rs": [
+        "x_cubed_all_four_compositions_third_order_and_final_backward",
+        "per_node_path_runs_at_each_order_with_zero_replays_transforms_and_prepares",
+        "exp_and_tanh_higher_order_reuse_saved_producers_without_recomputing",
+        "broadcast_reduction_and_complex_higher_order_use_per_node_path",
+        "missing_saved_output_falls_back_without_accumulating_functional_results",
+        "no_grad_contract_holds_on_both_per_node_and_forced_fallback_routes"
+      ],
+      "crates/tenferro-ad/src/eager/tests/higher_order_entry_counts.rs": [
+        "every_warm_order_skips_replay_transform_compile_lowering_optimizer_and_prepare",
+        "forced_fallback_is_observed_by_the_same_counters",
+        "cache_hit_runtime_prepare_increments_entry_counter"
+      ],
+      "crates/tenferro-ad/src/eager/tests/jvp_variants.rs": [
+        "jvp_graphs_differing_in_one_variant_never_share_a_fragment",
+        "jvp_dtype_rank_and_activity_are_part_of_the_variant",
+        "jvp_per_variant_matches_the_whole_journal_path",
+        "jvp_after_warmup_derives_replays_and_transforms_nothing",
+        "jvp_fragments_live_in_the_shared_table_and_clear_with_it",
+        "jvp_churn_case_is_finite_for_every_structure",
+        "jvp_churn_finiteness_check_detects_the_exp_tanh_case"
+      ],
+      "crates/tenferro-ad/src/eager/tests/leaf_session.rs": [
+        "runtime_bound_eager_session_reuses_entry_and_rejects_foreign_tensors",
+        "runtime_bound_unary_family_preserves_values_and_ad",
+        "runtime_bound_diagonals_preserve_values_ad_and_runtime_identity",
+        "runtime_bound_gather_and_concatenate_preserve_ad_and_identity",
+        "runtime_bound_scaling_preserves_errors_and_gradient",
+        "runtime_bound_matmul_preserves_values_ad_and_validation",
+        "runtime_bound_reductions_preserve_values_ad_and_axis_errors",
+        "runtime_bound_triangles_preserve_values_gradients_and_runtime_identity",
+        "runtime_bound_padding_and_reverse_preserve_gradients",
+        "runtime_bound_dynamic_slice_preserves_ad_and_rejects_foreign_indices",
+        "runtime_bound_scatter_preserves_values_ad_and_foreign_checks",
+        "runtime_bound_conjugating_dot_preserves_fast_and_tracked_paths",
+        "runtime_bound_eager_dot_general_preserves_ad_and_validates_dimensions",
+        "runtime_bound_eager_binary_ops_preserve_broadcast_and_vjp",
+        "runtime_bound_binary_family_preserves_broadcast_ad_and_context",
+        "runtime_bound_eager_select_and_clamp_preserve_broadcast_ad",
+        "runtime_bound_eager_convert_preserves_checked_and_lossy_paths",
+        "runtime_bound_eager_transpose_and_slice_preserve_ad_and_ownership",
+        "runtime_bound_captured_views_materialize_untracked_inputs_in_session",
+        "borrowed_eager_no_grad_guard_is_scoped_inside_backend_callback",
+        "runtime_bound_eager_views_preserve_values_and_validate_before_dispatch",
+        "host_leaf_construction_needs_no_engine",
+        "owned_leaf_construction_keeps_the_imported_host_buffer",
+        "gradient_slots_accumulate_on_borrowed_cpu_session",
+        "host_leaf_materialization_matches_the_cpu_backend_acceptance",
+        "calling_thread_no_grad_governs_a_session_callback",
+        "a_guard_started_inside_the_callback_stays_local_to_it",
+        "calling_thread_capture_trace_governs_a_session_callback",
+        "into_value_hands_a_unique_leaf_the_buffer_it_retained",
+        "into_value_refuses_a_leaf_a_recorded_op_still_holds",
+        "backward_from_a_pre_refusal_loss_reaches_the_rebuilt_leaf",
+        "into_value_refuses_a_view_layout_instead_of_changing_values",
+        "no_grad_guard_tracks_before_inside_and_after_its_scope",
+        "guard_flags_restore_the_prior_depth_on_scope_exit_and_early_error"
+      ],
+      "crates/tenferro-ad/src/eager/tests/multi_input.rs": [
+        "backward_shares_one_fragment_per_node_and_separates_active_masks"
+      ],
+      "crates/tenferro-ad/src/eager/tests/residual_audit.rs": [
+        "no_core_vjp_reads_an_undeclared_primal",
+        "no_core_jvp_reads_an_undeclared_primal",
+        "no_core_residual_is_declared_but_never_read",
+        "every_primitive_is_swept_or_named",
+        "rem_backward_runs_per_node_with_the_intermediate_dropped",
+        "output_reading_rules_match_the_whole_journal_gradient_without_replay",
+        "exp_and_tanh_jvp_use_the_primal_output_with_the_intermediate_dropped",
+        "analytic_unary_jvp_does_not_emit_a_second_primal_operation",
+        "extension_payload_identity_distinguishes_lgamma_from_digamma",
+        "extension_residual_mask_for_op_applies_to_linear_transpose_dispatch",
+        "extension_residual_mask_can_depend_on_the_op_payload",
+        "recorded_nodes_carry_the_concrete_output_meta"
+      ],
+      "crates/tenferro-ad/src/eager/tests/residuals.rs": [
+        "exp_tanh_reuse_saved_outputs_with_dropped_handles_and_correct_higher_derivatives",
+        "cached_execution_rebinds_residuals_for_each_forward",
+        "intermediate_inputs_are_retained_without_retaining_all_outputs",
+        "eager_trace_debug_names_the_variant",
+        "finish_residuals_accepts_an_empty_output_list_and_untraced_outputs",
+        "detached_trace_records_and_collects_the_declared_residual"
+      ],
+      "crates/tenferro-ad/src/eager/tests/saved_value_provenance.rs": [
+        "shared_exp_subgraph_stays_one_node_and_its_three_uses_fan_in_by_recorded_adds",
+        "fan_in_of_a_repeated_operand_is_a_recorded_add_that_differentiates_again",
+        "dependencies_on_leaves_other_than_wrt_survive_into_the_derivative",
+        "backward_on_a_recorded_derivative_only_accumulates_into_leaf_slots"
+      ],
+      "crates/tenferro-ad/src/eager/tests/variants.rs": [
+        "graphs_differing_in_one_variant_never_share_a_fragment",
+        "dtype_rank_and_activity_are_part_of_the_variant",
+        "backward_dispatches_no_multiply_for_an_inactive_mul_input",
+        "fragments_do_not_grow_with_distinct_shapes",
+        "the_table_evicts_oldest_published_fragments",
+        "clearing_the_table_rederives_once",
+        "a_new_structure_over_known_variants_derives_nothing",
+        "backward_matches_the_functional_gradient_on_a_mixed_graph",
+        "concurrent_backward_over_one_variant_agrees",
+        "a_length_embedding_derivative_is_keyed_by_shape",
+        "singleton_axes_split_variants_and_broadcast_gradients_match",
+        "concatenate_with_a_promoted_operand_matches_the_functional_gradient",
+        "churn_case_is_finite_for_every_structure",
+        "churn_finiteness_check_detects_the_retired_exp_tanh_case",
+        "warm_backward_lookup_and_lock_counts",
+        "warm_jvp_lookup_and_lock_counts",
+        "an_evicted_variant_rederives_exactly_once",
+        "backward_is_sound_while_the_table_is_cleared_and_evicted",
+        "lookup_cost_report",
+        "exp_chain_backward_takes_no_run_cached_envelope"
+      ],
+      "crates/tenferro-ad/src/eager/variants.rs": [
+        "dropping_a_plan_publishes_its_derivations",
+        "a_held_snapshot_is_immutable_across_publish_evict_and_clear",
+        "a_plan_that_straddles_a_clear_does_not_publish",
+        "the_walk_numbers_values_densely_in_post_order"
+      ],
+      "crates/tenferro-ad/src/eager_backend/tests.rs": [
+        "cpu_engine_registration_carries_the_engine_id_and_cpu_identity",
+        "a_foreign_engine_kind_is_refused_with_a_typed_error"
+      ],
+      "crates/tenferro-ad/src/eager_exec/tests.rs": [
+        "eager_read_dispatch_only_materializes_when_the_operation_requires_it",
+        "eager_input_promotion_plan_covers_all_promoted_families",
+        "dynamic_truncate_rounds_non_integer_size",
+        "dynamic_truncate_clamps_negative_to_zero",
+        "dynamic_truncate_clamps_oversize",
+        "dynamic_truncate_rejects_nan_size",
+        "dynamic_truncate_accepts_i64_scalar_size",
+        "dynamic_truncate_rejects_non_scalar_size",
+        "pad_to_match_noop_when_already_larger",
+        "pad_to_match_pads_with_zeros",
+        "dynamic_truncate_invalid_axis_returns_tensor_runtime_error",
+        "pad_to_match_rejects_reference_axis_out_of_bounds_without_panicking",
+        "eager_shape_expr_resolution_returns_error_instead_of_panicking",
+        "constant_f64_parses_bytes",
+        "constant_f32_parses_bytes",
+        "reshape_resolves_dim_exprs",
+        "shape_of_each_axis",
+        "generated_outputs_use_the_callers_borrowed_session",
+        "eager_read_entries_consume_borrowed_views_without_staging",
+        "eager_promoting_read_entries_convert_only_the_mismatched_operand",
+        "traced_host_ops_do_not_stage_a_borrowed_operand_or_shape_reference",
+        "extension_op_requires_installed_extension_module_runtime",
+        "eager_convert_reaches_the_read_hook_with_a_view",
+        "run_prepared_on_routes_eligible_calls_through_run_direct_light_entry",
+        "run_prepared_on_preserves_typed_errors_and_signature_mismatch_fallback"
+      ],
+      "crates/tenferro-ad/src/extension/tests.rs": [
+        "legacy_eager_extension_bridge_keeps_arc_module_contract",
+        "eager_extension_native_context_path_executes_through_erased_backend",
+        "eager_extension_factory_receives_exact_cpu_target",
+        "eager_extension_targeted_install_and_execution_reuse_the_borrowed_session",
+        "eager_extension_target_resolves_under_a_borrowed_session",
+        "eager_extension_prepared_executor_uses_borrowed_session",
+        "eager_extension_borrowed_recording_materializes_untracked_inputs_in_session",
+        "eager_extension_native_context_executor_runs_on_the_callers_engine",
+        "eager_extension_cpu_input_signature_is_accepted_before_factory",
+        "in_place_preparation_refuses_a_foreign_session_before_the_factory",
+        "in_place_preparation_refuses_inputs_during_trace_capture",
+        "targeted_session_entry_refuses_a_foreign_session_before_the_factory",
+        "targeted_session_entry_records_tracked_operands_and_capture",
+        "consuming_preparation_checks_recording_and_installs_without_taking_ownership",
+        "eager_extension_targeted_install_is_idempotent_for_fresh_modules",
+        "eager_extension_warm_same_id_invalid_module_is_ignored",
+        "eager_extension_targeted_install_is_atomic_under_concurrent_writers",
+        "eager_extension_input_context_mismatch_is_reported_before_factory",
+        "eager_extension_missing_selected_engine_retains_typed_runtime_source",
+        "eager_extension_target_rejects_extension_engine_without_direct_engine",
+        "eager_extension_module_without_target_engine_is_rejected_before_backend_session",
+        "eager_extension_module_for_different_engine_is_rejected_before_backend_session",
+        "eager_extension_factory_errors_are_returned_without_entering_backend_session",
+        "eager_extension_warm_factory_errors_are_propagated_unchanged",
+        "eager_extension_factory_receives_exact_cuda_target",
+        "eager_extension_cuda_host_input_is_rejected_before_factory",
+        "eager_extension_foreign_cuda_input_is_rejected_before_factory",
+        "adopt_untracked_eager_value_registers_value",
+        "apply_eager_falls_back_to_compiled_on_unsupported_prepare",
+        "record_entry_follows_tracking_capture_and_no_grad",
+        "immediate_extension_cache_reuses_prepared_executor_and_invalidates",
+        "immediate_extension_cache_cold_vs_warm_is_bit_identical_for_grad_vjp_jvp_and_no_grad",
+        "immediate_extension_cache_handles_multi_input_and_evicts_lru_at_capacity"
+      ],
+      "crates/tenferro-ad/src/semantic_extension/tests.rs": [
+        "checked_request_accessors_cover_declared_metadata_and_errors",
+        "rule_set_registration_lookup_debug_and_validation_are_covered",
+        "subprogram_ad_builds_the_same_derivatives_with_and_without_a_cache"
+      ],
+      "crates/tenferro-ad/src/semantic_transform/tests.rs": [
+        "single_active_input_emits_only_its_own_cotangent_ops",
+        "clamp_jvp_emits_only_present_tangent_masks",
+        "no_active_inputs_emit_no_cotangent_ops",
+        "extension_fallback_emits_only_active_transpose_ops",
+        "rules_of_an_operation_with_sub_programs_see_its_captures"
+      ],
+      "crates/tenferro-ad/src/traced.rs": [
+        "unsupported_semantic_rule_maps_to_public_transform_error",
+        "missing_semantic_rule_maps_to_public_transform_error"
+      ],
+      "crates/tenferro-ad/src/transform_cache/tests.rs": [
+        "with_max_retained_bytes_returns_new_limits_and_keeps_the_copied_original"
+      ],
+      "crates/tenferro-ad/tests/eager_percall_allocs.rs": [
+        "untracked_eager_ops_add_no_heap_allocation_over_direct",
+        "untracked_direct_eager_handles_enforce_into_value_uniqueness_and_grad_absence",
+        "tracked_eager_exp_allocates_at_most_three_times_per_op",
+        "eager_vs_direct_percall_report"
+      ],
+      "crates/tenferro-ad/tests/integration/activation_semantic_ops.rs": [
+        "each_activation_is_one_node_in_the_trace",
+        "the_gradient_graph_uses_the_activation_rule_not_the_composite",
+        "direct_eager_and_trace_reach_the_same_kernel_with_the_same_bits",
+        "an_activation_inside_a_cpu_elementwise_chain_runs_its_kernel_once",
+        "sigmoid_gradient_keeps_its_right_tail"
+      ],
+      "crates/tenferro-ad/tests/integration/ad_api_naming_contract.rs": [
+        "optional_ad_apis_use_optional_suffix_without_try_aliases"
+      ],
+      "crates/tenferro-ad/tests/integration/ad_optimizer.rs": [
+        "traced_jvp_zero_propagation_returns_none_without_dead_graph",
+        "traced_jvp_optimizer_removes_identity_chain_before_compile",
+        "traced_vjp_cotangent_accumulation_stays_bounded_before_compile"
+      ],
+      "crates/tenferro-ad/tests/integration/ad_structural_primitives.rs": [
+        "eager_maximum_and_minimum_gradients_match_finite_diff",
+        "eager_select_gradients_match_finite_diff",
+        "eager_clamp_gradients_match_finite_diff",
+        "eager_extract_diag_rectangular_gradient_matches_finite_diff",
+        "eager_embed_diag_shifted_axis_gradient_matches_finite_diff",
+        "eager_concatenate_gradients_match_finite_diff",
+        "eager_concatenate_semantic_vjp_accepts_distinct_tracked_shapes",
+        "eager_concatenate_semantic_vjp_supports_complex64_exact_weights",
+        "eager_concatenate_mixed_activity_preserves_tracked_gradients_and_offsets",
+        "eager_mixed_stack_vjp_and_jvp_cover_orders_and_axes",
+        "eager_mixed_stack_vjp_then_jvp_remains_composable",
+        "eager_concatenate_cache_isolated_for_compatible_shapes"
+      ],
+      "crates/tenferro-ad/tests/integration/array_api.rs": [
+        "keepdims_reductions_keep_the_rank",
+        "shape_helpers_keep_column_major_values",
+        "invalid_axes_are_rejected_on_every_layer",
+        "rank_zero_inputs",
+        "empty_extents",
+        "traced_ops_accept_symbolic_shapes",
+        "traced_symbolic_shape_errors_are_reported_while_tracing",
+        "gradients_follow_the_composed_operations",
+        "empty_complex_mean_has_a_zero_imaginary_part",
+        "squeeze_gradient_restores_the_removed_axis",
+        "zeros_like_and_ones_like_cover_all_builtin_dtypes",
+        "zeros_like_and_ones_like_handle_rank_zero_and_empty_extents",
+        "zeros_like_and_ones_like_reject_external_scalars_and_foreign_runtime",
+        "zeros_like_and_ones_like_are_non_differentiable_constants"
+      ],
+      "crates/tenferro-ad/tests/integration/binding_validation.rs": [
+        "unexpected_binding_for_data_carrying_leaf",
+        "unbound_placeholder",
+        "duplicate_binding",
+        "placeholder_dtype_mismatch",
+        "placeholder_shape_mismatch_for_concrete_shape_placeholder",
+        "placeholder_rank_mismatch_for_symbolic_shape_placeholder",
+        "symbolic_shape_placeholder_accepts_any_shape_of_matching_rank",
+        "runtime_run_compiled_validates_and_uses_bound_tensors",
+        "compile_validates_declared_inputs_without_tensor_values"
+      ],
+      "crates/tenferro-ad/tests/integration/bounded_vjp.rs": [
+        "bounded_vjps_match_direct_short_slice_gradients",
+        "bounded_vjp_keeps_runtime_extent_when_reducing_other_axis",
+        "bounded_singleton_broadcast_vjp_uses_runtime_extent",
+        "bounded_singleton_binary_vjp_uses_runtime_extent",
+        "bounded_vjp_keeps_runtime_axis_when_bounds_are_equal",
+        "bounded_reshape_vjp_uses_runtime_extent",
+        "bounded_upper_bound_one_can_have_zero_runtime_extent",
+        "bounded_masked_softmax_vjp_matches_direct_short_slice",
+        "bounded_masked_log_softmax_jvp_uses_runtime_mask_shape",
+        "bounded_vjp_compositions_match_short_matrix_references"
+      ],
+      "crates/tenferro-ad/tests/integration/broadcast_error_parity.rs": [
+        "eager_and_traced_broadcast_errors_share_payloads_across_discovery_phases"
+      ],
+      "crates/tenferro-ad/tests/integration/cache_management.rs": [
+        "compiler_clear_caches_clears_extension_entries",
+        "executor_clear_caches_leaves_no_extension_entries_without_extensions",
+        "executor_clear_caches_clears_executor_owned_runtime_caches",
+        "ad_context_transform_cache_limits_stats_and_clear_are_public",
+        "eager_runtime_built_from_ad_context_uses_shared_transform_cache",
+        "ad_transform_cache_entry_limit_evicts_lru_entries",
+        "ad_context_traced_vjp_reuses_transform_cache",
+        "eager_backward_shape_churn_keeps_transform_cache_shape_specific"
+      ],
+      "crates/tenferro-ad/tests/integration/checkpoint.rs": [
+        "checkpoint_preserves_eval_value",
+        "checkpoint_downstream_eval_uses_leaf",
+        "checkpoint_grad_correct",
+        "checkpoint_hvp_correct",
+        "checkpoint_loop_grad_correct",
+        "grad_both_independently_checkpointed_add_wrt_rhs",
+        "grad_both_independently_checkpointed_add_wrt_lhs",
+        "grad_both_independently_checkpointed_mul_wrt_rhs",
+        "grad_both_independently_checkpointed_matches_fd",
+        "grad_mul_both_independently_checkpointed_wrt_rhs",
+        "grad_mul_both_independently_checkpointed_wrt_lhs",
+        "grad_mul_both_independently_checkpointed_matches_fd"
+      ],
+      "crates/tenferro-ad/tests/integration/checkpoint_truncate_integration.rs": [
+        "checkpoint_truncate_loop_grad"
+      ],
+      "crates/tenferro-ad/tests/integration/convenience_api.rs": [
+        "traced_tensor_new_and_tensor_as_slice_cover_common_f64_flow",
+        "tensor_scalar_is_reexported_from_tenferro",
+        "traced_tensor_shape_helpers_and_aliases_cover_public_surface",
+        "traced_tensor_scaling_covers_dtype_specific_constants"
+      ],
+      "crates/tenferro-ad/tests/integration/cpu_backend.rs": [
+        "test_faer_gemm_basic_f64",
+        "test_faer_gemm_basic_f32",
+        "test_faer_gemm_identity",
+        "test_batched_gemm",
+        "test_strided_input_via_transpose_and_dot_general",
+        "test_vector_dot_product"
+      ],
+      "crates/tenferro-ad/tests/integration/deep_reverse_mode_prepare.rs": [
+        "unrolled_rk4_value_and_grad_prepares_and_runs"
+      ],
+      "crates/tenferro-ad/tests/integration/direct_run_entry.rs": [
+        "run_direct_is_bitwise_equal_to_run_cached_and_skips_the_envelope",
+        "stage3_light_entry_matches_bitwise_across_all_unary_and_binary_variants",
+        "stage3_light_entry_matches_bitwise_for_structural_strided_sliced_and_parallel",
+        "stage3_light_kernel_declines_on_thread_budget_mismatch",
+        "stage3_extension_program_builds_no_light_record",
+        "stage3_commit2_whole_journal_vjp_and_jvp_route_through_run_direct_light_entry",
+        "stage3_fallback_after_local_dim_expr_reshape_propagates_exact_shape",
+        "stage3_light_entry_region_over_transposed_broadcast_and_sliced_views"
+      ],
+      "crates/tenferro-ad/tests/integration/dot_general_validation.rs": [
+        "traced_dot_general_rejects_out_of_bounds_contracting_dim",
+        "traced_dot_general_rejects_contracting_batch_overlap",
+        "traced_dot_general_accepts_valid_config",
+        "dot_general_config_validate_dims_ok",
+        "dot_general_config_validate_dims_out_of_bounds",
+        "dot_general_config_validate_dims_contracting_count_mismatch",
+        "dot_general_config_validate_dims_batch_count_mismatch",
+        "traced_dot_general_rejects_rhs_out_of_bounds_contracting_dim",
+        "traced_dot_general_rejects_lhs_batch_out_of_bounds",
+        "traced_dot_general_rejects_rhs_batch_out_of_bounds",
+        "traced_dot_general_rejects_rhs_contracting_batch_overlap",
+        "traced_dot_general_rejects_duplicate_contracting_dims",
+        "dot_general_config_validate_dims_rhs_out_of_bounds",
+        "dot_general_config_validate_dims_duplicate_batch_dims",
+        "traced_dot_general_accepts_batched_valid_config"
+      ],
+      "crates/tenferro-ad/tests/integration/dtype_propagation.rs": [
+        "test_add_preserves_f32",
+        "test_add_preserves_c32",
+        "test_sub_preserves_integer_dtype",
+        "test_integer_div_rem_pow_preserve_integer_dtype",
+        "test_integer_order_and_sign_ops_preserve_dtype",
+        "test_convert_uses_target_dtype",
+        "test_constant_uses_variant_dtype",
+        "test_abs_complex_outputs_real_dtype",
+        "test_reduce_sum_preserves_dtype",
+        "test_dot_general_preserves_lhs_dtype",
+        "test_indexing_dtype_inference_ignores_index_operands",
+        "test_dynamic_shape_ops_preserve_data_dtype"
+      ],
+      "crates/tenferro-ad/tests/integration/duplicate_axis_payload_parity.rs": [
+        "reduction_duplicate_axis_payload_matches_across_surfaces",
+        "reverse_duplicate_axis_payload_matches_across_surfaces",
+        "transpose_duplicate_axis_payload_matches_across_surfaces",
+        "reduce_mean_reports_invalid_axes_before_the_dtype",
+        "valid_reduction_reverse_transpose_values_match_across_surfaces"
+      ],
+      "crates/tenferro-ad/tests/integration/dynamic_truncate.rs": [
+        "dynamic_truncate_basic",
+        "dynamic_truncate_2d_axis1",
+        "dynamic_truncate_clamps_oversize",
+        "dynamic_truncate_accepts_i64_size",
+        "dynamic_truncate_preserves_data_dtype_and_size_dtype",
+        "dynamic_truncate_rejects_backend_size_binding_on_cpu",
+        "pad_to_match_basic",
+        "pad_to_match_no_op_when_same_size",
+        "pad_to_match_preserves_data_dtype_and_infers_output_shape",
+        "dynamic_truncate_vjp_correct",
+        "dynamic_truncate_jvp_correct",
+        "dynamic_truncate_hvp_correct",
+        "dynamic_truncate_hvp_finite_diff",
+        "pad_to_match_vjp_correct",
+        "pad_to_match_jvp_correct",
+        "pad_to_match_hvp_correct"
+      ],
+      "crates/tenferro-ad/tests/integration/eager_backend_capability_contract.rs": [
+        "eager_backend_capability_boundary"
+      ],
+      "crates/tenferro-ad/tests/integration/eager_composite_constants.rs": [
+        "full_constants_keep_their_own_identity_while_gradients_are_recorded",
+        "full_constants_are_reused_without_gradient_recording",
+        "full_values_are_uniquely_owned_while_gradients_are_recorded",
+        "full_ranked_fill_is_compact_and_correct_without_recording",
+        "full_fills_are_constant_leaves"
+      ],
+      "crates/tenferro-ad/tests/integration/eager_copy_counts.rs": [
+        "a_tracked_add_materializes_no_inputs",
+        "a_tracked_dot_general_materializes_no_inputs",
+        "gradients_of_tracked_ops_are_unchanged",
+        "the_first_backward_stores_gradients_without_copying_and_the_second_accumulates",
+        "backward_looks_up_only_the_reachable_leaves",
+        "leaves_and_untracked_inputs_are_retained_without_materializing",
+        "structural_ops_share_the_retained_container",
+        "into_value_refuses_a_structural_view_and_still_extracts_an_owner",
+        "backward_binds_seed_leaves_and_residuals_without_copying",
+        "whole_journal_grad_binds_leaves_and_residuals_without_copying",
+        "mlp_backward_copies_no_leaf_seed_or_residual",
+        "jvp_by_variants_borrows_seed_and_reuses_pool_buffers"
+      ],
+      "crates/tenferro-ad/tests/integration/eager_device_placement_contract.rs": [
+        "eager_generated_constant_and_shape_outputs_are_uploaded_before_backend_ops",
+        "eager_index_select_imports_hidden_indices_through_borrowed_session",
+        "eager_ad_seed_and_missing_tangent_zeroes_are_uploaded"
+      ],
+      "crates/tenferro-ad/tests/integration/eager_elementwise_into.rs": [
+        "add_into_overwrites_without_reading_the_destination",
+        "add_into_reads_view_backed_and_broadcast_operands",
+        "add_into_rejects_undeclared_dest_modes_before_writing",
+        "add_into_rejects_tracked_operands_and_capture_before_writing",
+        "add_into_rejects_foreign_runtime_and_mismatched_destination_before_writing",
+        "every_eager_into_matches_its_allocating_form_and_rejects_before_writing",
+        "eager_into_rejects_a_real_operand_against_a_complex_destination_before_writing"
+      ],
+      "crates/tenferro-ad/tests/integration/eager_fixed_pivot_cross.rs": [
+        "take_axis_rows_cols_and_block_select_static_indices",
+        "take_block_backward_accumulates_to_source"
+      ],
+      "crates/tenferro-ad/tests/integration/eager_runtime_api.rs": [
+        "eager_runtime_constructors_return_typed_results",
+        "eager_runtime_replaces_eager_context_public_name",
+        "eager_runtime_grad_accumulation_keeps_slot_locked_through_update",
+        "eager_filled_constants_hold_the_value_and_take_no_gradient",
+        "eager_full_shares_the_concrete_scalar_conversion_and_checks_the_shape"
+      ],
+      "crates/tenferro-ad/tests/integration/eager_session_ad_contract.rs": [
+        "every_entry_point_rejects_a_foreign_operand_before_writing_gradients",
+        "runtime_membership_is_checked_before_the_scalar_seed_is_built",
+        "inactive_inputs_are_none_for_optional_forms_and_errors_otherwise",
+        "functional_gradients_compose_to_higher_order",
+        "backward_accumulates_until_cleared",
+        "seeded_backward_scales_by_the_seed_and_rejects_a_bad_seed_without_writing",
+        "value_extraction_borrows_copies_or_consumes",
+        "cross_runtime_copy_replaces_detach_into",
+        "engine_free_and_session_leaf_constructors_agree_on_host_tensors",
+        "the_session_lends_one_engine_for_concrete_work",
+        "no_grad_contract_regression_table_strict_and_optional",
+        "no_grad_allows_backward_accumulation_and_wins_over_capture_trace",
+        "no_grad_contract_holds_across_cache_warming_orders_and_tracked_seeds",
+        "recorded_grad_preserves_cross_leaf_dependency",
+        "no_grad_five_row_table_holds_in_both_cache_warming_orders",
+        "nested_no_grad_guards_keep_strict_and_optional_forms_value_only",
+        "no_grad_early_error_in_nested_guards_restores_recording",
+        "no_grad_backward_accumulates_from_an_empty_slot",
+        "no_grad_scope_is_the_calling_thread_across_session_callbacks"
+      ],
+      "crates/tenferro-ad/tests/integration/eager_tensor.rs": [
+        "eager_tensor_exposes_metadata_read_and_materialization_without_data_accessor",
+        "untracked_eager_transpose_is_exposed_as_borrowed_view_until_materialized",
+        "matrix_eager_input_uses_column_major_values",
+        "eager_slice_axis_and_builder_preserve_column_major_values",
+        "eager_concatenate_empty_reports_typed_validation_error",
+        "eager_reductions_and_reverse_validate_axes_before_ad_recording",
+        "eager_backward_seed_for_integer_scalar_does_not_call_float_analytic_ops",
+        "untracked_eager_intermediate_can_later_feed_tracked_ad",
+        "untracked_leaf_functional_vjp_requires_explicit_capture",
+        "eager_dot_general_with_conj_uses_untracked_fast_path",
+        "eager_dot_general_with_conj_validates_config_before_untracked_backend_dispatch",
+        "eager_scalar_scaling_matches_traced_dtype_semantics",
+        "eager_tensor_has_one_step_column_major_constructor",
+        "eager_gather_keeps_indices_integer_for_complex_operand",
+        "eager_index_select_keeps_indices_integer_for_complex_operand",
+        "eager_stack_trailing_axis_and_index_select_primal",
+        "eager_index_select_rejects_invalid_axis_and_position",
+        "eager_stack_rejects_empty_mismatched_shapes_and_invalid_axis",
+        "eager_index_select_repeated_positions_accumulates_grad",
+        "eager_x_squared_gradient_matches_finite_difference",
+        "eager_reduce_sum_squares_gradient_matches_finite_difference",
+        "reduce_sum_squares_none_reduces_all_axes_on_every_surface",
+        "eager_repeated_backward_accumulates_across_calls",
+        "eager_matmul_gradients_match_finite_difference",
+        "eager_exp_gradient_matches_primal",
+        "eager_fan_out_accumulates_gradient",
+        "eager_clear_grad_resets_only_one_leaf",
+        "eager_context_clear_grads_resets_all_live_leaves",
+        "eager_unrelated_backward_keeps_existing_leaf_grad",
+        "eager_tracks_grad_reports_leaf_state",
+        "eager_send_sync_contracts_compile",
+        "eager_context_and_tensor_are_backend_erased_public_types",
+        "eager_detach_cuts_one_gradient_path",
+        "eager_untracked_tensor_behaves_like_plain_tensor",
+        "eager_structural_primal_ops_transpose_and_reshape",
+        "eager_untracked_structural_ops_return_lazy_views",
+        "eager_tracked_structural_ops_return_lazy_views_and_backprop",
+        "eager_elementwise_primal_ops_div_abs_and_sin",
+        "eager_diagonal_primal_ops_extract_diag_and_tril",
+        "eager_reduction_primal_ops_reduce_prod",
+        "eager_reductions_distinguish_all_axes_from_empty_axes",
+        "eager_slice_primal",
+        "eager_untracked_slice_returns_lazy_view",
+        "eager_broadcast_in_dim_primal",
+        "eager_untracked_broadcast_in_dim_returns_lazy_view",
+        "eager_pad_primal",
+        "eager_reverse_primal",
+        "eager_concatenate_primal",
+        "eager_gather_primal",
+        "eager_dynamic_slice_primal",
+        "eager_conj_primal",
+        "eager_analytic_primal_ops_sign_log_sqrt_rsqrt_cos_tanh_expm1_log1p",
+        "eager_pow_maximum_and_minimum_primal",
+        "eager_select_primal",
+        "eager_embed_diag_and_triu_primal",
+        "eager_dynamic_slice_and_gather_clamp_out_of_range_starts_and_indices"
+      ],
+      "crates/tenferro-ad/tests/integration/eager_tensor/context_and_promotion.rs": [
+        "context_id_is_unique",
+        "same_context_true_for_shared_ctx",
+        "same_context_false_for_different_ctx",
+        "constant_from_creates_untracked_leaf",
+        "variable_from_creates_tracked_leaf",
+        "cross_context_add_rejected",
+        "cross_context_mul_rejected",
+        "cross_context_tracked_tensors_rejected",
+        "constant_from_can_cross_context",
+        "cross_runtime_detach_imports_an_untracked_leaf",
+        "cross_runtime_detach_keeps_the_source_differentiable",
+        "promote_i64_add_f64_eager",
+        "promote_i64_mul_c64_eager",
+        "clamp_promotes_all_three_operands_to_common_dtype",
+        "promote_f32_add_f64_eager",
+        "promote_same_dtype_no_conversion_penalty",
+        "mixed_add_semantic_jvp_vjp_promotes_f64_c64_and_f32_c32_in_both_orders",
+        "temporary_constants_before_mixed_promotion_retain_metadata_for_derivatives",
+        "temporary_exactified_concatenate_input_retains_metadata_for_vjp",
+        "mixed_concatenate_semantic_replay_promotes_inputs"
+      ],
+      "crates/tenferro-ad/tests/integration/empty_fold_ad.rs": [
+        "eager_and_traced_sum_over_empty_axis_agree",
+        "eager_and_traced_prod_over_empty_axis_agree"
+      ],
+      "crates/tenferro-ad/tests/integration/engine_eval.rs": [
+        "graph_execution_with_borrowed_inputs_preserves_caller_tensors",
+        "warm_up_runs_the_prepared_program_and_leaves_it_runnable"
+      ],
+      "crates/tenferro-ad/tests/integration/erfc_xlogy.rs": [
+        "erfc_values_symmetry_and_specials_on_all_surfaces_f64_and_f32",
+        "xlogy_values_broadcast_and_specials_on_all_surfaces_f64_and_f32",
+        "erfc_jvp_vjp_hvp_and_finite_differences_f64_and_f32",
+        "xlogy_jvp_vjp_and_finite_differences_against_both_partials_f64_and_f32",
+        "xlogy_zero_convention_gradients_avoid_nan_at_zero",
+        "erfc_large_argument_and_underflow_match_fixed_references",
+        "xlogy_broadcast_with_zero_lhs_preserves_shapes_in_jvp_and_vjp"
+      ],
+      "crates/tenferro-ad/tests/integration/extension_fusible_body_ad.rs": [
+        "spliced_body_keeps_the_ad_saved_value_another_consumer_needs",
+        "spliced_body_under_vjp_matches_the_boundary_gradient"
+      ],
+      "crates/tenferro-ad/tests/integration/extension_output_meta_validation.rs": [
+        "apply_eager_rejects_mismatched_shapes_on_cache_miss_and_cache_hit",
+        "apply_eager_rejects_wrong_dtype_multi_output_and_owner_fallback_mismatches",
+        "apply_eager_with_targeted_extension_in_session_rejects_wrong_shape_and_dtype"
+      ],
+      "crates/tenferro-ad/tests/integration/fallible_api.rs": [
+        "eager_public_tensor_accessors_are_fallible_source_contract",
+        "eager_axis_ops_validate_before_recording_source_contract",
+        "eager_runtime_lock_scopes_are_bounded_source_contract",
+        "eager_dot_general_surfaces_validate_config_before_dispatch_source_contract",
+        "traced_jvp_vjp_grad_return_typed_errors_for_inactive_inputs",
+        "traced_jvp_vjp_return_errors_for_symbolic_seed_tensors",
+        "eager_binary_methods_return_shape_errors",
+        "traced_filled_constants_differentiate_as_constants_and_reject_seed_roles"
+      ],
+      "crates/tenferro-ad/tests/integration/gpu_ad_tests.rs": [
+        "test_gpu_eager_backward_smoke",
+        "test_gpu_borrowed_reduce_sum_preserves_residency_and_gradient",
+        "test_gpu_borrowed_concat_gather_and_index_select_stay_resident",
+        "test_gpu_matmul_vjp",
+        "test_gpu_scale_real_and_scale_complex_match_cpu",
+        "test_gpu_eager_structural_reads_agree_on_a_strided_device_view",
+        "eager_op_f64_decode_add_host_cost_benchmark"
+      ],
+      "crates/tenferro-ad/tests/integration/gpu_composite_setup_hoisted.rs": [
+        "composites_transfer_nothing_and_allocate_only_results_in_steady_state"
+      ],
+      "crates/tenferro-ad/tests/integration/gpu_eager_borrowed_read_and_add_into.rs": [
+        "eager_into_on_compact_operands_allocates_nothing_and_launches_once",
+        "eager_into_reads_transposed_eager_views_correctly",
+        "eager_div_into_serves_complex_and_integer_dtypes"
+      ],
+      "crates/tenferro-ad/tests/integration/gpu_eager_chain_no_stream_drain.rs": [
+        "an_eager_chain_counts_no_stream_barrier_and_matches_the_cpu"
+      ],
+      "crates/tenferro-ad/tests/integration/gpu_eager_dlpack_leaf.rs": [
+        "an_imported_leaf_goes_through_backward_without_a_copy_and_is_released_after_it"
+      ],
+      "crates/tenferro-ad/tests/integration/gpu_eager_leaf_residual_retention.rs": [
+        "compact_cuda_leaves_and_residuals_are_retained_without_materialization"
+      ],
+      "crates/tenferro-ad/tests/integration/gpu_f32_fusion.rs": [
+        "test_f32_gpu_fusion_chain_e2e"
+      ],
+      "crates/tenferro-ad/tests/integration/gpu_nn_composites.rs": [
+        "test_gpu_composites_eager_values_and_gradients_match_cpu",
+        "test_gpu_softmax_nan_and_infinity_policy_matches_cpu",
+        "test_gpu_composites_traced_values_match_cpu",
+        "test_gpu_composites_concrete_session_matches_cpu",
+        "test_gpu_softplus_is_one_fused_launch_matching_the_composite",
+        "test_gpu_sigmoid_silu_gelu_gelu_tanh_are_one_fused_launch_matching_the_composite"
+      ],
+      "crates/tenferro-ad/tests/integration/gpu_strided_reads_in_place.rs": [
+        "transposed_reads_cost_what_compact_reads_cost_and_match_bit_for_bit",
+        "allocating_eager_ops_read_compact_eager_values_in_place",
+        "in_place_routes_keep_the_staged_results_on_edge_cases",
+        "offset_transposed_operands_on_the_strided_route_match_the_compact_copy"
+      ],
+      "crates/tenferro-ad/tests/integration/gpu_variant_fragments.rs": [
+        "backward_fragments_run_on_cuda_and_match_the_cpu"
+      ],
+      "crates/tenferro-ad/tests/integration/graph_compile.rs": [
+        "graph_compiler_compiles_without_backend",
+        "graph_compiler_default_inputs_use_concrete_extent_identity",
+        "graph_compiler_keeps_the_traced_placeholder_shape",
+        "graph_program_input_accessors_report_compiled_contract",
+        "graph_compiler_compiler_options_setter_updates_options",
+        "graph_compiler_compile_many_returns_multi_output_program",
+        "compile_puts_loss_and_gradients_in_one_program_with_parameters_first",
+        "vjp_many_with_a_placeholder_seed_compiles_once_and_reruns_with_new_seeds",
+        "jvp_with_a_placeholder_tangent_compiles_once_and_reruns_with_new_tangents",
+        "vjp_many_rejects_a_cotangent_that_is_neither_data_nor_a_placeholder"
+      ],
+      "crates/tenferro-ad/tests/integration/hvp.rs": [
+        "hvp_for_scalar_cubic",
+        "hvp_for_scalar_exp_sin",
+        "hvp_for_vector_exp_sum",
+        "hvp_for_quadratic_form",
+        "hvp_ror_quadratic_form"
+      ],
+      "crates/tenferro-ad/tests/integration/iterative_ad.rs": [
+        "eval_mid_loop_preserves_graph_connectivity",
+        "iterative_ad_gradient_matches_finite_diff",
+        "eval_all_evaluates_primal_and_gradient",
+        "graph_size_grows_linearly"
+      ],
+      "crates/tenferro-ad/tests/integration/kdv_pinn_end_to_end.rs": [
+        "kdv_residual_vanishes_on_exact_soliton",
+        "kdv_pinn_loss_gradients_run_and_match_finite_differences"
+      ],
+      "crates/tenferro-ad/tests/integration/memory_order_api.rs": [
+        "traced_tensor_col_major_constructor_preserves_shape_and_storage",
+        "traced_tensor_col_major_constructor_keeps_physical_order",
+        "tensor_col_major_constructor_is_the_facade_import_path"
+      ],
+      "crates/tenferro-ad/tests/integration/multi_input_traced.rs": [
+        "four_input_extension_vjp_emits_one_force_node_and_executes_once",
+        "many_jvp_and_vjp_cover_two_inputs_in_one_request",
+        "four_input_requests_use_one_transform_and_one_shared_derivative_graph",
+        "many_requests_preserve_unreachable_and_duplicate_policies",
+        "many_requests_cover_empty_and_seed_metadata_errors"
+      ],
+      "crates/tenferro-ad/tests/integration/nn_composites.rs": [
+        "activations_match_closed_forms_on_all_surfaces_f64",
+        "activations_match_closed_forms_f32_and_saturate_without_overflow",
+        "activation_infinities_and_nan_follow_the_documented_policy",
+        "activation_first_and_second_derivatives_at_zero_and_extremes",
+        "softplus_derivatives_at_zero_are_one_half_and_one_quarter",
+        "activations_reject_non_real_dtypes_on_every_surface",
+        "erf_gradient_and_second_derivative_match_closed_forms",
+        "erf_f32_gradient_uses_the_f32_scale",
+        "erf_rejects_complex_input_on_every_surface",
+        "compiled_cpu_region_with_erf_runs_unfused_with_correct_values",
+        "reduce_mean_values_identity_and_empty_policy",
+        "reduce_mean_gradient_is_one_over_count",
+        "softmax_family_matches_reference_on_all_surfaces",
+        "all_masked_slice_is_zero_or_neg_inf_with_a_finite_zero_gradient",
+        "unmasked_all_neg_inf_slice_follows_the_all_masked_policy",
+        "softmax_nan_and_pos_inf_poison_only_their_slice",
+        "softmax_over_an_empty_axis_returns_an_empty_result",
+        "softmax_gradient_matches_the_closed_form",
+        "softmax_validates_axis_dtype_and_mask",
+        "softmax_f32_matches_reference",
+        "softmax_row_direct_and_untracked_eager_reach_kernel_and_vjp_matches_ad",
+        "masked_softmax_ad_ignores_masked_cotangent_and_matches_row_vjp",
+        "layer_norm_and_rms_norm_match_reference_on_all_surfaces",
+        "norm_gradients_match_finite_differences_including_a_zero_variance_slice",
+        "eager_norm_validates_affine_runtime_before_dtype_and_axis",
+        "norm_row_direct_and_untracked_eager_reach_kernel_and_vjps_match_ad",
+        "norms_validate_eps_and_affine_parameters",
+        "take_along_axis_rows_columns_and_batches_match_numpy",
+        "take_along_axis_gradient_scatters_back_to_the_operand",
+        "take_along_axis_validates_shapes_and_dtypes",
+        "reduce_mean_covers_complex_dtypes_on_traced_and_session_surfaces",
+        "traced_composites_reject_symbolic_shapes_at_graph_build",
+        "typed_session_composites_match_the_erased_surface",
+        "fused_activations_refuse_a_tensor_from_another_runtime"
+      ],
+      "crates/tenferro-ad/tests/integration/norm_semantic_ops.rs": [
+        "every_surface_reaches_the_row_kernel_once_with_the_same_bits",
+        "backward_reaches_the_row_vjp_kernels_once",
+        "eager_backward_runs_one_input_and_one_parameter_vjp",
+        "higher_derivatives_match_finite_differences",
+        "eager_second_derivatives_match_the_trace",
+        "large_offset_layer_norm_vjp_matches_the_primitive_backward",
+        "large_offset_layer_norm_jvp_matches_the_primitive_forward",
+        "large_offset_layer_norm_jvp_of_vjp_matches_the_primitive",
+        "a_zero_variance_row_has_a_finite_gradient",
+        "eager_norms_validate_runtime_then_dtype_then_axis_then_eps"
+      ],
+      "crates/tenferro-ad/tests/integration/numpy_api.rs": [
+        "traced_add_uses_numpy_broadcasting_for_rank_padding_and_singletons",
+        "traced_tensor_methods_cover_core_elementwise_surface",
+        "traced_unary_methods_forward_to_distinct_primal_ops",
+        "traced_compare_returns_bool_and_where_select_accepts_bool_condition",
+        "eager_add_uses_numpy_broadcasting_for_rank_padding_and_singletons",
+        "eager_session_methods_cover_core_elementwise_surface",
+        "eager_tensor_methods_cover_conversion_matmul_and_extension_standard_op",
+        "eager_compare_returns_bool_and_where_select_accepts_bool_condition",
+        "tensor_add_uses_numpy_broadcasting_with_explicit_backend",
+        "tensor_extension_trait_exposes_initial_elementwise_methods",
+        "tensor_compare_returns_bool_and_where_select_accepts_bool_condition",
+        "typed_tensor_add_uses_numpy_broadcasting_with_explicit_backend",
+        "typed_tensor_extension_trait_exposes_initial_elementwise_methods",
+        "typed_tensor_compare_returns_bool_and_where_select_accepts_bool_condition"
+      ],
+      "crates/tenferro-ad/tests/integration/prepare_lowering_counts.rs": [
+        "a_second_prepare_of_the_same_graph_does_not_lower_again",
+        "clearing_the_prepared_cache_does_not_force_a_relowering_of_the_same_program",
+        "a_repeat_prepare_does_no_lowering_optimizing_hashing_or_structural_comparison",
+        "frozen_program_compiles_are_counted_at_the_compile_entry_only",
+        "runtime_prepares_are_counted_at_the_prepare_entry_for_misses_and_hits"
+      ],
+      "crates/tenferro-ad/tests/integration/primitive_ops.rs": [
+        "test_add",
+        "test_add_broadcast_scalar_plus_vector",
+        "test_mul",
+        "test_mul_broadcast_column_times_row",
+        "test_div_broadcast_vector_by_scalar",
+        "test_scale_real",
+        "test_scale_real_operator_overload",
+        "test_scale_real_i64_rounds_factor",
+        "test_pow_broadcast_vector_with_scalar_exponent",
+        "test_neg",
+        "traced_abs_of_complex_tensor_returns_real_tensor",
+        "test_dot_general",
+        "test_broadcast_reduce",
+        "test_transpose",
+        "test_reshape",
+        "traced_index_select_keeps_indices_integer_for_complex_operand",
+        "traced_stack_trailing_axis_and_index_select_feed_batched_dot_general",
+        "traced_index_select_rejects_invalid_axis_position_and_symbolic_shape",
+        "traced_stack_rejects_empty_mismatched_invalid_axis_and_symbolic_shapes",
+        "traced_stack_positive_axis_promotes_mixed_input_dtypes",
+        "test_run_many_traced",
+        "test_chained_ops"
+      ],
+      "crates/tenferro-ad/tests/integration/read_entry_parity.rs": [
+        "eager_and_traced_agree_on_a_borrowed_view_operand"
+      ],
+      "crates/tenferro-ad/tests/integration/record_eager_extension.rs": [
+        "recorded_selection_differentiates_with_frozen_indices_and_reuses_warm_programs",
+        "derivative_reading_the_primal_and_direct_replay_match_the_recorded_values",
+        "untracked_and_no_grad_calls_return_untracked_values_without_a_module",
+        "missing_rule_stays_a_typed_error_at_differentiation",
+        "invalid_calls_return_typed_errors_and_record_nothing",
+        "an_output_the_session_engine_cannot_consume_is_refused",
+        "jvp_marks_only_the_outputs_that_reach_the_root_active"
+      ],
+      "crates/tenferro-ad/tests/integration/runtime_execution.rs": [
+        "runtime_runs_compiled_single_output_program",
+        "runtime_runs_compiled_multi_output_program",
+        "checkpoint_uses_explicit_compiler_and_runtime",
+        "checkpoint_reuses_existing_cached_data_without_recompiling",
+        "checkpoint_gradient_runs_through_runtime",
+        "runtime_validates_runtime_bindings",
+        "runtime_rejects_invalid_ordered_inputs",
+        "a_default_bound_to_one_input_never_satisfies_another_input",
+        "runtime_cache_stats_are_separate_from_compiler_stats",
+        "runtime_cache_controls_are_available"
+      ],
+      "crates/tenferro-ad/tests/integration/semantic_extension.rs": [
+        "checked_requests_expose_no_raw_primal_value_slices",
+        "semantic_rule_traits_are_object_safe_and_registry_is_role_specific",
+        "semantic_linearize_validates_order_activity_residuals_and_builder_ownership",
+        "semantic_dispatch_rejects_effects_before_calling_rules",
+        "ad_context_owns_cloned_semantic_rule_sets_and_rejects_duplicate_inputs_atomically",
+        "semantic_transpose_and_primal_vjp_dispatch_run_identity_checked_access_assertions",
+        "semantic_dispatch_returns_typed_error_for_undeclared_primal_value_access"
+      ],
+      "crates/tenferro-ad/tests/integration/semantic_rule_set_subprogram.rs": [
+        "subprogram_transpose_matches_hand_written_transpose_f64",
+        "subprogram_transpose_matches_hand_written_transpose_c64",
+        "derived_transpose_is_differentiable_again",
+        "missing_rule_inside_the_subprogram_names_the_family",
+        "inactive_inputs_get_no_cotangent_ops"
+      ],
+      "crates/tenferro-ad/tests/integration/semantic_transform.rs": [
+        "semantic_jvp_appends_ordered_tangent_inputs_and_returns_only_tangents",
+        "semantic_vjp_accumulates_repeated_input_cotangents",
+        "semantic_vjp_falls_back_to_linearize_then_transpose_explicitly",
+        "semantic_activity_is_ordered_typed_and_preserves_inactive_values",
+        "semantic_core_jvp_linearizes_product_rule_and_accumulates_terms",
+        "semantic_core_vjp_applies_hermitian_product_rule_and_accumulates_aliases",
+        "semantic_core_transpose_jvp_and_vjp_use_forward_and_inverse_permutations",
+        "semantic_core_reshape_and_reduce_sum_transpose_restore_input_shapes",
+        "semantic_core_reduce_sum_squares_jvp_and_vjp_apply_twice_the_input",
+        "empty_norm_axis_statistics_have_zero_derivatives",
+        "broadcast_vjp_rejects_out_of_bounds_dims",
+        "broadcast_vjp_rejects_invalid_dim_count_and_duplicates",
+        "broadcast_vjp_accepts_identity_dims",
+        "broadcast_vjp_accepts_permuted_dims",
+        "semantic_core_broadcast_vjp_reduces_inserted_and_singleton_axes",
+        "semantic_core_self_adjoint_structural_ops_reapply_their_payloads",
+        "semantic_core_analytic_unary_rules_support_real_and_complex_jvp_vjp",
+        "semantic_core_div_f32_denominator_derivatives_avoid_squaring_extreme_values",
+        "semantic_core_div_c32_denominator_derivatives_avoid_squaring_extreme_values",
+        "eager_div_c32_denominator_derivatives_avoid_squaring_extreme_values",
+        "semantic_core_div_f64_extreme_denominator_both_operands_active",
+        "semantic_core_div_c64_extreme_denominator_both_operands_active",
+        "semantic_core_div_jvp_vjp_handle_broadcast_and_hermitian_coefficients",
+        "semantic_core_pow_abs_sign_and_select_follow_activity_and_dtype_contracts",
+        "semantic_core_dot_general_supports_ordered_jvp_and_hermitian_vjp",
+        "semantic_core_complex_sign_jvp_executes_numerically",
+        "semantic_core_dot_general_jvp_and_vjp_execute_numerically",
+        "semantic_core_extrema_split_ties_and_clamp_routes_active_values",
+        "semantic_core_maximum_jvp_and_vjp_execute_with_balanced_ties",
+        "semantic_core_extrema_vjp_zeroes_masked_gradient_for_non_finite_cotangent",
+        "semantic_core_clamp_vjp_zeroes_clamped_gradient_for_non_finite_cotangent",
+        "semantic_core_nonlinear_reductions_transform_product_and_balanced_extrema",
+        "semantic_core_reduce_prod_handles_zero_multiplicity_numerically",
+        "semantic_core_reduce_max_balances_ties_numerically",
+        "semantic_core_rem_jvp_and_vjp_match_a_finite_difference",
+        "semantic_core_rem_stays_inactive_for_integer_dtypes",
+        "semantic_core_discrete_ops_are_explicitly_inactive",
+        "semantic_core_slice_pad_and_concatenate_transform_structurally",
+        "semantic_core_strided_slice_jvp_and_vjp_execute_numerically",
+        "semantic_core_concatenate_jvp_zero_fills_and_vjp_splits_numerically",
+        "semantic_core_pad_jvp_and_vjp_execute_numerically",
+        "semantic_core_gather_and_scatter_jvp_vjp_execute_numerically",
+        "semantic_core_dynamic_slice_and_update_jvp_vjp_execute_numerically",
+        "semantic_core_dynamic_truncate_and_pad_to_match_execute_jvp_vjp",
+        "semantic_program_transforms_use_activity_keyed_collision_checked_cache",
+        "semantic_program_transform_cache_reuses_bound_programs_without_stale_bindings",
+        "dynamic_update_vjp_accepts_a_symbolically_declared_bound_update",
+        "semantic_core_gather_dynamic_slice_sizes_jvp_vjp_execute_numerically",
+        "unequal_rank_add_vjp_reduces_every_broadcast_axis"
+      ],
+      "crates/tenferro-ad/tests/integration/shape_inference.rs": [
+        "test_add_broadcasts_trivially",
+        "test_add_and_mul_preserve_tensor_shape_under_scalar_broadcast",
+        "test_add_infers_non_scalar_broadcast_shape",
+        "test_mul_infers_non_scalar_broadcast_shape",
+        "test_transpose_applies_perm",
+        "test_reshape_uses_to_shape",
+        "test_broadcast_in_dim_uses_shape",
+        "test_reduce_sum_removes_axes",
+        "test_dot_general_canonical",
+        "test_shape_of_returns_scalar",
+        "test_shared_passthrough_shape_rules_cover_remaining_elementwise_ops",
+        "test_structural_indexing_and_dynamic_shapes",
+        "dynamic_truncate_extent_is_upper_bound_on_truncated_axis",
+        "gather_dynamic_slice_sizes_uses_shape_source_input"
+      ],
+      "crates/tenferro-ad/tests/integration/shape_of.rs": [
+        "shape_of_returns_axis_size",
+        "shape_of_grad_is_zero"
+      ],
+      "crates/tenferro-ad/tests/integration/signed_axes.rs": [
+        "negative_axes_equal_rank_minus_one_on_the_eager_layer"
+      ],
+      "crates/tenferro-ad/tests/integration/softmax_semantic_ops.rs": [
+        "every_surface_reaches_the_row_kernel_once_with_the_same_bits",
+        "gradient_matches_the_masked_form_and_finite_differences",
+        "jvp_and_second_derivative_match_finite_differences",
+        "eager_softmax_validates_runtime_then_dtype_then_axis",
+        "every_masked_surface_reaches_the_row_kernel_once_with_the_same_bits",
+        "backward_reaches_the_row_vjp_kernel_once",
+        "masked_and_unmasked_higher_derivatives_match_finite_differences",
+        "masked_softmax_rejects_a_bad_mask"
+      ],
+      "crates/tenferro-ad/tests/integration/staging_surface_contract.rs": [
+        "ad_does_not_import_or_construct_runtime_execution_staging"
+      ],
+      "crates/tenferro-ad/tests/integration/subprogram_ad.rs": [
+        "macro:$name@line590",
+        "sub_program_transforms_are_cached_in_the_context",
+        "sub_program_transforms_are_cached_in_the_context"
+      ],
+      "crates/tenferro-ad/tests/integration/sym_dim.rs": [
+        "reshape_sym_uses_symbolic_input_axes",
+        "reshape_sym_supports_mixed_usize_arithmetic",
+        "reshape_sym_rejects_symbolic_dims_from_another_tensor",
+        "sym_dim_sub_and_div_operators",
+        "sym_dim_sub_operator",
+        "sym_dim_usize_lhs_operators",
+        "sym_dim_usize_sub_and_div_lhs",
+        "sym_dim_min_max_methods",
+        "reshape_sym_graph_reuse_with_different_shapes"
+      ],
+      "crates/tenferro-ad/tests/integration/symbolic_broadcast_fusion.rs": [
+        "symbolic_and_fixed_shape_tanh_vjp_plan_the_same_regions",
+        "symbolic_tanh_vjp_prepared_at_two_extents_matches_fixed_shape",
+        "symbolic_one_like_rules_match_fixed_shape_control"
+      ],
+      "crates/tenferro-ad/tests/integration/symbolic_grad.rs": [
+        "grad_of_sum_of_squares_against_symbolic_input",
+        "grad_evaluates_with_different_shapes_from_same_symbolic_graph",
+        "grad_of_dot_product_against_two_symbolic_inputs",
+        "grad_with_concrete_shape_placeholder",
+        "grad_embed_diag_shifted_axis_restores_input_layout",
+        "derivative_of_a_bound_symbolic_input_keeps_symbolic_extents",
+        "grad_of_a_broadcast_singleton_bound_symbolic_input_matches_the_reduction"
+      ],
+      "crates/tenferro-ad/tests/integration/symbolic_input.rs": [
+        "identity_on_symbolic_input_rank_1",
+        "addition_of_two_symbolic_inputs",
+        "matrix_symbolic_input_uses_column_major_values",
+        "same_symbolic_graph_reused_with_different_shapes",
+        "concrete_shape_placeholder_accepts_exact_shape",
+        "mixed_graph_static_and_placeholder_inputs",
+        "eval_with_empty_bindings_behaves_like_eval_for_all_static_graph",
+        "concrete_placeholder_is_concrete_shape_true",
+        "symbolic_placeholder_is_concrete_shape_false",
+        "from_tensor_symbolic_shape_drops_shape_but_keeps_data"
+      ],
+      "crates/tenferro-ad/tests/integration/symbolic_structural_vjp.rs": [
+        "concatenate_vjp_splits_symbolic_lengths_on_every_axis",
+        "concatenate_vjp_handles_an_empty_axis_that_is_not_concatenated",
+        "concatenate_vjp_accepts_partly_symbolic_lengths",
+        "one_symbolic_concatenate_vjp_program_serves_several_lengths",
+        "concatenate_vjp_follows_a_length_known_only_as_a_bound",
+        "symbolic_concatenate_vjp_can_be_differentiated_again",
+        "slice_vjp_pads_to_symbolic_lengths",
+        "pad_vjp_crops_symbolic_lengths",
+        "pad_vjp_with_interior_padding_still_needs_concrete_lengths",
+        "dynamic_update_slice_vjp_reads_symbolic_update_lengths",
+        "slice_vjp_follows_bounded_lengths",
+        "pad_vjp_follows_bounded_lengths",
+        "concatenate_vjp_follows_bounded_lengths_of_a_matrix",
+        "concatenate_vjp_gives_each_input_its_own_dtype",
+        "dynamic_update_slice_vjp_follows_a_bounded_operand",
+        "dynamic_update_slice_vjp_follows_a_bounded_update"
+      ],
+      "crates/tenferro-ad/tests/integration/unification_retirement_contract.rs": [
+        "tidu_is_confined_to_the_walk_module_of_the_semantic_transform"
+      ],
+      "crates/tenferro-ad/tests/jvp_pool_allocs.rs": [
+        "warm_jvp_by_variants_never_allocates_tensor_buffers_outside_pool"
+      ],
+      "crates/tenferro-ad/tests/light_entry_allocs.rs": [
+        "warm_exp_chain_light_entry_has_zero_cap_zero_inj_and_zero_per_op_allocs"
+      ],
+      "crates/tenferro-ad/tests/node_cost.rs": [
+        "warm_backward_gradient_is_deterministic",
+        "node_cost_report"
+      ],
+      "crates/tenferro-ad/tests/prelude.rs": [
+        "prelude_calls_traced_ad_operation"
+      ],
+      "crates/tenferro-linalg/src/ad/rules/solve/tests.rs": [
+        "adjoint_lu_solve_flags_preserve_mixed_complex_adjoint_cases"
+      ],
+      "crates/tenferro-linalg/src/ad/rules/support/tests.rs": [
+        "one_like_fixed_uses_semantic_constant_not_analytic_shortcut",
+        "identity_matrix_fixed_uses_semantic_constant_not_analytic_shortcut",
+        "symbolic_leading_selector_broadcasts_scalar_constants_once",
+        "scale_constant_helpers_reject_integer_and_bool_without_emitting_any_op"
+      ],
+      "crates/tenferro-linalg/src/ad/rules/tests.rs": [
+        "svd_linearize_emits_s_inv_only_when_u_or_wide_vt_complement_is_active",
+        "svd_linearize_zero_derivative_eps_injects_no_hidden_epsilon_and_runtime_rejects_zero",
+        "svd_and_eigh_linearize_broadcast_spectrum_without_primary_dot_general",
+        "symbolic_eigh_and_svd_jvp_vjp_match_exact_analytical_derivatives"
+      ],
+      "crates/tenferro-linalg/src/ad/semantic/tests.rs": [
+        "fragment_embed_diag_copies_the_input_axis_before_insertion",
+        "fragment_shapes_reject_inconsistent_ranks_and_batch_axes",
+        "fragment_pad_rejects_invalid_ranks_extents_and_overflow",
+        "fragment_pad_applies_signed_edges_after_symbolic_stretching",
+        "positive_pad_transposes_to_a_single_strided_slice",
+        "cropped_pad_transpose_restores_missing_entries_and_handles_empty_axes",
+        "recorded_broadcast_prefers_primal_shape_source_over_rank_compatible_data_input",
+        "linalg_residual_mask_declares_all_inputs_and_outputs",
+        "residual_mask_for_op_matches_every_linalg_op_variant",
+        "semantic_linear_transpose_never_references_undeclared_primals_concrete_and_symbolic"
+      ],
+      "crates/tenferro-linalg/src/ad/support/tests.rs": [
+        "manifest_internal_mapping_covers_linalg_op_variants",
+        "helper_routes_cover_all_rule_statuses",
+        "support_entry_helper_preserves_manifest_fields"
+      ]
+    },
+    "old_tenferro_ad_commit": "c86b7f13d505f183db97e896f4cf1eb9f6f41641",
+    "old_tenferro_linalg_ad_commit": "ec5bba99d9d6d0fc5ecb98dfe62b1576753c28dd",
+    "pathspecs": [
+      "crates/tenferro-ad/**/*.rs",
+      "crates/tenferro-linalg/src/ad/**/*.rs"
+    ],
+    "test_count": 868
+  },
+  "schema_version": 1
+}
