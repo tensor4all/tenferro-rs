@@ -243,7 +243,7 @@ def generate_dot(
         "digraph workspace {",
         "    rankdir=TB;",
         "    compound=true;",
-        "    splines=ortho;",
+        "    splines=polyline;",
         "    outputorder=edgesfirst;",
         '    bgcolor="#ffffff";',
         "    margin=0;",
