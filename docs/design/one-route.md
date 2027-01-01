@@ -327,7 +327,10 @@ checked against the frozen `docs/design/one-route-stage2/capabilities.json`.
 Host kernels run through `strided-kernel` plans and traversal with the CPU
 `Exec` token; `dynamic_truncate` declares a `Deferred` output and allocates once
 when the scalar size is known. The ops are native only for a host compact
-overwrite; non-compact and combine destinations are staged by the entry.
+overwrite; non-compact and combine destinations are staged by the entry. The
+60 ns paired overhead harnesses are
+`crates/tenferro-ops/examples/structural_cpu_overhead_gate.rs` and
+`crates/tenferro-ops/examples/indexing_cpu_overhead_gate.rs`.
 
 ## Stage 2 T7: reductions, softmax and norm rows
 
@@ -351,7 +354,11 @@ non-compact and combine destinations are staged by the entry and committed by
 the core combine kernel. The support inventory generated from `Op::support` is
 checked against the frozen `docs/design/one-route-stage2/capabilities.json`
 (86 names with T4, T5 and T6). The old CPU behaviour and tolerances are ported unchanged;
-the owner's separate softmax-row work (#3474/#3476) is not part of this step.
+the owner's separate softmax-row work (#3474/#3476) is not part of this step. The
+60 ns paired overhead harnesses are
+`crates/tenferro-ops/examples/reduce_cpu_overhead_gate.rs`,
+`crates/tenferro-ops/examples/softmax_cpu_overhead_gate.rs` and
+`crates/tenferro-ops/examples/norm_cpu_overhead_gate.rs`.
 
 ## Stage 2 T6: contractions
 
