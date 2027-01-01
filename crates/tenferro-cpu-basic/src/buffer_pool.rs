@@ -16,7 +16,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fmt;
 use std::mem::{ManuallyDrop, MaybeUninit};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use hostbuf::{Buffer as HostBuffer, Pool as HostPool, Stats as HostPoolStats, UninitBuffer};
 use num_complex::{Complex32, Complex64};
@@ -103,17 +103,27 @@ pub(crate) fn page_size() -> usize {
     })
 }
 
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn hugepage_range(base: usize, len: usize, page: usize) -> Option<(usize, usize)> {
+    if len == 0 || page == 0 {
+        return None;
+    }
+    let end = base.checked_add(len)?;
+    let start = base.checked_add(page - 1)? & !(page - 1);
+    let aligned_end = end & !(page - 1);
+    (aligned_end > start).then_some((start, aligned_end))
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn madvise_hugepage(bytes: &mut [MaybeUninit<u8>]) {
     let page = page_size();
     let base = bytes.as_mut_ptr() as usize;
-    let start = base & !(page - 1);
-    let end = (base + bytes.len() + page - 1) & !(page - 1);
-    if end > start {
-        // SAFETY: `madvise` only advises the kernel about this mapped range.
-        let _ =
-            unsafe { libc::madvise(start as *mut libc::c_void, end - start, libc::MADV_HUGEPAGE) };
-    }
+    let Some((start, end)) = hugepage_range(base, bytes.len(), page) else {
+        return;
+    };
+    // SAFETY: `madvise` only advises the kernel about this mapped range, and
+    // `hugepage_range` keeps the whole range inside this allocation's pages.
+    let _ = unsafe { libc::madvise(start as *mut libc::c_void, end - start, libc::MADV_HUGEPAGE) };
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -163,18 +173,6 @@ pub struct BufferPool {
 
 struct SharedPool {
     pool: HostPool,
-    /// Serializes checkouts while `pool_acquire_uninit` reads the misses
-    /// counter before and after its checkout, so the delta identifies that
-    /// checkout rather than a concurrent thread's.
-    acquire_lock: Mutex<()>,
-}
-
-impl SharedPool {
-    fn lock_acquire(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.acquire_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
 }
 
 impl fmt::Debug for SharedPool {
@@ -345,7 +343,11 @@ macro_rules! impl_pool_scalar {
                 pool: &BufferPool,
                 len: usize,
             ) -> crate::Result<UninitStorage<Self>> {
-                let _acquire = pool.state.lock_acquire();
+                // hostbuf 0.1.1 exposes no per-checkout reuse flag, so compare
+                // the shared misses counter around this checkout. A concurrent
+                // miss can make a reused checkout look fresh (a redundant but
+                // safe touch), while a fresh checkout always observes its own
+                // miss increment and is never treated as reused.
                 let misses_before = pool.state.pool.stats().misses();
                 match pool
                     .state
@@ -379,7 +381,6 @@ macro_rules! impl_pool_scalar {
                 if len == 0 {
                     return Vec::new();
                 }
-                let _acquire = pool.state.lock_acquire();
                 match pool.state.pool.acquire_vec_filled(len, Self::pool_zero()) {
                     Ok(buffer) => buffer,
                     Err(_) => vec![Self::pool_zero(); len],
@@ -437,7 +438,6 @@ impl BufferPool {
         Self {
             state: Arc::new(SharedPool {
                 pool: HostPool::new(max_retained_capacity_bytes),
-                acquire_lock: Mutex::new(()),
             }),
         }
     }
@@ -599,7 +599,6 @@ impl BufferPool {
         if cap == 0 {
             return Vec::new();
         }
-        let _acquire = self.state.lock_acquire();
         match self.state.pool.acquire_vec::<T>(cap) {
             Ok(buffer) => buffer,
             Err(_) => Vec::with_capacity(cap),

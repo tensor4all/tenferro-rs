@@ -189,6 +189,14 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
     /// spanning nodes places each worker's pages on the worker's own node.
     /// When the selected mode asks for it, `madvise(MADV_HUGEPAGE)` is
     /// applied before the touch.
+    ///
+    /// Only one byte per OS page intersecting the allocation is written: that
+    /// is enough to fault the page mapping, while the kernel fills the rest.
+    /// This assumes the kernel later partitions its output across the same
+    /// participants in the same contiguous ranges as `for_ranges`; kernels
+    /// whose output partitioning differs (for example light-kernel map or
+    /// broadcast, or a blocked `dot_general`) may fault some pages on another
+    /// thread, so first-touch placement is best effort for those paths.
     pub fn touch_fresh_pages(&mut self, exec: &mut threadteam::Exec<'_>) {
         let Some(storage) = self.storage.as_mut() else {
             return;
@@ -210,10 +218,15 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
         let bytes = storage.as_bytes_mut();
         let len = bytes.len();
         let page = crate::buffer_pool::page_size();
-        let pages = len.div_ceil(page);
+        let base_addr = bytes.as_mut_ptr() as usize;
+        let first_page = base_addr & !(page - 1);
+        let end_addr = base_addr.saturating_add(len);
+        let last_page = end_addr.saturating_add(page - 1) & !(page - 1);
+        let pages = last_page.saturating_sub(first_page) / page;
         if pages == 0 {
             return;
         }
+        let offset_in_page = base_addr - first_page;
         #[derive(Clone, Copy)]
         struct SyncPtr(*mut MaybeUninit<u8>);
         // SAFETY: the pages are partitioned across the tasks; each task writes
@@ -232,7 +245,11 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
         exec.reborrow()
             .for_ranges(pages, NonZeroUsize::MIN, move |range| {
                 for page_index in range {
-                    let offset = page_index * page;
+                    let offset = if page_index == 0 {
+                        0
+                    } else {
+                        page_index * page - offset_in_page
+                    };
                     // SAFETY: `offset < len` for every page in `0..pages`, and
                     // each offset belongs to exactly one task's range.
                     unsafe { base.touch(offset) };
