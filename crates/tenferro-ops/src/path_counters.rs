@@ -7,6 +7,15 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Snapshot of `Map` and contraction dispatch path counts.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_route_ops::path_counters::PathCounts;
+///
+/// let counts = PathCounts::default();
+/// assert_eq!(counts.map_direct, 0);
+/// ```
 #[cfg(feature = "path-counters")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PathCounts {
@@ -30,6 +39,15 @@ static MATMUL_COMPACT_KEY: AtomicU64 = AtomicU64::new(0);
 static CONTRACTION_GENERAL_KEY: AtomicU64 = AtomicU64::new(0);
 
 /// Resets all path counters to zero.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_route_ops::path_counters::{reset, snapshot};
+///
+/// reset();
+/// assert_eq!(snapshot().map_direct, 0);
+/// ```
 #[cfg(feature = "path-counters")]
 pub fn reset() {
     MAP_DIRECT.store(0, Ordering::Relaxed);
@@ -39,6 +57,16 @@ pub fn reset() {
 }
 
 /// Returns a snapshot of all path counters.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_route_ops::path_counters::{reset, snapshot};
+///
+/// reset();
+/// let counts = snapshot();
+/// assert_eq!(counts.matmul_compact_key, 0);
+/// ```
 #[cfg(feature = "path-counters")]
 pub fn snapshot() -> PathCounts {
     PathCounts {

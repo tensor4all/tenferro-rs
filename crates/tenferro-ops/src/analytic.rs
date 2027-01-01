@@ -6,7 +6,7 @@ use std::mem::MaybeUninit;
 
 use num_complex::{Complex32, Complex64};
 
-use tenferro_core::tensor::DType;
+use tenferro_core::{op::Error, tensor::DType};
 
 use crate::map::UnaryOp;
 
@@ -343,6 +343,69 @@ pub(crate) fn simd_unary<T: Copy + Send + Sync + 'static>(
         }
     } else {
         false
+    }
+}
+
+/// Dispatches real analytic and activation operations onto a caller-supplied
+/// monomorphized runner so `UnaryOp` is resolved once per call outside the
+/// per-element loop.
+pub(crate) trait RealUnaryRunner<T: RealAnalyticElem> {
+    fn run_scalar<F: Fn(T) -> T + Send + Sync>(self, f: F) -> Result<(), Error>;
+    fn run_simd<F: Fn(T) -> T + Send + Sync>(self, op: UnaryOp, f: F) -> Result<(), Error>;
+}
+
+/// Dispatches complex analytic operations onto a caller-supplied monomorphized
+/// runner so `UnaryOp` is resolved once per call outside the per-element loop.
+pub(crate) trait ComplexUnaryRunner<T: AnalyticElem> {
+    fn run_scalar<F: Fn(T) -> T + Send + Sync>(self, f: F) -> Result<(), Error>;
+}
+
+/// Resolves a real analytic or activation [`UnaryOp`] to its scalar and SIMD
+/// entry points once per call.
+#[inline]
+pub(crate) fn dispatch_real_unary<T: RealAnalyticElem, R: RealUnaryRunner<T>>(
+    op: UnaryOp,
+    runner: R,
+) -> Result<(), Error> {
+    match op {
+        UnaryOp::Sqrt => runner.run_scalar(T::sqrt),
+        UnaryOp::Rsqrt => runner.run_scalar(T::rsqrt),
+        UnaryOp::Exp => runner.run_simd(op, T::exp),
+        UnaryOp::Log => runner.run_simd(op, T::log),
+        UnaryOp::Expm1 => runner.run_simd(op, T::expm1),
+        UnaryOp::Log1p => runner.run_simd(op, T::log1p),
+        UnaryOp::Erf => runner.run_simd(op, T::erf),
+        UnaryOp::Erfc => runner.run_simd(op, T::erfc),
+        UnaryOp::Sin => runner.run_simd(op, T::sin),
+        UnaryOp::Cos => runner.run_simd(op, T::cos),
+        UnaryOp::Tanh => runner.run_simd(op, T::tanh),
+        UnaryOp::Sigmoid => runner.run_simd(op, T::sigmoid),
+        UnaryOp::Silu => runner.run_simd(op, T::silu),
+        UnaryOp::Softplus => runner.run_simd(op, T::softplus),
+        UnaryOp::Gelu => runner.run_simd(op, T::gelu),
+        UnaryOp::GeluTanh => runner.run_simd(op, T::gelu_tanh),
+        _ => Err(Error::Unsupported),
+    }
+}
+
+/// Resolves a complex analytic [`UnaryOp`] to its scalar entry point once per
+/// call.
+#[inline]
+pub(crate) fn dispatch_complex_unary<T: AnalyticElem, R: ComplexUnaryRunner<T>>(
+    op: UnaryOp,
+    runner: R,
+) -> Result<(), Error> {
+    match op {
+        UnaryOp::Exp => runner.run_scalar(T::exp),
+        UnaryOp::Log => runner.run_scalar(T::log),
+        UnaryOp::Expm1 => runner.run_scalar(T::expm1),
+        UnaryOp::Log1p => runner.run_scalar(T::log1p),
+        UnaryOp::Sin => runner.run_scalar(T::sin),
+        UnaryOp::Cos => runner.run_scalar(T::cos),
+        UnaryOp::Tanh => runner.run_scalar(T::tanh),
+        UnaryOp::Sqrt => runner.run_scalar(T::sqrt),
+        UnaryOp::Rsqrt => runner.run_scalar(T::rsqrt),
+        _ => Err(Error::Unsupported),
     }
 }
 

@@ -6,7 +6,10 @@ use num_complex::{Complex32, Complex64};
 use num_traits::Zero;
 use strided_kernel::{KernelStorageElement, StridedError, StridedView, StridedViewMut};
 
-use crate::analytic::{xlogy, AnalyticElem, PowElem, RealAnalyticElem};
+use crate::analytic::{
+    dispatch_complex_unary, dispatch_real_unary, xlogy, AnalyticElem, ComplexUnaryRunner, PowElem,
+    RealAnalyticElem, RealUnaryRunner,
+};
 use crate::host::{
     map_strided, read, with_host_exec, write_contiguous_target, write_target, Buf, OperandSpec,
 };
@@ -1275,128 +1278,51 @@ fn run_analytic_unary(
     conj: bool,
     y: &mut Target<'_>,
 ) -> Result<(), Error> {
-    macro_rules! real_arm {
-        ($ty:ty) => {
-            match op {
-                UnaryOp::Sqrt => {
-                    run_unary_fn::<$ty, $ty, _>(e, input, y, <$ty as AnalyticElem>::sqrt)
-                }
-                UnaryOp::Rsqrt => {
-                    run_unary_fn::<$ty, $ty, _>(e, input, y, <$ty as AnalyticElem>::rsqrt)
-                }
-                UnaryOp::Exp => {
-                    run_real_simd_analytic::<$ty, _>(e, op, input, y, <$ty as AnalyticElem>::exp)
-                }
-                UnaryOp::Log => {
-                    run_real_simd_analytic::<$ty, _>(e, op, input, y, <$ty as AnalyticElem>::log)
-                }
-                UnaryOp::Expm1 => {
-                    run_real_simd_analytic::<$ty, _>(e, op, input, y, <$ty as AnalyticElem>::expm1)
-                }
-                UnaryOp::Log1p => {
-                    run_real_simd_analytic::<$ty, _>(e, op, input, y, <$ty as AnalyticElem>::log1p)
-                }
-                UnaryOp::Erf => run_real_simd_analytic::<$ty, _>(
-                    e,
-                    op,
-                    input,
-                    y,
-                    <$ty as RealAnalyticElem>::erf,
-                ),
-                UnaryOp::Erfc => run_real_simd_analytic::<$ty, _>(
-                    e,
-                    op,
-                    input,
-                    y,
-                    <$ty as RealAnalyticElem>::erfc,
-                ),
-                UnaryOp::Sin => {
-                    run_real_simd_analytic::<$ty, _>(e, op, input, y, <$ty as AnalyticElem>::sin)
-                }
-                UnaryOp::Cos => {
-                    run_real_simd_analytic::<$ty, _>(e, op, input, y, <$ty as AnalyticElem>::cos)
-                }
-                UnaryOp::Tanh => {
-                    run_real_simd_analytic::<$ty, _>(e, op, input, y, <$ty as AnalyticElem>::tanh)
-                }
-                UnaryOp::Sigmoid => run_real_simd_analytic::<$ty, _>(
-                    e,
-                    op,
-                    input,
-                    y,
-                    <$ty as RealAnalyticElem>::sigmoid,
-                ),
-                UnaryOp::Silu => run_real_simd_analytic::<$ty, _>(
-                    e,
-                    op,
-                    input,
-                    y,
-                    <$ty as RealAnalyticElem>::silu,
-                ),
-                UnaryOp::Softplus => run_real_simd_analytic::<$ty, _>(
-                    e,
-                    op,
-                    input,
-                    y,
-                    <$ty as RealAnalyticElem>::softplus,
-                ),
-                UnaryOp::Gelu => run_real_simd_analytic::<$ty, _>(
-                    e,
-                    op,
-                    input,
-                    y,
-                    <$ty as RealAnalyticElem>::gelu,
-                ),
-                UnaryOp::GeluTanh => run_real_simd_analytic::<$ty, _>(
-                    e,
-                    op,
-                    input,
-                    y,
-                    <$ty as RealAnalyticElem>::gelu_tanh,
-                ),
-                _ => Err(Error::Unsupported),
-            }
-        };
+    struct RealRunner<'a, 'b, 'c, 'd> {
+        e: &'a mut Execution<'b>,
+        input: View<'c>,
+        y: &'a mut Target<'d>,
     }
-    macro_rules! complex_arm {
-        ($ty:ty) => {
-            match op {
-                UnaryOp::Exp => {
-                    run_unary_conj::<$ty, $ty, _>(e, input, conj, y, <$ty as AnalyticElem>::exp)
-                }
-                UnaryOp::Log => {
-                    run_unary_conj::<$ty, $ty, _>(e, input, conj, y, <$ty as AnalyticElem>::log)
-                }
-                UnaryOp::Expm1 => {
-                    run_unary_conj::<$ty, $ty, _>(e, input, conj, y, <$ty as AnalyticElem>::expm1)
-                }
-                UnaryOp::Log1p => {
-                    run_unary_conj::<$ty, $ty, _>(e, input, conj, y, <$ty as AnalyticElem>::log1p)
-                }
-                UnaryOp::Sin => {
-                    run_unary_conj::<$ty, $ty, _>(e, input, conj, y, <$ty as AnalyticElem>::sin)
-                }
-                UnaryOp::Cos => {
-                    run_unary_conj::<$ty, $ty, _>(e, input, conj, y, <$ty as AnalyticElem>::cos)
-                }
-                UnaryOp::Tanh => {
-                    run_unary_conj::<$ty, $ty, _>(e, input, conj, y, <$ty as AnalyticElem>::tanh)
-                }
-                UnaryOp::Sqrt => {
-                    run_unary_conj::<$ty, $ty, _>(e, input, conj, y, <$ty as AnalyticElem>::sqrt)
-                }
-                UnaryOp::Rsqrt => {
-                    run_unary_conj::<$ty, $ty, _>(e, input, conj, y, <$ty as AnalyticElem>::rsqrt)
-                }
-                _ => Err(Error::Unsupported),
-            }
-        };
+
+    impl<T: RealAnalyticElem + Element + KernelStorageElement> RealUnaryRunner<T>
+        for RealRunner<'_, '_, '_, '_>
+    {
+        #[inline]
+        fn run_scalar<F: Fn(T) -> T + Send + Sync>(self, f: F) -> Result<(), Error> {
+            run_unary_fn::<T, T, _>(self.e, self.input, self.y, f)
+        }
+
+        #[inline]
+        fn run_simd<F: Fn(T) -> T + Send + Sync>(self, op: UnaryOp, f: F) -> Result<(), Error> {
+            run_real_simd_analytic::<T, _>(self.e, op, self.input, self.y, f)
+        }
     }
+
+    struct ComplexRunner<'a, 'b, 'c, 'd> {
+        e: &'a mut Execution<'b>,
+        input: View<'c>,
+        conj: bool,
+        y: &'a mut Target<'d>,
+    }
+
+    impl<T: AnalyticElem + Element + KernelStorageElement + ConjElem> ComplexUnaryRunner<T>
+        for ComplexRunner<'_, '_, '_, '_>
+    {
+        #[inline]
+        fn run_scalar<F: Fn(T) -> T + Send + Sync>(self, f: F) -> Result<(), Error> {
+            run_unary_conj::<T, T, _>(self.e, self.input, self.conj, self.y, f)
+        }
+    }
+
     match input.dtype() {
-        DType::F32 => real_arm!(f32),
-        DType::F64 => real_arm!(f64),
-        DType::C32 => complex_arm!(Complex32),
-        DType::C64 => complex_arm!(Complex64),
+        DType::F32 => dispatch_real_unary::<f32, _>(op, RealRunner { e, input, y }),
+        DType::F64 => dispatch_real_unary::<f64, _>(op, RealRunner { e, input, y }),
+        DType::C32 => {
+            dispatch_complex_unary::<Complex32, _>(op, ComplexRunner { e, input, conj, y })
+        }
+        DType::C64 => {
+            dispatch_complex_unary::<Complex64, _>(op, ComplexRunner { e, input, conj, y })
+        }
         _ => Err(Error::Unsupported),
     }
 }
