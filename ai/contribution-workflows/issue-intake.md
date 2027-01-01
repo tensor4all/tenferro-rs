@@ -81,7 +81,7 @@ For bug reports, collect:
 - Actual behavior
 - Minimal reproducer, failing test, command, panic, error, or log
 - Affected API, crate, backend, device, dtype, and feature flags when known
-- tenferro-rs commit or version and relevant environment details
+- tenferro-rs commit or version, the versions of the crates below it, and relevant environment details (see below)
 - Verification hint for how the fix should be checked
 
 For feature requests and design discussions, collect:
@@ -93,6 +93,24 @@ For feature requests and design discussions, collect:
 - Dependency, backend, CUDA, AD, and cache implications
 - Non-goals and compatibility constraints
 - Acceptance criteria precise enough for an implementer to act on
+
+For every issue that describes present behavior or speed, whatever its type, collect the resolved versions of tenferro
+**and of the crates below it** from the user's `Cargo.lock`, not from memory and not from the version requirements.
+Much of the work happens in those crates, and a fix may already be in a newer one:
+
+```sh
+cargo tree -e normal --prefix none --no-dedupe -f "{p}" | grep -E "^(tenferro|tsci|cpueinsum|tcontract|t4a-|tlinalg|colmat|strided|threadteam|hostbuf)" | sort -u
+```
+
+`threadteam` decides how threads start, wait and are placed, so a report about several threads is not complete without it.
+For performance, collect as well:
+
+- CPU model, number of sockets and cores, NUMA nodes (`lscpu`)
+- number of threads asked for, and how it was set
+- thread binding and memory policy (`numactl`, `OMP_*`, `KMP_*`, the batch system)
+- whether one thread or several wrote the large inputs first, and whether their memory is reused
+- build profile and target features
+- whether the time is of the call alone or of a phase of the application
 
 For documentation or article topic issues, collect:
 
@@ -136,6 +154,7 @@ Include:
 - Relevant current behavior
 - Proposed direction, if any
 - Affected areas or crates
+- Resolved versions of tenferro and the crates below it, when present behavior or speed is described
 - Dependency, backend, CUDA, AD, cache, and feature-flag impact
   when relevant
 - Non-goals
