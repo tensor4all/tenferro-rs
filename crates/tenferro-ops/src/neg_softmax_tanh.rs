@@ -3,16 +3,27 @@
 //!
 //! # Kernel contract
 //!
-//! - **One launch, one entry**: `NegSoftmaxTanh` implements [`Op`] and executes
-//!   the full chain `y = -softmax(tanh(x), axis)` in a single CPU kernel call
-//!   through [`Op::run`] without materializing the `tanh(x)` or `softmax(...)`
-//!   intermediates as full-size tensors.
+//! - **One op/kernel entry**: `NegSoftmaxTanh` implements [`Op`] and executes
+//!   the full chain `y = -softmax(tanh(x), axis)` in a single CPU op/kernel
+//!   entry through [`Op::run`] without materializing `tanh(x)`, `softmax(...)`,
+//!   or a full-size gathered copy of non-compact inputs. (Within that single
+//!   op/kernel entry, the parallel long-row chunked schedule fans out across
+//!   three barriered passes.)
 //! - **Dtypes**: `f32` and `f64`. Other dtypes (including complex and integer
 //!   types) return [`Error::Unsupported`], matching [`crate::Softmax`].
-//! - **Any axis**: views a compact column-major tensor as
+//! - **Any axis and input layout**: views a tensor logically as
 //!   `[inner, axis_len, outer]` where `inner = prod(shape[..axis])`,
 //!   `axis_len = shape[axis]`, and `outer = prod(shape[axis + 1..])`.
-//!   Non-compact views are gathered once into reusable workspace scratch.
+//!   Compact column-major inputs are read directly; non-compact inputs
+//!   (transposed, padded, reversed, or broadcast) are gathered in bounded
+//!   tiles/chunks inside the same on-chip buffers the kernel already uses, so
+//!   workspace scratch stays bounded independent of total tensor size.
+//! - **Destinations**: compact overwrite targets execute natively in place;
+//!   non-compact or `TargetMode::Combine` targets report
+//!   [`Support::WithTemporary`](tenferro_core::op::Support::WithTemporary) so
+//!   the validated entry stages a compact temporary and scatters/combines via
+//!   `Engine::combine`. If `run` is ever given a non-compact target directly,
+//!   it returns [`Error::Layout`] before writing any element.
 //! - **Numerics**:
 //!   - Prologue `t = tanh(x)` and row exponential `exp(t - m')` use
 //!     `elem_simd_math::{f32, f64}::{tanh, exp}`, matching [`crate::Map`] and
@@ -20,24 +31,33 @@
 //!   - Row sums accumulate in `f64` for both `f32` and `f64` in eight fixed
 //!     lane accumulators (contiguous) or ascending axis order (tiled).
 //!   - Epilogue negation is folded into the reciprocal scale factor
-//!     `neg_r = -(1.0 / sum')`, which is IEEE-754 bit-identical to
-//!     `-(exp(s) * (1.0 / sum'))` and avoids a separate pass.
+//!     `neg_r = -(1.0 / sum')`. Flipping the sign of the multiplier is
+//!     IEEE-754 bit-identical to `-(exp(s) * (1.0 / sum'))`, which matches the
+//!     composite formula bit-for-bit only where the composite also multiplies
+//!     by `1.0 / sum'` (multiplying by the reciprocal can differ by up to 1 ulp
+//!     from direct division `exp(s) / sum'`). Parity tests verify agreement
+//!     against both the 3-op composite chain and a scalar `f64` oracle across
+//!     tested shapes and axes.
 //!   - Special values match `Softmax(tanh(x))`: `±inf` maps through `tanh` to
-//!     `±1.0`; any `NaN` in a row makes the entire row `NaN`; zero-length
-//!     tensors are an `Ok` no-op.
+//!     `±1.0`; any `NaN` in a row propagates through `max` and makes the entire
+//!     row `NaN` in both contiguous and tiled paths; zero-length tensors are an
+//!     `Ok` no-op.
 //!
 //! # Long-row policy and memory passes
 //!
-//! The short-row vs. long-row schedule depends only on shape, dtype, and fixed
-//! cache constants — never on thread count — so reduction order and output bits
-//! are invariant across thread counts:
+//! The short-row vs. long-row regime (`axis_len <= short_row_elems`) depends
+//! only on shape, dtype, and fixed cache constants, while task partitioning
+//! (`rows_per_unit`, row-vs-chunk fan-out, and tiled column-block width) adapts
+//! to `exec.budget()` / `tree_width`. Across all thread counts, the reduction
+//! tree and ascending chunk/`j` order are fixed so output bits are bitwise
+//! invariant across thread counts:
 //!
 //! - **Contiguous short rows** (`inner == 1` and
 //!   `axis_len * size_of::<T>() <= SHORT_ROW_BYTES`, `32 KiB`):
 //!   whole rows are grouped up to `GROUP_BYTES` (`16 KiB` when smaller rows fit)
 //!   into per-task scratch so `tanh(x)` -> `max` -> shift -> `exp` -> `sum` ->
-//!   `*(-1/sum')` stay L1/L2-resident on chip (**1 DRAM read of `x`, 1 DRAM
-//!   write of `y`**).
+//!   `*(-1/sum')` stay L1/L2-resident on chip (schedule estimate: 1 read of
+//!   `x`, 1 write of `y`).
 //! - **Contiguous long rows** (`inner == 1` and
 //!   `axis_len * size_of::<T>() > SHORT_ROW_BYTES`):
 //!   rows are split into fixed `LONG_ROW_CHUNK_ELEMS` (`16_384` elements:
@@ -55,14 +75,17 @@
 //!   counts.
 //! - **Tiled strided rows** (`inner > 1`):
 //!   column blocks of width up to `TILED_BLOCK_BYTES` (`2 MiB`, never cut below
-//!   `ROW_MIN_BLOCK_BYTES` = `8 KiB` for serial cache reuse, and down to
+//!   `ROW_MIN_BLOCK_BYTES` = `8 KiB` for serial cache reuse, capped so per-task
+//!   scratch stays within `TILED_SCRATCH_BYTES` = `64 KiB`, and down to
 //!   `MIN_BLOCK` = `16` columns when parallel tasks each hold at least
 //!   `PAR_TILE_WORK_BYTES` = `4 KiB` of tile work) run the same 3-stage
 //!   `tanh -> exp -> neg-scale` pipeline over `y` in place with bounded
-//!   `O(block)` per-task scratch and no transpose. When a column block fits in
-//!   cache, `x` is read once and `y` is written once to DRAM; very long strided
-//!   rows (`axis_len` exceeding cache) stay bounded-scratch exact multi-pass in
-//!   ascending `j = 0..axis_len` order.
+//!   `O(block)` per-task scratch and no transpose. When a column block stays
+//!   cache-resident, `x` is read once and `y` is written once to DRAM (note
+//!   that the serial minimum block `ROW_MIN_BLOCK_BYTES` can exceed the
+//!   nominal `2 MiB` budget for long `axis_len`, spilling intermediate passes
+//!   to lower cache/DRAM); reduction stays in ascending `j = 0..axis_len`
+//!   order.
 
 use std::mem::MaybeUninit;
 use std::num::NonZeroUsize;
@@ -78,8 +101,8 @@ use tenferro_core::{
 };
 
 use crate::host::{
-    arena_bytes, compact_slice, element_count, gather, read, run_op, uninit_slice, write_target,
-    Arena,
+    arena_bytes, assume_init_slice, compact_slice, element_count, read, run_op, uninit_slice,
+    write_target, Arena,
 };
 
 /// Contiguous short-row threshold in bytes (L1d per-core budget, matching
@@ -97,6 +120,12 @@ pub(crate) const LONG_ROW_CHUNK_ELEMS: usize = 16_384;
 /// Cache budget in bytes of one column block in the tiled (`inner > 1`)
 /// schedule, matching `strided-nn`.
 const TILED_BLOCK_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum per-task scratch bytes in the tiled (`inner > 1`) schedule so
+/// per-column accumulators (`mx`, `tmp`, `sm`, and optional `inner_offs`) stay
+/// L2-resident and strictly bounded even when `axis_len` is small and `inner`
+/// is very large.
+const TILED_SCRATCH_BYTES: usize = 64 * 1024;
 
 /// Narrowest row slice in bytes for cache-driven tiled blocking.
 const ROW_MIN_BLOCK_BYTES: usize = 8 * 1024;
@@ -318,11 +347,17 @@ fn group_elems<T>() -> usize {
 fn tiled_block_width<T>(inner: usize, axis_len: usize, outer: usize, budget: usize) -> usize {
     let size = size_of::<T>().max(1);
     let per_column = axis_len.saturating_mul(size).max(1);
+    let per_col_scratch = 2 * size + size_of::<f64>() + size_of::<isize>();
+    let max_by_scratch = ((TILED_SCRATCH_BYTES / per_col_scratch) / MIN_BLOCK * MIN_BLOCK)
+        .max(MIN_BLOCK)
+        .max(ROW_MIN_BLOCK_BYTES / size);
     let by_cache = (TILED_BLOCK_BYTES / per_column) / MIN_BLOCK * MIN_BLOCK;
     let cache = by_cache
         .max(MIN_BLOCK)
         .min(inner)
-        .max(inner.min(ROW_MIN_BLOCK_BYTES / size));
+        .max(inner.min(ROW_MIN_BLOCK_BYTES / size))
+        .min(max_by_scratch)
+        .min(inner);
     if budget <= 1 {
         return cache;
     }
@@ -380,35 +415,189 @@ fn plan_schedule<T: ChainFloat>(shape: AxisShape, len: usize, exec: &Exec<'_>) -
     }
 }
 
-fn run_chain_typed<T: ChainFloat>(
-    axis: usize,
-    input: View<'_>,
-    target: &mut Target<'_>,
-    mut exec: Exec<'_>,
-    work: Option<&mut Workspace<'_>>,
-) -> Result<(), Error> {
-    let input_guard = input.map()?;
-    let view = input_guard.host::<T>()?;
-    let shape = view.dims();
-    if axis >= shape.len() {
-        return Err(Error::Shape);
+#[derive(Clone, Copy)]
+enum InputSource<'a, T> {
+    Compact(&'a [T]),
+    Strided(StridedInput<'a, T>),
+}
+
+#[derive(Clone, Copy)]
+struct StridedInput<'a, T> {
+    data: &'a [T],
+    offset: isize,
+    inner_dims: &'a [usize],
+    inner_strides: &'a [isize],
+    inner_linear_stride: Option<isize>,
+    axis_stride: isize,
+    outer_dims: &'a [usize],
+    outer_strides: &'a [isize],
+    outer_linear_stride: Option<isize>,
+}
+
+/// Returns `Some(stride)` when column-major flat coordinates across `dims`
+/// address elements linearly as `flat * stride`.
+fn linear_stride(dims: &[usize], strides: &[isize]) -> Option<isize> {
+    let mut prod = 1_usize;
+    let mut base: Option<isize> = None;
+    for (&dim, &st) in dims.iter().zip(strides) {
+        if dim <= 1 {
+            continue;
+        }
+        match base {
+            None => base = Some(st),
+            Some(b) => {
+                let prod_i = isize::try_from(prod).ok()?;
+                if b.checked_mul(prod_i) != Some(st) {
+                    return None;
+                }
+            }
+        }
+        prod = prod.checked_mul(dim)?;
     }
-    let len = element_count(shape).ok_or(Error::Shape)?;
-    crate::path_counters::record_neg_softmax_tanh();
-    if len == 0 {
-        return write_target::<T>(target, |_, _, _| Ok(()));
+    Some(base.unwrap_or(0))
+}
+
+impl<'a, T: Copy> StridedInput<'a, T> {
+    fn new(
+        data: &'a [T],
+        dims: &'a [usize],
+        strides: &'a [isize],
+        offset: isize,
+        axis: usize,
+    ) -> Self {
+        let inner_dims = &dims[..axis];
+        let inner_strides = &strides[..axis];
+        let outer_dims = &dims[axis + 1..];
+        let outer_strides = &strides[axis + 1..];
+        Self {
+            data,
+            offset,
+            inner_dims,
+            inner_strides,
+            inner_linear_stride: linear_stride(inner_dims, inner_strides),
+            axis_stride: strides[axis],
+            outer_dims,
+            outer_strides,
+            outer_linear_stride: linear_stride(outer_dims, outer_strides),
+        }
     }
 
-    let axis_shape = AxisShape {
-        inner: shape[..axis].iter().product(),
-        axis_len: shape[axis],
-        outer: shape[axis + 1..].iter().product(),
-    };
-    let x_compact = compact_slice(&view);
-    let plan = plan_schedule::<T>(axis_shape, len, &exec);
+    #[inline(always)]
+    fn outer_offset(&self, mut flat: usize) -> isize {
+        if let Some(s) = self.outer_linear_stride {
+            return self.offset.wrapping_add((flat as isize).wrapping_mul(s));
+        }
+        let mut off = self.offset;
+        for (&dim, &st) in self.outer_dims.iter().zip(self.outer_strides) {
+            if dim > 1 {
+                let c = flat % dim;
+                flat /= dim;
+                off = off.wrapping_add((c as isize).wrapping_mul(st));
+            }
+        }
+        off
+    }
 
-    let gather_bytes = arena_bytes::<T>(if x_compact.is_none() { len } else { 0 });
-    let plan_bytes = match plan {
+    #[inline(always)]
+    fn gather_axis_slice<'b>(
+        &self,
+        row_base: isize,
+        lo: usize,
+        dst: &'b mut [MaybeUninit<T>],
+    ) -> &'b [T] {
+        let w = dst.len();
+        let mut idx = row_base.wrapping_add((lo as isize).wrapping_mul(self.axis_stride));
+        if self.axis_stride == 1 {
+            let start = idx as usize;
+            dst.write_copy_of_slice(&self.data[start..start + w]);
+        } else if self.axis_stride == 0 {
+            let val = self.data[idx as usize];
+            dst.fill(MaybeUninit::new(val));
+        } else {
+            for slot in dst.iter_mut() {
+                slot.write(self.data[idx as usize]);
+                idx = idx.wrapping_add(self.axis_stride);
+            }
+        }
+        // SAFETY: every slot of `dst` was just written.
+        unsafe { assume_init_slice(dst) }
+    }
+
+    #[inline(always)]
+    fn fill_inner_offsets<'b>(&self, col: usize, out: &'b mut [MaybeUninit<isize>]) -> &'b [isize] {
+        let w = out.len();
+        if let Some(s) = self.inner_linear_stride {
+            let mut off = (col as isize).wrapping_mul(s);
+            for slot in out.iter_mut() {
+                slot.write(off);
+                off = off.wrapping_add(s);
+            }
+            // SAFETY: every slot of `out` was just written.
+            return unsafe { assume_init_slice(out) };
+        }
+        let rank = self.inner_dims.len();
+        if rank <= 8 {
+            let mut coords = [0usize; 8];
+            let mut flat = col;
+            let mut off = 0isize;
+            for ((coord, &dim), &st) in coords[..rank]
+                .iter_mut()
+                .zip(self.inner_dims)
+                .zip(self.inner_strides)
+            {
+                if dim > 1 {
+                    let c = flat % dim;
+                    flat /= dim;
+                    *coord = c;
+                    off = off.wrapping_add((c as isize).wrapping_mul(st));
+                }
+            }
+            for (k, slot) in out.iter_mut().enumerate() {
+                slot.write(off);
+                if k + 1 < w {
+                    for ((coord, &dim), &st) in coords[..rank]
+                        .iter_mut()
+                        .zip(self.inner_dims)
+                        .zip(self.inner_strides)
+                    {
+                        if dim <= 1 {
+                            continue;
+                        }
+                        *coord += 1;
+                        if *coord < dim {
+                            off = off.wrapping_add(st);
+                            break;
+                        }
+                        *coord = 0;
+                        off = off.wrapping_sub(((dim - 1) as isize).wrapping_mul(st));
+                    }
+                }
+            }
+        } else {
+            for (k, slot) in out.iter_mut().enumerate() {
+                let mut flat = col + k;
+                let mut off = 0isize;
+                for (&dim, &st) in self.inner_dims.iter().zip(self.inner_strides) {
+                    if dim > 1 {
+                        let c = flat % dim;
+                        flat /= dim;
+                        off = off.wrapping_add((c as isize).wrapping_mul(st));
+                    }
+                }
+                slot.write(off);
+            }
+        }
+        // SAFETY: every slot of `out` was just written.
+        unsafe { assume_init_slice(out) }
+    }
+}
+
+fn scratch_bytes<T: ChainFloat>(
+    plan: PlanKind,
+    axis_shape: AxisShape,
+    need_inner_offsets: bool,
+) -> usize {
+    match plan {
         PlanKind::ContiguousShort {
             rows_per_unit,
             tasks,
@@ -430,12 +619,64 @@ fn run_chain_typed<T: ChainFloat>(
         }
         PlanKind::Tiled { block, tasks, .. } => {
             let n = tasks.saturating_mul(block);
-            arena_bytes::<T>(n)
+            let base = arena_bytes::<T>(n)
                 .saturating_add(arena_bytes::<T>(n))
-                .saturating_add(arena_bytes::<f64>(n))
+                .saturating_add(arena_bytes::<f64>(n));
+            if need_inner_offsets {
+                base.saturating_add(arena_bytes::<isize>(n))
+            } else {
+                base
+            }
         }
+    }
+}
+
+fn run_chain_typed<T: ChainFloat>(
+    axis: usize,
+    input: View<'_>,
+    target: &mut Target<'_>,
+    exec: Exec<'_>,
+    work: Option<&mut Workspace<'_>>,
+) -> Result<(), Error> {
+    let input_guard = input.map()?;
+    let view = input_guard.host::<T>()?;
+    let shape = view.dims();
+    if axis >= shape.len() {
+        return Err(Error::Shape);
+    }
+    let len = element_count(shape).ok_or(Error::Shape)?;
+    if target.layout().dims() != shape {
+        return Err(Error::Shape);
+    }
+    if !target.layout().is_compact() {
+        return Err(Error::Layout);
+    }
+    crate::path_counters::record_neg_softmax_tanh();
+    if len == 0 {
+        return write_target::<T>(target, |_, _, _| Ok(()));
+    }
+
+    let axis_shape = AxisShape {
+        inner: shape[..axis].iter().product(),
+        axis_len: shape[axis],
+        outer: shape[axis + 1..].iter().product(),
     };
-    let total_bytes = gather_bytes.saturating_add(plan_bytes);
+    let x_source = match compact_slice(&view) {
+        Some(slice) => InputSource::Compact(slice),
+        None => InputSource::Strided(StridedInput::new(
+            view.data(),
+            view.dims(),
+            view.strides(),
+            view.offset(),
+            axis,
+        )),
+    };
+    let plan = plan_schedule::<T>(axis_shape, len, &exec);
+    let need_inner_offsets = matches!(
+        (plan, x_source),
+        (PlanKind::Tiled { .. }, InputSource::Strided(s)) if s.inner_linear_stride.is_none()
+    );
+    let total_bytes = scratch_bytes::<T>(plan, axis_shape, need_inner_offsets);
 
     let mut owned = Vec::<u128>::new();
     let mut empty: [MaybeUninit<u8>; 0] = [];
@@ -458,19 +699,20 @@ fn run_chain_typed<T: ChainFloat>(
     };
 
     let mut arena = Arena::new(bytes);
-    let x_slice: &[T] = match x_compact {
-        Some(slice) => slice,
-        None => {
-            let slots = arena.take::<T>(len);
-            gather(&view, slots, exec.reborrow())?
-        }
-    };
 
     write_target::<T>(target, |dest, _, _| {
         if dest.len() != len {
             return Err(Error::Shape);
         }
-        execute_plan(plan, axis_shape, x_slice, dest, &mut arena, exec);
+        execute_plan(
+            plan,
+            axis_shape,
+            x_source,
+            dest,
+            need_inner_offsets,
+            &mut arena,
+            exec,
+        );
         Ok(())
     })
 }
@@ -478,8 +720,9 @@ fn run_chain_typed<T: ChainFloat>(
 fn execute_plan<T: ChainFloat>(
     plan: PlanKind,
     shape: AxisShape,
-    x: &[T],
+    x: InputSource<'_, T>,
     y: &mut [MaybeUninit<T>],
+    need_inner_offsets: bool,
     arena: &mut Arena<'_>,
     exec: Exec<'_>,
 ) {
@@ -528,7 +771,14 @@ fn execute_plan<T: ChainFloat>(
             let mx = arena.take::<T>(tasks * block);
             let tmp = arena.take::<T>(tasks * block);
             let sm = arena.take::<f64>(tasks * block);
-            run_tiled(shape, block, blocks, units, tasks, x, y, mx, tmp, sm, exec);
+            let inner_offs = if need_inner_offsets {
+                arena.take::<isize>(tasks * block)
+            } else {
+                &mut []
+            };
+            run_tiled(
+                shape, block, blocks, units, tasks, x, y, mx, tmp, sm, inner_offs, exec,
+            );
         }
     }
 }
@@ -595,15 +845,6 @@ fn nan_max<T: ChainFloat>(a: T, b: T) -> T {
 }
 
 #[inline(always)]
-fn ordered_max<T: ChainFloat>(acc: T, v: T) -> T {
-    if v > acc {
-        v
-    } else {
-        acc
-    }
-}
-
-#[inline(always)]
 fn clamp_max<T: ChainFloat>(m: T) -> T {
     nan_max(m, T::LOWEST)
 }
@@ -632,10 +873,10 @@ fn exp_slots<'a, T: ChainFloat>(src: &[T], dst: &'a mut [MaybeUninit<T>]) -> &'a
     unsafe { assume_init_mut(dst) }
 }
 
-/// Maximum of non-NaN entries of `x` (`-inf` if all entries are `NaN`).
+/// Maximum of entries of `x`, propagating `NaN` (`-inf` if empty).
 ///
-/// Any `NaN` survives `t - m`, `exp(NaN) = NaN`, and propagates through `sum`
-/// to every output in the row, matching `strided-nn::row::softmax_row_forward`.
+/// Any `NaN` at any position in a row makes `m` and every output in the row
+/// `NaN`, matching the tiled path and `Softmax(tanh(x))`.
 #[inline(always)]
 fn row_max<T: ChainFloat>(x: &[T]) -> T {
     let (wide, rest) = x.as_chunks::<MAX_LANES>();
@@ -645,10 +886,10 @@ fn row_max<T: ChainFloat>(x: &[T]) -> T {
         m = chunks_max(wide);
     }
     if !short.is_empty() {
-        m = ordered_max(m, chunks_max(short));
+        m = nan_max(m, chunks_max(short));
     }
     for &v in tail {
-        m = ordered_max(m, v);
+        m = nan_max(m, v);
     }
     m
 }
@@ -658,10 +899,10 @@ fn chunks_max<T: ChainFloat, const L: usize>(chunks: &[[T; L]]) -> T {
     let mut acc = [T::NEG_INFINITY; L];
     for c in chunks {
         for k in 0..L {
-            acc[k] = ordered_max(acc[k], c[k]);
+            acc[k] = nan_max(acc[k], c[k]);
         }
     }
-    acc.iter().fold(T::NEG_INFINITY, |m, &v| ordered_max(m, v))
+    acc.iter().fold(T::NEG_INFINITY, |m, &v| nan_max(m, v))
 }
 
 /// Fixed 8-lane `f64` sum of a slice, combined in a fixed balanced tree so
@@ -713,7 +954,7 @@ fn run_contiguous_short<T: ChainFloat>(
     units: usize,
     tasks: usize,
     per_task: usize,
-    x: &[T],
+    x: InputSource<'_, T>,
     y: &mut [MaybeUninit<T>],
     scratch: &mut [MaybeUninit<T>],
     exec: Exec<'_>,
@@ -736,10 +977,22 @@ fn run_contiguous_short<T: ChainFloat>(
                 let r0 = u * rows_per_unit;
                 let r1 = (r0 + rows_per_unit).min(shape.outer);
                 let span = (r1 - r0) * n;
-                let xg = &x[r0 * n..r1 * n];
                 // SAFETY: unit `u` owns rows `r0..r1`, disjoint across tasks and within `y`.
                 let yg = unsafe { span_mut(y_ptr, r0 * n, span) };
-                let t = tanh_slots(xg, &mut tmp[..span]);
+                let t = match x {
+                    InputSource::Compact(slice) => {
+                        tanh_slots(&slice[r0 * n..r1 * n], &mut tmp[..span])
+                    }
+                    InputSource::Strided(s) => {
+                        for (ri, r) in (r0..r1).enumerate() {
+                            let row_base = s.outer_offset(r);
+                            s.gather_axis_slice(row_base, 0, &mut yg[ri * n..(ri + 1) * n]);
+                        }
+                        // SAFETY: the loop above initialized every slot of `yg[..span]`.
+                        let xg = unsafe { assume_init_slice(yg) };
+                        tanh_slots(xg, &mut tmp[..span])
+                    }
+                };
                 for tr in t.chunks_mut(n) {
                     let m = clamp_max(row_max(tr));
                     shift_in_place(tr, m);
@@ -760,7 +1013,7 @@ fn run_contiguous_short<T: ChainFloat>(
 fn run_contiguous_long_rows<T: ChainFloat>(
     shape: AxisShape,
     tasks: usize,
-    x: &[T],
+    x: InputSource<'_, T>,
     y: &mut [MaybeUninit<T>],
     scratch: &mut [MaybeUninit<T>],
     exec: Exec<'_>,
@@ -782,18 +1035,37 @@ fn run_contiguous_long_rows<T: ChainFloat>(
             let tmp = unsafe { span_mut(s_ptr, task * c, c) };
             for r in r0..r1 {
                 let base = r * n;
-                let xr = &x[base..base + n];
                 // SAFETY: row `r` belongs exclusively to this task and lies in bounds of `y`.
                 let yr_uninit = unsafe { span_mut(y_ptr, base, n) };
 
                 // Pass 1: tanh(x) -> y, per-chunk max merged in ascending order.
                 let mut m = T::NEG_INFINITY;
                 let mut lo = 0;
-                while lo < n {
-                    let w = c.min(n - lo);
-                    let tc = tanh_slots(&xr[lo..lo + w], &mut yr_uninit[lo..lo + w]);
-                    m = ordered_max(m, row_max(tc));
-                    lo += w;
+                match x {
+                    InputSource::Compact(slice) => {
+                        let xr = &slice[base..base + n];
+                        while lo < n {
+                            let w = c.min(n - lo);
+                            let tc = tanh_slots(&xr[lo..lo + w], &mut yr_uninit[lo..lo + w]);
+                            m = nan_max(m, row_max(tc));
+                            lo += w;
+                        }
+                    }
+                    InputSource::Strided(s) => {
+                        let row_base = s.outer_offset(r);
+                        while lo < n {
+                            let w = c.min(n - lo);
+                            let tc = if s.axis_stride == 1 {
+                                let start = row_base.wrapping_add(lo as isize) as usize;
+                                tanh_slots(&s.data[start..start + w], &mut yr_uninit[lo..lo + w])
+                            } else {
+                                let xc = s.gather_axis_slice(row_base, lo, &mut tmp[..w]);
+                                tanh_slots(xc, &mut yr_uninit[lo..lo + w])
+                            };
+                            m = nan_max(m, row_max(tc));
+                            lo += w;
+                        }
+                    }
                 }
                 let m = clamp_max(m);
                 // SAFETY: Pass 1 wrote every chunk of `yr_uninit`.
@@ -828,7 +1100,7 @@ fn run_contiguous_long_chunks<T: ChainFloat>(
     shape: AxisShape,
     n_chunks: usize,
     tasks: usize,
-    x: &[T],
+    x: InputSource<'_, T>,
     y: &mut [MaybeUninit<T>],
     chunk_maxs: &mut [MaybeUninit<T>],
     chunk_sums: &mut [MaybeUninit<f64>],
@@ -856,6 +1128,8 @@ fn run_contiguous_long_chunks<T: ChainFloat>(
         |task| {
             let u0 = task * chunks_per_task;
             let u1 = (u0 + chunks_per_task).min(total_chunks);
+            // SAFETY: disjoint per-task scratch chunk of `LONG_ROW_CHUNK_ELEMS`.
+            let tmp = unsafe { span_mut(s_ptr, task * c, c) };
             for u in u0..u1 {
                 let r = u / n_chunks;
                 let ci = u % n_chunks;
@@ -864,7 +1138,19 @@ fn run_contiguous_long_chunks<T: ChainFloat>(
                 let base = r * n + lo;
                 // SAFETY: distinct `u` addresses disjoint `(row, chunk)` spans in `y`.
                 let yc = unsafe { span_mut(y_ptr, base, w) };
-                let tc = tanh_slots(&x[base..base + w], yc);
+                let tc = match x {
+                    InputSource::Compact(slice) => tanh_slots(&slice[base..base + w], yc),
+                    InputSource::Strided(s) => {
+                        let row_base = s.outer_offset(r);
+                        if s.axis_stride == 1 {
+                            let start = row_base.wrapping_add(lo as isize) as usize;
+                            tanh_slots(&s.data[start..start + w], yc)
+                        } else {
+                            let xc = s.gather_axis_slice(row_base, lo, &mut tmp[..w]);
+                            tanh_slots(xc, yc)
+                        }
+                    }
+                };
                 // SAFETY: distinct `u` owns `chunk_maxs[u]`.
                 unsafe { cm_ptr.as_ptr().add(u).write(MaybeUninit::new(row_max(tc))) };
             }
@@ -878,7 +1164,7 @@ fn run_contiguous_long_chunks<T: ChainFloat>(
         let row_cm = &chunk_maxs[r * n_chunks..(r + 1) * n_chunks];
         let m = row_cm
             .iter()
-            .fold(T::NEG_INFINITY, |acc, &v| ordered_max(acc, v));
+            .fold(T::NEG_INFINITY, |acc, &v| nan_max(acc, v));
         row_maxs[r].write(clamp_max(m));
     }
     // SAFETY: loop above wrote every `row_maxs[0..outer]`.
@@ -965,11 +1251,12 @@ fn run_tiled<T: ChainFloat>(
     blocks: usize,
     units: usize,
     tasks: usize,
-    x: &[T],
+    x: InputSource<'_, T>,
     y: &mut [MaybeUninit<T>],
     mx_buf: &mut [MaybeUninit<T>],
     tmp_buf: &mut [MaybeUninit<T>],
     sm_buf: &mut [MaybeUninit<f64>],
+    inner_offs_buf: &mut [MaybeUninit<isize>],
     exec: Exec<'_>,
 ) {
     let units_per_task = units.div_ceil(tasks);
@@ -978,6 +1265,7 @@ fn run_tiled<T: ChainFloat>(
     let mx_ptr = SendPtr(mx_buf.as_mut_ptr());
     let tmp_ptr = SendPtr(tmp_buf.as_mut_ptr());
     let sm_ptr = SendPtr(sm_buf.as_mut_ptr());
+    let io_ptr = SendPtr(inner_offs_buf.as_mut_ptr());
 
     fan_out_simd(
         actual_tasks,
@@ -998,20 +1286,89 @@ fn run_tiled<T: ChainFloat>(
                 let w = block.min(shape.inner - col);
                 let base = slab * shape.inner * shape.axis_len + col;
 
-                // Pass 1: tanh(x) -> y, running per-column max.
+                // Pass 1: tanh(x) -> y, running per-column max in ascending j order.
                 for slot in &mut mx_slots[..w] {
                     slot.write(T::NEG_INFINITY);
                 }
                 // SAFETY: every slot of `mx_slots[..w]` was just written.
                 let mx = unsafe { assume_init_mut(&mut mx_slots[..w]) };
-                for j in 0..shape.axis_len {
-                    let off = base + j * shape.inner;
-                    let xr = &x[off..off + w];
-                    // SAFETY: `(slab, col..col+w, j)` is in bounds and disjoint across units.
-                    let yr_uninit = unsafe { span_mut(y_ptr, off, w) };
-                    let tr = tanh_slots(xr, yr_uninit);
-                    for (m, &v) in mx.iter_mut().zip(tr.iter()) {
-                        *m = nan_max(*m, v);
+                match x {
+                    InputSource::Compact(slice) => {
+                        for j in 0..shape.axis_len {
+                            let off = base + j * shape.inner;
+                            let xr = &slice[off..off + w];
+                            // SAFETY: `(slab, col..col+w, j)` is in bounds and disjoint across units.
+                            let yr_uninit = unsafe { span_mut(y_ptr, off, w) };
+                            let tr = tanh_slots(xr, yr_uninit);
+                            for (m, &v) in mx.iter_mut().zip(tr.iter()) {
+                                *m = nan_max(*m, v);
+                            }
+                        }
+                    }
+                    InputSource::Strided(s) => {
+                        let slab_base = s.outer_offset(slab);
+                        match s.inner_linear_stride {
+                            Some(1) => {
+                                for j in 0..shape.axis_len {
+                                    let off = base + j * shape.inner;
+                                    let start = slab_base
+                                        .wrapping_add((j as isize).wrapping_mul(s.axis_stride))
+                                        .wrapping_add(col as isize)
+                                        as usize;
+                                    let xr = &s.data[start..start + w];
+                                    // SAFETY: `(slab, col..col+w, j)` is in bounds and disjoint across units.
+                                    let yr_uninit = unsafe { span_mut(y_ptr, off, w) };
+                                    let tr = tanh_slots(xr, yr_uninit);
+                                    for (m, &v) in mx.iter_mut().zip(tr.iter()) {
+                                        *m = nan_max(*m, v);
+                                    }
+                                }
+                            }
+                            Some(inner_s) => {
+                                let col_base =
+                                    slab_base.wrapping_add((col as isize).wrapping_mul(inner_s));
+                                for j in 0..shape.axis_len {
+                                    let off = base + j * shape.inner;
+                                    let mut idx = col_base
+                                        .wrapping_add((j as isize).wrapping_mul(s.axis_stride));
+                                    for slot in &mut tmp_slots[..w] {
+                                        slot.write(s.data[idx as usize]);
+                                        idx = idx.wrapping_add(inner_s);
+                                    }
+                                    // SAFETY: every slot of `tmp_slots[..w]` was just written.
+                                    let xr = unsafe { assume_init_slice(&tmp_slots[..w]) };
+                                    // SAFETY: `(slab, col..col+w, j)` is in bounds and disjoint across units.
+                                    let yr_uninit = unsafe { span_mut(y_ptr, off, w) };
+                                    let tr = tanh_slots(xr, yr_uninit);
+                                    for (m, &v) in mx.iter_mut().zip(tr.iter()) {
+                                        *m = nan_max(*m, v);
+                                    }
+                                }
+                            }
+                            None => {
+                                // SAFETY: `inner_offs_buf` has `tasks * block` slots when `inner_linear_stride` is `None`.
+                                let io_slots = unsafe { span_mut(io_ptr, task * block, block) };
+                                let inner_offs = s.fill_inner_offsets(col, &mut io_slots[..w]);
+                                for j in 0..shape.axis_len {
+                                    let off = base + j * shape.inner;
+                                    let j_base = slab_base
+                                        .wrapping_add((j as isize).wrapping_mul(s.axis_stride));
+                                    for (slot, &ioff) in
+                                        tmp_slots[..w].iter_mut().zip(inner_offs.iter())
+                                    {
+                                        slot.write(s.data[j_base.wrapping_add(ioff) as usize]);
+                                    }
+                                    // SAFETY: every slot of `tmp_slots[..w]` was just written.
+                                    let xr = unsafe { assume_init_slice(&tmp_slots[..w]) };
+                                    // SAFETY: `(slab, col..col+w, j)` is in bounds and disjoint across units.
+                                    let yr_uninit = unsafe { span_mut(y_ptr, off, w) };
+                                    let tr = tanh_slots(xr, yr_uninit);
+                                    for (m, &v) in mx.iter_mut().zip(tr.iter()) {
+                                        *m = nan_max(*m, v);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 for m in mx.iter_mut() {
@@ -1059,4 +1416,102 @@ fn run_tiled<T: ChainFloat>(
             }
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_max_propagates_nan_at_any_position() {
+        for len in [1usize, 3, 7, 8, 9, 31, 32, 33, 45, 73] {
+            for nan_pos in [0, len / 2, len - 1] {
+                let mut v64: Vec<f64> = (0..len).map(|i| (i as f64) * 0.25 - 1.0).collect();
+                v64[nan_pos] = f64::NAN;
+                assert!(
+                    row_max(&v64).is_nan(),
+                    "f64 row_max missed NaN at pos={nan_pos} len={len}"
+                );
+
+                let mut v32: Vec<f32> = (0..len).map(|i| (i as f32) * 0.25 - 1.0).collect();
+                v32[nan_pos] = f32::NAN;
+                assert!(
+                    row_max(&v32).is_nan(),
+                    "f32 row_max missed NaN at pos={nan_pos} len={len}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn scratch_bytes_stays_bounded_below_input_size_for_large_shapes() {
+        let exec = Exec::serial();
+        let cases: &[(AxisShape, bool)] = &[
+            // Contiguous short: [1024, 1024] axis=0
+            (
+                AxisShape {
+                    inner: 1,
+                    axis_len: 1024,
+                    outer: 1024,
+                },
+                false,
+            ),
+            // Contiguous long: [20_005, 16] axis=0
+            (
+                AxisShape {
+                    inner: 1,
+                    axis_len: 20_005,
+                    outer: 16,
+                },
+                false,
+            ),
+            // Tiled 2D: [1024, 1024] axis=1
+            (
+                AxisShape {
+                    inner: 1024,
+                    axis_len: 1024,
+                    outer: 1,
+                },
+                false,
+            ),
+            // Tiled wide inner, short axis: [100_000, 2] axis=1 (non-linear inner)
+            (
+                AxisShape {
+                    inner: 100_000,
+                    axis_len: 2,
+                    outer: 1,
+                },
+                true,
+            ),
+            // Tiled 3D non-linear inner: [64, 64, 256] axis=2
+            (
+                AxisShape {
+                    inner: 4096,
+                    axis_len: 256,
+                    outer: 1,
+                },
+                true,
+            ),
+        ];
+
+        for &(shape, need_inner_offsets) in cases {
+            let len = shape.inner * shape.axis_len * shape.outer;
+
+            let plan64 = plan_schedule::<f64>(shape, len, &exec);
+            let bytes64 = scratch_bytes::<f64>(plan64, shape, need_inner_offsets);
+            let input_bytes64 = len * size_of::<f64>();
+            assert!(
+                bytes64 < input_bytes64 / 4,
+                "f64 scratch {bytes64} not well below input size {input_bytes64} for {shape:?}"
+            );
+
+            let plan32 = plan_schedule::<f32>(shape, len, &exec);
+            let bytes32 = scratch_bytes::<f32>(plan32, shape, need_inner_offsets);
+            let input_bytes32 = len * size_of::<f32>();
+            assert!(
+                bytes32 < input_bytes32 / 4,
+                "f32 scratch {bytes32} not well below input size {input_bytes32} for {shape:?}"
+            );
+        }
+    }
 }

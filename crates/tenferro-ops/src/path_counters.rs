@@ -27,7 +27,9 @@ pub struct PathCounts {
     pub matmul_compact_key: u64,
     /// Contraction calls dispatched through the general `ContractionKey` path.
     pub contraction_general_key: u64,
-    /// `NegSoftmaxTanh` calls executed through the fused native CPU kernel.
+    /// `Softmax` op/kernel entries executed on the host path.
+    pub softmax: u64,
+    /// `NegSoftmaxTanh` op/kernel entries executed through the fused native CPU kernel.
     pub neg_softmax_tanh: u64,
 }
 
@@ -39,6 +41,8 @@ static MAP_STRIDED: AtomicU64 = AtomicU64::new(0);
 static MATMUL_COMPACT_KEY: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "path-counters")]
 static CONTRACTION_GENERAL_KEY: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "path-counters")]
+static SOFTMAX: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "path-counters")]
 static NEG_SOFTMAX_TANH: AtomicU64 = AtomicU64::new(0);
 
@@ -58,6 +62,7 @@ pub fn reset() {
     MAP_STRIDED.store(0, Ordering::Relaxed);
     MATMUL_COMPACT_KEY.store(0, Ordering::Relaxed);
     CONTRACTION_GENERAL_KEY.store(0, Ordering::Relaxed);
+    SOFTMAX.store(0, Ordering::Relaxed);
     NEG_SOFTMAX_TANH.store(0, Ordering::Relaxed);
 }
 
@@ -79,6 +84,7 @@ pub fn snapshot() -> PathCounts {
         map_strided: MAP_STRIDED.load(Ordering::Relaxed),
         matmul_compact_key: MATMUL_COMPACT_KEY.load(Ordering::Relaxed),
         contraction_general_key: CONTRACTION_GENERAL_KEY.load(Ordering::Relaxed),
+        softmax: SOFTMAX.load(Ordering::Relaxed),
         neg_softmax_tanh: NEG_SOFTMAX_TANH.load(Ordering::Relaxed),
     }
 }
@@ -105,6 +111,12 @@ pub(crate) fn record_matmul_compact_key() {
 pub(crate) fn record_contraction_general_key() {
     #[cfg(feature = "path-counters")]
     CONTRACTION_GENERAL_KEY.fetch_add(1, Ordering::Relaxed);
+}
+
+#[inline(always)]
+pub(crate) fn record_softmax() {
+    #[cfg(feature = "path-counters")]
+    SOFTMAX.fetch_add(1, Ordering::Relaxed);
 }
 
 #[inline(always)]

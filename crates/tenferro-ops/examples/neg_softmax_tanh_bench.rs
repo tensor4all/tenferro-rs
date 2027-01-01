@@ -2,10 +2,17 @@
 //! (`tenferro-rs#3138` M2 slice 1).
 //!
 //! Compares:
-//! - `fused`: `apply(&NegSoftmaxTanh::new(axis), ...)` (1 launch, 0 full-size
-//!   intermediates; 1 DRAM read + 1 DRAM write for on-chip rows).
+//! - `fused`: `apply(&NegSoftmaxTanh::new(axis), ...)` (1 op/kernel entry, 0
+//!   full-size intermediates; schedule estimate 1R+1W for on-chip rows).
 //! - `composite`: `Map(Tanh)` -> `Softmax::plain(axis)` -> `Map(Neg)` (3
-//!   launches, 2 full-size intermediates; 3+ DRAM reads + 3+ DRAM writes).
+//!   op/kernel entries, 2 full-size intermediates; schedule estimate 3R+3W or
+//!   higher).
+//!
+//! Note: the `est. mem passes` column reports schedule estimates, not hardware
+//! DRAM counter measurements. For tiled shapes (`inner > 1`), `1R+1W` assumes
+//! the active column block stays cache-resident; at low thread counts the
+//! serial minimum block (`ROW_MIN_BLOCK_BYTES`) can exceed the nominal `2 MiB`
+//! budget, spilling intermediate passes to lower cache or DRAM.
 //!
 //! Run in release mode with baseline target features:
 //! ```text
@@ -246,7 +253,7 @@ fn main() {
             axis: 1,
             f64_only: false,
             reps: 5,
-            passes_fused: "1R+1W (tiled)",
+            passes_fused: "1R+1W* (tiled, if cache-resident)",
             passes_comp: "3R+3W",
         },
         Case {
@@ -255,12 +262,12 @@ fn main() {
             axis: 1,
             f64_only: true,
             reps: 5,
-            passes_fused: "1R+1W (tiled)",
+            passes_fused: "1R+1W* (tiled, if cache-resident)",
             passes_comp: "3R+3W",
         },
     ];
 
-    println!("| dtype | shape | axis | threads | fused (µs) | composite (µs) | speedup | A/A (µs) | launches | mem passes | allocs/call |");
+    println!("| dtype | shape | axis | threads | fused (µs) | composite (µs) | speedup | A/A (µs) | op entries | est. mem passes | allocs/call |");
     println!("|---|---|---:|---:|---:|---:|---:|---:|---|---|---|");
 
     for threads in [1usize, 4, 8] {
