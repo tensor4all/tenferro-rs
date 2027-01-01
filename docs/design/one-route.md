@@ -174,7 +174,7 @@ The harness and the form that waited were deleted with the decision; both are in
 
 ## Factorisations and solves on the host
 
-`tenferro-one-route-linalg` has `Svd`, `Svdvals`, `Eigh`, `Eigvalsh`, `Qr`, `RankRevealingQr`, `Lu`, `FullPivLu`, `FullPivLuTruncated`, `FullPivLuSolve`, `Cholesky`, `Solve`, `TriangularSolve`, `Det`, `Inv`, `Pinv`, `Lstsq`, `Norm`, `Outer` and the state `HouseholderQr`, for `f32`, `f64`, `Complex32` and `Complex64`. The numerical work and the loop over a batch belong to `tlinalg`. The crate has the shape rules, the reading of operands, and the results for matrices without elements.
+`tenferro-one-route-linalg` has `Svd`, `Svdvals`, `Eigh`, `Eigvalsh`, `Eig`, `Eigvals`, `Qr`, `RankRevealingQr`, `Lu`, `FullPivLu`, `FullPivLuTruncated`, `FullPivLuSolve`, `Cholesky`, `Solve`, `TriangularSolve`, `Det`, `Slogdet`, `Inv`, `Pinv`, `Lstsq`, `Norm`, `Outer` and the state `HouseholderQr`, for `f32`, `f64`, `Complex32` and `Complex64`. All 23 linalg names of the frozen inventory have an op here. The numerical work and the loop over a batch belong to `tlinalg`. The crate has the shape rules, the reading of operands, and the results for matrices without elements.
 
 - **Shapes.** The first two axes are those of a matrix; all others count matrices.
 - **Operands.** The provider reads any strides that are not negative, so such an operand is not copied. One with negative strides, or a conjugate, is copied once into the scratch through strided. The pivoted QR and the Householder state read contiguous operands only and copy the others.
@@ -182,16 +182,19 @@ The harness and the form that waited were deleted with the decision; both are in
 - **In place.** `Solve` takes over a consumed right-hand side, and `HouseholderQr::factor` a consumed matrix (S2).
 - **Failures.** They arrive as `Error::Kernel`, which holds a `LinalgError`: no convergence, an element that is not finite, a singular matrix, an invalid argument. The engine stays usable (E5). One bad matrix of a batch fails the call.
 
-**Ops that the provider does not have.** `tlinalg` has none of `Det`, `Inv`, `Pinv`, `Lstsq`, `Norm` and `Outer`. They are built from what it has, and from strided and `cpueinsum`; no loop here contracts anything.
+**Ops that the provider does not have.** `tlinalg` has none of `Det`, `Slogdet`, `Inv`, `Pinv`, `Lstsq`, `Norm` and `Outer`. They are built from what it has, and from strided and `cpueinsum`; no loop here contracts anything.
 
 | Op | Built from |
 | --- | --- |
 | `Det` | packed LU, then the exact product of the pivots: an integer of as many bits as it takes, for each component, in units of one power of two. Each component is rounded to the dtype once, at the end, to the nearest number with ties to even. So components that cancel are exactly zero, and one is lost only if it is outside the range of the dtype itself. The integers lie in the scratch of the engine; for `n` pivots they take `O(n^2)` steps, after an LU of `O(n^3)`. The element itself for order one |
+| `Slogdet` | the same LU, then the product of the phases of the pivots and the sum of the logarithms of their magnitudes, in `f64` for every dtype. The magnitude of a complex pivot is taken relative to its larger part, so it does not overflow. A singular matrix gives the sign zero and the logarithm negative infinity |
 | `Inv` | `Solve` with the identity as the right-hand side, in the destination |
 | `Pinv` | thin SVD, then the product of the scaled factors through a `cpueinsum` plan that the engine keeps |
 | `Lstsq` | Householder QR, `q^H b` through the reflectors, triangular solve. `m >= n`. A negligible diagonal element of `r` is `LinalgError::Singular` |
 | `Norm` | reductions of strided; singular values for the orders 2 and -2 of a matrix. An order `p` is refused only if the real dtype does not hold `p` and `1 / p` as finite numbers that are not zero |
 | `Outer` | the outer product of strided |
+
+**General eigenproblems.** The outputs of `Eig` and `Eigvals` are complex also for a real matrix, in the precision of the operand. The eigenvectors of `Eig` are the right ones, normalised to the 2-norm one by `tlinalg::gauge::normalize_eig_vectors`; a column without a direction or with an element that is not finite is `LinalgError::NonFinite`. Their phase and the order of the eigenvalues are the provider's and not promised, so `Eig` has no gauge option.
 
 **The Householder state (Q5).** `tlinalg` has functions on slices for it and no type. `HouseholderQr` is that type: an opaque pair of tensors, with the methods `factor`, `from_factors`, `append`, `r`, `q_columns` and `apply_q`. Its ops are private, because what the two tensors contain is the provider's choice and no caller should depend on it. Each method is one call of the public entry.
 

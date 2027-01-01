@@ -6,10 +6,10 @@
 //! [`tlinalg`]; this crate has the shape rules, the reading of strided and
 //! conjugated operands, and the results for matrices without elements.
 //!
-//! [`Det`], [`Inv`], [`Pinv`], [`Lstsq`], [`Norm`] and [`Outer`] are not ops of
-//! the provider. They are built here from its factorisations, and from the
-//! reductions and products of the crates below it. [`Norm`] and [`Outer`] take
-//! other shapes than batches of matrices.
+//! [`Det`], [`Slogdet`], [`Inv`], [`Pinv`], [`Lstsq`], [`Norm`] and [`Outer`] are
+//! not ops of the provider. They are built here from its factorisations, and from
+//! the reductions and products of the crates below it. [`Norm`] and [`Outer`]
+//! take other shapes than batches of matrices.
 //!
 //! ```
 //! use tenferro_core::{op::{apply, apply_outputs}, tensor::Tensor};
@@ -29,6 +29,7 @@
 //! ```
 
 mod derived;
+mod eig;
 mod error;
 mod householder;
 mod kernel;
@@ -41,7 +42,8 @@ mod qr;
 mod solve;
 mod spectral;
 
-pub use derived::{Det, Inv, Lstsq, Pinv};
+pub use derived::{Det, Inv, Lstsq, Pinv, Slogdet};
+pub use eig::{Eig, Eigvals};
 pub use error::LinalgError;
 pub use householder::HouseholderQr;
 pub use lu::{FullPivLu, FullPivLuSolve, FullPivLuTruncated, Lu};
