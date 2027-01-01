@@ -292,7 +292,7 @@ let mut out = vec![0_f64; 64 * 64];
 let small = TypedTensorViewMut::from_col_major(&[64, 64], &mut out)?;
 y.dot_general_into(
     &y,
-    cfg,
+    cfg.clone(),
     &DotGeneralOptions::default(),
     &mut cpu,
     Dest::overwrite(small),
@@ -300,12 +300,20 @@ y.dot_general_into(
 assert!(out.iter().all(|&v| v == 2.0));
 assert_eq!(out.capacity(), out.len());
 assert_eq!(cpu.buffer_pool_cache_stats().retained_bytes, retained_before);
+
+// The next large contraction reuses the buffer that stayed in the pool.
+let hits_before = cpu.buffer_pool_cache_stats().hits;
+drop(x.dot_general(&x, cfg, &mut cpu)?);
+let after = cpu.buffer_pool_cache_stats();
+assert_eq!(after.hits - hits_before, 1);
+assert_eq!(after.retained_bytes, retained_before);
 ```
 <!-- end-snippet-source -->
 
 `out` is an ordinary `Vec` whose capacity matches its length, the 1 MiB buffer
-stays in the pool for the next large contraction, and the same `out` can be
-reused between steps to save its allocation as well.
+stays in the pool and the next large contraction reuses it (the pool's `hits`
+counter increases by one), and the same `out` can be reused between steps to
+save its allocation as well.
 
 ## Clearing Cached Memory
 
