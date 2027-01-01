@@ -6,7 +6,7 @@ Contract: [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453), sectio
 
 - The correctness gates pass on the development host; the one `cargo doc` link at `0edec2ca` is repaired at `2191d852` in this PR (row 9).
 - All 86 core names of the frozen inventory have an op on the new route, and the five random ops too. Of the 23 linalg names, 20 have one; `eig`, `eigvals` and `slogdet` do not (row 8, with the owner: asked, not decided).
-- On evo2 the closing run at `0edec2ca` (jobs 10712/10713, boost off, ten launches each, all valid, ns above the bare call, `0edec2ca` against `1b426e72`) read: FFT n = 4 52 (52), Cholesky n = 2 62 with range 45 to 75 (69), SVD n = 2 222 (244). Nothing got slower. 222 ns is the reference for the SVD (it replaces the 232 ns at `1b426e72`), and the closing evo2 run at `0edec2ca` is the reference for later stages (not slower beyond noise).
+- On evo2 the closing run at `0edec2ca` (jobs 10712/10713, boost off, ten launches each, all valid, ns above the bare call, `0edec2ca` against `1b426e72`) read: FFT n = 4 52 (52), Cholesky n = 2 62 with range 45 to 75 (69), SVD n = 2 222 (244). The FFT at n = 4 (52 ns; 52 ns at `1b426e72`) is within the 60 ns limit; the Cholesky at n = 2 (62 ns, range 45 to 75; 69 ns at `1b426e72`) is above the 60 ns limit at this run (not met at the closing run); the SVD at n = 2 (222 ns; 244 ns at `1b426e72`) is the maintainer-approved exception under section 14.4 of #3453 (200 ns stays the rule for other operations with three outputs). 222 ns is the reference for the SVD (it replaces the 232 ns at `1b426e72`), and the closing evo2 run at `0edec2ca` is the reference for later stages (not slower beyond noise).
 - The SVD at n = 2 over the 200 ns goal is DECIDED: accepted as a maintainer-approved exception under section 14.4 of #3453 with the measured number (232 ns at `1b426e72`; now 222 ns in the closing run); the 200 ns stay the rule for other operations with three outputs; no more work for the missing ns. `Det` is accepted without a condition: the det n = 256/512 cells were dropped, sizes above 64 were not compared with main, and the rough probe of #3512 saw 4 to 13 % for the exact product at n = 512.
 - **`neg` and `matmul` are far above the limit of 60 ns on the development host: 166 and 339 ns.** No row of the frozen benchmark was run on the new route. The overhead of these ops is now being worked on as stage 2 continuation: harnesses on evo2 at `0edec2ca`, cause per part, then the repair as its own PR. The frozen benchmark rows remain open with the owner (row 6, asked, not decided).
 - The owner decided the open rows as recorded below; the rows still open are in the deferred list.
@@ -49,20 +49,22 @@ The closing evo2 run, jobs 10712/10713 (evo2, boost off, ten launches each, all 
 | Row | `0edec2ca` | `1b426e72` | Limit | State |
 | --- | --- | --- | --- | --- |
 | FFT, n = 4 | 52 | 52 | 60 | met |
-| Cholesky, n = 2 | 62 (range 45 to 75) | 69 | 60 | nothing got slower |
+| Cholesky, n = 2 | 62 (range 45 to 75) | 69 | 60 | **not met** at this run (above the 60 ns limit) |
 | SVD, n = 2 | 222 | 244 | 200 | not met; accepted exception under section 14.4 of #3453 (row 3) |
 
-Nothing got slower. 222 ns at `0edec2ca` is the reference for the SVD (it replaces the 232 ns at `1b426e72`), and the closing evo2 run at `0edec2ca` is the reference for later stages (not slower beyond noise). The paired run read 244 ns at `1b426e72`; the earlier single-commit row above recorded 232 ns there.
+The FFT at n = 4 (52 ns; 52 ns at `1b426e72`) is within the 60 ns limit; the Cholesky at n = 2 (62 ns, range 45 to 75; 69 ns at `1b426e72`) is above the 60 ns limit at this run (not met at the closing run); the SVD at n = 2 (222 ns; 244 ns at `1b426e72`) is the maintainer-approved exception under section 14.4 of #3453 (200 ns stays the rule for other operations with three outputs). 222 ns at `0edec2ca` is the reference for the SVD (it replaces the 232 ns at `1b426e72`), and the closing evo2 run at `0edec2ca` is the reference for later stages (not slower beyond noise). The paired run read 244 ns at `1b426e72`; the earlier single-commit row above recorded 232 ns there.
 
 For orientation, the same harnesses on the development host at `0edec2ca`: one build, 40 launches in turns on one small core. The host is shared and had boost on, so this is no gate result ([samples](2027-01-01-one-route-stage2-closing-overhead-raw.txt)).
 
 | Row | Median, ns | Range, ns | Launches with an invalid control, left out | Limit |
 | --- | --- | --- | --- | --- |
 | FFT, n = 4 | 47 | 45 to 51 | 0 | 60 |
-| Cholesky, n = 2 | 47 | -565 to 82 | 2 | 60 |
+| Cholesky, n = 2 | 47 | -565 to 82 | 2 (launches 1 and 3, invalid controls, 45.7 and 49.6 ns) | 60 |
 | SVD, n = 2 | 198 | 172 to 214 | 8 | 200 |
 | `neg`, n = 4 | **166** | 156 to 198 | 0 | 60 |
 | `matmul`, 2 x 2 | **339** | 331 to 360 | 0 | 60 |
+
+For Cholesky the median and range are over the 38 valid launches. The two launches left out (1 and 3, invalid controls 714.9 and 680.4 ns) read 45.7 and 49.6 ns. Valid launches read e.g. 50.7 ns (launch 2), -565.4 ns (launch 4), 49.6 ns (launch 5), 34.4 ns (launch 6) and 81.7 ns (launch 19). The -565.4 ns launch is valid (control 0.8 ns) because its bare reference is the outlier, 849.7 ns against 211.7 to 239.9 ns in the other launches.
 
 `neg` and `matmul` are far above the limit in every launch, with valid controls. Load does not explain that. The causes were not looked for here.
 
@@ -87,8 +89,8 @@ For orientation, the same harnesses on the development host at `0edec2ca`: one b
 
 | # | Row | Outcome |
 | --- | --- | --- |
-| 1 | FFT, n = 4; goal 60 ns | Closed by the closing evo2 run at `0edec2ca`: 52 ns (52 at `1b426e72`), nothing got slower |
-| 2 | Cholesky, n = 2; goal 60 ns | Closed by the closing evo2 run at `0edec2ca`: 62 ns, range 45 to 75 (69 at `1b426e72`), nothing got slower |
+| 1 | FFT, n = 4; goal 60 ns | Closed by the closing evo2 run at `0edec2ca`: 52 ns (52 at `1b426e72`), within the 60 ns limit |
+| 2 | Cholesky, n = 2; goal 60 ns | Not met at the closing evo2 run at `0edec2ca`: 62 ns, range 45 to 75 (69 at `1b426e72`), above the 60 ns limit at this run |
 | 3 | SVD, n = 2; goal 200 ns | DECIDED — accepted as a maintainer-approved exception under section 14.4 of #3453 with the measured number (232 ns at `1b426e72`; now 222 ns in the closing run); the 200 ns stay the rule for other operations with three outputs; no more work for the missing ns |
 | 4 | `Det` of order 2 | DECIDED — accepted without a condition. The det n = 256/512 cells were dropped; sizes above 64 were not compared with main; the rough probe of #3512 saw 4 to 13 % for the exact product at n = 512. Earlier probe under load: exact products raised it from 133 to 184 ns (`f64`, +39 %; `Complex64`, +12 %) |
 | 7 | Orders of `Norm` | DECIDED — the owner agreed: an order `p` is refused only if `p` or `1 / p` is zero or not finite in the real dtype; every other order is computed as before. Recorded on the stage-7 migration-guide difference list; no open point on norms |

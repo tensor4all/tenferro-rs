@@ -409,7 +409,7 @@ pub trait Device: Any {
     ///
     /// The default lends the serial token, so a backend without a CPU pool runs
     /// on the calling thread. A backend that owns a pool lends its team here, as
-    /// `CpuExt::with_exec` does for kernels.
+    /// it does for kernels, with its own exec token (`Exec`).
     ///
     /// # Errors
     /// Returns the errors of the combine kernel, such as [`Error::Shape`] or a
