@@ -5,7 +5,7 @@ Contract: [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453), sectio
 ## Conclusions
 
 - The correctness gates pass on the development host; the one `cargo doc` link at `0edec2ca` is repaired at `2191d852` in this PR (row 9).
-- All 86 core names of the frozen inventory have an op on the new route, and the five random ops too. Of the 23 linalg names, 20 have one; `eig`, `eigvals` and `slogdet` do not (row 8, with the owner: asked, not decided).
+- All 86 core names of the frozen inventory have an op on the new route, and the five random ops too. All 23 linalg names have one: T13 added `eig`, `eigvals` and `slogdet` after the closing run ([T13, PR #3524](2027-01-01-one-route-stage2-eig-slogdet.md)).
 - On evo2 the closing run at `0edec2ca` (jobs 10712/10713, boost off, ten launches each, all valid, ns above the bare call, `0edec2ca` against `1b426e72`) read: FFT n = 4 52 (52), Cholesky n = 2 62 with range 45 to 75 (69), SVD n = 2 222 (244). The FFT at n = 4 (52 ns; 52 ns at `1b426e72`) is within the 60 ns limit; the Cholesky at n = 2 (62 ns, range 45 to 75; 69 ns at `1b426e72`) is above the 60 ns limit at this run but is accepted by the owner as within the spread of the measurement (45 to 75, limit 60) (row 2); the SVD at n = 2 (222 ns; 244 ns at `1b426e72`) is the maintainer-approved exception under section 14.4 of #3453 (200 ns stays the rule for other operations with three outputs). 222 ns is the reference for the SVD (it replaces the 232 ns at `1b426e72`), and the closing evo2 run at `0edec2ca` is the reference for later stages (not slower beyond noise).
 - The SVD at n = 2 over the 200 ns goal is DECIDED: accepted as a maintainer-approved exception under section 14.4 of #3453 with the measured number (232 ns at `1b426e72`; now 222 ns in the closing run); the 200 ns stay the rule for other operations with three outputs; no more work for the missing ns. `Det` is accepted without a condition: the det n = 256/512 cells were dropped, sizes above 64 were not compared with main, and the rough probe of #3512 saw 4 to 13 % for the exact product at n = 512.
 - **`neg` and `matmul` are far above the limit of 60 ns on the development host: 166 and 339 ns.** No row of the frozen benchmark was run on the new route. The overhead of these ops is now being worked on as stage 2 continuation: harnesses on evo2 at `0edec2ca`, cause per part, then the repair as its own PR. The frozen benchmark rows remain open with the owner (row 6, asked, not decided).
@@ -101,8 +101,6 @@ For Cholesky the median and range are over the 38 valid launches. The two launch
 
 | # | Row | State |
 | --- | --- | --- |
-| 8 | `eig`, `eigvals`, `slogdet` | No op and no owning step. They belong to the 23 linalg ops of stage 2, so they need a step here or a later stage. With the owner (asked, not decided) |
-| 10 | Table of old tests for T4 to T9 | Section 14, item 1 asks for a counterpart or a reason for every old numerical test. T10 and T11 have such tables; T4 to T9 describe their coverage in prose only |
 | 11 | Values kept from the published route | `NaN` in a zero component of a complex determinant that overflows; Frobenius and p-norms without scaling ([T11](2027-01-01-one-route-stage2-derived-linalg.md#kept-as-they-are-for-the-owner-to-judge)) |
 
 ### Decided or repaired in this step
@@ -114,12 +112,14 @@ For Cholesky the median and range are over the 38 valid launches. The two launch
 | 3 | SVD, n = 2; goal 200 ns | DECIDED — accepted as a maintainer-approved exception under section 14.4 of #3453 with the measured number (232 ns at `1b426e72`; now 222 ns in the closing run); the 200 ns stay the rule for other operations with three outputs; no more work for the missing ns |
 | 4 | `Det` of order 2 | DECIDED — accepted without a condition. The det n = 256/512 cells were dropped; sizes above 64 were not compared with main; the rough probe of #3512 saw 4 to 13 % for the exact product at n = 512. Earlier probe under load: exact products raised it from 133 to 184 ns (`f64`, +39 %; `Complex64`, +12 %) |
 | 7 | Orders of `Norm` | DECIDED — the owner agreed: an order `p` is refused only if `p` or `1 / p` is zero or not finite in the real dtype; every other order is computed as before. Recorded on the stage-7 migration-guide difference list; no open point on norms |
+| 8 | `eig`, `eigvals`, `slogdet` | CLOSED by T13, PR #3524 ([work log](2027-01-01-one-route-stage2-eig-slogdet.md)) |
 | 9 | Broken link `Execution::with_exec` at `crates/tenferro-core/src/engine.rs:412` | REPAIRED in this PR by the doc-link fix at `2191d852`; removed from the open rows |
 
 ### Work left, with its condition
 
 | # | Row | Closes |
 | --- | --- | --- |
+| 10 | Table of old tests for T4 to T9 | Documentation work required by section 14, item 1 of #3453, not an owner decision: a counterpart or a reason for every old numerical test. T10 and T11 have such tables; T4 to T9 describe their coverage in prose only |
 | 12 | Six `strided-*` crates are patched to commit `05e1942e` | When a strided release has strided-rs#655; 0.19.6 is the newest and does not. Never into `main`. Until then the closing run is not one against registry versions |
 | 13 | LU that is factored once and solved with several times | Open since T9, no owning step |
 | 14 | Five allocations for each call of an op with more than four outputs | Open since T9, in the core |
