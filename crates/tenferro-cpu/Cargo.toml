@@ -81,6 +81,7 @@ lru.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+libc.workspace = true
 
 [[bench]]
 name = "blas1"
@@ -143,6 +144,10 @@ path = "tests/prepared_dot.rs"
 name = "dot_into_allocations"
 path = "tests/dot_into_allocations.rs"
 required-features = ["dtype-c64"]
+
+[[test]]
+name = "first_touch_page_faults"
+path = "tests/first_touch_page_faults.rs"
 
 [[bench]]
 name = "prepared_dot_replay"

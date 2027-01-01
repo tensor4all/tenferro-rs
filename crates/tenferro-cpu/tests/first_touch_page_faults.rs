@@ -1,0 +1,59 @@
+//! Regression test for #3527: a large product with a new output must not fault
+//! far more than once per page.
+
+use tenferro_cpu::{CpuEngine, Pool};
+use tenferro_tensor::{DotGeneralConfig, Tensor, TensorDot, TensorRead};
+
+fn ru_minflt() -> i64 {
+    // SAFETY: getrusage writes the struct on success.
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+    let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
+    assert_eq!(rc, 0, "getrusage(RUSAGE_SELF) failed");
+    // SAFETY: getrusage succeeded and initialized `usage`.
+    unsafe { usage.assume_init().ru_minflt as i64 }
+}
+
+#[test]
+fn fresh_large_dot_general_output_faults_about_once_per_page() {
+    let (m, k, n) = (500usize, 2000usize, 16_384usize);
+    let output_bytes = m * n * std::mem::size_of::<f64>();
+    let pages = output_bytes.div_ceil(4096) as i64;
+
+    let lhs = Tensor::from_vec_col_major(vec![m, k], vec![1.0_f64; m * k]).unwrap();
+    let rhs = Tensor::from_vec_col_major(vec![k, n], vec![1.0_f64; k * n]).unwrap();
+    let config = DotGeneralConfig {
+        lhs_contracting_dims: [1].as_slice().into(),
+        rhs_contracting_dims: [0].as_slice().into(),
+        lhs_batch_dims: [].as_slice().into(),
+        rhs_batch_dims: [].as_slice().into(),
+    };
+    let mut engine = CpuEngine::new(Pool::builder().threads(8).build().expect("test pool"));
+    engine.set_buffer_pool_limit_bytes(0);
+
+    // Warm the plan cache and input pages outside the counted call.
+    let warm = engine
+        .dot_general_read(
+            TensorRead::from_tensor(&lhs),
+            TensorRead::from_tensor(&rhs),
+            &config,
+        )
+        .unwrap();
+    drop(warm);
+
+    let before = ru_minflt();
+    let out = engine
+        .dot_general_read(
+            TensorRead::from_tensor(&lhs),
+            TensorRead::from_tensor(&rhs),
+            &config,
+        )
+        .unwrap();
+    let faults = ru_minflt() - before;
+    drop(out);
+
+    assert!(
+        faults <= pages + pages / 4,
+        "fresh {output_bytes}-byte output took {faults} minor faults for {pages} pages ({:.2} per page)",
+        faults as f64 / pages as f64
+    );
+}
