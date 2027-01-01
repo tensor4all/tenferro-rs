@@ -43,3 +43,34 @@ the logical element stream, strided keys, negative fold-in words, read-only
 keys, refused keys and bounds, staged/combine destinations, and inference
 checks. The support inventory test covers the new names against the frozen
 `capabilities.json`.
+
+## Where the old tests went
+
+New tests are in `crates/tenferro-ops/tests/random.rs`. Old tests are in
+`crates/tenferro-cpu/src/tests/cpu_tests/random.rs` unless another file is
+named.
+
+| Old test in `tenferro-cpu` | Counterpart |
+| --- | --- |
+| `fixed_key_gives_the_frozen_philox_samples` | `fixed_key_gives_the_frozen_philox_samples` |
+| `fixed_key_gives_the_frozen_threefry_samples` | `fixed_key_gives_the_frozen_threefry_samples` |
+| `the_sample_stream_does_not_depend_on_chunking` | `the_stream_is_the_logical_element_index_whatever_the_shape`, `zero_size_outputs_are_empty_and_validation_still_runs`, `rank_zero_outputs_match_the_first_element_of_the_one_dimensional_stream` |
+| `the_engine_fills_the_chunked_stream` | `the_stream_is_the_logical_element_index_whatever_the_shape`, `pooled_engine_results_are_bit_identical_to_serial` |
+| `a_strided_key_gives_the_same_samples` | `a_strided_key_gives_the_same_samples` |
+| `a_negative_fold_in_word_mixes_its_bits` | `a_negative_fold_in_word_mixes_its_bits` |
+| `keys_are_read_only_and_select_the_stream` | `keys_are_read_only_and_select_the_stream` |
+| `invalid_keys_and_bounds_are_refused` | `invalid_keys_and_bounds_are_refused`, `refused_integer_bounds_leave_a_run_into_destination_byte_unchanged` |
+| `tests/reduced_dtype_features.rs::compiled_out_random_dtypes_name_the_missing_feature` | Not ported: the old `dtype-*` compiled-out kernel feature gates do not exist in `tenferro-ops`; the test stays with the old crate |
+
+Not ported in stage 2:
+
+- The old `cbrng` crate tests (`crates/cbrng/tests/*.rs`): `cbrng` is the shared
+  dependency and its tests stay with it, not in `tenferro-ops`. The value-range
+  and moment checks in the new `random.rs` (`uniform_samples_stay_in_the_unit_interval`,
+  `normal_samples_are_finite_with_reasonable_moments`,
+  `integer_samples_stay_in_their_half_open_range`) are the new-route counterparts
+  of the old sample-range checks.
+- The old CPU chunked-session and pool tests listed above: the chunked fill was
+  an old CPU session path; the one route checks the logical element stream and
+  pooled-versus-serial bit equality instead.
+- CUDA: stage 5.

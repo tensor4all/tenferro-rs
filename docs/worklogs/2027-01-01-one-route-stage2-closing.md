@@ -114,7 +114,7 @@ For Cholesky the median and range are over the 38 valid launches. The two launch
 
 | # | Row | Closes |
 | --- | --- | --- |
-| 10 | Table of old tests for T4 to T9 | Documentation work required by section 14, item 1 of #3453, not an owner decision: a counterpart or a reason for every old numerical test. T10 and T11 have such tables; T4 to T9 describe their coverage in prose only |
+| 10 | Table of old tests for T4 to T9 | ADDED in this PR: the "Where the old tests went" tables are in the [T4](2026-12-31-one-route-stage2-t4-elementwise.md#where-the-old-tests-went), [T5](2026-12-31-one-route-stage2-t5-structural-indexing.md#where-the-old-tests-went), [T6](2026-12-31-one-route-stage2-t6-contractions.md#where-the-old-tests-went), [T7](2026-12-31-one-route-stage2-t7-reductions-softmax-norm.md#where-the-old-tests-went), [T8](2026-12-31-one-route-stage2-t8-random.md#where-the-old-tests-went) and [T9](2026-12-31-one-route-stage2-linalg.md#where-the-old-tests-went) work logs. Documentation work required by section 14, item 1 of #3453, not an owner decision: a counterpart or a reason for every old numerical test |
 | 12 | Six `strided-*` crates are patched to commit `05e1942e` | When a strided release has strided-rs#655; 0.19.6 is the newest and does not. Never into `main`. Until then the closing run is not one against registry versions |
 | 13 | LU that is factored once and solved with several times | Open since T9, no owning step |
 | 14 | Five allocations for each call of an op with more than four outputs | Open since T9, in the core |
