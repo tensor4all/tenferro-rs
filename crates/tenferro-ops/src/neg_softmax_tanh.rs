@@ -48,19 +48,21 @@
 //!   2. shift `y - m'` into chunk scratch + `exp` back into `y` + per-chunk
 //!      `f64` sum, merged in ascending chunk order;
 //!   3. scale `y` in place by `-(1.0 / sum')`.
+//!
 //!   When `outer` is smaller than the thread width (including a single very
 //!   long row), tasks fan out over `(row, chunk)` while merging chunk partials
 //!   in ascending chunk order, so output bits are invariant across thread
 //!   counts.
 //! - **Tiled strided rows** (`inner > 1`):
 //!   column blocks of width up to `TILED_BLOCK_BYTES` (`2 MiB`, never cut below
-//!   `ROW_MIN_BLOCK_BYTES` = `8 KiB` except for `PAR_BLOCK_BYTES` = `512 B`
-//!   parallelism floor) run the same 3-stage `tanh -> exp -> neg-scale`
-//!   pipeline over `y` in place with bounded `O(block)` per-task scratch and no
-//!   transpose. When a column block fits in cache, `x` is read once and `y` is
-//!   written once to DRAM; very long strided rows (`axis_len` exceeding cache)
-//!   stay bounded-scratch exact multi-pass in ascending `j = 0..axis_len`
-//!   order.
+//!   `ROW_MIN_BLOCK_BYTES` = `8 KiB` for serial cache reuse, and down to
+//!   `MIN_BLOCK` = `16` columns when parallel tasks each hold at least
+//!   `PAR_TILE_WORK_BYTES` = `4 KiB` of tile work) run the same 3-stage
+//!   `tanh -> exp -> neg-scale` pipeline over `y` in place with bounded
+//!   `O(block)` per-task scratch and no transpose. When a column block fits in
+//!   cache, `x` is read once and `y` is written once to DRAM; very long strided
+//!   rows (`axis_len` exceeding cache) stay bounded-scratch exact multi-pass in
+//!   ascending `j = 0..axis_len` order.
 
 use std::mem::MaybeUninit;
 use std::num::NonZeroUsize;
@@ -102,8 +104,9 @@ const ROW_MIN_BLOCK_BYTES: usize = 8 * 1024;
 /// Minimum column-block width in elements (one 64-byte cache line of `f32`).
 const MIN_BLOCK: usize = 16;
 
-/// Minimum bytes of a row slice per parallel tiled task.
-const PAR_BLOCK_BYTES: usize = 512;
+/// Minimum bytes of tile work (`block * axis_len * size_of::<T>()`) per
+/// parallel tiled task before narrowing `block` down to `MIN_BLOCK`.
+const PAR_TILE_WORK_BYTES: usize = 4 * 1024;
 
 /// Lanes of the wide loop in [`row_max`].
 const MAX_LANES: usize = 32;
@@ -328,7 +331,11 @@ fn tiled_block_width<T>(inner: usize, axis_len: usize, outer: usize, budget: usi
         .div_ceil(per_slab)
         .div_ceil(MIN_BLOCK)
         .saturating_mul(MIN_BLOCK);
-    let floor = (PAR_BLOCK_BYTES / size).max(MIN_BLOCK);
+    let floor = PAR_TILE_WORK_BYTES
+        .div_ceil(per_column)
+        .div_ceil(MIN_BLOCK)
+        .saturating_mul(MIN_BLOCK)
+        .max(MIN_BLOCK);
     cache.min(even.max(floor)).min(inner)
 }
 

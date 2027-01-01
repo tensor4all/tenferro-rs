@@ -469,7 +469,8 @@ fn neg_softmax_tanh_validation_empty_c64_and_symbolic_infer() {
     let mut out_metas = Metas::default();
     let op = NegSoftmaxTanh::new(1);
     assert_eq!(op.axis(), 1);
-    op.infer(&mut cx, &[meta.clone()], &mut out_metas).unwrap();
+    op.infer(&mut cx, std::slice::from_ref(&meta), &mut out_metas)
+        .unwrap();
     assert_eq!(out_metas.len(), 1);
     assert_eq!(out_metas[0], meta);
 
@@ -486,7 +487,7 @@ fn neg_softmax_tanh_validation_empty_c64_and_symbolic_infer() {
     assert_eq!(
         op.support(
             &host,
-            &[concrete.clone()],
+            std::slice::from_ref(&concrete),
             &[TargetMeta {
                 meta: &concrete,
                 layout: Some(&compact_layout),
@@ -499,7 +500,7 @@ fn neg_softmax_tanh_validation_empty_c64_and_symbolic_infer() {
     assert_eq!(
         op.support(
             &host,
-            &[concrete.clone()],
+            std::slice::from_ref(&concrete),
             &[TargetMeta {
                 meta: &concrete,
                 layout: Some(&staged_layout),
@@ -512,7 +513,7 @@ fn neg_softmax_tanh_validation_empty_c64_and_symbolic_infer() {
     assert_eq!(
         op.support(
             &host,
-            &[concrete.clone()],
+            std::slice::from_ref(&concrete),
             &[TargetMeta {
                 meta: &concrete,
                 layout: Some(&compact_layout),
@@ -525,7 +526,7 @@ fn neg_softmax_tanh_validation_empty_c64_and_symbolic_infer() {
     assert_eq!(
         op.support(
             &device,
-            &[concrete.clone()],
+            std::slice::from_ref(&concrete),
             &[TargetMeta {
                 meta: &concrete,
                 layout: Some(&compact_layout),
