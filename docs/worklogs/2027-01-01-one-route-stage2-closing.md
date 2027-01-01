@@ -8,7 +8,7 @@ Contract: [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453), sectio
 - All 86 core names of the frozen inventory have an op on the new route, and the five random ops too. All 23 linalg names have one: T13 added `eig`, `eigvals` and `slogdet` after the closing run ([T13, PR #3524](2027-01-01-one-route-stage2-eig-slogdet.md)).
 - On evo2 the closing run at `0edec2ca` (jobs 10712/10713, boost off, ten launches each, all valid, ns above the bare call, `0edec2ca` against `1b426e72`) read: FFT n = 4 52 (52), Cholesky n = 2 62 with range 45 to 75 (69), SVD n = 2 222 (244). The FFT at n = 4 (52 ns; 52 ns at `1b426e72`) is within the 60 ns limit; the Cholesky at n = 2 (62 ns, range 45 to 75; 69 ns at `1b426e72`) is above the 60 ns limit at this run but is accepted by the owner as within the spread of the measurement (45 to 75, limit 60) (row 2); the SVD at n = 2 (222 ns; 244 ns at `1b426e72`) is the maintainer-approved exception under section 14.4 of #3453 (200 ns stays the rule for other operations with three outputs). 222 ns is the reference for the SVD (it replaces the 232 ns at `1b426e72`), and the closing evo2 run at `0edec2ca` is the reference for later stages (not slower beyond noise).
 - The SVD at n = 2 over the 200 ns goal is DECIDED: accepted as a maintainer-approved exception under section 14.4 of #3453 with the measured number (232 ns at `1b426e72`; now 222 ns in the closing run); the 200 ns stay the rule for other operations with three outputs; no more work for the missing ns. `Det` is accepted without a condition: the det n = 256/512 cells were dropped, sizes above 64 were not compared with main, and the rough probe of #3512 saw 4 to 13 % for the exact product at n = 512.
-- **The T12 overhead repair, PR #3523, is merged into `redesign/one-route` (merge commit `b1d778f6a`; branch head `1ea475cd`; evo2 rows 10826/10827).** `neg` passes the 60 ns limit at n = 4 (185 -> 9 ns), n = 64 (200 -> 8 ns) and n = 1024 (555 -> 87 ns), with long arrays as fast as the plain loop or faster. `matmul` 2 x 2 is 387 -> 101 ns and does not pass the 60 ns limit yet: it is the ONE OPEN ROW of T12 (the M3 part, which needs the uninitialised output of tcontract-rs#301 in 0.24.1). `(400x12)(12x4)` at 1 thread is f64 659 -> 339 ns and c64 595 -> 278 ns; no row is slower. The frozen benchmark rows remain open with the owner (row 6, asked, not decided).
+- **The T12 overhead repair, PR #3523, is merged into `redesign/one-route` (merge commit `b1d778f6a`; branch head `1ea475cd`; evo2 rows 10826/10827).** `neg` passes the 60 ns limit at n = 4 (185 -> 9 ns); n = 64 (200 -> 8 ns) and n = 1024 (555 -> 87 ns) are report-only rows (no gate limit) and are reported as improved, with long arrays as fast as the plain loop or faster. `matmul` 2 x 2 is 387 -> 101 ns and does not pass the 60 ns limit yet: it is the ONE OPEN ROW of T12 (the M3 part, which needs the uninitialised output of tcontract-rs#301 in 0.24.1). `(400x12)(12x4)` at 1 thread is f64 659 -> 339 ns and c64 595 -> 278 ns; no row is slower. The frozen benchmark rows remain open with the owner (row 6, asked, not decided).
 - The owner decided the open rows as recorded below; the rows still open are in the deferred list.
 
 ## Gates at `0edec2ca`
@@ -95,13 +95,13 @@ PR #3523 is merged into `redesign/one-route` (merge commit `b1d778f6a`; branch h
 | Row | Before | After | Limit | State |
 | --- | --- | --- | --- | --- |
 | `neg`, n = 4 | 185 | 9 | 60 | met |
-| `neg`, n = 64 | 200 | 8 | 60 | met |
-| `neg`, n = 1024 | 555 | 87 | 60 | met |
+| `neg`, n = 64 | 200 | 8 | — | reported |
+| `neg`, n = 1024 | 555 | 87 | — | reported |
 | `matmul`, 2 x 2 | 387 | 101 | 60 | **not met**; the ONE OPEN ROW of T12 (M3) |
 | `matmul`, `(400x12)(12x4)`, f64, 1 thread | 659 | 339 | — | no row slower |
 | `matmul`, `(400x12)(12x4)`, c64, 1 thread | 595 | 278 | — | no row slower |
 
-The `neg` rows pass the 60 ns limit; long arrays are as fast as the plain loop or faster. `matmul` 2 x 2 does not pass the 60 ns limit yet and is the ONE OPEN ROW of T12: it is the M3 part, which needs the uninitialised output of tcontract-rs#301 in 0.24.1. `(400x12)(12x4)` at 1 thread is f64 659 -> 339 ns and c64 595 -> 278 ns; no row is slower.
+The `neg` n = 4 row passes the 60 ns limit; `neg` at n = 64 (200 -> 8 ns) and n = 1024 (555 -> 87 ns) are report-only rows (no gate limit) and are reported as improved; long arrays are as fast as the plain loop or faster. `matmul` 2 x 2 does not pass the 60 ns limit yet and is the ONE OPEN ROW of T12: it is the M3 part, which needs the uninitialised output of tcontract-rs#301 in 0.24.1. `(400x12)(12x4)` at 1 thread is f64 659 -> 339 ns and c64 595 -> 278 ns; no row is slower.
 
 ## Deferred rows
 
@@ -109,7 +109,7 @@ The `neg` rows pass the 60 ns limit; long arrays are as fast as the plain loop o
 
 | # | Row | What is known | Needed |
 | --- | --- | --- | --- |
-| 5 | Overhead of the ops of T4 to T8 | PR #3523 (evo2 rows 10826/10827): `neg` passes the 60 ns limit (n = 4 185 -> 9 ns, n = 64 200 -> 8 ns, n = 1024 555 -> 87 ns); `matmul` 2 x 2 is 387 -> 101 ns and does not pass the limit yet; `(400x12)(12x4)` at 1 thread f64 659 -> 339 ns, c64 595 -> 278 ns; no row slower. Older probes under load: `reduce_sum` 100, `softmax` 79, `layer_norm` 97 | `matmul` 2 x 2 is the ONE OPEN ROW of T12 (the M3 part, which needs the uninitialised output of tcontract-rs#301 in 0.24.1). The reductions, softmax and norms have no harness in the repository, nor do the ops of T5 and T8 |
+| 5 | Overhead of the ops of T4 to T8 | PR #3523 (evo2 rows 10826/10827): `neg` passes the 60 ns limit at n = 4 (185 -> 9 ns), and the report-only rows improved at n = 64 (200 -> 8 ns) and n = 1024 (555 -> 87 ns); `matmul` 2 x 2 is 387 -> 101 ns and does not pass the limit yet; `(400x12)(12x4)` at 1 thread f64 659 -> 339 ns, c64 595 -> 278 ns; no row slower. Older probes under load: `reduce_sum` 100, `softmax` 79, `layer_norm` 97 | `matmul` 2 x 2 is the ONE OPEN ROW of T12 (the M3 part, which needs the uninitialised output of tcontract-rs#301 in 0.24.1). The reductions, softmax and norms have no harness in the repository, nor do the ops of T5 and T8 |
 | 6 | Core and linalg rows of the frozen benchmark, which the [ledger](../design/one-route-stage2/README.md#deferred-rows-and-the-stage-that-closes-them) closes in stage 2 | No row was run on the new route, with any number of threads | With the owner (asked, not decided): either the run, or the owner's agreement to move the family to the full comparison of stage 7 |
 
 ### Decided or repaired in this step
