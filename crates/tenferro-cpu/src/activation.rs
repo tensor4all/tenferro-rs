@@ -48,10 +48,12 @@ const CHUNK: usize = 2048;
 pub(crate) fn fill_pooled<T: PoolScalar + TensorScalar>(
     buffers: &BufferPool,
     shape: &[usize],
-    fill: impl FnOnce(&mut [MaybeUninit<T>]),
+    mut exec: Exec<'_>,
+    fill: impl FnOnce(&mut [MaybeUninit<T>], Exec<'_>),
 ) -> crate::Result<Tensor> {
     let mut out = PooledUninitOutput::<T>::new(buffers, shape.to_vec())?;
-    fill(out.as_uninit_slice_mut());
+    out.touch_fresh_pages(&mut exec);
+    fill(out.as_uninit_slice_mut(), exec);
     // SAFETY: `fill` initializes every element (the invariant above).
     unsafe { out.assume_init_recycled() }.map(Tensor::from_typed::<T>)
 }
@@ -116,7 +118,7 @@ fn fused_slice<T: Copy + Send + Sync + PoolScalar + TensorScalar>(
 ) -> crate::Result<Tensor> {
     // INVARIANT: `apply_parallel` covers every element of the destination
     // exactly once; each kernel writes every slot on success.
-    fill_pooled(buffers, shape, |out| {
+    fill_pooled(buffers, shape, exec, |out, exec| {
         apply_parallel(kernel, data, out, exec)
     })
 }

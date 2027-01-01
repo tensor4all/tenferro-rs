@@ -812,7 +812,9 @@ fn typed_slice_at<T: Copy + Clone + PoolScalar + TensorScalar + KernelStorageEle
     )
     .map_err(|err| crate::Error::backend_source("slice", err))?;
 
+    let mut exec = exec;
     let mut out = PooledUninitOutput::new(buffers, &out_shape)?;
+    out.touch_fresh_pages(&mut exec);
     let input_ref = ErasedRawStridedRef::from_slice(data, input_shape, input_strides, input_offset)
         .map_err(|err| crate::Error::backend_source("slice", err))?;
     let input_ptr = ErasedRawStridedPtr::from_ref(&input_ref);
@@ -899,7 +901,9 @@ fn typed_concatenate_operands<
     )
     .map_err(|err| crate::Error::backend_source("concatenate", err))?;
 
+    let mut exec = exec;
     let mut out = PooledUninitOutput::new(buffers, &out_shape)?;
+    out.touch_fresh_pages(&mut exec);
     let mut input_ptrs = inputs.iter().map(|input| {
         ErasedRawStridedRef::from_slice(input.data, input.shape, input.strides, input.offset)
             .map(|input_ref| ErasedRawStridedPtr::from_ref(&input_ref))
@@ -996,7 +1000,9 @@ fn typed_reverse_at<T: Copy + Clone + PoolScalar + TensorScalar + KernelStorageE
     let plan = ErasedReversePlan::compile(dtype, input_shape, input_strides, &out_strides, axes)
         .map_err(|err| crate::Error::backend_source("reverse", err))?;
 
+    let mut exec = exec;
     let mut out = PooledUninitOutput::new(buffers, input_shape)?;
+    out.touch_fresh_pages(&mut exec);
     let input_ref = ErasedRawStridedRef::from_slice(data, input_shape, input_strides, input_offset)
         .map_err(|err| crate::Error::backend_source("reverse", err))?;
     let input_ptr = ErasedRawStridedPtr::from_ref(&input_ref);
@@ -1432,7 +1438,9 @@ fn typed_gather_at<T: Copy + Clone + PoolScalar + TensorScalar + KernelStorageEl
         let _ = clamp_window_start("gather", 0, dim_size, config.slice_sizes[operand_dim])?;
     }
 
+    let mut exec = exec;
     let mut out = PooledUninitOutput::<T>::new(buffers, &out_shape)?;
+    out.touch_fresh_pages(&mut exec);
 
     let dtype = T::DTYPE;
     let index_strides = col_major_strides(&start_indices.shape);
@@ -1722,7 +1730,9 @@ where
 
     // INVARIANT: ErasedScatterPlan first copies the full operand into `out`,
     // then applies every additive update.
+    let mut exec = exec;
     let mut out = PooledUninitOutput::<T>::new(buffers, operand_shape)?;
+    out.touch_fresh_pages(&mut exec);
     let operand_ref = ErasedRawStridedRef::from_slice(
         operand_data,
         operand_shape,
@@ -1876,7 +1886,9 @@ fn typed_dynamic_slice_at<T: Copy + Clone + PoolScalar + TensorScalar + KernelSt
         })
         .map_err(|err| crate::Error::backend_source("dynamic_slice", err))?;
     // INVARIANT: ErasedDynamicSlicePlan writes every output coordinate exactly once.
+    let mut exec = exec;
     let mut out = PooledUninitOutput::<T>::new(buffers, &out_shape)?;
+    out.touch_fresh_pages(&mut exec);
     let input_ref = ErasedRawStridedRef::from_slice(data, input_shape, input_strides, input_offset)
         .map_err(|err| crate::Error::backend_source("dynamic_slice", err))?;
     let start_ref =
@@ -1990,7 +2002,9 @@ fn typed_dynamic_update_slice_at<
         .map_err(|err| crate::Error::backend_source("dynamic_update_slice", err))?;
     // INVARIANT: ErasedDynamicUpdateSlicePlan copies the full operand into
     // `out` before overwriting the update window.
+    let mut exec = exec;
     let mut out = PooledUninitOutput::<T>::new(buffers, operand_shape)?;
+    out.touch_fresh_pages(&mut exec);
     let operand_ref = ErasedRawStridedRef::from_slice(
         operand_data,
         operand_shape,
@@ -2157,7 +2171,9 @@ fn typed_pad_at<T: Copy + Clone + PoolScalar + TensorScalar + KernelStorageEleme
     let fill_bytes = unsafe {
         std::slice::from_raw_parts((&fill as *const T).cast::<u8>(), std::mem::size_of::<T>())
     };
+    let mut exec = exec;
     let mut out = PooledUninitOutput::new(buffers, &out_shape)?;
+    out.touch_fresh_pages(&mut exec);
     let input_ref = ErasedRawStridedRef::from_slice(data, input_shape, input_strides, input_offset)
         .map_err(|err| crate::Error::backend_source("pad", err))?;
     let input_ptr = ErasedRawStridedPtr::from_ref(&input_ref);

@@ -104,6 +104,7 @@ pulp = { version = "0.22", features = ["x86-v4"] }
 strided-fused = { version = "0.19.6", default-features = false, features = ["parallel"] }
 strided-kernel = { version = "0.19.6", default-features = false, features = ["parallel", "simd"] }
 libloading = "0.8"
+libc = "0.2"
 # One faer identity for the CPU stack (#1939): tlinalg and this
 # dependency use compatible ranges of tensor4all's faer, published as `colmat`
 # from 0.34 on (`t4a-faer` up to 0.33). 0.34 has threadteam 0.6 in its public

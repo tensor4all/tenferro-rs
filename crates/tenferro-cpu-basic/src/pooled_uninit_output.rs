@@ -2,6 +2,7 @@ use std::alloc::Layout;
 use std::cell::Cell;
 use std::fmt;
 use std::mem::MaybeUninit;
+use std::num::NonZeroUsize;
 
 use strided_basic::StridedViewMut;
 use tenferro_tensor::{
@@ -161,6 +162,72 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
             storage: Some(storage),
             byte_len,
         })
+    }
+
+    /// Whether the destination storage was freshly allocated for this output.
+    pub fn is_fresh(&self) -> bool {
+        self.storage.as_ref().is_some_and(UninitStorage::is_fresh)
+    }
+
+    /// Byte length of the destination storage.
+    pub fn byte_len(&self) -> usize {
+        self.byte_len
+    }
+
+    /// Touch each page of a fresh large destination once, split over the
+    /// workers of `exec`.
+    ///
+    /// Memory returned from the pool is not touched. When the selected mode
+    /// asks for it, `madvise(MADV_HUGEPAGE)` is applied before the touch.
+    pub fn touch_fresh_pages(&mut self, exec: &mut threadteam::Exec<'_>) {
+        let Some(storage) = self.storage.as_mut() else {
+            return;
+        };
+        if !storage.is_fresh() || self.byte_len == 0 {
+            return;
+        }
+        let min_bytes = crate::buffer_pool::first_touch_min_bytes();
+        if self.byte_len < min_bytes {
+            return;
+        }
+        let mode = crate::buffer_pool::first_touch_mode();
+        if mode.madvise {
+            crate::buffer_pool::madvise_hugepage(storage.as_bytes_mut());
+        }
+        if !mode.touch || exec.budget().get() < 2 {
+            return;
+        }
+        let bytes = storage.as_bytes_mut();
+        let len = bytes.len();
+        let page = crate::buffer_pool::page_size();
+        let pages = len.div_ceil(page);
+        if pages == 0 {
+            return;
+        }
+        #[derive(Clone, Copy)]
+        struct SyncPtr(*mut MaybeUninit<u8>);
+        // SAFETY: the pages are partitioned across the tasks; each task writes
+        // only its own page offsets.
+        unsafe impl Send for SyncPtr {}
+        unsafe impl Sync for SyncPtr {}
+        impl SyncPtr {
+            /// # Safety
+            /// `offset` must be within the allocation and unique to this task.
+            unsafe fn touch(self, offset: usize) {
+                // SAFETY: forwarded caller contract.
+                unsafe { (*self.0.add(offset)).write(0) };
+            }
+        }
+        let base = SyncPtr(bytes.as_mut_ptr());
+        exec.reborrow()
+            .for_ranges(pages, NonZeroUsize::MIN, move |range| {
+                for page_index in range {
+                    let offset = page_index * page;
+                    // SAFETY: `offset < len` for every page in `0..pages`, and
+                    // each offset belongs to exactly one task's range.
+                    unsafe { base.touch(offset) };
+                }
+            });
     }
 
     /// Borrows the destination as `MaybeUninit` elements.

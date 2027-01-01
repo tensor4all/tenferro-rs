@@ -348,7 +348,9 @@ where
     T: Copy + PoolScalar + 'static,
     R: TensorRank,
 {
+    let mut exec = exec;
     let mut out = PooledUninitOutput::<T>::new(buffers, input.shape())?;
+    out.touch_fresh_pages(&mut exec);
     map_unary(
         op,
         &mut out.as_uninit_view_mut()?,
@@ -503,7 +505,9 @@ where
             rhs.shape().to_vec(),
         ));
     };
+    let mut exec = exec;
     let mut out = PooledUninitOutput::<T>::new(buffers, output_shape)?;
+    out.touch_fresh_pages(&mut exec);
     if lhs.shape() == rhs.shape() {
         replay_pow_pair(
             op,
@@ -772,7 +776,9 @@ where
             rhs.shape().to_vec(),
         ));
     };
+    let mut exec = exec;
     let mut out = PooledUninitOutput::<T>::new(buffers, output_shape)?;
+    out.touch_fresh_pages(&mut exec);
     if lhs.shape() == rhs.shape() {
         if simd_math::has_xlogy::<T>() {
             if let (Ok(lhs_slice), Ok(rhs_slice)) = (lhs.as_slice(), rhs.as_slice()) {
