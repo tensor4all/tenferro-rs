@@ -174,7 +174,7 @@ The harness and the form that waited were deleted with the decision; both are in
 
 ## Factorisations and solves on the host
 
-`tenferro-one-route-linalg` has `Svd`, `Svdvals`, `Eigh`, `Eigvalsh`, `Qr`, `RankRevealingQr`, `Lu`, `FullPivLu`, `FullPivLuTruncated`, `FullPivLuSolve`, `Cholesky`, `Solve`, `TriangularSolve`, `Det`, `Inv`, `Pinv`, `Lstsq`, `Norm`, `Outer` and the state `HouseholderQr`, for `f32`, `f64`, `Complex32` and `Complex64`. The numerical work and the loop over a batch belong to `tlinalg`. The crate has the shape rules, the reading of operands, and the results for matrices without elements.
+`tenferro-one-route-linalg` has `Svd`, `Svdvals`, `Eigh`, `Eigvalsh`, `Eig`, `Eigvals`, `Qr`, `RankRevealingQr`, `Lu`, `FullPivLu`, `FullPivLuTruncated`, `FullPivLuSolve`, `Cholesky`, `Solve`, `TriangularSolve`, `Det`, `Slogdet`, `Inv`, `Pinv`, `Lstsq`, `Norm`, `Outer` and the state `HouseholderQr`, for `f32`, `f64`, `Complex32` and `Complex64`. All 23 linalg names of the frozen inventory have an op here. The numerical work and the loop over a batch belong to `tlinalg`. The crate has the shape rules, the reading of operands, and the results for matrices without elements.
 
 - **Shapes.** The first two axes are those of a matrix; all others count matrices.
 - **Operands.** The provider reads any strides that are not negative, so such an operand is not copied. One with negative strides, or a conjugate, is copied once into the scratch through strided. The pivoted QR and the Householder state read contiguous operands only and copy the others.
@@ -182,16 +182,19 @@ The harness and the form that waited were deleted with the decision; both are in
 - **In place.** `Solve` takes over a consumed right-hand side, and `HouseholderQr::factor` a consumed matrix (S2).
 - **Failures.** They arrive as `Error::Kernel`, which holds a `LinalgError`: no convergence, an element that is not finite, a singular matrix, an invalid argument. The engine stays usable (E5). One bad matrix of a batch fails the call.
 
-**Ops that the provider does not have.** `tlinalg` has none of `Det`, `Inv`, `Pinv`, `Lstsq`, `Norm` and `Outer`. They are built from what it has, and from strided and `cpueinsum`; no loop here contracts anything.
+**Ops that the provider does not have.** `tlinalg` has none of `Det`, `Slogdet`, `Inv`, `Pinv`, `Lstsq`, `Norm` and `Outer`. They are built from what it has, and from strided and `cpueinsum`; no loop here contracts anything.
 
 | Op | Built from |
 | --- | --- |
 | `Det` | packed LU, then the exact product of the pivots: an integer of as many bits as it takes, for each component, in units of one power of two. Each component is rounded to the dtype once, at the end, to the nearest number with ties to even. So components that cancel are exactly zero, and one is lost only if it is outside the range of the dtype itself. The integers lie in the scratch of the engine; for `n` pivots they take `O(n^2)` steps, after an LU of `O(n^3)`. The element itself for order one |
+| `Slogdet` | the same LU, then the product of the phases of the pivots and the sum of the logarithms of their magnitudes, in `f64` for every dtype. The magnitude of a complex pivot is taken relative to its larger part, so it does not overflow. A singular matrix gives the sign zero and the logarithm negative infinity |
 | `Inv` | `Solve` with the identity as the right-hand side, in the destination |
 | `Pinv` | thin SVD, then the product of the scaled factors through a `cpueinsum` plan that the engine keeps |
 | `Lstsq` | Householder QR, `q^H b` through the reflectors, triangular solve. `m >= n`. A negligible diagonal element of `r` is `LinalgError::Singular` |
 | `Norm` | reductions of strided; singular values for the orders 2 and -2 of a matrix. An order `p` is refused only if the real dtype does not hold `p` and `1 / p` as finite numbers that are not zero |
 | `Outer` | the outer product of strided |
+
+**General eigenproblems.** The outputs of `Eig` and `Eigvals` are complex also for a real matrix, in the precision of the operand. The eigenvectors of `Eig` are the right ones, normalised to the 2-norm one by `tlinalg::gauge::normalize_eig_vectors`; a column without a direction or with an element that is not finite is `LinalgError::NonFinite`. Their phase and the order of the eigenvalues are the provider's and not promised, so `Eig` has no gauge option.
 
 **The Householder state (Q5).** `tlinalg` has functions on slices for it and no type. `HouseholderQr` is that type: an opaque pair of tensors, with the methods `factor`, `from_factors`, `append`, `r`, `q_columns` and `apply_q`. Its ops are private, because what the two tensors contain is the provider's choice and no caller should depend on it. Each method is one call of the public entry.
 
@@ -284,7 +287,7 @@ These numbers cover host memory only. For a device, `Cuda::stats` reports live, 
 
 The limit is 60 ns above a bare `rustfft` call with its output allocation, at n = 4, measured on evo2. The harness is `crates/tenferro-one-route-fft/examples/cpu_overhead_gate.rs`; an invalid A/A control is reported as `INVALID`. Results and the current state of the gate are in the [work log](../worklogs/2026-12-29-one-route-stage1-cpu.md).
 
-For three outputs the limit is 200 ns, above a bare `tlinalg::svd::svd_into` with its output allocations, at n = 2. The harness is `crates/tenferro-one-route-linalg/examples/cpu_overhead_gate.rs`. **This gate is not met yet**: on evo2, at `437bf944`, the SVD took 256 ns more than the bare call, and the Cholesky factorisation, with one output, 96 ns more against 60 ns. Both have become faster since and have to be measured there again; on the development host the SVD is still above its limit. The [work log](../worklogs/2026-12-31-one-route-stage2-linalg.md) has the parts.
+For three outputs the limit is 200 ns, above a bare `tlinalg::svd::svd_into` with its output allocations, at n = 2. The harness is `crates/tenferro-one-route-linalg/examples/cpu_overhead_gate.rs`. On evo2 at `0edec2ca` (jobs 10712/10713, boost off, ten launches each, all valid), the FFT at n = 4 (52 ns; 52 ns at `1b426e72`) is within the 60 ns limit; the Cholesky at n = 2 (62 ns, range 45 to 75; 69 ns at `1b426e72`) is above the 60 ns limit at this run but is accepted by the owner as within the spread of the measurement (45 to 75, limit 60); the SVD at n = 2 (222 ns; 244 ns at `1b426e72`) is the maintainer-approved exception under section 14.4 of #3453 (200 ns stays the rule for other operations with three outputs). The paired run read 244 ns at `1b426e72`; the earlier reference was 232 ns. The closing evo2 run at `0edec2ca` is the reference for later stages (not slower beyond noise). The [closing work log of stage 2](../worklogs/2027-01-01-one-route-stage2-closing.md) has the rows. The [work log](../worklogs/2026-12-31-one-route-stage2-linalg.md) has the parts. The paired-harness rows frozen at the end of stage 2, including the `Eigh`, `MatMul` `(400x12)(12x4)` and conjugated `DotGeneral` `A^H B` families added on #3453, are in the [T14 row list](../worklogs/2027-01-01-one-route-stage2-t14-frozen-rows.md).
 
 ## Open: CUDA
 
@@ -327,7 +330,10 @@ checked against the frozen `docs/design/one-route-stage2/capabilities.json`.
 Host kernels run through `strided-kernel` plans and traversal with the CPU
 `Exec` token; `dynamic_truncate` declares a `Deferred` output and allocates once
 when the scalar size is known. The ops are native only for a host compact
-overwrite; non-compact and combine destinations are staged by the entry.
+overwrite; non-compact and combine destinations are staged by the entry. The
+60 ns paired overhead harnesses are
+`crates/tenferro-ops/examples/structural_cpu_overhead_gate.rs` and
+`crates/tenferro-ops/examples/indexing_cpu_overhead_gate.rs`.
 
 ## Stage 2 T7: reductions, softmax and norm rows
 
@@ -351,7 +357,11 @@ non-compact and combine destinations are staged by the entry and committed by
 the core combine kernel. The support inventory generated from `Op::support` is
 checked against the frozen `docs/design/one-route-stage2/capabilities.json`
 (86 names with T4, T5 and T6). The old CPU behaviour and tolerances are ported unchanged;
-the owner's separate softmax-row work (#3474/#3476) is not part of this step.
+the owner's separate softmax-row work (#3474/#3476) is not part of this step. The
+60 ns paired overhead harnesses are
+`crates/tenferro-ops/examples/reduce_cpu_overhead_gate.rs`,
+`crates/tenferro-ops/examples/softmax_cpu_overhead_gate.rs` and
+`crates/tenferro-ops/examples/norm_cpu_overhead_gate.rs`.
 
 ## Stage 2 T6: contractions
 

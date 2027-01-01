@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the frozen one-route stage-2 inventories and CI coverage.
+"""Check the frozen one-route stage-2 and stage-3 inventories and CI coverage.
 
 Run from the repository root (CI runs it in the host job of ci-one-route.yml):
   python3 scripts/check-one-route-inventory.py
@@ -17,8 +17,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 INV = ROOT / "docs/design/one-route-stage2"
+STAGE3_INV = ROOT / "docs/design/one-route-stage3"
 TENF_BASE = "99666418ed3522d8b4369101ccf3826fdb006a39"
 SCI_BASE = "87032c786a7ef05f03e3ffacdb7f90518b463217"
+STAGE3_ROUTE_HEAD = "0edec2cab3abc6dd0b389f2231221c32a8b64c69"
+STAGE3_MAIN_HEAD = "39797dbbe1e7f9bee944c6672a69f06e577c036b"
+STAGE3_AD_COMMIT = "c86b7f13d505f183db97e896f4cf1eb9f6f41641"
+STAGE3_LINALG_AD_COMMIT = "ec5bba99d9d6d0fc5ecb98dfe62b1576753c28dd"
 
 
 def fail(message: str) -> None:
@@ -26,8 +31,8 @@ def fail(message: str) -> None:
     raise SystemExit(1)
 
 
-def load(name: str) -> dict:
-    path = INV / name
+def load(name: str, base: Path = INV) -> dict:
+    path = base / name
     if not path.is_file():
         fail(f"missing {path.relative_to(ROOT)}")
     try:
@@ -214,6 +219,245 @@ def check_stage2() -> dict:
     return stage2
 
 
+def check_stage3() -> dict:
+    stage3 = load("stage3.json", STAGE3_INV)
+    if stage3.get("schema_version") != 1 or stage3.get("stage") != 3:
+        fail("stage3.json: not the stage-3 inventory")
+    if stage3.get("issue") != 3519 or stage3.get("contract") != 3453:
+        fail("stage3.json: wrong issue or contract")
+    bases = stage3.get("base_commits", {})
+    expected_bases = {
+        "redesign_one_route": STAGE3_ROUTE_HEAD,
+        "main": STAGE3_MAIN_HEAD,
+        "tenferro_ad": STAGE3_AD_COMMIT,
+        "tenferro_linalg_ad": STAGE3_LINALG_AD_COMMIT,
+    }
+    if bases != expected_bases:
+        fail("stage3.json: base commits differ from the frozen stage-3 bases")
+    scope = stage3.get("scope", {})
+    if (
+        scope.get("new_crate") != "tenferro-route-ad"
+        or scope.get("library") != "tenferro_route_ad"
+        or scope.get("publish") is not False
+    ):
+        fail("stage3.json: new AD crate is not tenferro-route-ad (unpublished)")
+    ledger = {row.get("closing_stage"): row for row in stage3.get("deferred_ledger", [])}
+    if set(ledger) != {4, 5, 6}:
+        fail("stage3.json: deferred ledger must list stages 4, 5 and 6")
+    required_items = {
+        4: ["tracing/prepare/run", "Map fusion", "sub-programs", "callee AD", "checkpoint"],
+        5: ["GPU"],
+        6: ["families and bindings"],
+    }
+    for stage, items in required_items.items():
+        listed = ledger[stage].get("items", [])
+        for item in items:
+            if not any(item.lower() in entry.lower() for entry in listed):
+                fail(f"stage3.json: deferred ledger stage {stage} is missing {item!r}")
+    for name, meta in stage3.get("inventory_files", {}).items():
+        path = STAGE3_INV / name
+        if not path.is_file():
+            fail(f"stage3.json: missing inventory file {name}")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if digest != meta.get("sha256"):
+            fail(f"stage3.json: digest mismatch for {name}")
+    return stage3
+
+
+def check_stage3_tests() -> dict:
+    tests = load("tests.json", STAGE3_INV)
+    if tests.get("schema_version") != 1:
+        fail("stage3 tests.json: unsupported schema_version")
+    ref = tests.get("reference", {})
+    if ref.get("commit") != STAGE3_MAIN_HEAD:
+        fail("stage3 tests.json: commit differs from stage3.json")
+    if ref.get("old_tenferro_ad_commit") != STAGE3_AD_COMMIT:
+        fail("stage3 tests.json: old tenferro-ad commit differs from stage3.json")
+    if ref.get("old_tenferro_linalg_ad_commit") != STAGE3_LINALG_AD_COMMIT:
+        fail("stage3 tests.json: old linalg AD commit differs from stage3.json")
+    pathspecs = ["crates/tenferro-ad/**/*.rs", "crates/tenferro-linalg/src/ad/**/*.rs"]
+    if ref.get("pathspecs") != pathspecs:
+        fail("stage3 tests.json: pathspecs differ from the frozen old AD paths")
+    files = ref.get("files", {})
+    count = sum(len(v) for v in files.values())
+    if count != ref.get("test_count") or len(files) != ref.get("file_count"):
+        fail("stage3 tests.json: counts do not match its file map")
+    if count == 0:
+        fail("stage3 tests.json: empty old AD test inventory")
+    areas = {
+        "tenferro-ad": {p: v for p, v in files.items() if p.startswith("crates/tenferro-ad/")},
+        "tenferro-linalg/src/ad": {
+            p: v for p, v in files.items() if p.startswith("crates/tenferro-linalg/src/ad/")
+        },
+    }
+    for label, area_files in areas.items():
+        expected = ref.get("by_area", {}).get(label, {})
+        if expected.get("test_count") != sum(len(v) for v in area_files.values()):
+            fail(f"stage3 tests.json: {label} test_count mismatch")
+        if expected.get("file_count") != len(area_files):
+            fail(f"stage3 tests.json: {label} file_count mismatch")
+    if has_commit(STAGE3_MAIN_HEAD):
+        regenerated = baseline_test_inventory(STAGE3_MAIN_HEAD, pathspecs)
+        if regenerated != files:
+            fail("stage3 tests.json: old AD test inventory differs from main")
+    else:
+        print(f"note: main commit {STAGE3_MAIN_HEAD[:9]} is unavailable; skipping git regeneration")
+    return tests
+
+
+def check_stage3_benchmarks() -> dict:
+    bench = load("benchmarks.json", STAGE3_INV)
+    if bench.get("schema_version") != 1:
+        fail("stage3 benchmarks.json: unsupported schema_version")
+    source = bench.get("source", {})
+    if source.get("tenferro_rs_commit") != TENF_BASE:
+        fail("stage3 benchmarks.json: source commit differs from the stage-2 baseline")
+    stage2_bench = load("benchmarks.json")
+    stage2_bytes = (INV / "benchmarks.json").read_bytes()
+    if source.get("inventory_sha256") != hashlib.sha256(stage2_bytes).hexdigest():
+        fail("stage3 benchmarks.json: stage-2 inventory digest mismatch")
+    if source.get("tenferro_benchmark_commit") != stage2_bench["baseline"].get(
+        "tenferro_benchmark_commit"
+    ) or source.get("target_profile") != stage2_bench["baseline"].get("target_profile"):
+        fail("stage3 benchmarks.json: benchmark source metadata differs from stage 2")
+    rows = stage2_bench["baseline"]["rows"]
+    expected_rows = {
+        "cpu/cpu_ops": [row for row in rows["cpu/cpu_ops"] if row["case"].startswith("grad_sum_")],
+        "cpu/linalg_jvp_vjp": list(rows["cpu/linalg_jvp_vjp"]),
+        "cpu/perf_issues": [
+            row
+            for row in rows["cpu/perf_issues"]
+            if "eager" in row["case"] or "trace" in row["case"]
+        ],
+    }
+    if bench.get("rows") != expected_rows:
+        fail("stage3 benchmarks.json: frozen rows differ from the stage-2 baseline selection")
+    if bench.get("row_counts_by_suite") != {
+        suite: len(selected) for suite, selected in expected_rows.items()
+    }:
+        fail("stage3 benchmarks.json: suite row counts mismatch")
+    if bench.get("row_count") != sum(len(selected) for selected in expected_rows.values()):
+        fail("stage3 benchmarks.json: total row count mismatch")
+    selection = bench.get("selection", {})
+    expected_cases = {
+        "grad_sum_*": sorted({row["case"] for row in expected_rows["cpu/cpu_ops"]}),
+        "cpu/linalg_jvp_vjp": sorted({row["case"] for row in expected_rows["cpu/linalg_jvp_vjp"]}),
+        "eager-tracked cpu/perf_issues": sorted(
+            {row["case"] for row in expected_rows["cpu/perf_issues"]}
+        ),
+    }
+    expected_counts = {
+        "grad_sum_*": len(expected_rows["cpu/cpu_ops"]) + len(expected_rows["cpu/linalg_jvp_vjp"]),
+        "cpu/linalg_jvp_vjp": len(expected_rows["cpu/linalg_jvp_vjp"]),
+        "eager-tracked cpu/perf_issues": len(expected_rows["cpu/perf_issues"]),
+    }
+    for key, cases in expected_cases.items():
+        entry = selection.get(key, {})
+        if entry.get("cases") != cases or entry.get("row_count") != expected_counts[key]:
+            fail(f"stage3 benchmarks.json: selection {key} mismatch")
+    if selection["grad_sum_*"].get("suites") != ["cpu/cpu_ops", "cpu/linalg_jvp_vjp"]:
+        fail("stage3 benchmarks.json: grad_sum_* suites mismatch")
+    return bench
+
+
+def check_stage3_oracles() -> dict:
+    oracle = load("oracle_support.json", STAGE3_INV)
+    if oracle.get("schema_version") != 1:
+        fail("stage3 oracle_support.json: unsupported schema_version")
+    if oracle.get("tenferro_rs_commit") != STAGE3_MAIN_HEAD:
+        fail("stage3 oracle_support.json: commit differs from stage3.json")
+    repo = oracle.get("oracle_repository", {})
+    harness = oracle.get("replay_harness", {})
+    expected_harness_paths = [
+        "crates/tenferro-linalg/tests/integration/ad_support_manifest.rs",
+        "crates/tenferro-linalg/tests/integration/oracle_replay.rs",
+        "crates/tenferro-linalg/tests/oracle_replay/db.rs",
+        "crates/tenferro-linalg/tests/oracle_replay/replay.rs",
+        "crates/tenferro-linalg/tests/oracle_replay/support.rs",
+    ]
+    if list(harness) != expected_harness_paths:
+        fail("stage3 oracle_support.json: replay harness file list mismatch")
+    support = oracle.get("support_manifest", {})
+    if support.get("path") != "crates/tenferro-linalg/tests/integration/ad_support_manifest.rs":
+        fail("stage3 oracle_support.json: support manifest path mismatch")
+    op_kinds = support.get("op_kinds", [])
+    if len(op_kinds) != support.get("op_kind_count") or len(op_kinds) != 26:
+        fail("stage3 oracle_support.json: linalg AD op kind list mismatch")
+    if len(set(op_kinds)) != len(op_kinds):
+        fail("stage3 oracle_support.json: duplicate linalg AD op kinds")
+    replay_kinds = oracle.get("replay_kinds", [])
+    if len(replay_kinds) != 20 or len(set(replay_kinds)) != len(replay_kinds):
+        fail("stage3 oracle_support.json: replay kind list mismatch")
+    exceptions = oracle.get("exceptions", {})
+    if exceptions.get("total") != 27:
+        fail("stage3 oracle_support.json: exception total is not 27")
+    if len(exceptions.get("svd_first_order", [])) != 12:
+        fail("stage3 oracle_support.json: SVD exception list mismatch")
+    if len(exceptions.get("lstsq_first_order", [])) != 7:
+        fail("stage3 oracle_support.json: LSTSQ exception list mismatch")
+    if len(exceptions.get("x86_first_order_atol", {})) != 8:
+        fail("stage3 oracle_support.json: x86 atol exception list mismatch")
+    expected = oracle.get("expected", {})
+    if (
+        expected.get("total_records") != 9653
+        or expected.get("supported_records") != 2158
+        or expected.get("unsupported_records") != 7493
+        or expected.get("supported_hvp_records") != 1347
+        or expected.get("expected_error_case_ids")
+        != ["eigh_c128_gauge_ill_defined_001", "svd_c128_gauge_ill_defined_001"]
+    ):
+        fail("stage3 oracle_support.json: expected replay snapshot mismatch")
+    if has_commit(STAGE3_MAIN_HEAD):
+        tree_sha = git("rev-parse", f"{STAGE3_MAIN_HEAD}:third_party/tensor-ad-oracles").strip()
+        if tree_sha != repo.get("tree_sha"):
+            fail("stage3 oracle_support.json: oracle tree sha mismatch")
+        cases_tree = git(
+            "rev-parse", f"{STAGE3_MAIN_HEAD}:third_party/tensor-ad-oracles/cases"
+        ).strip()
+        if cases_tree != repo.get("cases_tree_sha"):
+            fail("stage3 oracle_support.json: oracle cases tree sha mismatch")
+        listing = git(
+            "ls-tree", "-r", STAGE3_MAIN_HEAD, "--", "third_party/tensor-ad-oracles/cases"
+        )
+        listing_l = git(
+            "ls-tree", "-r", "-l", STAGE3_MAIN_HEAD, "--", "third_party/tensor-ad-oracles/cases"
+        )
+        lines = listing.strip().splitlines()
+        if len(lines) != repo.get("case_file_count"):
+            fail("stage3 oracle_support.json: oracle case file count mismatch")
+        if hashlib.sha256(listing.encode()).hexdigest() != repo.get("cases_listing_sha256"):
+            fail("stage3 oracle_support.json: oracle cases listing digest mismatch")
+        if sum(int(line.split()[3]) for line in listing_l.strip().splitlines()) != repo.get(
+            "case_bytes"
+        ):
+            fail("stage3 oracle_support.json: oracle case bytes mismatch")
+        records = 0
+        error_ids = []
+        for line in lines:
+            _, path = line.split("\t", 1)
+            blob = git("show", f"{STAGE3_MAIN_HEAD}:{path}")
+            for raw in blob.splitlines():
+                if not raw.strip():
+                    continue
+                records += 1
+                record = json.loads(raw)
+                if record.get("expected_behavior") == "error":
+                    error_ids.append(record.get("case_id"))
+        if records != repo.get("case_record_count"):
+            fail("stage3 oracle_support.json: oracle record count mismatch")
+        if sorted(error_ids) != expected.get("expected_error_case_ids"):
+            fail("stage3 oracle_support.json: expected-error case ids mismatch")
+        for path, meta in harness.items():
+            content = git("show", f"{STAGE3_MAIN_HEAD}:{path}")
+            if hashlib.sha256(content.encode()).hexdigest() != meta.get("sha256"):
+                fail(f"stage3 oracle_support.json: digest mismatch for {path}")
+            if len(re.findall(r"#\[test\]", content)) != meta.get("test_count"):
+                fail(f"stage3 oracle_support.json: test count mismatch for {path}")
+    else:
+        print(f"note: main commit {STAGE3_MAIN_HEAD[:9]} is unavailable; skipping oracle verification")
+    return oracle
+
+
 def check_ci_packages() -> None:
     workflow = (ROOT / ".github/workflows/ci-one-route.yml").read_text()
     if "scripts/one-route-ci-packages.py" not in workflow:
@@ -222,7 +466,7 @@ def check_ci_packages() -> None:
         [sys.executable, str(ROOT / "scripts/one-route-ci-packages.py")], text=True
     ).splitlines()
     packages = set(output)
-    required = {"tenferro-core", "tenferro-one-route-fft", "tenferro-cpu"}
+    required = {"tenferro-core", "tenferro-one-route-fft", "tenferro-route-ad", "tenferro-cpu"}
     missing = required - packages
     if missing:
         fail(f"one-route host packages are missing {sorted(missing)}")
@@ -265,6 +509,10 @@ def main() -> int:
     check_tests(stage2)
     check_capabilities(stage2)
     check_benchmarks(stage2)
+    stage3 = check_stage3()
+    stage3_tests = check_stage3_tests()
+    stage3_bench = check_stage3_benchmarks()
+    check_stage3_oracles()
     check_ci_packages()
     tests = load("tests.json")["references"]
     print(
@@ -274,6 +522,12 @@ def main() -> int:
         f"tests(tenferro-sci-rs)={tests['tenferro-sci-rs']['test_count']} "
         f"benchmark_rows={load('benchmarks.json')['baseline']['tenferro_row_count']} "
         f"counterparts={len(stage2['counterparts'])}"
+    )
+    print(
+        "one-route stage-3 inventory ok: "
+        f"old_ad_tests={stage3_tests['reference']['test_count']} "
+        f"tracked_ad_rows={stage3_bench['row_count']} "
+        f"deferred_stages={len(stage3['deferred_ledger'])}"
     )
     return 0
 

@@ -33,7 +33,7 @@ Both were compared with the published route, which gives the same values.
 
 - Warm calls allocate nothing except the list of outputs.
 - The speed of these ops against the published route is not measured.
-- Of the 23 linalg ops, `eig`, `eigvals` and `slogdet` have no counterpart yet.
+- Of the 23 linalg ops, `eig`, `eigvals` and `slogdet` have no counterpart in this step; [T13](2027-01-01-one-route-stage2-eig-slogdet.md) adds them.
 - The pin of `tlinalg` through `[patch.crates-io]` is unchanged and never goes into `main`.
 
 ## Where the old tests went
@@ -67,7 +67,7 @@ New tests are in `crates/tenferro-one-route-linalg/tests/derived.rs` (D), `deter
 
 Not ported in stage 2:
 
-- Sign and logarithm of the determinant: with `slogdet`.
+- Sign and logarithm of the determinant: with `slogdet`, in [T13](2027-01-01-one-route-stage2-eig-slogdet.md).
 - Derivatives (`rectangular_rank_deficient_pinv_f64_and_c64_vjp_and_jvp_match_finite_diff`, `frobenius_norm_*`, `spectral_norm_jvp_*`, `outer_gradients_match_analytical_and_finite_difference`, the oracle replay): stage 3.
 - Symbolic shapes and traces (`symbolic_determinant_records_square_constraint_for_every_output`, `traced_lstsq_symbolic_shape_keeps_dtype_and_rank_precedence`, `traced_norm_with_no_axes_records_the_elementwise_modulus`): stage 4.
 - `linalg_internal_path_contract.rs` reads the source text of the old implementation, and `concrete_spectral_norm_avoids_retaining_singular_vector_buffers` counts what its pool keeps. Both stay with it.

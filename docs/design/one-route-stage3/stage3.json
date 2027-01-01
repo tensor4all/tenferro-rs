@@ -1,0 +1,88 @@
+{
+  "base_commits": {
+    "main": "39797dbbe1e7f9bee944c6672a69f06e577c036b",
+    "redesign_one_route": "0edec2cab3abc6dd0b389f2231221c32a8b64c69",
+    "tenferro_ad": "c86b7f13d505f183db97e896f4cf1eb9f6f41641",
+    "tenferro_linalg_ad": "ec5bba99d9d6d0fc5ecb98dfe62b1576753c28dd"
+  },
+  "contract": 3453,
+  "deferred_ledger": [
+    {
+      "closing_stage": 4,
+      "items": [
+        "tracing/prepare/run",
+        "Map fusion",
+        "sub-programs",
+        "callee AD",
+        "checkpoint"
+      ],
+      "reason": "stage 4 owns tracing/prepare/run, Map fusion, sub-programs and callee AD (#3345, #3456), several engines and checkpoint; stage 3 only lands the core Program/Callee interfaces"
+    },
+    {
+      "closing_stage": 5,
+      "items": [
+        "GPU",
+        "GPU AD and device tests"
+      ],
+      "reason": "GPU breadth and device tests stay in stage 5"
+    },
+    {
+      "closing_stage": 6,
+      "items": [
+        "families and bindings",
+        "family rules (tenferro-sci-rs)"
+      ],
+      "reason": "family rules and bindings stay in stage 6"
+    }
+  ],
+  "inventory_files": {
+    "benchmarks.json": {
+      "sha256": "01196ece5183f7686959cfb70491ba285fd0620a365286de5252270726d63001"
+    },
+    "oracle_support.json": {
+      "sha256": "97f14caf5a9a5acb1301bbc09fcc5905731c67297805107a920c4f5f9ca91cd5"
+    },
+    "tests.json": {
+      "sha256": "e02e2fbcfaff7570344cadaa41c4bae3ca226543e3e29b7eb4f91787a2e2c31a"
+    }
+  },
+  "issue": 3519,
+  "schema_version": 1,
+  "scope": {
+    "clauses": [
+      "section 13 stage start",
+      "acceptance 1",
+      "acceptance 2",
+      "acceptance 4"
+    ],
+    "library": "tenferro_route_ad",
+    "new_crate": "tenferro-route-ad",
+    "parts": [
+      "O1",
+      "O2",
+      "O3",
+      "O4",
+      "O5",
+      "O6",
+      "O7",
+      "O8",
+      "O9",
+      "O10",
+      "O11",
+      "O12"
+    ],
+    "publish": false
+  },
+  "stage": 3,
+  "stage_line": "AD on the new core: Var, tape, transforms, rules, oracle replay, tracked gate. Replaces the old tenferro-ad, tenferro-linalg/src/ad and old eager/traced AD; tracing/prepare/run, Map fusion, sub-programs/callee AD, checkpoint, GPU AD and family rules stay in later stages.",
+  "tracked_ad_rows": {
+    "closing_stage": 3,
+    "inventory": "benchmarks.json",
+    "row_count": 1579,
+    "suites": [
+      "cpu/cpu_ops",
+      "cpu/linalg_jvp_vjp",
+      "cpu/perf_issues"
+    ]
+  }
+}

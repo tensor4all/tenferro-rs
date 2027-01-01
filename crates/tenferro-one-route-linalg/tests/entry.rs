@@ -13,9 +13,9 @@ use tenferro_core::{
 };
 use tenferro_cpu::one_route::{engine, serial, CpuEngineExt};
 use tenferro_one_route_linalg::{
-    Cholesky, Det, Eigh, Eigvalsh, FullPivLu, FullPivLuSolve, FullPivLuTruncated, HouseholderQr,
-    Inv, Lstsq, Lu, MatOp, Norm, NormOrd, Outer, Pinv, Qr, QrGauge, RankRevealingQr, Solve, Svd,
-    SvdShape, Svdvals, TriangularSolve, Uplo, VectorGauge,
+    Cholesky, Det, Eig, Eigh, Eigvals, Eigvalsh, FullPivLu, FullPivLuSolve, FullPivLuTruncated,
+    HouseholderQr, Inv, Lstsq, Lu, MatOp, Norm, NormOrd, Outer, Pinv, Qr, QrGauge, RankRevealingQr,
+    Slogdet, Solve, Svd, SvdShape, Svdvals, TriangularSolve, Uplo, VectorGauge,
 };
 
 /// Calls `$check(op, inputs)` for every op, in more than one variant where the
@@ -64,6 +64,8 @@ macro_rules! every_op {
             &[h],
         );
         $check(&Eigvalsh::default(), &[h]);
+        $check(&Eig, &[a]);
+        $check(&Eigvals, &[a]);
         $check(&Qr { gauge: positive }, &[a]);
         $check(
             &RankRevealingQr {
@@ -93,6 +95,7 @@ macro_rules! every_op {
             &[h, b],
         );
         $check(&Det, &[a]);
+        $check(&Slogdet, &[a]);
         $check(&Inv, &[a]);
         $check(&Pinv::default(), &[a]);
         $check(&Lstsq, &[a, b]);
@@ -257,6 +260,7 @@ fn one_larger_matrix_gives_the_same_factors_with_threads() {
     check(&|engine| apply_outputs(&Qr::default(), engine, [&a]).unwrap());
     check(&|engine| apply_outputs(&Lu, engine, [&a]).unwrap());
     check(&|engine| apply_outputs(&Svdvals, engine, [&a]).unwrap());
+    check(&|engine| apply_outputs(&Slogdet, engine, [&a]).unwrap());
     check(&|engine| apply_outputs(&Inv, engine, [&a]).unwrap());
     check(&|engine| apply_outputs(&Pinv::default(), engine, [&a]).unwrap());
     check(&|engine| apply_outputs(&Lstsq, engine, [&a, &a]).unwrap());
@@ -485,7 +489,10 @@ fn in_place_operand_matches_copied_operand_across_ops_and_run_into() {
             true
         );
         check_unary!(Lu, a_compact, a_padded, a_reversed, true);
+        check_unary!(Eig, a_compact, a_padded, a_reversed, true);
+        check_unary!(Eigvals, a_compact, a_padded, a_reversed, true);
         check_unary!(Det, a_compact, a_padded, a_reversed, true);
+        check_unary!(Slogdet, a_compact, a_padded, a_reversed, true);
         check_unary!(Inv, a_compact, a_padded, a_reversed, true);
         check_unary!(Pinv::default(), a_compact, a_padded, a_reversed, true);
         check_unary!(

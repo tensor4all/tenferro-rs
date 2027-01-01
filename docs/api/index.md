@@ -85,6 +85,8 @@ are not the recommended application-facing API surface.
   host complex FFT test-support operation
 - [tenferro-one-route-linalg](./tenferro_one_route_linalg/index.html): stage 2
   factorisations and solves of the one-route redesign, on the host
+- [tenferro-route-ad](./tenferro_route_ad/index.html): stage 3 one-route
+  automatic differentiation crate (placeholder in O1, unpublished)
 - [tenferro-tensor-core](./tenferro_tensor_core/index.html): host-only tensor
   data model, dtype tags, scalar traits, rank metadata, and metadata-only views
 - [tenferro-core-ops](./tenferro_core_ops/index.html): internal primitive

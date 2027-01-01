@@ -10,8 +10,10 @@ use cpueinsum::{
     },
     BinaryPlan, SliceAccumulationSource,
 };
-use num_traits::{Float, Zero};
+use num_complex::Complex64;
+use num_traits::{Float, ToPrimitive, Zero};
 use strided_view::{RawStridedMut, RawStridedRef};
+use tcontract_exec::Exec;
 use tenferro_core::{
     engine::{EngineTarget, Execution},
     op::{Call, Error, Meta, Metas, Op, Operand, Shapes, Support},
@@ -27,8 +29,8 @@ use crate::{
     error::LinalgError,
     kernel::{
         assume_init, compact_strides, elements, filled, identity, matrix, overwrite_only, part,
-        provide, push_matrix, push_scalar, run, run_with_parts, same_batch, square, square_like,
-        AttemptError, Kernel, Scalar, Slots, Source,
+        provide, push_matrix, push_scalar, real, run, run_with_parts, same_batch, square,
+        square_like, AttemptError, Bytes, Kernel, Scalar, Slots, Source,
     },
     product::Product,
 };
@@ -52,6 +54,25 @@ use crate::{
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Det;
+
+/// Factors a compact batch of matrices `[n, n, batch]` in place with partial
+/// pivoting and returns the parities of the permutations. The two parts are for
+/// `n * batch` pivot rows and for `batch` parities.
+#[inline]
+fn factor<'w, T: Scalar>(
+    lu: &mut [T],
+    n: usize,
+    batch: usize,
+    [pivots, parity]: [Bytes<'w>; 2],
+    workspace: Bytes<'_>,
+    exec: &mut Exec<'_>,
+) -> Result<&'w [T], AttemptError> {
+    let pivots = filled(pivots, n * batch, 0_i32)?;
+    let parity = filled(parity, batch, T::ONE)?;
+    let op = Provider::LuFactor;
+    tlinalg::packed_lu::factor_into(op, n, n, lu, pivots, parity, workspace, exec)?;
+    Ok(parity)
+}
 
 impl Kernel for Det {
     fn host<T: Scalar>(
@@ -93,12 +114,9 @@ impl Kernel for Det {
                         }
                         return Ok(());
                     }
-                    let pivots = filled(pivots, n * batch, 0_i32)?;
-                    let parity = filled(parity, batch, T::ONE)?;
-                    let op = Provider::LuFactor;
-                    tlinalg::packed_lu::factor_into(op, n, n, lu, pivots, parity, workspace, exec)?;
+                    let parity = factor(lu, n, batch, [pivots, parity], workspace, exec)?;
                     let limbs = filled(product, limbs, 0_u64)?;
-                    let factors = lu.chunks_exact(n * n).zip(&*parity);
+                    let factors = lu.chunks_exact(n * n).zip(parity);
                     for (slot, (lu, &parity)) in det.slots().iter_mut().zip(factors) {
                         let mut product = Product::new(parity, limbs);
                         lu.iter().step_by(n + 1).for_each(|&u| product.times(u));
@@ -123,6 +141,145 @@ impl Op for Det {
         };
         square(cx, a)?;
         push_scalar(y, a, a.dtype);
+        Ok(())
+    }
+
+    #[inline]
+    fn support(&self, target: &EngineTarget, _: &[Meta], y: &[TargetMeta<'_>]) -> Support {
+        overwrite_only(target, y)
+    }
+
+    #[inline]
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        run(self, call)
+    }
+}
+
+/// Sign and logarithm of the determinants of a batch of matrices
+/// `[n, n, batch...]`.
+///
+/// The outputs are `sign` (`[batch...]`, of the dtype of the matrix) and the real
+/// `logabsdet` (`[batch...]`), so that the determinant is
+/// `sign * exp(logabsdet)`. The logarithm is finite also where the determinant
+/// itself leaves the range of the dtype. The sign is 1 or -1 for a real matrix
+/// and a number of modulus one for a complex one. A singular matrix has the sign
+/// zero and the logarithm negative infinity; one of order zero has one and zero.
+///
+/// Both come from the pivots of an LU with partial pivoting: the product of their
+/// phases and the sum of the logarithms of their magnitudes, in `f64` for every
+/// dtype.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_core::{op::apply_outputs, tensor::Tensor};
+/// use tenferro_one_route_linalg::Slogdet;
+/// // The determinant is -1e400, which `f64` does not hold.
+/// let a = Tensor::new([2, 2], &[0.0, 1e200, 1e200, 0.0])?;
+/// let y = apply_outputs(&Slogdet, &mut tenferro_cpu::one_route::serial(), [&a])?;
+/// assert_eq!(y[0].map()?.host::<f64>()?.data(), [-1.0]);
+/// let log = y[1].map()?.host::<f64>()?.data()[0];
+/// assert!((log - 400.0 * 10.0_f64.ln()).abs() < 1e-9);
+/// # Ok::<(), tenferro_core::op::Error>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Slogdet;
+
+/// `x / |x|` and `ln |x|`; zero has the phase zero.
+fn polar<T: Scalar>(x: T) -> (Complex64, f64) {
+    // A float always has a value in `f64`.
+    let wide = |x: T::RealElement| x.to_f64().unwrap_or(f64::NAN);
+    let re = wide(x.real());
+    let Some(im) = x.imaginary().map(wide) else {
+        let sign = if re == 0.0 { 0.0 } else { re.signum() };
+        return (Complex64::new(sign, 0.0), re.abs().ln());
+    };
+    // The modulus of a finite number can overflow, and that of a subnormal one
+    // has few digits. Relative to the larger part neither happens.
+    let largest = re.abs().max(im.abs());
+    let scale = if largest > 0.0 && largest.is_finite() {
+        largest
+    } else {
+        1.0
+    };
+    let x = Complex64::new(re / scale, im / scale);
+    let modulus = x.norm();
+    let phase = if modulus == 0.0 { x } else { x / modulus };
+    (phase, scale.ln() + modulus.ln())
+}
+
+impl Kernel for Slogdet {
+    fn host<T: Scalar>(
+        &self,
+        e: &mut Execution<'_>,
+        x: &[Operand<'_>],
+        y: &mut [Target<'_>],
+    ) -> Result<(), Error> {
+        let ([a], [sign, log]) = (x, y) else {
+            return Err(Error::Shape);
+        };
+        let mut a = Source::new(a)?;
+        let (n, _, batch) = a.matrices()?;
+        let mut sign = Slots::<T>::new(sign)?;
+        let mut log = Slots::<T::RealElement>::new(log)?;
+        if a.is_empty() {
+            // The empty product.
+            sign.write(|_| T::ONE);
+            log.write(|_| T::RealElement::zero());
+            return Ok(());
+        }
+        provide(e, |exec, mut work| {
+            let parts = [
+                a.plan_load::<T>()?,
+                part::<i32>(n * batch)?,
+                part::<T>(batch)?,
+            ];
+            work.count_packed(a.rearranged());
+            run_with_parts(
+                &mut work,
+                exec,
+                parts,
+                |exec, [lu, pivots, parity], workspace| {
+                    let lu = a.load::<T>(lu, exec)?;
+                    let parity = factor(lu, n, batch, [pivots, parity], workspace, exec)?;
+                    let outputs = sign.slots().iter_mut().zip(log.slots());
+                    // Sequential: one logarithm for each row, next to the
+                    // factorisation, which is cubic.
+                    for ((sign, log), (lu, &parity)) in
+                        outputs.zip(lu.chunks_exact(n * n).zip(parity))
+                    {
+                        let mut total = (polar(parity).0, 0.0);
+                        for &u in lu.iter().step_by(n + 1) {
+                            let (phase, log) = polar(u);
+                            total = (total.0 * phase, total.1 + log);
+                        }
+                        let (phase, sum) = total;
+                        sign.write(T::of_parts(T::nearest(phase.re), T::nearest(phase.im)));
+                        log.write(T::nearest(sum));
+                    }
+                    Ok(())
+                },
+            )
+        })?;
+        // SAFETY (K2): there is one matrix for each element, and the loop wrote
+        // both results of every matrix.
+        unsafe {
+            sign.finish();
+            log.finish();
+        }
+        Ok(())
+    }
+}
+
+impl Op for Slogdet {
+    #[inline]
+    fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
+        let [a] = x else {
+            return Err(Error::Shape);
+        };
+        square(cx, a)?;
+        push_scalar(y, a, a.dtype);
+        push_scalar(y, a, real(a.dtype)?);
         Ok(())
     }
 

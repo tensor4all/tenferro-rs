@@ -16,9 +16,9 @@ use tenferro_core::{
 };
 use tenferro_cpu::one_route::serial;
 use tenferro_one_route_linalg::{
-    Cholesky, Det, Eigh, Eigvalsh, FullPivLu, FullPivLuSolve, FullPivLuTruncated, HouseholderQr,
-    Inv, Lstsq, Lu, Norm, NormOrd, Outer, Pinv, Qr, QrGauge, RankRevealingQr, Solve, Svd, Svdvals,
-    TriangularSolve, Uplo, VectorGauge,
+    Cholesky, Det, Eig, Eigh, Eigvals, Eigvalsh, FullPivLu, FullPivLuSolve, FullPivLuTruncated,
+    HouseholderQr, Inv, Lstsq, Lu, Norm, NormOrd, Outer, Pinv, Qr, QrGauge, RankRevealingQr,
+    Slogdet, Solve, Svd, Svdvals, TriangularSolve, Uplo, VectorGauge,
 };
 
 thread_local! { static ALLOCATIONS: Cell<usize> = const { Cell::new(0) }; }
@@ -115,6 +115,8 @@ fn a_warm_call_allocates_only_the_list_of_its_outputs() {
                 ("svdvals", warm(&Svdvals, &[&a])),
                 ("eigh", warm(&eigh, &[&a])),
                 ("eigvalsh", warm(&Eigvalsh::default(), &[&a])),
+                ("eig", warm(&Eig, &[&a])),
+                ("eigvals", warm(&Eigvals, &[&a])),
                 ("qr", warm(&Qr { gauge }, &[&a])),
                 ("pivoted qr", warm(&pivoted, &[&a])),
                 ("lu", warm(&Lu, &[&a])),
@@ -123,6 +125,7 @@ fn a_warm_call_allocates_only_the_list_of_its_outputs() {
                 ("full solve", warm(&FullPivLuSolve::default(), &[&a, &b])),
                 ("triangular", warm(&TriangularSolve::default(), &[&a, &b])),
                 ("det", warm(&Det, &[&a])),
+                ("slogdet", warm(&Slogdet, &[&a])),
                 ("inv", warm(&Inv, &[&a])),
                 ("pinv", warm(&Pinv::default(), &[&a])),
                 ("lstsq", warm(&Lstsq, &[&a, &b])),
