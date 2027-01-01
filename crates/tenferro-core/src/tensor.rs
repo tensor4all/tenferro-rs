@@ -14,12 +14,14 @@ use strided_view::{RawStridedMut, RawStridedRef};
 use thiserror::Error;
 
 use crate::{
+    error::Error,
     layout::{Layout, LayoutError},
     op::{Dims, Meta},
     storage::{
         DeviceBlock, DeviceMemory, ExternalPayload, HostBlock, HostPool, Native, ReadOnlyHost,
         Storage,
     },
+    target::gather,
 };
 
 /// An erased dtype or rank claim.
@@ -645,6 +647,66 @@ impl<const N: usize> Tensor<Dyn, Rank<N>> {
     }
 }
 
+impl<R: Rk> Tensor<Dyn, R> {
+    /// Copies the elements into a `Vec` in column-major order and drops the
+    /// tensor.
+    ///
+    /// The `Vec` is always a new allocation with room for exactly the elements
+    /// of the tensor. It never takes over the storage, so pooled storage goes
+    /// back to its [`HostPool`] for the next result: at once if this was the
+    /// last handle, and otherwise with the last one.
+    ///
+    /// The copy runs on the calling thread. To read without it, use
+    /// [`map`](Self::map).
+    ///
+    /// # Errors
+    /// Returns [`TensorError::DType`] on a dtype mismatch,
+    /// [`TensorError::NotHost`] for device memory and external payloads,
+    /// [`TensorError::Uninitialised`] when initialisation is unproven, and
+    /// [`TensorError::HostAllocation`] when memory is exhausted. The tensor is
+    /// dropped in these cases too.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::{storage::HostPool, tensor::Tensor};
+    /// let pool = HostPool::new(4096);
+    /// let a = Tensor::new_in([2], &[1.0, 2.0], &pool)?.into_dyn();
+    /// let values = a.into_vec::<f64>()?;
+    /// assert_eq!((values.as_slice(), values.capacity()), (&[1.0, 2.0][..], 2));
+    /// assert_eq!(pool.stats().idle_blocks, 1);
+    /// # Ok::<(), tenferro_core::tensor::TensorError>(())
+    /// ```
+    pub fn into_vec<T: Element>(self) -> Result<Vec<T>, TensorError> {
+        self.copy_out()
+    }
+}
+
+impl<T: Element, R: Rk> Tensor<T, R> {
+    /// Copies the elements into a `Vec` in column-major order and drops the
+    /// tensor, as the method of the same name does without a dtype claim: the
+    /// `Vec` has room for exactly the elements, and pooled storage goes back to
+    /// its pool.
+    ///
+    /// # Errors
+    /// Returns [`TensorError::NotHost`] for device memory,
+    /// [`TensorError::Uninitialised`] when initialisation is unproven, and
+    /// [`TensorError::HostAllocation`] when memory is exhausted. The tensor is
+    /// dropped in these cases too.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_core::tensor::Tensor;
+    /// let a = Tensor::new([2, 2], &[1, 2, 3, 4])?;
+    /// assert_eq!(a.t().into_vec()?, [1, 3, 2, 4]);
+    /// # Ok::<(), tenferro_core::tensor::TensorError>(())
+    /// ```
+    pub fn into_vec(self) -> Result<Vec<T>, TensorError> {
+        self.copy_out()
+    }
+}
+
 impl<T: Element, const N: usize> Tensor<T, Rank<N>> {
     /// Copies the values into a compact column-major host tensor.
     ///
@@ -1036,6 +1098,27 @@ impl<D: Ty, R: Rk> Tensor<D, R> {
         // SAFETY (S6): the span is initialised, and the dtype names the
         // element type of the block.
         unsafe { block.span::<T>(self.layout.span()) }.ok_or(TensorError::Length)
+    }
+
+    /// The elements in column-major order, in an allocation of their own size.
+    fn copy_out<T: Element>(&self) -> Result<Vec<T>, TensorError> {
+        // Checked first, so that an error allocates nothing.
+        self.readable_span::<T>()?;
+        let len = self.layout.element_count();
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(len)
+            .map_err(|_| TensorError::HostAllocation)?;
+        match gather(self.view(), false, &mut values.spare_capacity_mut()[..len]) {
+            Ok(()) => {}
+            Err(Error::Tensor(error)) => return Err(error),
+            // The only other error is a wrong number of slots.
+            Err(_) => return Err(TensorError::Length),
+        }
+        // SAFETY: the capacity is at least `len`, and `gather` has written the
+        // first `len` elements.
+        unsafe { values.set_len(len) };
+        Ok(values)
     }
 
     /// Borrows host storage for reading and writing (K3b).

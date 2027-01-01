@@ -10,7 +10,7 @@ use tenferro_core::{
     engine::{Device, Engine},
     layout::Layout,
     op::{run_into, Call, Dims, Error, Meta, Metas, Op, Shapes, NO_INPUTS},
-    storage::{HostPool, PoolStats},
+    storage::{ExternalPayload, HostPool, PoolStats, ReadOnlyHost},
     tensor::{DType, Dyn, Tensor, TensorError},
 };
 
@@ -313,4 +313,138 @@ fn counting_the_pool_leaves_its_blocks_available() {
         allocations: 1,
     };
     assert_eq!((pool.stats(), pool.stats()), (expected, expected));
+}
+
+/// Elements of a payload of `bytes`, fewer under Miri in the same proportion.
+fn doubles(bytes: usize) -> Vec<f64> {
+    let len = bytes / size_of::<f64>() / if cfg!(miri) { 64 } else { 1 };
+    (0..len).map(|i| i as f64).collect()
+}
+
+/// The pattern of #3516: large products alternate with small results that the
+/// caller keeps.
+#[test]
+fn a_large_block_stays_in_the_pool_when_small_results_are_kept() {
+    let (large, small) = (doubles(1 << 20), doubles(32 << 10));
+    let (large_bytes, small_bytes) = (size_of_val(&large[..]), size_of_val(&small[..]));
+    let pool = HostPool::new(64 << 20);
+    let make = |values: &[f64]| Tensor::new_in([values.len()], values, &pool).unwrap();
+    let address = |x: &Tensor| x.map().unwrap().host::<f64>().unwrap().data().as_ptr();
+
+    let first = make(&large);
+    let block = address(&first);
+    drop(first);
+    let mut kept = Vec::new();
+    for round in 1..=3 {
+        // The only idle block is the large one, and it is not handed out.
+        kept.push(make(&small));
+        let expected = PoolStats {
+            idle_blocks: 1,
+            idle_bytes: large_bytes,
+            allocations: 1 + round,
+        };
+        assert_eq!(pool.stats(), expected);
+        // It serves the next large request.
+        let next = make(&large);
+        assert_eq!(address(&next), block);
+        assert_eq!(pool.stats().allocations, 1 + round);
+    }
+    for result in kept {
+        assert_eq!(result.map().unwrap().host().unwrap().data(), small);
+    }
+    // The small blocks have come back too.
+    let stats = pool.stats();
+    assert_eq!(stats.idle_blocks, 4);
+    assert_eq!(stats.idle_bytes, large_bytes + 3 * small_bytes);
+}
+
+/// The same pattern when the consumer needs each result as a `Vec`.
+#[test]
+fn an_owned_vec_has_its_exact_size_and_leaves_the_block_in_the_pool() {
+    let (large, small) = (doubles(1 << 20), doubles(32 << 10));
+    let pool = HostPool::new(64 << 20);
+    let make = |values: &[f64]| Tensor::new_in([values.len()], values, &pool).unwrap();
+    drop(make(&large));
+    let mut kept = Vec::new();
+    for _ in 0..3 {
+        let values = make(&small).into_vec().unwrap();
+        assert_eq!(
+            (values.len(), values.capacity()),
+            (small.len(), small.len())
+        );
+        kept.push(values);
+        // Both blocks are idle, so neither left with the result.
+        let expected = PoolStats {
+            idle_blocks: 2,
+            idle_bytes: size_of_val(&large[..]) + size_of_val(&small[..]),
+            allocations: 2,
+        };
+        assert_eq!(pool.stats(), expected);
+    }
+    // A block that is larger than the request gives no spare capacity away.
+    let most = &small[..small.len() * 3 / 4];
+    let values = make(most).into_dyn().into_vec::<f64>().unwrap();
+    assert_eq!((values.len(), values.capacity()), (most.len(), most.len()));
+    assert_eq!(values, most);
+    assert_eq!(pool.stats().allocations, 2);
+    assert!(kept.iter().all(|values| *values == small));
+}
+
+#[test]
+fn an_owned_vec_has_the_logical_elements_in_column_major_order() {
+    let pool = HostPool::new(4096);
+    let a = Tensor::new_in([2, 3], &[0, 1, 2, 3, 4, 5], &pool).unwrap();
+    assert_eq!(a.t().into_vec().unwrap(), [0, 2, 4, 1, 3, 5]);
+    let column = a.slice(1, 1..2, 1).unwrap().into_vec().unwrap();
+    assert_eq!((column.as_slice(), column.capacity()), (&[2, 3][..], 2));
+    let back = a.slice(1, 1..3, -1).unwrap().into_dyn();
+    assert_eq!(back.into_vec::<i32>().unwrap(), [4, 5, 2, 3]);
+    let column = a.slice(1, 0..1, 1).unwrap().reshape([2]).unwrap();
+    let repeated = column.broadcast_in_dim([2, 2], &[0]).unwrap();
+    drop(column);
+    assert_eq!(repeated.into_vec().unwrap(), [0, 1, 0, 1]);
+    let none = a.slice(1, 2..2, 1).unwrap().into_vec().unwrap();
+    assert_eq!((none.len(), none.capacity()), (0, 0));
+    // The last handle returns the block.
+    assert_eq!(pool.stats().idle_blocks, 0);
+    assert_eq!(a.into_vec().unwrap(), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(pool.stats().idle_blocks, 1);
+}
+
+#[test]
+fn a_refused_owned_vec_still_returns_the_block() {
+    let pool = HostPool::new(4096);
+    let a = Tensor::new_in([1], &[1.0_f64], &pool).unwrap().into_dyn();
+    assert!(matches!(a.into_vec::<f32>(), Err(TensorError::DType)));
+    assert_eq!(pool.stats().idle_blocks, 1);
+    let external = Tensor::from_external([1], ExternalPayload::new(1_u8)).unwrap();
+    assert!(matches!(
+        external.into_vec::<f64>(),
+        Err(TensorError::NotHost)
+    ));
+    let mut value = Box::new(1_i32);
+    let pointer = std::ptr::NonNull::from(&mut *value);
+    // SAFETY: the box owns the element until release; the constructor is told
+    // that its value is not known to be valid, so nothing reads it.
+    let unknown = unsafe { ReadOnlyHost::new(pointer, 1, false, move || drop(value)) };
+    let unknown = Tensor::from_read_only_host(Layout::compact(&[1]).unwrap(), unknown).unwrap();
+    assert!(matches!(
+        unknown.into_vec(),
+        Err(TensorError::Uninitialised)
+    ));
+}
+
+/// Two sizes that exceed the limit together evict each other; a larger limit
+/// keeps both. The guide on parallelism and caching describes this.
+#[test]
+fn two_sizes_are_reused_only_if_the_limit_holds_both() {
+    for (limit, allocations) in [(1600, 6), (2000, 2)] {
+        let pool = HostPool::new(limit);
+        for _ in 0..3 {
+            for len in [75, 175] {
+                drop(Tensor::new_in([len], &vec![1.0_f64; len], &pool).unwrap());
+            }
+        }
+        assert_eq!(pool.stats().allocations, allocations, "{limit}");
+    }
 }

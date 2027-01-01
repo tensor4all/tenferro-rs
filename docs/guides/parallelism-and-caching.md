@@ -247,6 +247,32 @@ small scratch. The cap stays a bound either way; only its value is
 workload-specific, and `TENFERRO_BUFFER_POOL_MAX_RETAINED_BYTES` sets it once for
 every engine the process creates.
 
+### Host pool of the one-route engine
+
+This part is about the engine of the unpublished crate `tenferro-core` on the
+branch `redesign/one-route`. The published `CpuEngine` above keeps its own pool,
+limit and reuse rule.
+
+A pooled block of `S` bytes serves a request of `R` bytes only if
+`R <= S <= 2R`. The factor is fixed. A small result therefore never takes a much
+larger block away from the next large operation, also if you keep the result.
+
+The pool keeps up to 64 MiB of idle blocks by default. Two large sizes that
+exceed this limit together are not reused when you alternate between them: the
+block that came back last evicts the other one. The same holds for a single
+output above the limit, which is allocated again on every call. A larger byte
+limit solves both. Choose it so that it holds all large blocks that the loop
+cycles through, with 256 KiB to spare, which the pool sets aside for small
+blocks:
+
+```text
+let engine = engine.with_host_pool(HostPool::new(256 << 20));
+```
+
+`Tensor::into_vec` gives you an owned `Vec`. It always copies exactly the
+elements of the tensor and returns the block to the pool, so the `Vec` carries no
+spare capacity. Use `Tensor::map` to read the elements without a copy.
+
 ## Clearing Cached Memory
 
 Clear caches when a long-running process changes workload phase, when a
