@@ -11,37 +11,102 @@ use tenferro_core::tensor::DType;
 use crate::map::UnaryOp;
 
 /// Scalar analytic and activation formulas for one element type.
+///
+/// Each operation is its own method so `Map` resolves the `UnaryOp` enum once
+/// per call instead of matching per element inside the traversal closure.
 pub(crate) trait AnalyticElem: Copy + Send + Sync + 'static {
-    fn apply_unary(op: UnaryOp, value: Self) -> Self;
+    fn exp(self) -> Self;
+    fn log(self) -> Self;
+    fn expm1(self) -> Self;
+    fn log1p(self) -> Self;
+    fn sin(self) -> Self;
+    fn cos(self) -> Self;
+    fn tanh(self) -> Self;
+    fn sqrt(self) -> Self;
+    fn rsqrt(self) -> Self;
+}
+
+/// Real-only analytic and activation formulas for `f32` and `f64`.
+pub(crate) trait RealAnalyticElem: AnalyticElem {
+    fn erf(self) -> Self;
+    fn erfc(self) -> Self;
+    fn sigmoid(self) -> Self;
+    fn silu(self) -> Self;
+    fn softplus(self) -> Self;
+    fn gelu(self) -> Self;
+    fn gelu_tanh(self) -> Self;
 }
 
 macro_rules! real_analytic_impl {
     ($ty:ty, $erf:path, $erfc:path, $sqrt2:expr, $pi:expr) => {
         impl AnalyticElem for $ty {
             #[inline]
-            fn apply_unary(op: UnaryOp, x: Self) -> Self {
-                match op {
-                    UnaryOp::Exp => x.exp(),
-                    UnaryOp::Log => x.ln(),
-                    UnaryOp::Expm1 => x.exp_m1(),
-                    UnaryOp::Log1p => x.ln_1p(),
-                    UnaryOp::Erf => $erf(x),
-                    UnaryOp::Erfc => $erfc(x),
-                    UnaryOp::Sin => x.sin(),
-                    UnaryOp::Cos => x.cos(),
-                    UnaryOp::Tanh => x.tanh(),
-                    UnaryOp::Sqrt => x.sqrt(),
-                    UnaryOp::Rsqrt => 1.0 / x.sqrt(),
-                    UnaryOp::Sigmoid => 1.0 / (1.0 + (-x).exp()),
-                    UnaryOp::Silu => x / (1.0 + (-x).exp()),
-                    UnaryOp::Softplus => x.max(0.0) + (-x.abs()).exp().ln_1p(),
-                    UnaryOp::Gelu => 0.5 * x * (1.0 + $erf(x * $sqrt2)),
-                    UnaryOp::GeluTanh => {
-                        let inner = $pi * (x + 0.044_715 * x * x * x);
-                        0.5 * x * (1.0 + inner.tanh())
-                    }
-                    _ => unreachable!("not an analytic or activation operation"),
-                }
+            fn exp(self) -> Self {
+                self.exp()
+            }
+            #[inline]
+            fn log(self) -> Self {
+                self.ln()
+            }
+            #[inline]
+            fn expm1(self) -> Self {
+                self.exp_m1()
+            }
+            #[inline]
+            fn log1p(self) -> Self {
+                self.ln_1p()
+            }
+            #[inline]
+            fn sin(self) -> Self {
+                self.sin()
+            }
+            #[inline]
+            fn cos(self) -> Self {
+                self.cos()
+            }
+            #[inline]
+            fn tanh(self) -> Self {
+                self.tanh()
+            }
+            #[inline]
+            fn sqrt(self) -> Self {
+                self.sqrt()
+            }
+            #[inline]
+            fn rsqrt(self) -> Self {
+                1.0 / self.sqrt()
+            }
+        }
+
+        impl RealAnalyticElem for $ty {
+            #[inline]
+            fn erf(self) -> Self {
+                $erf(self)
+            }
+            #[inline]
+            fn erfc(self) -> Self {
+                $erfc(self)
+            }
+            #[inline]
+            fn sigmoid(self) -> Self {
+                1.0 / (1.0 + (-self).exp())
+            }
+            #[inline]
+            fn silu(self) -> Self {
+                self / (1.0 + (-self).exp())
+            }
+            #[inline]
+            fn softplus(self) -> Self {
+                self.max(0.0) + (-self.abs()).exp().ln_1p()
+            }
+            #[inline]
+            fn gelu(self) -> Self {
+                0.5 * self * (1.0 + $erf(self * $sqrt2))
+            }
+            #[inline]
+            fn gelu_tanh(self) -> Self {
+                let inner = $pi * (self + 0.044_715 * self * self * self);
+                0.5 * self * (1.0 + inner.tanh())
             }
         }
     };
@@ -66,37 +131,54 @@ macro_rules! complex_analytic_impl {
     ($ty:ty, $one:expr) => {
         impl AnalyticElem for $ty {
             #[inline]
-            fn apply_unary(op: UnaryOp, z: Self) -> Self {
-                match op {
-                    UnaryOp::Exp => z.exp(),
-                    UnaryOp::Log => z.ln(),
-                    UnaryOp::Expm1 => {
-                        let (x, y) = (z.re, z.im);
-                        let exp_x_m1 = x.exp_m1();
-                        let sin_half_y = (0.5 * y).sin();
-                        Self::new(
-                            exp_x_m1 * y.cos() - 2.0 * sin_half_y * sin_half_y,
-                            (exp_x_m1 + 1.0) * y.sin(),
-                        )
-                    }
-                    UnaryOp::Log1p => {
-                        let (x, y) = (z.re, z.im);
-                        let w_re = 1.0 + x;
-                        let abs_w = w_re.hypot(y);
-                        let re = if abs_w < 1.5 {
-                            ((x * (x + 2.0) + y * y) / (abs_w + 1.0)).ln_1p()
-                        } else {
-                            abs_w.ln()
-                        };
-                        Self::new(re, y.atan2(w_re))
-                    }
-                    UnaryOp::Sin => z.sin(),
-                    UnaryOp::Cos => z.cos(),
-                    UnaryOp::Tanh => z.tanh(),
-                    UnaryOp::Sqrt => z.sqrt(),
-                    UnaryOp::Rsqrt => $one / z.sqrt(),
-                    _ => unreachable!("not a complex analytic operation"),
-                }
+            fn exp(self) -> Self {
+                self.exp()
+            }
+            #[inline]
+            fn log(self) -> Self {
+                self.ln()
+            }
+            #[inline]
+            fn expm1(self) -> Self {
+                let (x, y) = (self.re, self.im);
+                let exp_x_m1 = x.exp_m1();
+                let sin_half_y = (0.5 * y).sin();
+                Self::new(
+                    exp_x_m1 * y.cos() - 2.0 * sin_half_y * sin_half_y,
+                    (exp_x_m1 + 1.0) * y.sin(),
+                )
+            }
+            #[inline]
+            fn log1p(self) -> Self {
+                let (x, y) = (self.re, self.im);
+                let w_re = 1.0 + x;
+                let abs_w = w_re.hypot(y);
+                let re = if abs_w < 1.5 {
+                    ((x * (x + 2.0) + y * y) / (abs_w + 1.0)).ln_1p()
+                } else {
+                    abs_w.ln()
+                };
+                Self::new(re, y.atan2(w_re))
+            }
+            #[inline]
+            fn sin(self) -> Self {
+                self.sin()
+            }
+            #[inline]
+            fn cos(self) -> Self {
+                self.cos()
+            }
+            #[inline]
+            fn tanh(self) -> Self {
+                self.tanh()
+            }
+            #[inline]
+            fn sqrt(self) -> Self {
+                self.sqrt()
+            }
+            #[inline]
+            fn rsqrt(self) -> Self {
+                $one / self.sqrt()
             }
         }
     };
