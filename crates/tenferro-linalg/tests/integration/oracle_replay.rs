@@ -314,13 +314,13 @@ fn oracle_support_snapshot_counts() {
         dump_oracle_support_markdown(&counts);
     }
     assert_eq!(counts.total_records, 9653);
-    assert_eq!(counts.supported_records, 2158);
-    assert_eq!(counts.unsupported_records, 7493);
-    if counts.supported_hvp_records != 1347 {
+    assert_eq!(counts.supported_records, 2230);
+    assert_eq!(counts.unsupported_records, 7421);
+    if counts.supported_hvp_records != 1371 {
         eprintln!("supported_by_key = {:#?}", counts.supported_by_key);
         eprintln!("supported_hvp_by_key = {:#?}", counts.supported_hvp_by_key);
     }
-    assert_eq!(counts.supported_hvp_records, 1347);
+    assert_eq!(counts.supported_hvp_records, 1371);
     assert_eq!(
         counts.expected_error_case_ids,
         [
@@ -456,6 +456,23 @@ fn oracle_db_every_record_is_classified() {
 fn oracle_replays_solve_jvp_vjp_hvp() {
     replay::replay_case_id("solve", "identity", "solve_f64_identity_001")
         .expect("solve oracle replay should pass");
+}
+
+#[test]
+fn oracle_replays_solve_float32_and_complex_regression_cases() {
+    for case_id in [
+        // Batched matrix RHS (float32, a=[2,5,5], b=[2,5,3]).
+        "solve_f32_identity_009",
+        // Batched vector RHS (complex64, a=[2,5,5], b=[2,5]).
+        "solve_c64_identity_007",
+        // Complex128 higher-order (HVP) probe with two batch axes (a=[2,2,5,5], b=[2,2,5,3]).
+        "solve_c128_identity_012",
+        // Empty batch (complex128, a=[0,5,5], b=[0,5], includes HVP).
+        "solve_c128_identity_004",
+    ] {
+        replay::replay_case_id("solve", "identity", case_id)
+            .unwrap_or_else(|error| panic!("{case_id} oracle replay failed: {error}"));
+    }
 }
 
 #[test]
