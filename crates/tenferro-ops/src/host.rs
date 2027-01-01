@@ -174,10 +174,6 @@ pub(crate) fn write_target<T: Element>(
     Ok(())
 }
 
-/// Element count up to which contiguous direct-copy fast paths bypass
-/// `strided_kernel` view/plan machinery and the 200-byte `Exec` token.
-pub(crate) const DIRECT_LIMIT: usize = 1024;
-
 /// Returns the contiguous logical slice of `len` elements starting at
 /// `raw.offset()` within `raw.data()`.
 ///
@@ -359,6 +355,7 @@ impl Prepared<'_> {
 }
 
 /// Extracts a readable operand, materialising its conjugate for complex dtypes.
+#[inline]
 pub(crate) fn prepare<'a>(
     e: &mut Execution<'_>,
     operand: Operand<'a>,

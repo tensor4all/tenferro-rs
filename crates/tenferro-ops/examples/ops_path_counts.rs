@@ -233,19 +233,9 @@ fn count_slice_row(
     }
     let c = snapshot();
     let total_stats = engine.plan_cache().stats();
-    assert_eq!(
-        c.slice_direct + c.slice_cached_plan + c.slice_fallback,
-        total
-    );
+    assert_eq!(c.slice_cached_plan + c.slice_fallback, total);
     match expected_mode {
-        "direct" => {
-            assert_eq!(c.slice_direct, total, "{shape} expected direct");
-            assert_eq!(c.slice_cached_plan, 0);
-            assert_eq!(c.slice_fallback, 0);
-            assert_eq!(total_stats.cached, 0);
-        }
         "cached" => {
-            assert_eq!(c.slice_direct, 0);
             assert_eq!(c.slice_cached_plan, total, "{shape} expected cached");
             assert_eq!(c.slice_fallback, 0);
             assert_eq!(total_stats.misses, 1);
@@ -253,16 +243,20 @@ fn count_slice_row(
             assert_eq!(total_stats.hits - after_warmup.hits, 0);
         }
         "fallback" => {
-            assert_eq!(c.slice_direct, 0);
             assert_eq!(c.slice_cached_plan, 0);
             assert_eq!(c.slice_fallback, total, "{shape} expected fallback");
             assert_eq!(total_stats.cached, 0);
         }
         _ => unreachable!(),
     }
+    let lent = if expected_mode == "cached" {
+        total - total_stats.hits - total_stats.misses
+    } else {
+        0
+    };
     println!(
-        "| `Slice` | `{shape}` | {role} | {total} | {} | {} | {} | {} |",
-        c.slice_direct, c.slice_cached_plan, c.slice_fallback, total_stats.misses
+        "| `Slice` | `{shape}` | {role} | {total} | {} | {} | {lent} | {} |",
+        c.slice_cached_plan, c.slice_fallback, total_stats.misses
     );
 }
 
@@ -534,18 +528,20 @@ fn main() {
             },
         );
     }
-    {
-        let x = make_vec(64, 1.0);
+    for (n, warmup, measured) in [(4usize, 20usize, 200usize), (1024, 20, 100)] {
+        let x = make_vec(n, 1.0);
         count_reduce_row(
-            "sum keepdims n=64",
+            &format!("sum_keepdims n={n}"),
             "measured (cached plan)",
-            20,
-            200,
+            warmup,
+            measured,
             true,
             |e| {
                 let _ = apply(&reduce_kd, e, [&x]).expect("reduce keepdims");
             },
         );
+    }
+    {
         let base = make_vec(128, 1.0);
         let strided = base.slice(0, 0..128, 2).expect("strided slice");
         count_reduce_row(
@@ -563,33 +559,28 @@ fn main() {
     println!();
     println!("### Slice path and plan-cache counts");
     println!();
-    println!("| Op | Shape | Role | Calls | Direct 1D | Cached plan | Fallback | Cache misses |");
+    println!("| Op | Shape | Role | Calls | Cached plan | Fallback | Lent hits | Cache misses |");
     println!("|---|---|---|---:|---:|---:|---:|---:|");
 
-    for (n, warmup, measured, mode, role) in [
-        (4usize, 20, 200, "direct", "measured (direct 1D)"),
-        (64, 20, 200, "direct", "measured (direct 1D)"),
-        (1024, 20, 100, "direct", "measured (direct 1D)"),
-        (
-            16384,
-            10,
-            40,
-            "cached",
-            "measured (cached plan > DIRECT_LIMIT)",
-        ),
-        (
-            262144,
-            5,
-            10,
-            "cached",
-            "measured (cached plan > DIRECT_LIMIT)",
-        ),
+    for (n, warmup, measured) in [
+        (4usize, 20, 200),
+        (64, 20, 200),
+        (1024, 20, 100),
+        (16384, 10, 40),
+        (262144, 5, 10),
     ] {
         let x = make_vec(n, 1.0);
         let op = Slice::new([0], [n], [2]);
-        count_slice_row(&format!("step2 n={n}"), role, warmup, measured, mode, |e| {
-            let _ = apply(&op, e, [&x]).expect("slice");
-        });
+        count_slice_row(
+            &format!("step2 n={n}"),
+            "measured (cached plan)",
+            warmup,
+            measured,
+            "cached",
+            |e| {
+                let _ = apply(&op, e, [&x]).expect("slice");
+            },
+        );
     }
     {
         let x2d = make_matrix(8, 8, 1.0);
@@ -626,11 +617,11 @@ fn main() {
     println!("|---|---|---|---:|---:|---:|");
 
     for (n, calls, expect_fast, role) in [
-        (4usize, 200, true, "measured (direct)"),
-        (64, 200, true, "measured (direct)"),
-        (1024, 100, true, "measured (direct)"),
-        (16384, 40, false, "control (> DIRECT_LIMIT)"),
-        (262144, 10, false, "control (> DIRECT_LIMIT)"),
+        (4usize, 200, true, "measured (contiguous 1D copy)"),
+        (64, 200, true, "measured (contiguous 1D copy)"),
+        (1024, 100, true, "measured (contiguous 1D copy)"),
+        (16384, 40, true, "measured (contiguous 1D copy)"),
+        (262144, 10, true, "measured (contiguous 1D copy)"),
     ] {
         let x = make_vec(n, 1.0);
         let op = Reshape::new([2, n / 2]);

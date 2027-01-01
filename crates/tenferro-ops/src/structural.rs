@@ -1,6 +1,7 @@
 //! Structural and shape operations.
 
 use std::hash::{Hash, Hasher};
+use std::mem::MaybeUninit;
 use std::sync::Arc;
 
 use strided_kernel::{
@@ -11,10 +12,9 @@ use strided_kernel::{
 };
 
 use crate::host::{
-    checked_product, col_major_strides_inline, contiguous_slice, copy_flat_into_target,
-    copy_view_into_target, erased_ref, map_strided, normalize_axis, normalize_insert_axis,
-    normalize_permutation, prepare, try_write_contiguous_target, with_host_exec,
-    write_contiguous_target, write_target, DIRECT_LIMIT,
+    checked_product, col_major_strides_inline, copy_flat_into_target, copy_view_into_target,
+    erased_ref, map_strided, normalize_axis, normalize_insert_axis, normalize_permutation, prepare,
+    read, try_write_contiguous_target, with_host_exec, write_target,
 };
 use tenferro_core::{
     engine::Execution,
@@ -96,40 +96,73 @@ impl Op for Reshape {
         let [target] = y else {
             return Err(Error::Shape);
         };
-        let prepared = prepare(&mut e, *operand)?;
-        let view = prepared.view();
-        let count = checked_product(view.layout().dims())?;
-        if count != checked_product(&self.shape)? {
-            return Err(Error::Shape);
-        }
-        if view.layout().is_contiguous() && target.layout().is_contiguous() && count <= DIRECT_LIMIT
-        {
+        let (view, conj) = read(*operand)?;
+        if !conj && view.layout().is_contiguous() && target.layout().is_contiguous() {
+            let count = checked_product(view.layout().dims())?;
+            if count != checked_product(&self.shape)? {
+                return Err(Error::Shape);
+            }
             crate::path_counters::record_reshape_direct();
-            return dispatch_view!(view, run_reshape_direct, count, target);
+            if e.cpu().is_none_or(|cpu| cpu.threads() == 1) {
+                return dispatch_view!(view, run_reshape_contiguous, count, target, None);
+            }
+            return run_reshape_contiguous_parallel(&mut e, view, count, target);
         }
-        crate::path_counters::record_reshape_strided();
-        with_host_exec(&mut e, |exec| {
-            dispatch_view!(view, run_reshape, &self.shape, target, exec)
-        })
+        run_reshape_fallback(&mut e, *operand, &self.shape, target)
     }
 }
 
-#[inline]
-fn run_reshape_direct<T: Element>(
+#[inline(never)]
+fn run_reshape_contiguous_parallel(
+    e: &mut Execution<'_>,
+    view: View<'_>,
+    count: usize,
+    target: &mut Target<'_>,
+) -> Result<(), Error> {
+    with_host_exec(e, |mut exec| {
+        dispatch_view!(view, run_reshape_contiguous, count, target, Some(&mut exec))
+    })
+}
+
+#[inline(never)]
+fn run_reshape_fallback(
+    e: &mut Execution<'_>,
+    operand: tenferro_core::op::Operand<'_>,
+    shape: &[usize],
+    target: &mut Target<'_>,
+) -> Result<(), Error> {
+    let prepared = prepare(e, operand)?;
+    let view = prepared.view();
+    let count = checked_product(view.layout().dims())?;
+    if count != checked_product(shape)? {
+        return Err(Error::Shape);
+    }
+    crate::path_counters::record_reshape_strided();
+    with_host_exec(e, |exec| {
+        dispatch_view!(view, run_reshape, shape, target, exec)
+    })
+}
+
+#[inline(never)]
+fn run_reshape_contiguous<T: KernelStorageElement + Element>(
     raw: RawStridedRef<'_, T>,
     count: usize,
     y: &mut Target<'_>,
+    exec: Option<&mut Exec<'_>>,
 ) -> Result<(), Error> {
-    let src = contiguous_slice(&raw, count)?;
-    write_contiguous_target::<T>(y, |dst| {
-        // INVARIANT: both input and target are contiguous with equal element counts;
-        // `src` is a shared slice starting at `raw.offset()` and `dst` is an
-        // exclusive `MaybeUninit<T>` slice.
-        debug_assert_eq!(dst.len(), count);
-        // SAFETY: `T: Copy`, `src` and `dst` are non-overlapping and have equal lengths.
-        unsafe {
-            std::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr().cast::<T>(), count);
+    let offset = if count == 0 { 0 } else { raw.offset() };
+    try_write_contiguous_target::<T>(y, |dest| {
+        if dest.len() != count {
+            return Err(Error::Shape);
         }
+        let src = StridedView::<T>::new(raw.data(), &[count], &[1], offset).map_err(map_strided)?;
+        let mut dst =
+            StridedViewMut::<MaybeUninit<T>>::new(dest, &[count], &[1], 0).map_err(map_strided)?;
+        let exec = match exec {
+            Some(exec) => exec.reborrow(),
+            None => Exec::serial(),
+        };
+        copy_into_uninit(&mut dst, &src, exec).map_err(map_strided)
     })
 }
 
@@ -845,110 +878,66 @@ impl Op for Slice {
         let [target] = y else {
             return Err(Error::Shape);
         };
-        let prepared = prepare(&mut e, *operand)?;
-        let view = prepared.view();
+        let (view, conj) = read(*operand)?;
         let in_dims = view.layout().dims();
         let rank = in_dims.len();
         if self.starts.len() != rank || self.limits.len() != rank || self.strides.len() != rank {
             return Err(Error::Shape);
         }
-        if view.layout().is_contiguous() && target.layout().is_contiguous() {
-            if rank == 1 {
-                let start = self.starts[0];
-                let limit = self.limits[0];
-                let step = self.strides[0];
-                if start > limit || limit > in_dims[0] || step == 0 {
-                    return Err(Error::Shape);
-                }
-                let out_len = (limit - start).div_ceil(step);
-                if target.layout().dims() != [out_len] {
-                    return Err(Error::Shape);
-                }
-                if out_len <= DIRECT_LIMIT {
-                    crate::path_counters::record_slice_direct();
-                    return dispatch_view!(
-                        view,
-                        run_slice_direct_1d,
-                        start,
-                        limit,
-                        step,
-                        out_len,
-                        target
-                    );
-                }
-            }
-            if rank <= 8 {
-                if let Some(dtype_bits) = slice_dtype_bits(view.dtype()) {
-                    let mut out_dims = [0usize; 8];
-                    for axis in 0..rank {
-                        let start = self.starts[axis];
-                        let limit = self.limits[axis];
-                        let stride = self.strides[axis];
-                        if start > limit || limit > in_dims[axis] || stride == 0 {
-                            return Err(Error::Shape);
-                        }
-                        out_dims[axis] = (limit - start).div_ceil(stride);
-                    }
-                    if &out_dims[..rank] != target.layout().dims() {
+        if !conj && view.layout().is_contiguous() && target.layout().is_contiguous() && rank <= 8 {
+            if let Some(dtype_bits) = slice_dtype_bits(view.dtype()) {
+                let mut out_dims = [0usize; 8];
+                for axis in 0..rank {
+                    let start = self.starts[axis];
+                    let limit = self.limits[axis];
+                    let stride = self.strides[axis];
+                    if start > limit || limit > in_dims[axis] || stride == 0 {
                         return Err(Error::Shape);
                     }
-                    let mut key = SliceKey {
-                        meta: (dtype_bits << 8) | (rank as u16),
-                        src_dims: [0; 8],
-                        starts: [0; 8],
-                        limits: [0; 8],
-                        strides: [0; 8],
-                    };
-                    key.src_dims[..rank].copy_from_slice(in_dims);
-                    key.starts[..rank].copy_from_slice(&self.starts);
-                    key.limits[..rank].copy_from_slice(&self.limits);
-                    key.strides[..rank].copy_from_slice(&self.strides);
-                    crate::path_counters::record_slice_cached_plan();
-                    return run_cached_slice(&mut e, key, view, &out_dims[..rank], target);
+                    out_dims[axis] = (limit - start).div_ceil(stride);
                 }
+                if &out_dims[..rank] != target.layout().dims() {
+                    return Err(Error::Shape);
+                }
+                let mut key = SliceKey {
+                    meta: (dtype_bits << 8) | (rank as u16),
+                    src_dims: [0; 8],
+                    starts: [0; 8],
+                    limits: [0; 8],
+                    strides: [0; 8],
+                };
+                key.src_dims[..rank].copy_from_slice(in_dims);
+                key.starts[..rank].copy_from_slice(&self.starts);
+                key.limits[..rank].copy_from_slice(&self.limits);
+                key.strides[..rank].copy_from_slice(&self.strides);
+                crate::path_counters::record_slice_cached_plan();
+                return run_cached_slice(&mut e, key, view, &out_dims[..rank], target);
             }
         }
-        crate::path_counters::record_slice_fallback();
-        with_host_exec(&mut e, |exec| {
-            dispatch_view!(
-                view,
-                run_slice,
-                &self.starts,
-                &self.limits,
-                &self.strides,
-                target,
-                exec
-            )
-        })
+        run_slice_fallback(&mut e, *operand, self, target)
     }
 }
 
-#[inline]
-fn run_slice_direct_1d<T: Element>(
-    raw: RawStridedRef<'_, T>,
-    start: usize,
-    limit: usize,
-    step: usize,
-    out_len: usize,
-    y: &mut Target<'_>,
+#[inline(never)]
+fn run_slice_fallback(
+    e: &mut Execution<'_>,
+    operand: tenferro_core::op::Operand<'_>,
+    op: &Slice,
+    target: &mut Target<'_>,
 ) -> Result<(), Error> {
-    let offset = usize::try_from(raw.offset()).map_err(|_| Error::Shape)?;
-    let src_start = offset.checked_add(start).ok_or(Error::Shape)?;
-    let src_limit = offset.checked_add(limit).ok_or(Error::Shape)?;
-    let src = raw.data().get(src_start..src_limit).ok_or(Error::Shape)?;
-    write_contiguous_target::<T>(y, |dst| {
-        debug_assert_eq!(dst.len(), out_len);
-        if step == 1 {
-            debug_assert_eq!(src.len(), out_len);
-            // SAFETY: `T: Copy`, `src` and `dst` are non-overlapping with length `out_len`.
-            unsafe {
-                std::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr().cast::<T>(), out_len);
-            }
-        } else {
-            for (slot, &val) in dst.iter_mut().zip(src.iter().step_by(step)) {
-                slot.write(val);
-            }
-        }
+    let prepared = prepare(e, operand)?;
+    let view = prepared.view();
+    crate::path_counters::record_slice_fallback();
+    with_host_exec(e, |exec| {
+        dispatch_view!(
+            view,
+            run_slice,
+            &op.starts,
+            &op.limits,
+            &op.strides,
+            target,
+            exec
+        )
     })
 }
 
@@ -964,17 +953,47 @@ fn run_cached_slice(
         let (plan, _) = e.plan_with_workspace(key, || make_compact_slice_plan(key))?;
         return dispatch_view!(view, execute_cached_slice, &plan, out_dims, target, None);
     }
+    run_cached_slice_parallel(e, key, view, out_dims, target)
+}
+
+#[inline(never)]
+fn run_cached_slice_parallel(
+    e: &mut Execution<'_>,
+    key: SliceKey,
+    view: View<'_>,
+    out_dims: &[usize],
+    target: &mut Target<'_>,
+) -> Result<(), Error> {
     let plan = e.plan(key, || make_compact_slice_plan(key))?;
-    with_host_exec(e, |exec| {
+    with_host_exec(e, |mut exec| {
         dispatch_view!(
             view,
             execute_cached_slice,
             &plan,
             out_dims,
             target,
-            Some(exec)
+            Some(&mut exec)
         )
     })
+}
+
+#[inline]
+fn execute_slice_into_uninit<T: KernelStorageElement + Element>(
+    plan: &ErasedSlicePlan,
+    operand_ptr: &ErasedRawStridedPtr<'_>,
+    dest: &mut [MaybeUninit<T>],
+    dims: &[usize],
+    target_strides: &[isize],
+    exec: Option<&mut Exec<'_>>,
+) -> Result<(), Error> {
+    let mut dst = ErasedRawStridedUninitMut::from_uninit_slice::<T>(dest, dims, target_strides, 0)
+        .map_err(map_strided)?;
+    let exec = match exec {
+        Some(exec) => exec.reborrow(),
+        None => Exec::serial(),
+    };
+    plan.execute_uninit(&mut dst, operand_ptr, exec)
+        .map_err(map_strided)
 }
 
 #[inline(never)]
@@ -983,7 +1002,7 @@ fn execute_cached_slice<T: KernelStorageElement + Element>(
     plan: &ErasedSlicePlan,
     out_dims: &[usize],
     y: &mut Target<'_>,
-    exec: Option<Exec<'_>>,
+    exec: Option<&mut Exec<'_>>,
 ) -> Result<(), Error> {
     let src_dims = raw.dims();
     let rank = src_dims.len();
@@ -1002,19 +1021,14 @@ fn execute_cached_slice<T: KernelStorageElement + Element>(
     .map_err(map_strided)?;
     let operand_ptr = ErasedRawStridedPtr::from_ref(&operand);
     try_write_contiguous_target::<T>(y, |dest| {
-        let mut dst = ErasedRawStridedUninitMut::from_uninit_slice::<T>(
+        execute_slice_into_uninit::<T>(
+            plan,
+            &operand_ptr,
             dest,
             out_dims,
             &dst_strides[..rank],
-            0,
+            exec,
         )
-        .map_err(map_strided)?;
-        let exec = match exec {
-            Some(exec) => exec,
-            None => Exec::serial(),
-        };
-        plan.execute_uninit(&mut dst, &operand_ptr, exec)
-            .map_err(map_strided)
     })
 }
 
@@ -1073,12 +1087,16 @@ fn run_slice<T: KernelStorageElement + Element>(
     .map_err(map_strided)?;
     let operand = erased_ref(&raw)?;
     let operand_ptr = ErasedRawStridedPtr::from_ref(&operand);
+    let mut exec = exec;
     write_target::<T>(y, |dest, dims, target_strides| {
-        let mut dst =
-            ErasedRawStridedUninitMut::from_uninit_slice::<T>(dest, dims, target_strides, 0)
-                .map_err(map_strided)?;
-        plan.execute_uninit(&mut dst, &operand_ptr, exec)
-            .map_err(map_strided)
+        execute_slice_into_uninit::<T>(
+            &plan,
+            &operand_ptr,
+            dest,
+            dims,
+            target_strides,
+            Some(&mut exec),
+        )
     })
 }
 

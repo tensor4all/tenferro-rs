@@ -31,13 +31,11 @@ pub struct PathCounts {
     pub reduce_cached_plan: u64,
     /// `Reduce` calls executed on the general fallback path.
     pub reduce_fallback: u64,
-    /// `Slice` calls executed on the direct rank-1 contiguous fast path.
-    pub slice_direct: u64,
     /// `Slice` calls dispatched through the compact cached `ErasedSlicePlan` path.
     pub slice_cached_plan: u64,
     /// `Slice` calls executed on the general fallback compile path.
     pub slice_fallback: u64,
-    /// `Reshape` calls executed on the direct contiguous flat-copy path.
+    /// `Reshape` calls executed on the contiguous 1D `copy_into_uninit` fast path.
     pub reshape_direct: u64,
     /// `Reshape` calls executed on the general strided copy path.
     pub reshape_strided: u64,
@@ -67,8 +65,6 @@ static CONTRACTION_GENERAL_KEY: AtomicU64 = AtomicU64::new(0);
 static REDUCE_CACHED_PLAN: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "path-counters")]
 static REDUCE_FALLBACK: AtomicU64 = AtomicU64::new(0);
-#[cfg(feature = "path-counters")]
-static SLICE_DIRECT: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "path-counters")]
 static SLICE_CACHED_PLAN: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "path-counters")]
@@ -108,7 +104,6 @@ pub fn reset() {
     CONTRACTION_GENERAL_KEY.store(0, Ordering::Relaxed);
     REDUCE_CACHED_PLAN.store(0, Ordering::Relaxed);
     REDUCE_FALLBACK.store(0, Ordering::Relaxed);
-    SLICE_DIRECT.store(0, Ordering::Relaxed);
     SLICE_CACHED_PLAN.store(0, Ordering::Relaxed);
     SLICE_FALLBACK.store(0, Ordering::Relaxed);
     RESHAPE_DIRECT.store(0, Ordering::Relaxed);
@@ -141,7 +136,6 @@ pub fn snapshot() -> PathCounts {
         contraction_general_key: CONTRACTION_GENERAL_KEY.load(Ordering::Relaxed),
         reduce_cached_plan: REDUCE_CACHED_PLAN.load(Ordering::Relaxed),
         reduce_fallback: REDUCE_FALLBACK.load(Ordering::Relaxed),
-        slice_direct: SLICE_DIRECT.load(Ordering::Relaxed),
         slice_cached_plan: SLICE_CACHED_PLAN.load(Ordering::Relaxed),
         slice_fallback: SLICE_FALLBACK.load(Ordering::Relaxed),
         reshape_direct: RESHAPE_DIRECT.load(Ordering::Relaxed),
@@ -189,12 +183,6 @@ pub(crate) fn record_reduce_cached_plan() {
 pub(crate) fn record_reduce_fallback() {
     #[cfg(feature = "path-counters")]
     REDUCE_FALLBACK.fetch_add(1, Ordering::Relaxed);
-}
-
-#[inline(always)]
-pub(crate) fn record_slice_direct() {
-    #[cfg(feature = "path-counters")]
-    SLICE_DIRECT.fetch_add(1, Ordering::Relaxed);
 }
 
 #[inline(always)]

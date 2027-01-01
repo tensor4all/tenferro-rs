@@ -590,8 +590,8 @@ fn run_cached_reduce_parallel(
     target: &mut Target<'_>,
 ) -> Result<(), Error> {
     let plan = e.plan(key, || make_compact_reduce_plan(key))?;
-    with_host_exec(e, |exec| {
-        dispatch_cached_reduce(&plan, key, view, mean, count, target, Some(exec))
+    with_host_exec(e, |mut exec| {
+        dispatch_cached_reduce(&plan, key, view, mean, count, target, Some(&mut exec))
     })
 }
 
@@ -603,7 +603,7 @@ fn dispatch_cached_reduce(
     mean: bool,
     count: usize,
     target: &mut Target<'_>,
-    exec: Option<Exec<'_>>,
+    exec: Option<&mut Exec<'_>>,
 ) -> Result<(), Error> {
     match view.dtype() {
         DType::F32 => execute_cached_reduce::<f32>(plan, key, view, mean, count, target, exec),
@@ -628,7 +628,7 @@ fn execute_cached_reduce<T: ReduceScalar>(
     mean: bool,
     count: usize,
     y: &mut Target<'_>,
-    exec: Option<Exec<'_>>,
+    exec: Option<&mut Exec<'_>>,
 ) -> Result<(), Error> {
     let guard = input.map()?;
     let raw = guard.host::<T>()?;
@@ -648,33 +648,56 @@ fn execute_cached_reduce<T: ReduceScalar>(
             .map_err(map_strided)?;
     let source_ptr = ErasedRawStridedPtr::from_ref(&source);
     try_write_contiguous_target::<T>(y, |dest| {
-        if dest.len() != dest_total {
-            return Err(Error::Shape);
-        }
-        let mut destination = ErasedRawStridedUninitMut::from_uninit_slice::<T>(
+        execute_reduce_into_uninit::<T>(
+            plan,
+            &source_ptr,
             dest,
             &kept[..kept_len],
             &kept_strides[..kept_len],
-            0,
+            dest_total,
+            mean,
+            count,
+            exec,
         )
-        .map_err(map_strided)?;
-        let exec = match exec {
-            Some(exec) => exec,
-            None => Exec::serial(),
-        };
-        plan.execute_uninit(&mut destination, &source_ptr, exec)
-            .map_err(map_strided)?;
-        if mean {
-            // SAFETY: `execute_uninit` wrote every destination element.
-            let values = unsafe {
-                std::slice::from_raw_parts_mut(dest.as_mut_ptr().cast::<T>(), dest.len())
-            };
-            for value in values {
-                *value = value.div_count(count);
-            }
-        }
-        Ok(())
     })
+}
+
+/// Executes a compiled reduction plan into an uninitialized destination slice
+/// and applies the `Mean` count division when requested.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn execute_reduce_into_uninit<T: ReduceScalar>(
+    plan: &ErasedReducePlan,
+    source_ptr: &ErasedRawStridedPtr<'_>,
+    dest: &mut [MaybeUninit<T>],
+    kept: &[usize],
+    kept_strides: &[isize],
+    dest_total: usize,
+    mean: bool,
+    count: usize,
+    exec: Option<&mut Exec<'_>>,
+) -> Result<(), Error> {
+    if dest.len() != dest_total {
+        return Err(Error::Shape);
+    }
+    let mut destination =
+        ErasedRawStridedUninitMut::from_uninit_slice::<T>(dest, kept, kept_strides, 0)
+            .map_err(map_strided)?;
+    let exec = match exec {
+        Some(exec) => exec.reborrow(),
+        None => Exec::serial(),
+    };
+    plan.execute_uninit(&mut destination, source_ptr, exec)
+        .map_err(map_strided)?;
+    if mean {
+        // SAFETY: `execute_uninit` wrote every destination element.
+        let values =
+            unsafe { std::slice::from_raw_parts_mut(dest.as_mut_ptr().cast::<T>(), dest.len()) };
+        for value in values {
+            *value = value.div_count(count);
+        }
+    }
+    Ok(())
 }
 
 impl Reduce {
@@ -886,24 +909,18 @@ fn compile_and_execute_reduce<T: ReduceScalar>(
         axes,
     )
     .map_err(map_strided)?;
+    let mut exec = exec;
     write_target::<T>(y, |dest, _, _| {
-        if dest.len() != dest_total {
-            return Err(Error::Shape);
-        }
-        let mut destination =
-            ErasedRawStridedUninitMut::from_uninit_slice::<T>(dest, kept, kept_strides, 0)
-                .map_err(map_strided)?;
-        plan.execute_uninit(&mut destination, source_ptr, exec)
-            .map_err(map_strided)?;
-        if mean {
-            // SAFETY: `execute_uninit` wrote every destination element.
-            let values = unsafe {
-                std::slice::from_raw_parts_mut(dest.as_mut_ptr().cast::<T>(), dest.len())
-            };
-            for value in values {
-                *value = value.div_count(count);
-            }
-        }
-        Ok(())
+        execute_reduce_into_uninit::<T>(
+            &plan,
+            source_ptr,
+            dest,
+            kept,
+            kept_strides,
+            dest_total,
+            mean,
+            count,
+            Some(&mut exec),
+        )
     })
 }

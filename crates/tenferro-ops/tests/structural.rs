@@ -786,22 +786,28 @@ fn slice_direct_and_cached_paths_match_fallback_bit_for_bit() {
         );
     }
 
-    // Verify PlanCache stays empty on rank-1 direct small-copy and caches SliceKey on >1024 / 2D.
+    // Verify PlanCache caches SliceKey on both small/large 1D and 2D contiguous slices,
+    // and stays untouched on strided fallback inputs.
     let mut ce = engine();
     let x8 = Tensor::new([8], &special).unwrap().into_dyn();
     let _ = apply(&Slice::new([0], [8], [2]), &mut ce, [&x8]).unwrap();
-    assert_eq!(ce.plan_cache().stats().cached, 0);
+    assert_eq!(ce.plan_cache().stats().cached, 1);
+    assert_eq!(ce.plan_cache().stats().misses, 1);
+    for _ in 0..4 {
+        let _ = apply(&Slice::new([0], [8], [2]), &mut ce, [&x8]).unwrap();
+    }
+    assert_eq!(ce.plan_cache().stats().misses, 1);
 
     let x1025 = Tensor::new([1025], &vec![1.0_f64; 1025])
         .unwrap()
         .into_dyn();
     let _ = apply(&Slice::new([0], [1025], [1]), &mut ce, [&x1025]).unwrap();
-    assert_eq!(ce.plan_cache().stats().cached, 1);
-    assert_eq!(ce.plan_cache().stats().misses, 1);
+    assert_eq!(ce.plan_cache().stats().cached, 2);
+    assert_eq!(ce.plan_cache().stats().misses, 2);
     for _ in 0..4 {
         let _ = apply(&Slice::new([0], [1025], [1]), &mut ce, [&x1025]).unwrap();
     }
-    assert_eq!(ce.plan_cache().stats().misses, 1);
+    assert_eq!(ce.plan_cache().stats().misses, 2);
 
     // 2D slice cached plan vs padded fallback bit-for-bit.
     let mat_vals = [-0.0_f64, nan1, 0.0, nan2, f64::NEG_INFINITY, 3.5];
@@ -809,9 +815,9 @@ fn slice_direct_and_cached_paths_match_fallback_bit_for_bit() {
     let mat_padded = padded(&mat_vals, 999.0);
     let op2d = Slice::new([0, 1], [2, 3], [1, 1]);
     let got2d = apply(&op2d, &mut ce, [&mat]).unwrap();
-    assert_eq!(ce.plan_cache().stats().cached, 2);
+    assert_eq!(ce.plan_cache().stats().cached, 3);
     let want2d = apply(&op2d, &mut ce, [&mat_padded]).unwrap();
-    assert_eq!(ce.plan_cache().stats().cached, 2);
+    assert_eq!(ce.plan_cache().stats().cached, 3);
     assert_f64_bits_exact(
         &logical::<f64>(&got2d),
         &logical::<f64>(&want2d),
