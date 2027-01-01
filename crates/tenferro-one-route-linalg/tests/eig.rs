@@ -214,6 +214,29 @@ fn eigenvectors_with_huge_and_tiny_components_are_normalised() {
     far_apart::<C>(1e200);
 }
 
+/// The eigensolver has unit columns up to rounding already. That is not in its
+/// contract, so the op normalises them, which changes the last bits only.
+#[test]
+fn eigenvectors_have_the_gauge_of_the_provider() {
+    use tcontract_exec::Exec;
+    use tlinalg::{eig::eig, gauge::normalize_eig_vectors, Op::Eig as Provider};
+
+    let mut changed = false;
+    for seed in 0..8 {
+        let a = random::<f64>(seed, 6, 6);
+        let data: Vec<f64> = a.v.iter().map(|x| x.re).collect();
+        let raw = strided_view::RawStridedRef::new(&data, &[6, 6], &[1, 6], 0).unwrap();
+        let (mut w, mut v, exec) = (Vec::new(), Vec::<C>::new(), &mut Exec::serial());
+        eig(Provider, raw, &mut w, &mut v, exec).unwrap();
+        let before = v.clone();
+        normalize_eig_vectors(Provider, &mut v, 6, 1, exec).unwrap();
+        changed |= v != before;
+        let y = apply_outputs(&Eig, &mut serial(), [&single::<f64>(&a)]).unwrap();
+        assert_eq!((values(&y[0]), values(&y[1])), (w, v));
+    }
+    assert!(changed, "no matrix here shows the normalisation");
+}
+
 fn empty<T: Num>() {
     for shape in [[0, 0, 2], [2, 2, 0]] {
         let a = tensor::<T>(&shape, &[]);
