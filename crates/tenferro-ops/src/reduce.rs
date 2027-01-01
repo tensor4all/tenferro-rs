@@ -1,22 +1,27 @@
 //! Reductions over arbitrary axes for the validated route.
 
+use std::hash::{Hash, Hasher};
 use std::mem::MaybeUninit;
+use std::sync::Arc;
 
 use num_complex::{Complex32, Complex64};
 use strided_kernel::{
     col_major_strides, ErasedRawStridedPtr, ErasedRawStridedRef, ErasedRawStridedUninitMut,
-    ErasedReducePlan, Exec, KernelStorageElement, ReduceOp, StridedView, StridedViewMut,
+    ErasedReducePlan, Exec, KernelDType, KernelStorageElement, ReduceOp, StridedView,
+    StridedViewMut,
 };
 
 use crate::host::{
-    arena_bytes, element_count, gather_conj, map_strided, read, run_op, write_target, Arena,
+    arena_bytes, col_major_strides_inline, element_count, gather_conj, map_strided, read,
+    try_write_contiguous_target, with_host_exec, with_host_workspace, write_target, Arena,
 };
 use tenferro_core::{
-    engine::Workspace,
-    op::{Call, Dim, Dims, Error, Meta, Metas, Op, Operand, Shapes},
+    engine::{Execution, Workspace},
+    op::{Call, Dim, Dims, Error, Meta, Metas, Op, Shapes},
     target::Target,
     tensor::{DType, Element, View},
 };
+use tenferro_cpu::one_route::CpuExt;
 
 /// Which reduction to perform.
 ///
@@ -131,6 +136,7 @@ impl Reduce {
     }
 }
 
+#[inline]
 fn dtype_supported(kind: ReduceKind, dtype: DType) -> bool {
     match kind {
         ReduceKind::Sum | ReduceKind::Prod => matches!(
@@ -152,6 +158,237 @@ fn validate_axes(axes: &[usize], rank: usize) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+#[inline]
+fn reduce_op_for(kind: ReduceKind) -> ReduceOp {
+    match kind {
+        ReduceKind::Sum | ReduceKind::Mean => ReduceOp::Sum,
+        ReduceKind::Max => ReduceOp::Max,
+        ReduceKind::Min => ReduceOp::Min,
+        ReduceKind::Prod => ReduceOp::Product,
+        ReduceKind::SumSquares => ReduceOp::SumSquares,
+    }
+}
+
+/// Compact `Copy` plan key for contiguous reductions up to rank 8.
+///
+/// Non-contiguous views, `rank > 8`, conjugated complex operands, unsorted
+/// multi-axis reductions, and non-contiguous targets keep the fallback path.
+#[derive(Clone, Copy)]
+struct ReduceKey {
+    /// Packed `(dtype_bits << 16) | (reduce_op_bits << 13) | (keepdims << 12) | (rank << 8) | axes_mask`.
+    meta: u32,
+    dims: [usize; 8],
+}
+
+impl ReduceKey {
+    #[inline]
+    fn rank(self) -> usize {
+        ((self.meta >> 8) & 0xF) as usize
+    }
+
+    #[inline]
+    fn axes_mask(self) -> u8 {
+        (self.meta & 0xFF) as u8
+    }
+
+    #[inline]
+    fn kernel_dtype(self) -> KernelDType {
+        match (self.meta >> 16) & 0x7 {
+            0 => KernelDType::F32,
+            1 => KernelDType::F64,
+            2 => KernelDType::I32,
+            3 => KernelDType::I64,
+            4 => KernelDType::C32,
+            _ => KernelDType::C64,
+        }
+    }
+
+    #[inline]
+    fn reduce_op(self) -> ReduceOp {
+        match (self.meta >> 13) & 0x7 {
+            0 => ReduceOp::Sum,
+            1 => ReduceOp::Max,
+            2 => ReduceOp::Min,
+            3 => ReduceOp::Product,
+            _ => ReduceOp::SumSquares,
+        }
+    }
+}
+
+impl PartialEq for ReduceKey {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        if self.meta != other.meta {
+            return false;
+        }
+        let rank = self.rank();
+        let mut i = 0;
+        while i < rank {
+            if self.dims[i] != other.dims[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+}
+
+impl Eq for ReduceKey {}
+
+impl Hash for ReduceKey {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.meta.hash(state);
+        let rank = self.rank();
+        self.dims[..rank].hash(state);
+    }
+}
+
+#[inline]
+fn dtype_bits(dtype: DType) -> Option<u32> {
+    Some(match dtype {
+        DType::F32 => 0,
+        DType::F64 => 1,
+        DType::I32 => 2,
+        DType::I64 => 3,
+        DType::C32 => 4,
+        DType::C64 => 5,
+        _ => return None,
+    })
+}
+
+#[inline]
+fn reduce_op_bits(kind: ReduceKind) -> u32 {
+    match kind {
+        ReduceKind::Sum | ReduceKind::Mean => 0,
+        ReduceKind::Max => 1,
+        ReduceKind::Min => 2,
+        ReduceKind::Prod => 3,
+        ReduceKind::SumSquares => 4,
+    }
+}
+
+#[inline]
+fn kept_dims_from_mask(dims: &[usize], axes_mask: u8, kept: &mut [usize; 8]) -> usize {
+    let mut kept_len = 0usize;
+    for (axis, &dim) in dims.iter().enumerate() {
+        if (axes_mask & (1u8 << axis)) == 0 {
+            kept[kept_len] = dim;
+            kept_len += 1;
+        }
+    }
+    kept_len
+}
+
+#[cold]
+#[inline(never)]
+fn make_compact_reduce_plan(key: ReduceKey) -> Result<Arc<ErasedReducePlan>, Error> {
+    let rank = key.rank();
+    let dims = &key.dims[..rank];
+    let axes_mask = key.axes_mask();
+    let mut src_strides = [0isize; 8];
+    col_major_strides_inline(dims, &mut src_strides);
+    let mut kept = [0usize; 8];
+    let kept_len = kept_dims_from_mask(dims, axes_mask, &mut kept);
+    let mut kept_strides = [0isize; 8];
+    col_major_strides_inline(&kept[..kept_len], &mut kept_strides);
+    let mut axes = [0usize; 8];
+    let mut axes_len = 0usize;
+    for axis in 0..rank {
+        if (axes_mask & (1u8 << axis)) != 0 {
+            axes[axes_len] = axis;
+            axes_len += 1;
+        }
+    }
+    let plan = ErasedReducePlan::compile_axes(
+        key.kernel_dtype(),
+        key.reduce_op(),
+        dims,
+        &src_strides[..rank],
+        &kept[..kept_len],
+        &kept_strides[..kept_len],
+        &axes[..axes_len],
+    )
+    .map_err(map_strided)?;
+    Ok(Arc::new(plan))
+}
+
+#[inline]
+fn compact_reduce_key(
+    op: &Reduce,
+    input: &View<'_>,
+    conj: bool,
+    target: &Target<'_>,
+) -> Result<Option<(ReduceKey, usize)>, Error> {
+    let dtype = input.dtype();
+    if !dtype_supported(op.kind, dtype) {
+        return Err(Error::Unsupported);
+    }
+    if conj || op.axes.is_empty() {
+        return Ok(None);
+    }
+    let in_layout = input.layout();
+    let dims = in_layout.dims();
+    let rank = dims.len();
+    if rank > 8 || !in_layout.is_contiguous() || !target.layout().is_contiguous() {
+        return Ok(None);
+    }
+    let mut axes_mask = 0u8;
+    let mut prev: Option<usize> = None;
+    let mut sorted = true;
+    let mut count = 1usize;
+    let mut has_zero = false;
+    for &axis in &op.axes {
+        if axis >= rank {
+            return Err(Error::Shape);
+        }
+        let bit = 1u8 << axis;
+        if (axes_mask & bit) != 0 {
+            return Err(Error::Shape);
+        }
+        if prev.is_some_and(|p| axis <= p) {
+            sorted = false;
+        }
+        prev = Some(axis);
+        axes_mask |= bit;
+        let extent = dims[axis];
+        if extent == 0 {
+            has_zero = true;
+        } else if !has_zero {
+            count = count.checked_mul(extent).ok_or(Error::Shape)?;
+        }
+    }
+    if !sorted {
+        return Ok(None);
+    }
+    if has_zero {
+        count = 0;
+    }
+    if matches!(op.kind, ReduceKind::Max | ReduceKind::Min) && count == 0 {
+        return Err(Error::Shape);
+    }
+    if matches!(op.kind, ReduceKind::Mean) && count == 0 {
+        return Ok(None);
+    }
+    let Some(dtype_bits) = dtype_bits(dtype) else {
+        return Err(Error::Unsupported);
+    };
+    let meta = (dtype_bits << 16)
+        | (reduce_op_bits(op.kind) << 13)
+        | (u32::from(op.keepdims) << 12)
+        | ((rank as u32) << 8)
+        | u32::from(axes_mask);
+    let mut key_dims = [0usize; 8];
+    key_dims[..rank].copy_from_slice(dims);
+    Ok(Some((
+        ReduceKey {
+            meta,
+            dims: key_dims,
+        },
+        count,
+    )))
 }
 
 /// Scalar operations the reduction paths need besides the erased kernel.
@@ -238,6 +475,7 @@ impl ReduceScalar for Complex64 {
 }
 
 impl Op for Reduce {
+    #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         let [x] = x else {
             return Err(Error::Shape);
@@ -245,14 +483,48 @@ impl Op for Reduce {
         if !dtype_supported(self.kind, x.dtype) {
             return Err(Error::Unsupported);
         }
-        validate_axes(&self.axes, x.dims.len())?;
+        let rank = x.dims.len();
+        if rank <= 8 {
+            let mut mask = 0u8;
+            for &axis in &self.axes {
+                if axis >= rank {
+                    return Err(Error::Shape);
+                }
+                let bit = 1u8 << axis;
+                if (mask & bit) != 0 {
+                    return Err(Error::Shape);
+                }
+                mask |= bit;
+            }
+            if matches!(self.kind, ReduceKind::Max | ReduceKind::Min) {
+                for &axis in &self.axes {
+                    cx.at_least(x.dims[axis], Dim::new(1))?;
+                }
+            }
+            let mut out = [Dim::new(0); 8];
+            let mut len = 0usize;
+            for (axis, &dim) in x.dims.iter().enumerate() {
+                if (mask & (1u8 << axis)) != 0 {
+                    if self.keepdims {
+                        out[len] = Dim::new(1);
+                        len += 1;
+                    }
+                } else {
+                    out[len] = dim;
+                    len += 1;
+                }
+            }
+            y.push(Meta::new(x.dtype, Dims::from(&out[..len])));
+            return Ok(());
+        }
+        validate_axes(&self.axes, rank)?;
         if matches!(self.kind, ReduceKind::Max | ReduceKind::Min) {
             for &axis in &self.axes {
                 cx.at_least(x.dims[axis], Dim::new(1))?;
             }
         }
-        let mut dims = Vec::with_capacity(x.dims.len());
-        for axis in 0..x.dims.len() {
+        let mut dims = Vec::with_capacity(rank);
+        for axis in 0..rank {
             if self.axes.contains(&axis) {
                 if self.keepdims {
                     dims.push(Dim::new(1));
@@ -266,20 +538,7 @@ impl Op for Reduce {
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        run_op(self, call, |x, y, exec, work| {
-            self.run_reduce(x, y, exec, work)
-        })
-    }
-}
-
-impl Reduce {
-    fn run_reduce(
-        &self,
-        x: &[Operand<'_>],
-        y: &mut [Target<'_>],
-        exec: Exec<'_>,
-        work: Option<&mut Workspace<'_>>,
-    ) -> Result<(), Error> {
+        let (mut e, x, y) = call.open(self)?;
         let [operand] = x else {
             return Err(Error::Shape);
         };
@@ -287,6 +546,146 @@ impl Reduce {
             return Err(Error::Shape);
         };
         let (view, conj) = read(*operand)?;
+        if let Some((key, count)) = compact_reduce_key(self, &view, conj, target)? {
+            crate::path_counters::record_reduce_cached_plan();
+            return run_cached_reduce(
+                &mut e,
+                key,
+                view,
+                matches!(self.kind, ReduceKind::Mean),
+                count,
+                target,
+            );
+        }
+        crate::path_counters::record_reduce_fallback();
+        with_host_workspace(&mut e, |exec, work| {
+            self.run_reduce_fallback(view, conj, target, exec, work)
+        })
+    }
+}
+
+#[inline]
+fn run_cached_reduce(
+    e: &mut Execution<'_>,
+    key: ReduceKey,
+    view: View<'_>,
+    mean: bool,
+    count: usize,
+    target: &mut Target<'_>,
+) -> Result<(), Error> {
+    if e.cpu().is_none_or(|cpu| cpu.threads() == 1) {
+        let (plan, _) = e.plan_with_workspace(key, || make_compact_reduce_plan(key))?;
+        return dispatch_cached_reduce(&plan, key, view, mean, count, target, None);
+    }
+    run_cached_reduce_parallel(e, key, view, mean, count, target)
+}
+
+#[inline(never)]
+fn run_cached_reduce_parallel(
+    e: &mut Execution<'_>,
+    key: ReduceKey,
+    view: View<'_>,
+    mean: bool,
+    count: usize,
+    target: &mut Target<'_>,
+) -> Result<(), Error> {
+    let plan = e.plan(key, || make_compact_reduce_plan(key))?;
+    with_host_exec(e, |exec| {
+        dispatch_cached_reduce(&plan, key, view, mean, count, target, Some(exec))
+    })
+}
+
+#[inline]
+fn dispatch_cached_reduce(
+    plan: &ErasedReducePlan,
+    key: ReduceKey,
+    view: View<'_>,
+    mean: bool,
+    count: usize,
+    target: &mut Target<'_>,
+    exec: Option<Exec<'_>>,
+) -> Result<(), Error> {
+    match view.dtype() {
+        DType::F32 => execute_cached_reduce::<f32>(plan, key, view, mean, count, target, exec),
+        DType::F64 => execute_cached_reduce::<f64>(plan, key, view, mean, count, target, exec),
+        DType::I32 => execute_cached_reduce::<i32>(plan, key, view, mean, count, target, exec),
+        DType::I64 => execute_cached_reduce::<i64>(plan, key, view, mean, count, target, exec),
+        DType::C32 => {
+            execute_cached_reduce::<Complex32>(plan, key, view, mean, count, target, exec)
+        }
+        DType::C64 => {
+            execute_cached_reduce::<Complex64>(plan, key, view, mean, count, target, exec)
+        }
+        _ => Err(Error::Unsupported),
+    }
+}
+
+#[inline]
+fn execute_cached_reduce<T: ReduceScalar>(
+    plan: &ErasedReducePlan,
+    key: ReduceKey,
+    input: View<'_>,
+    mean: bool,
+    count: usize,
+    y: &mut Target<'_>,
+    exec: Option<Exec<'_>>,
+) -> Result<(), Error> {
+    let guard = input.map()?;
+    let raw = guard.host::<T>()?;
+    let rank = key.rank();
+    let dims = &key.dims[..rank];
+    let mut src_strides = [0isize; 8];
+    col_major_strides_inline(dims, &mut src_strides);
+    let mut kept = [0usize; 8];
+    let kept_len = kept_dims_from_mask(dims, key.axes_mask(), &mut kept);
+    let mut kept_strides = [0isize; 8];
+    col_major_strides_inline(&kept[..kept_len], &mut kept_strides);
+    let dest_total = element_count(&kept[..kept_len]).ok_or(Error::Shape)?;
+    // INVARIANT: `input.layout().is_contiguous()` guarantees `raw.data()` holds
+    // all logical elements consecutively in column-major order from index 0.
+    let source = ErasedRawStridedRef::from_slice::<T>(raw.data(), dims, &src_strides[..rank], 0)
+        .map_err(map_strided)?;
+    let source_ptr = ErasedRawStridedPtr::from_ref(&source);
+    try_write_contiguous_target::<T>(y, |dest| {
+        if dest.len() != dest_total {
+            return Err(Error::Shape);
+        }
+        let mut destination = ErasedRawStridedUninitMut::from_uninit_slice::<T>(
+            dest,
+            &kept[..kept_len],
+            &kept_strides[..kept_len],
+            0,
+        )
+        .map_err(map_strided)?;
+        let exec = match exec {
+            Some(exec) => exec,
+            None => Exec::serial(),
+        };
+        plan.execute_uninit(&mut destination, &source_ptr, exec)
+            .map_err(map_strided)?;
+        if mean {
+            // SAFETY: `execute_uninit` wrote every destination element.
+            let values = unsafe {
+                std::slice::from_raw_parts_mut(dest.as_mut_ptr().cast::<T>(), dest.len())
+            };
+            for value in values {
+                *value = value.div_count(count);
+            }
+        }
+        Ok(())
+    })
+}
+
+impl Reduce {
+    #[inline(never)]
+    fn run_reduce_fallback(
+        &self,
+        view: View<'_>,
+        conj: bool,
+        target: &mut Target<'_>,
+        exec: Exec<'_>,
+        work: Option<&mut Workspace<'_>>,
+    ) -> Result<(), Error> {
         match view.dtype() {
             DType::F32 => run_reduce_typed::<f32>(self, view, conj, target, exec, work),
             DType::F64 => run_reduce_typed::<f64>(self, view, conj, target, exec, work),
@@ -411,45 +810,89 @@ fn execute_reduce_plan<T: ReduceScalar>(
     y: &mut Target<'_>,
     exec: Exec<'_>,
 ) -> Result<(), Error> {
+    let reduce_op = reduce_op_for(op.kind);
+    let mean = matches!(op.kind, ReduceKind::Mean);
+    let source = ErasedRawStridedRef::from_slice::<T>(src_data, src_dims, src_strides, src_offset)
+        .map_err(map_strided)?;
+    let source_ptr = ErasedRawStridedPtr::from_ref(&source);
+    if src_dims.len() <= 8 {
+        let mut kept = [0usize; 8];
+        let mut kept_len = 0usize;
+        for (axis, &dim) in src_dims.iter().enumerate() {
+            if !op.axes.contains(&axis) {
+                kept[kept_len] = dim;
+                kept_len += 1;
+            }
+        }
+        let mut kept_strides = [0isize; 8];
+        col_major_strides_inline(&kept[..kept_len], &mut kept_strides);
+        return compile_and_execute_reduce::<T>(
+            reduce_op,
+            mean,
+            count,
+            src_dims,
+            src_strides,
+            &kept[..kept_len],
+            &kept_strides[..kept_len],
+            &op.axes,
+            &source_ptr,
+            y,
+            exec,
+        );
+    }
     let kept: Vec<usize> = (0..src_dims.len())
         .filter(|axis| !op.axes.contains(axis))
         .map(|axis| src_dims[axis])
         .collect();
     let kept_strides = col_major_strides(&kept);
-    let dest_total = element_count(&kept).ok_or(Error::Shape)?;
-    let reduce_op = match op.kind {
-        ReduceKind::Sum | ReduceKind::Mean => ReduceOp::Sum,
-        ReduceKind::Max => ReduceOp::Max,
-        ReduceKind::Min => ReduceOp::Min,
-        ReduceKind::Prod => ReduceOp::Product,
-        ReduceKind::SumSquares => ReduceOp::SumSquares,
-    };
-    let plan = ErasedReducePlan::compile_axes(
-        <T as KernelStorageElement>::DTYPE,
+    compile_and_execute_reduce::<T>(
         reduce_op,
+        mean,
+        count,
         src_dims,
         src_strides,
         &kept,
         kept_strides.as_slice(),
         &op.axes,
+        &source_ptr,
+        y,
+        exec,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_and_execute_reduce<T: ReduceScalar>(
+    reduce_op: ReduceOp,
+    mean: bool,
+    count: usize,
+    src_dims: &[usize],
+    src_strides: &[isize],
+    kept: &[usize],
+    kept_strides: &[isize],
+    axes: &[usize],
+    source_ptr: &ErasedRawStridedPtr<'_>,
+    y: &mut Target<'_>,
+    exec: Exec<'_>,
+) -> Result<(), Error> {
+    let dest_total = element_count(kept).ok_or(Error::Shape)?;
+    let plan = ErasedReducePlan::compile_axes(
+        <T as KernelStorageElement>::DTYPE,
+        reduce_op,
+        src_dims,
+        src_strides,
+        kept,
+        kept_strides,
+        axes,
     )
     .map_err(map_strided)?;
-    let source = ErasedRawStridedRef::from_slice::<T>(src_data, src_dims, src_strides, src_offset)
-        .map_err(map_strided)?;
-    let source_ptr = ErasedRawStridedPtr::from_ref(&source);
-    let mean = matches!(op.kind, ReduceKind::Mean);
     write_target::<T>(y, |dest, _, _| {
         if dest.len() != dest_total {
             return Err(Error::Shape);
         }
-        let mut destination = ErasedRawStridedUninitMut::from_uninit_slice::<T>(
-            dest,
-            &kept,
-            kept_strides.as_slice(),
-            0,
-        )
-        .map_err(map_strided)?;
-        plan.execute_uninit(&mut destination, &source_ptr, exec)
+        let mut destination =
+            ErasedRawStridedUninitMut::from_uninit_slice::<T>(dest, kept, kept_strides, 0)
+                .map_err(map_strided)?;
+        plan.execute_uninit(&mut destination, source_ptr, exec)
             .map_err(map_strided)?;
         if mean {
             // SAFETY: `execute_uninit` wrote every destination element.

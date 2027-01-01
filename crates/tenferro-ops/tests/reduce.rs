@@ -376,3 +376,188 @@ fn reduction_symbolic_inference_keeps_extents_and_keepdims() {
     assert_eq!(y[0].dims[0], n);
     assert_eq!(y[0].dims[1], Dim::new(1));
 }
+
+fn make_strided_1d(vals: &[f64]) -> Tensor {
+    let mut buf = Vec::with_capacity(vals.len() * 2);
+    for &v in vals {
+        buf.push(v);
+        buf.push(999.0);
+    }
+    let layout = Layout::new(&[vals.len()], &[2], 0).unwrap();
+    Tensor::from_host_buffer(layout, buf.into())
+        .ok()
+        .unwrap()
+        .into_dyn()
+}
+
+fn make_strided_2d(rows: usize, cols: usize, vals: &[f64]) -> Tensor {
+    let mut buf = Vec::with_capacity(vals.len() * 2);
+    for &v in vals {
+        buf.push(v);
+        buf.push(999.0);
+    }
+    let layout = Layout::new(&[rows, cols], &[2, (rows * 2) as isize], 0).unwrap();
+    Tensor::from_host_buffer(layout, buf.into())
+        .ok()
+        .unwrap()
+        .into_dyn()
+}
+
+fn assert_bits_eq(got: &[f64], want: &[f64], label: &str) {
+    assert_eq!(got.len(), want.len(), "{label}: length mismatch");
+    for (i, (&g, &w)) in got.iter().zip(want).enumerate() {
+        assert_eq!(
+            g.to_bits(),
+            w.to_bits(),
+            "{label}[{i}]: {g} (0x{:016x}) vs {w} (0x{:016x})",
+            g.to_bits(),
+            w.to_bits()
+        );
+    }
+}
+
+#[test]
+fn reduce_cached_plan_matches_fallback_bit_for_bit_across_edge_cases_and_threads() {
+    let mut e = engine();
+    let custom_nan = f64::from_bits(0x7ff8_0000_0000_0123);
+    let cases_1d: &[(&str, &[f64])] = &[
+        ("empty", &[]),
+        ("len1_pos", &[3.25]),
+        ("len1_neg_zero", &[-0.0]),
+        ("len1_nan", &[custom_nan]),
+        ("signed_zeros_neg", &[-0.0, -0.0, -0.0, -0.0]),
+        ("signed_zeros_mixed", &[-0.0, 0.0, -0.0, 0.0]),
+        ("nan_in_middle", &[1.0, custom_nan, -0.0, 4.0]),
+        (
+            "subnormals_and_inf",
+            &[
+                f64::MIN_POSITIVE / 2.0,
+                -0.0,
+                f64::INFINITY,
+                -(f64::MIN_POSITIVE / 2.0),
+            ],
+        ),
+    ];
+
+    for &(name, vals) in cases_1d {
+        let compact = Tensor::new([vals.len()], vals).unwrap().into_dyn();
+        let strided = make_strided_1d(vals);
+        for kind in [
+            ReduceKind::Sum,
+            ReduceKind::Max,
+            ReduceKind::Min,
+            ReduceKind::Prod,
+            ReduceKind::SumSquares,
+            ReduceKind::Mean,
+        ] {
+            for keepdims in [false, true] {
+                let op = Reduce::new(kind, [0]).with_keepdims(keepdims);
+                let got = apply(&op, &mut e, [&compact]);
+                let want = apply(&op, &mut e, [&strided]);
+                match (got, want) {
+                    (Ok(g), Ok(w)) => {
+                        assert_eq!(g.layout().dims(), w.layout().dims());
+                        assert_bits_eq(
+                            &logical::<f64>(&g),
+                            &logical::<f64>(&w),
+                            &format!("{name} {kind:?} kd={keepdims}"),
+                        );
+                    }
+                    (Err(ge), Err(we)) => {
+                        assert_eq!(std::mem::discriminant(&ge), std::mem::discriminant(&we))
+                    }
+                    (g, w) => panic!("{name} {kind:?} kd={keepdims}: {g:?} vs {w:?}"),
+                }
+            }
+        }
+    }
+
+    // 2D cases including empty axes, length-1 axes, signed zeros, NaN, and keepdims.
+    for (rows, cols, vals) in [
+        (0usize, 3usize, vec![]),
+        (3, 0, vec![]),
+        (1, 1, vec![-0.0_f64]),
+        (
+            2,
+            3,
+            vec![-0.0, -0.0, 1.5, custom_nan, f64::MIN_POSITIVE / 2.0, -2.0],
+        ),
+    ] {
+        let compact =
+            Tensor::from_host_buffer(Layout::compact(&[rows, cols]).unwrap(), vals.clone().into())
+                .ok()
+                .unwrap()
+                .into_dyn();
+        let strided = make_strided_2d(rows, cols, &vals);
+        for axes in [vec![0usize], vec![1], vec![0, 1]] {
+            for kind in [ReduceKind::Sum, ReduceKind::Prod, ReduceKind::Mean] {
+                for keepdims in [false, true] {
+                    let op = Reduce::new(kind, axes.clone()).with_keepdims(keepdims);
+                    let g = apply(&op, &mut e, [&compact]).unwrap();
+                    let w = apply(&op, &mut e, [&strided]).unwrap();
+                    assert_eq!(g.layout().dims(), w.layout().dims());
+                    assert_bits_eq(
+                        &logical::<f64>(&g),
+                        &logical::<f64>(&w),
+                        &format!("2d {rows}x{cols} {axes:?} {kind:?} kd={keepdims}"),
+                    );
+                }
+            }
+        }
+    }
+
+    // Plan cache records cached plans for contiguous Reduce and hits on repeat,
+    // while strided fallback leaves plan cache untouched.
+    let mut ce = engine();
+    let x4 = Tensor::new([4], &[1.0_f64, 2.0, 3.0, 4.0])
+        .unwrap()
+        .into_dyn();
+    let x4_strided = make_strided_1d(&[1.0, 2.0, 3.0, 4.0]);
+    let sum_op = Reduce::new(ReduceKind::Sum, [0]);
+    let sum_kd = Reduce::new(ReduceKind::Sum, [0]).with_keepdims(true);
+    let _ = apply(&sum_op, &mut ce, [&x4]).unwrap();
+    assert_eq!(ce.plan_cache().stats().cached, 1);
+    assert_eq!(ce.plan_cache().stats().misses, 1);
+    for _ in 0..4 {
+        let _ = apply(&sum_op, &mut ce, [&x4]).unwrap();
+    }
+    assert_eq!(ce.plan_cache().stats().misses, 1);
+    let _ = apply(&sum_kd, &mut ce, [&x4]).unwrap();
+    assert_eq!(ce.plan_cache().stats().cached, 2);
+    let _ = apply(&sum_op, &mut ce, [&x4_strided]).unwrap();
+    assert_eq!(ce.plan_cache().stats().cached, 2);
+
+    // Contiguous nonzero-offset sliced input and caller overwrite destination.
+    let big = Tensor::new([6], &[99.0_f64, -0.0, -0.0, 1.5, 2.5, 88.0])
+        .unwrap()
+        .into_dyn();
+    let sliced = big.slice(0, 1..5, 1).unwrap();
+    let expected = apply(
+        &sum_op,
+        &mut ce,
+        [&make_strided_1d(&[-0.0, -0.0, 1.5, 2.5])],
+    )
+    .unwrap();
+    let got_fresh = apply(&sum_op, &mut ce, [&sliced]).unwrap();
+    assert_bits_eq(
+        &logical::<f64>(&got_fresh),
+        &logical::<f64>(&expected),
+        "sliced fresh",
+    );
+    let mut dst = Tensor::new([], &[777.0_f64]).unwrap().into_dyn();
+    run_into(&sum_op, &mut ce, [&sliced], std::slice::from_mut(&mut dst)).unwrap();
+    assert_bits_eq(
+        &logical::<f64>(&dst),
+        &logical::<f64>(&expected),
+        "sliced run_into",
+    );
+
+    // Multi-threaded CPU engine shares the cached plan cleanly.
+    let pool = tenferro_cpu::Pool::builder().threads(2).build().unwrap();
+    let mut par = tenferro_cpu::one_route::engine(pool);
+    let large_vals: Vec<f64> = (0..4096).map(|i| (i as f64) * 0.25 - 10.0).collect();
+    let large = Tensor::new([4096], &large_vals).unwrap().into_dyn();
+    let out_par = apply(&sum_op, &mut par, [&large]).unwrap();
+    let expected_sum: f64 = large_vals.iter().sum();
+    assert!((logical::<f64>(&out_par)[0] - expected_sum).abs() < 1e-8);
+}

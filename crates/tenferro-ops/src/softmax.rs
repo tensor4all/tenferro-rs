@@ -10,15 +10,17 @@ use strided_nn::row::{
 use strided_nn::SoftmaxError;
 
 use crate::host::{
-    arena_bytes, compact_slice, element_count, gather, gather_bool_bytes, read, run_op,
+    arena_bytes, element_count, exec_scratch_uninit, gather, gather_bool_bytes, read,
+    scratch_uninit, try_write_contiguous_target, with_host_workspace, write_contiguous_target,
     write_target, Arena,
 };
 use tenferro_core::{
-    engine::Workspace,
-    op::{Call, Dim, Dims, Error, Meta, Metas, Op, Operand, Shapes},
+    engine::{Execution, Workspace},
+    op::{Call, Dim, Dims, Error, Meta, Metas, Op, Shapes},
     target::Target,
     tensor::{DType, Element, View},
 };
+use tenferro_cpu::one_route::CpuExt;
 
 /// The softmax family over one axis.
 ///
@@ -121,6 +123,59 @@ impl RowScalar for f64 {
     }
 }
 
+/// Splits `dims` around `axis` into `(AxisShape, total_len)` without allocating.
+#[inline]
+pub(crate) fn axis_shape_inline(dims: &[usize], axis: usize) -> Result<(AxisShape, usize), Error> {
+    if dims.len() == 1 {
+        if axis != 0 {
+            return Err(Error::Shape);
+        }
+        let n = dims[0];
+        return Ok((
+            AxisShape {
+                inner: 1,
+                axis_len: n,
+                outer: 1,
+            },
+            n,
+        ));
+    }
+    if axis >= dims.len() {
+        return Err(Error::Shape);
+    }
+    if dims.contains(&0) {
+        return Ok((
+            AxisShape {
+                inner: 0,
+                axis_len: dims[axis],
+                outer: 0,
+            },
+            0,
+        ));
+    }
+    let mut inner = 1usize;
+    for &dim in &dims[..axis] {
+        inner = inner.checked_mul(dim).ok_or(Error::Shape)?;
+    }
+    let axis_len = dims[axis];
+    let mut outer = 1usize;
+    for &dim in &dims[axis + 1..] {
+        outer = outer.checked_mul(dim).ok_or(Error::Shape)?;
+    }
+    let len = inner
+        .checked_mul(axis_len)
+        .and_then(|v| v.checked_mul(outer))
+        .ok_or(Error::Shape)?;
+    Ok((
+        AxisShape {
+            inner,
+            axis_len,
+            outer,
+        },
+        len,
+    ))
+}
+
 fn map_softmax_error(error: SoftmaxError) -> Error {
     match error {
         SoftmaxError::EmptyAxis
@@ -157,11 +212,26 @@ impl MaskLayout {
     fn build(x_shape: &[usize], axis: usize, mask_shape: &[usize]) -> Self {
         let rank = x_shape.len();
         let mask_rank = mask_shape.len();
+        let shift = rank - mask_rank;
+        if rank <= 8 {
+            let mut aligned_strides = [0usize; 8];
+            let mut stride = 1usize;
+            for (d, &extent) in mask_shape.iter().enumerate() {
+                aligned_strides[shift + d] = if extent <= 1 { 0 } else { stride };
+                stride = stride.saturating_mul(extent);
+            }
+            let inner = build_group_map(&x_shape[..axis], &aligned_strides[..axis]);
+            let axis_stride = aligned_strides[axis];
+            let outer = build_group_map(&x_shape[axis + 1..], &aligned_strides[axis + 1..rank]);
+            return Self {
+                inner,
+                axis_stride,
+                outer,
+            };
+        }
         let mut aligned_strides = vec![0usize; rank];
         let mut stride = 1usize;
-        let shift = rank - mask_rank;
-        for d in 0..mask_rank {
-            let extent = mask_shape[d];
+        for (d, &extent) in mask_shape.iter().enumerate() {
             aligned_strides[shift + d] = if extent <= 1 { 0 } else { stride };
             stride = stride.saturating_mul(extent);
         }
@@ -251,6 +321,7 @@ fn validate_mask_dims(cx: &mut Shapes, x_dims: &Dims, mask_dims: &Dims) -> Resul
 }
 
 impl Op for Softmax {
+    #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         let (input, mask) = match (self.masked, x) {
             (false, [input]) => (input, None),
@@ -273,21 +344,9 @@ impl Op for Softmax {
         Ok(())
     }
 
+    #[inline]
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        run_op(self, call, |x, y, exec, work| {
-            self.run_softmax(x, y, exec, work)
-        })
-    }
-}
-
-impl Softmax {
-    fn run_softmax(
-        &self,
-        x: &[Operand<'_>],
-        y: &mut [Target<'_>],
-        exec: Exec<'_>,
-        work: Option<&mut Workspace<'_>>,
-    ) -> Result<(), Error> {
+        let (mut e, x, y) = call.open(self)?;
         let (input, mask) = match (self.masked, x) {
             (false, [input]) => (*input, None),
             (true, [input, mask]) => (*input, Some(*mask)),
@@ -297,19 +356,107 @@ impl Softmax {
             return Err(Error::Shape);
         };
         let (view, _) = read(input)?;
+        if !self.masked
+            && view.layout().is_contiguous()
+            && target.layout().is_contiguous()
+            && view.layout().dims().len() <= 8
+        {
+            crate::path_counters::record_softmax_direct();
+            if e.cpu().is_none_or(|cpu| cpu.threads() == 1) {
+                return match view.dtype() {
+                    DType::F32 => run_softmax_direct_serial::<f32>(self, view, target, &mut e),
+                    DType::F64 => run_softmax_direct_serial::<f64>(self, view, target, &mut e),
+                    _ => Err(Error::Unsupported),
+                };
+            }
+            return with_host_workspace(&mut e, |exec, work| match view.dtype() {
+                DType::F32 => run_softmax_direct_parallel::<f32>(self, view, target, exec, work),
+                DType::F64 => run_softmax_direct_parallel::<f64>(self, view, target, exec, work),
+                _ => Err(Error::Unsupported),
+            });
+        }
         let mask_view = match mask {
             Some(mask) => Some(read(mask)?.0),
             None => None,
         };
-        match view.dtype() {
-            DType::F32 => run_softmax_typed::<f32>(self, view, mask_view, target, exec, work),
-            DType::F64 => run_softmax_typed::<f64>(self, view, mask_view, target, exec, work),
+        crate::path_counters::record_softmax_fallback();
+        with_host_workspace(&mut e, |exec, work| match view.dtype() {
+            DType::F32 => run_softmax_fallback::<f32>(self, view, mask_view, target, exec, work),
+            DType::F64 => run_softmax_fallback::<f64>(self, view, mask_view, target, exec, work),
             _ => Err(Error::Unsupported),
-        }
+        })
     }
 }
 
-fn run_softmax_typed<T: RowScalar>(
+#[inline]
+fn run_softmax_direct_serial<T: RowScalar>(
+    op: &Softmax,
+    input: View<'_>,
+    target: &mut Target<'_>,
+    e: &mut Execution<'_>,
+) -> Result<(), Error> {
+    let input_guard = input.map()?;
+    let view = input_guard.host::<T>()?;
+    let (axis_shape, len) = axis_shape_inline(view.dims(), op.axis)?;
+    if len == 0 {
+        return write_contiguous_target::<T>(target, |_| {});
+    }
+    // INVARIANT: `input.layout().is_contiguous()` guarantees `view.data()` holds
+    // all `len` logical elements consecutively in column-major order from index 0.
+    let x_slice = view.data();
+    debug_assert_eq!(x_slice.len(), len);
+    let spec = SoftmaxRow { log: op.log };
+    let row_scratch_len = softmax_row_scratch_len::<T>(spec, axis_shape, SoftmaxEntry::Forward, 1);
+    let row_scratch = exec_scratch_uninit::<T>(row_scratch_len, e)?;
+    try_write_contiguous_target::<T>(target, |dest| {
+        if dest.len() != len {
+            return Err(Error::Shape);
+        }
+        softmax_row_forward(
+            spec,
+            axis_shape,
+            x_slice,
+            None,
+            dest,
+            row_scratch,
+            Exec::serial(),
+        )
+        .map_err(map_softmax_error)
+    })
+}
+
+#[inline(never)]
+fn run_softmax_direct_parallel<T: RowScalar>(
+    op: &Softmax,
+    input: View<'_>,
+    target: &mut Target<'_>,
+    exec: Exec<'_>,
+    work: Option<&mut Workspace<'_>>,
+) -> Result<(), Error> {
+    let input_guard = input.map()?;
+    let view = input_guard.host::<T>()?;
+    let (axis_shape, len) = axis_shape_inline(view.dims(), op.axis)?;
+    if len == 0 {
+        return write_contiguous_target::<T>(target, |_| {});
+    }
+    let x_slice = view.data();
+    debug_assert_eq!(x_slice.len(), len);
+    let spec = SoftmaxRow { log: op.log };
+    let row_scratch_len =
+        softmax_row_scratch_len::<T>(spec, axis_shape, SoftmaxEntry::Forward, exec.budget().get());
+    let mut owned = Vec::<u128>::new();
+    let row_scratch = scratch_uninit::<T>(row_scratch_len, work, &mut owned)?;
+    try_write_contiguous_target::<T>(target, |dest| {
+        if dest.len() != len {
+            return Err(Error::Shape);
+        }
+        softmax_row_forward(spec, axis_shape, x_slice, None, dest, row_scratch, exec)
+            .map_err(map_softmax_error)
+    })
+}
+
+#[inline(never)]
+fn run_softmax_fallback<T: RowScalar>(
     op: &Softmax,
     input: View<'_>,
     mask: Option<View<'_>>,
@@ -319,20 +466,11 @@ fn run_softmax_typed<T: RowScalar>(
 ) -> Result<(), Error> {
     let input_guard = input.map()?;
     let view = input_guard.host::<T>()?;
-    let shape = view.dims().to_vec();
-    let rank = shape.len();
-    if op.axis >= rank {
-        return Err(Error::Shape);
-    }
-    let len = element_count(&shape).ok_or(Error::Shape)?;
+    let shape = view.dims();
+    let (axis_shape, len) = axis_shape_inline(shape, op.axis)?;
     if len == 0 {
         return write_target::<T>(target, |_, _, _| Ok(()));
     }
-    let axis_shape = AxisShape {
-        inner: shape[..op.axis].iter().product(),
-        axis_len: shape[op.axis],
-        outer: shape[op.axis + 1..].iter().product(),
-    };
 
     let mask_guard = match mask {
         Some(mask) => {
@@ -347,11 +485,14 @@ fn run_softmax_typed<T: RowScalar>(
         Some(guard) => Some(guard.host::<bool>()?),
         None => None,
     };
-    let x_compact = compact_slice(&view);
-    let mask_compact = mask_view.as_ref().and_then(compact_slice);
+    let x_compact = input.layout().is_contiguous().then(|| view.data());
+    let mask_compact = match (mask, &mask_view) {
+        (Some(mask_in), Some(mv)) if mask_in.layout().is_contiguous() => Some(mv.data()),
+        _ => None,
+    };
     let mask_len = mask_view
         .as_ref()
-        .map_or(0, |view| view.dims().iter().product::<usize>());
+        .map_or(0, |mv| element_count(mv.dims()).unwrap_or(0));
     let spec = SoftmaxRow { log: op.log };
     let row_scratch_len =
         softmax_row_scratch_len::<T>(spec, axis_shape, SoftmaxEntry::Forward, exec.budget().get());
@@ -393,7 +534,7 @@ fn run_softmax_typed<T: RowScalar>(
     };
     let mask_layout;
     let mask_data: Option<&[u8]> = match &mask_view {
-        Some(view) => {
+        Some(mv) => {
             let data = match mask_compact {
                 Some(bools) => {
                     // SAFETY: `bool` is one byte with values 0 or 1, valid as `u8`.
@@ -401,10 +542,10 @@ fn run_softmax_typed<T: RowScalar>(
                 }
                 None => {
                     let slots = arena.take::<u8>(mask_len);
-                    gather_bool_bytes(view, slots, exec.reborrow())?
+                    gather_bool_bytes(mv, slots, exec.reborrow())?
                 }
             };
-            mask_layout = Some(MaskLayout::build(&shape, op.axis, view.dims()));
+            mask_layout = Some(MaskLayout::build(shape, op.axis, mv.dims()));
             Some(data)
         }
         None => {
