@@ -7,7 +7,7 @@ Contract: [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453), sectio
 - The correctness gates pass on the development host, except `cargo doc` with `-D warnings` (row 9 below).
 - All 86 core names of the frozen inventory have an op on the new route, and the five random ops too. Of the 23 linalg names, 20 have one; `eig`, `eigvals` and `slogdet` do not.
 - On evo2 the FFT and Cholesky are within their limits and the SVD is not. Those numbers are of `1b426e72`, not of `0edec2ca`.
-- **No op of T4 to T8 has an overhead row of its own on evo2, and no row of the frozen benchmark was run on the new route.** What evo2 measured for those steps was the FFT, as a check that the entry did not get slower.
+- **`neg` and `matmul` are far above the limit of 60 ns on the development host: 166 and 339 ns.** No op of T4 to T8 was measured on evo2, and no row of the frozen benchmark was run on the new route. What evo2 measured for those steps was the FFT, as a check that the entry did not get slower.
 - Whether stage 2 closes with these rows open is for the owner to decide.
 
 ## Gates at `0edec2ca`
@@ -24,7 +24,7 @@ Host: evo, rustc 1.99.0. Miri uses the nightly of the CI job.
 | Miri: `tenferro-core`; `one_route` of `tenferro-cpu` | 270 passed; 10 passed |
 | Repository rules, deterministic part | pass; warns that the three unpublished crates are missing from the first dependency diagram (known: they are in the second) |
 | `cargo doc` with `-D warnings` for the five packages and `tenferro-linalg` | **fails**, one link |
-@@API@@
+| API registry conformance on the compiled public surface (`api-snapshot.sh`) | pass |
 
 There is no instruction-count gate on this branch. Not run: coverage, the docs site, anything on a GPU.
 
@@ -40,7 +40,18 @@ ns above the bare call of the provider, measured on evo2 by the benchmark lead (
 
 - The FFT calls nothing that changed between the two commits. The 6 ns are attributed to the placement of the code, so one binary cannot decide this row: it needs several links or launches.
 - From `1b426e72` to `0edec2ca` neither `tenferro-core` nor the FFT crate changed. For Cholesky and the SVD, the code around the kernels (`kernel.rs`, the shape rule of `Cholesky`) and the version of `tlinalg` did, so their rows have to be measured again.
-@@LOCAL@@
+
+For orientation, the same harnesses on the development host at `0edec2ca`: one build, 40 launches in turns on one small core. The host is shared and had boost on, so this is no gate result ([samples](2027-01-01-one-route-stage2-closing-overhead-raw.txt)).
+
+| Row | Median, ns | Range, ns | Launches with an invalid control, left out | Limit |
+| --- | --- | --- | --- | --- |
+| FFT, n = 4 | 47 | 45 to 51 | 0 | 60 |
+| Cholesky, n = 2 | 47 | -565 to 82 | 2 | 60 |
+| SVD, n = 2 | 198 | 172 to 214 | 8 | 200 |
+| `neg`, n = 4 | **166** | 156 to 198 | 0 | 60 |
+| `matmul`, 2 x 2 | **339** | 331 to 360 | 0 | 60 |
+
+`neg` and `matmul` are far above the limit in every launch, with valid controls. Load does not explain that. The causes were not looked for here.
 
 ## Deferred rows
 
@@ -52,7 +63,7 @@ ns above the bare call of the provider, measured on evo2 by the benchmark lead (
 | 2 | Cholesky, n = 2; goal 60 ns | 51 ns at `1b426e72` | `0edec2ca`, ten launches |
 | 3 | SVD, n = 2; goal 200 ns | 232 ns at `1b426e72`. An op that calls the provider directly had 184 ns on the development host | `0edec2ca`, ten launches, with the check of the 97 ns that the lead attributes to the provider |
 | 4 | `Det` of order 2 | Exact products raised it from 133 to 184 ns (`f64`, +39 %; `Complex64` +12 %), in a rough probe under load | Before and after on evo2, then a decision whether the cost is accepted |
-| 5 | Overhead of the ops of T4 to T8 | Never measured on evo2. Probes on loaded shared hosts were all above 60 ns: `neg` 139, `matmul` 237, `reduce_sum` 100, `softmax` 79, `layer_norm` 97 | The two harnesses of `tenferro-ops`; the reductions, softmax and norms have no harness in the repository, nor do the ops of T5 and T8 |
+| 5 | Overhead of the ops of T4 to T8 | Never measured on evo2. On the development host `neg` has 166 ns and `matmul` 339 ns (above). Older probes under load: `reduce_sum` 100, `softmax` 79, `layer_norm` 97 | The two harnesses of `tenferro-ops` on evo2, then a repair or a decision on the limit. The reductions, softmax and norms have no harness in the repository, nor do the ops of T5 and T8 |
 | 6 | Core and linalg rows of the frozen benchmark, which the [ledger](../design/one-route-stage2/README.md#deferred-rows-and-the-stage-that-closes-them) closes in stage 2 | No row was run on the new route, with any number of threads | Either the run, or the owner's agreement to move the family to the full comparison of stage 7 |
 
 ### Needs a decision of the owner
