@@ -3,9 +3,10 @@
 //! Predeclared rules (section 14 of #3453):
 //! - One process, one thread, release build, baseline target features, no
 //!   `target-cpu` override. The harness process is pinned by the caller.
-//! - The bare arm compiles the same `ErasedSlicePlan` and slices the same f64
-//!   row with stride two into a fresh output `Vec`; the route arm calls `apply`
-//!   with `Slice { starts: [0], limits: [n], strides: [2] }`.
+//! - The bare arm precompiles the same `ErasedSlicePlan` once per length and
+//!   slices the same f64 row with stride two into a fresh output `Vec`; the
+//!   route arm calls `apply` with
+//!   `Slice { starts: [0], limits: [n], strides: [2] }`.
 //! - 30 balanced blocks per length; order alternates inside each block. Each
 //!   sample is the mean per call of one block. The reported difference is the
 //!   median of the 30 paired per-call differences.
@@ -57,23 +58,12 @@ unsafe impl GlobalAlloc for CountingAlloc {
 #[global_allocator]
 static GLOBAL: CountingAlloc = CountingAlloc;
 
-fn bare_call(values: &[f64]) {
+fn bare_call(values: &[f64], plan: &ErasedSlicePlan) {
     let n = values.len();
     let out_dims = [n.div_ceil(2)];
     let src_dims = [n];
     let src_strides = [1isize];
     let dst_strides = [1isize];
-    let plan = ErasedSlicePlan::compile(
-        <f64 as KernelStorageElement>::DTYPE,
-        &src_dims,
-        &src_strides,
-        &out_dims,
-        &dst_strides,
-        &[0],
-        &[n],
-        &[2],
-    )
-    .unwrap();
     let source =
         ErasedRawStridedRef::from_slice::<f64>(black_box(values), &src_dims, &src_strides, 0)
             .unwrap();
@@ -110,9 +100,24 @@ fn main() {
         let values: Vec<f64> = (0..n).map(|i| i as f64 * 0.5 + 1.0).collect();
         let input: Tensor = Tensor::new([n], &values).unwrap().cast().unwrap();
         let mut engine = serial();
+        let out_dims = [n.div_ceil(2)];
+        let src_dims = [n];
+        let src_strides = [1isize];
+        let dst_strides = [1isize];
+        let plan = ErasedSlicePlan::compile(
+            <f64 as KernelStorageElement>::DTYPE,
+            &src_dims,
+            &src_strides,
+            &out_dims,
+            &dst_strides,
+            &[0],
+            &[n],
+            &[2],
+        )
+        .unwrap();
         for _ in 0..200 {
             ours_call(&op, &mut engine, &input);
-            bare_call(&values);
+            bare_call(&values, &plan);
         }
         let mut ours = Vec::with_capacity(blocks);
         let mut bare = Vec::with_capacity(blocks);
@@ -128,14 +133,14 @@ fn main() {
                 let a = t.elapsed().as_nanos() as f64 / reps as f64;
                 let t = Instant::now();
                 for _ in 0..reps {
-                    bare_call(&values);
+                    bare_call(&values, &plan);
                 }
                 let b = t.elapsed().as_nanos() as f64 / reps as f64;
                 (a, b)
             } else {
                 let t = Instant::now();
                 for _ in 0..reps {
-                    bare_call(&values);
+                    bare_call(&values, &plan);
                 }
                 let b = t.elapsed().as_nanos() as f64 / reps as f64;
                 let t = Instant::now();
@@ -147,12 +152,12 @@ fn main() {
             };
             let t = Instant::now();
             for _ in 0..reps {
-                bare_call(&values);
+                bare_call(&values, &plan);
             }
             let aa1 = t.elapsed().as_nanos() as f64 / reps as f64;
             let t = Instant::now();
             for _ in 0..reps {
-                bare_call(&values);
+                bare_call(&values, &plan);
             }
             let aa2 = t.elapsed().as_nanos() as f64 / reps as f64;
             println!(
@@ -182,7 +187,7 @@ fn main() {
         let ours_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / 100.0;
         ALLOCS.store(0, Ordering::Relaxed);
         for _ in 0..100 {
-            bare_call(&values);
+            bare_call(&values, &plan);
         }
         let bare_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / 100.0;
         let gate = match (n, valid) {

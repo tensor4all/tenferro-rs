@@ -23,7 +23,7 @@ use std::{
     time::Instant,
 };
 use strided_kernel::Exec;
-use strided_nn::row::{norm_row_forward, AxisShape, NormRow};
+use strided_nn::row::{norm_row_forward, norm_row_scratch_len, AxisShape, NormEntry, NormRow};
 use tenferro_core::{op::apply, tensor::Tensor};
 use tenferro_cpu::one_route::serial;
 use tenferro_route_ops::Norm;
@@ -55,9 +55,8 @@ unsafe impl GlobalAlloc for CountingAlloc {
 #[global_allocator]
 static GLOBAL: CountingAlloc = CountingAlloc;
 
-fn bare_call(values: &[f64], spec: NormRow, shape: AxisShape) {
+fn bare_call(values: &[f64], spec: NormRow, shape: AxisShape, scratch: &mut [MaybeUninit<f64>]) {
     let mut out = vec![MaybeUninit::<f64>::uninit(); values.len()];
-    let mut scratch: [MaybeUninit<f64>; 0] = [];
     norm_row_forward(
         spec,
         shape,
@@ -67,7 +66,7 @@ fn bare_call(values: &[f64], spec: NormRow, shape: AxisShape) {
         None,
         &mut out,
         None,
-        &mut scratch,
+        scratch,
         Exec::serial(),
     )
     .unwrap();
@@ -103,9 +102,12 @@ fn main() {
             axis_len: n,
             outer: 1,
         };
+        let budget = Exec::serial().budget().get();
+        let scratch_len = norm_row_scratch_len::<f64>(spec, shape, NormEntry::Forward, budget);
+        let mut scratch = vec![MaybeUninit::<f64>::uninit(); scratch_len];
         for _ in 0..200 {
             ours_call(&op, &mut engine, &input);
-            bare_call(&values, spec, shape);
+            bare_call(&values, spec, shape, &mut scratch);
         }
         let mut ours = Vec::with_capacity(blocks);
         let mut bare = Vec::with_capacity(blocks);
@@ -121,14 +123,14 @@ fn main() {
                 let a = t.elapsed().as_nanos() as f64 / reps as f64;
                 let t = Instant::now();
                 for _ in 0..reps {
-                    bare_call(&values, spec, shape);
+                    bare_call(&values, spec, shape, &mut scratch);
                 }
                 let b = t.elapsed().as_nanos() as f64 / reps as f64;
                 (a, b)
             } else {
                 let t = Instant::now();
                 for _ in 0..reps {
-                    bare_call(&values, spec, shape);
+                    bare_call(&values, spec, shape, &mut scratch);
                 }
                 let b = t.elapsed().as_nanos() as f64 / reps as f64;
                 let t = Instant::now();
@@ -140,12 +142,12 @@ fn main() {
             };
             let t = Instant::now();
             for _ in 0..reps {
-                bare_call(&values, spec, shape);
+                bare_call(&values, spec, shape, &mut scratch);
             }
             let aa1 = t.elapsed().as_nanos() as f64 / reps as f64;
             let t = Instant::now();
             for _ in 0..reps {
-                bare_call(&values, spec, shape);
+                bare_call(&values, spec, shape, &mut scratch);
             }
             let aa2 = t.elapsed().as_nanos() as f64 / reps as f64;
             println!(
@@ -175,7 +177,7 @@ fn main() {
         let ours_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / 100.0;
         ALLOCS.store(0, Ordering::Relaxed);
         for _ in 0..100 {
-            bare_call(&values, spec, shape);
+            bare_call(&values, spec, shape, &mut scratch);
         }
         let bare_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / 100.0;
         let gate = match (n, valid) {
