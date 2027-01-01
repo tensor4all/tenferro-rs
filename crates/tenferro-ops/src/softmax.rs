@@ -398,6 +398,7 @@ fn run_softmax_direct_serial<T: RowScalar>(
     let input_guard = input.map()?;
     let view = input_guard.host::<T>()?;
     let (axis_shape, len) = axis_shape_inline(view.dims(), op.axis)?;
+    crate::path_counters::record_softmax();
     if len == 0 {
         return write_contiguous_target::<T>(target, |_| {});
     }
@@ -436,6 +437,7 @@ fn run_softmax_direct_parallel<T: RowScalar>(
     let input_guard = input.map()?;
     let view = input_guard.host::<T>()?;
     let (axis_shape, len) = axis_shape_inline(view.dims(), op.axis)?;
+    crate::path_counters::record_softmax();
     if len == 0 {
         return write_contiguous_target::<T>(target, |_| {});
     }
@@ -468,6 +470,7 @@ fn run_softmax_fallback<T: RowScalar>(
     let view = input_guard.host::<T>()?;
     let shape = view.dims();
     let (axis_shape, len) = axis_shape_inline(shape, op.axis)?;
+    crate::path_counters::record_softmax();
     if len == 0 {
         return write_target::<T>(target, |_, _, _| Ok(()));
     }

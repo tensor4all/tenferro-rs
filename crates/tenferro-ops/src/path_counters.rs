@@ -49,6 +49,10 @@ pub struct PathCounts {
     pub norm_direct: u64,
     /// `Norm` calls executed on the general fallback path (affine/strided/high-rank).
     pub norm_fallback: u64,
+    /// `Softmax` op/kernel entries executed on the host path.
+    pub softmax: u64,
+    /// `NegSoftmaxTanh` op/kernel entries executed through the fused native CPU kernel.
+    pub neg_softmax_tanh: u64,
 }
 
 #[cfg(feature = "path-counters")]
@@ -81,6 +85,10 @@ static SOFTMAX_FALLBACK: AtomicU64 = AtomicU64::new(0);
 static NORM_DIRECT: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "path-counters")]
 static NORM_FALLBACK: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "path-counters")]
+static SOFTMAX: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "path-counters")]
+static NEG_SOFTMAX_TANH: AtomicU64 = AtomicU64::new(0);
 
 /// Resets all path counters to zero.
 ///
@@ -109,6 +117,8 @@ pub fn reset() {
     SOFTMAX_FALLBACK.store(0, Ordering::Relaxed);
     NORM_DIRECT.store(0, Ordering::Relaxed);
     NORM_FALLBACK.store(0, Ordering::Relaxed);
+    SOFTMAX.store(0, Ordering::Relaxed);
+    NEG_SOFTMAX_TANH.store(0, Ordering::Relaxed);
 }
 
 /// Returns a snapshot of all path counters.
@@ -140,6 +150,8 @@ pub fn snapshot() -> PathCounts {
         softmax_fallback: SOFTMAX_FALLBACK.load(Ordering::Relaxed),
         norm_direct: NORM_DIRECT.load(Ordering::Relaxed),
         norm_fallback: NORM_FALLBACK.load(Ordering::Relaxed),
+        softmax: SOFTMAX.load(Ordering::Relaxed),
+        neg_softmax_tanh: NEG_SOFTMAX_TANH.load(Ordering::Relaxed),
     }
 }
 
@@ -231,4 +243,16 @@ pub(crate) fn record_norm_direct() {
 pub(crate) fn record_norm_fallback() {
     #[cfg(feature = "path-counters")]
     NORM_FALLBACK.fetch_add(1, Ordering::Relaxed);
+}
+
+#[inline(always)]
+pub(crate) fn record_softmax() {
+    #[cfg(feature = "path-counters")]
+    SOFTMAX.fetch_add(1, Ordering::Relaxed);
+}
+
+#[inline(always)]
+pub(crate) fn record_neg_softmax_tanh() {
+    #[cfg(feature = "path-counters")]
+    NEG_SOFTMAX_TANH.fetch_add(1, Ordering::Relaxed);
 }
