@@ -1,7 +1,6 @@
 //! Softmax, log-softmax and their masked variants for the validated route.
 
 use std::mem::MaybeUninit;
-use std::sync::{Arc, Mutex, MutexGuard};
 
 use strided_kernel::{Exec, KernelStorageElement};
 use strided_nn::row::{
@@ -127,9 +126,9 @@ impl RowScalar for f64 {
 pub(crate) const ROW_SCRATCH_SOFTMAX: u8 = 0;
 pub(crate) const ROW_SCRATCH_NORM: u8 = 1;
 
-/// Plan-cache key for the direct row-kernel scratch state of `Softmax` and
-/// `Norm`. The scratch buffer is kept in an engine lease and grown on
-/// `ScratchTooSmall`.
+/// Lease key for the direct row-kernel scratch buffer of `Softmax` and `Norm`.
+/// The mutable buffer is owned by one engine's lease, not the shared plan cache,
+/// and grows on `ScratchTooSmall`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct RowScratchKey {
     kind: u8,
@@ -151,27 +150,6 @@ impl RowScratchKey {
             axis_len: shape.axis_len,
             outer: shape.outer,
         }
-    }
-}
-
-/// Cached mutable row-kernel scratch, shared through the engine plan cache.
-pub(crate) struct RowScratch<T> {
-    buffer: Mutex<Vec<MaybeUninit<T>>>,
-}
-
-impl<T> RowScratch<T> {
-    #[inline]
-    pub(crate) fn new() -> Self {
-        Self {
-            buffer: Mutex::new(Vec::new()),
-        }
-    }
-
-    #[inline]
-    pub(crate) fn lock(&self) -> MutexGuard<'_, Vec<MaybeUninit<T>>> {
-        self.buffer
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
     }
 }
 
@@ -473,8 +451,8 @@ fn run_softmax_direct_serial<T: RowScalar>(
     let x_slice = contiguous_slice(&view, len)?;
     let spec = SoftmaxRow { log: op.log };
     let key = RowScratchKey::new::<T>(ROW_SCRATCH_SOFTMAX, op.log, axis_shape);
-    let (state, _) = e.plan_with_workspace(key, || Ok(Arc::new(RowScratch::<T>::new())))?;
-    execute_softmax_row_serial(spec, axis_shape, x_slice, len, target, &state)
+    let mut scratch = e.lease(key, || Ok(Vec::new()))?;
+    execute_softmax_row_serial(spec, axis_shape, x_slice, len, target, &mut scratch)
 }
 
 #[inline(never)]
@@ -494,9 +472,9 @@ fn run_softmax_direct_parallel<T: RowScalar>(
     let x_slice = contiguous_slice(&view, len)?;
     let spec = SoftmaxRow { log: op.log };
     let key = RowScratchKey::new::<T>(ROW_SCRATCH_SOFTMAX, op.log, axis_shape);
-    let state = e.plan(key, || Ok(Arc::new(RowScratch::<T>::new())))?;
+    let mut scratch = e.lease(key, || Ok(Vec::new()))?;
     with_host_exec(e, |exec| {
-        execute_softmax_row_parallel(spec, axis_shape, x_slice, len, target, exec, &state)
+        execute_softmax_row_parallel(spec, axis_shape, x_slice, len, target, exec, &mut scratch)
     })
 }
 
@@ -507,14 +485,13 @@ fn execute_softmax_row_serial<T: RowScalar>(
     x_slice: &[T],
     len: usize,
     target: &mut Target<'_>,
-    state: &RowScratch<T>,
+    scratch: &mut Vec<MaybeUninit<T>>,
 ) -> Result<(), Error> {
-    let mut scratch = state.lock();
     try_write_contiguous_target::<T>(target, |dest| {
         if dest.len() != len {
             return Err(Error::Shape);
         }
-        softmax_row_forward_retry_serial(spec, axis_shape, x_slice, dest, &mut scratch)
+        softmax_row_forward_retry_serial(spec, axis_shape, x_slice, dest, scratch)
     })
 }
 
@@ -526,6 +503,7 @@ fn softmax_row_forward_retry_serial<T: RowScalar>(
     dest: &mut [MaybeUninit<T>],
     scratch: &mut Vec<MaybeUninit<T>>,
 ) -> Result<(), Error> {
+    let mut retried = false;
     loop {
         match softmax_row_forward(
             spec,
@@ -537,11 +515,15 @@ fn softmax_row_forward_retry_serial<T: RowScalar>(
             Exec::serial(),
         ) {
             Ok(()) => return Ok(()),
-            Err(SoftmaxError::ScratchTooSmall { need, .. }) => {
+            Err(error @ SoftmaxError::ScratchTooSmall { need, .. }) => {
                 let required =
                     softmax_row_scratch_len::<T>(spec, axis_shape, SoftmaxEntry::Forward, 1)
                         .max(need);
+                if retried || required <= scratch.len() {
+                    return Err(map_softmax_error(error));
+                }
                 grow_row_scratch(scratch, required)?;
+                retried = true;
             }
             Err(error) => return Err(map_softmax_error(error)),
         }
@@ -556,14 +538,14 @@ fn execute_softmax_row_parallel<T: RowScalar>(
     len: usize,
     target: &mut Target<'_>,
     exec: Exec<'_>,
-    state: &RowScratch<T>,
+    scratch: &mut Vec<MaybeUninit<T>>,
 ) -> Result<(), Error> {
-    let mut scratch = state.lock();
     let mut exec = exec;
     try_write_contiguous_target::<T>(target, |dest| {
         if dest.len() != len {
             return Err(Error::Shape);
         }
+        let mut retried = false;
         loop {
             match softmax_row_forward(
                 spec,
@@ -575,7 +557,7 @@ fn execute_softmax_row_parallel<T: RowScalar>(
                 exec.reborrow(),
             ) {
                 Ok(()) => return Ok(()),
-                Err(SoftmaxError::ScratchTooSmall { need, .. }) => {
+                Err(error @ SoftmaxError::ScratchTooSmall { need, .. }) => {
                     let required = softmax_row_scratch_len::<T>(
                         spec,
                         axis_shape,
@@ -583,7 +565,11 @@ fn execute_softmax_row_parallel<T: RowScalar>(
                         exec.budget().get(),
                     )
                     .max(need);
-                    grow_row_scratch(&mut scratch, required)?;
+                    if retried || required <= scratch.len() {
+                        return Err(map_softmax_error(error));
+                    }
+                    grow_row_scratch(scratch, required)?;
+                    retried = true;
                 }
                 Err(error) => return Err(map_softmax_error(error)),
             }
@@ -716,19 +702,36 @@ mod tests {
 
     #[test]
     fn softmax_row_retries_after_scratch_too_small() {
-        let values = [1.0_f64, -0.5, 2.0, 0.25];
+        let values = [1.0_f64, -0.5, 2.0, 0.25, 0.5, 1.5, -1.0, 3.0];
         let shape = AxisShape {
-            inner: 1,
+            inner: 2,
             axis_len: 4,
             outer: 1,
         };
         let spec = SoftmaxRow { log: false };
-        let mut got = [MaybeUninit::<f64>::uninit(); 4];
+        let required = softmax_row_scratch_len::<f64>(spec, shape, SoftmaxEntry::Forward, 1);
+        assert!(required > 0);
+
+        // An empty buffer fails, so the retry helper below must grow and retry.
+        let mut raw = [MaybeUninit::<f64>::uninit(); 8];
+        let mut empty = Vec::new();
+        let error = softmax_row_forward(
+            spec,
+            shape,
+            &values,
+            None,
+            &mut raw,
+            &mut empty,
+            Exec::serial(),
+        )
+        .unwrap_err();
+        assert!(matches!(error, SoftmaxError::ScratchTooSmall { .. }));
+
+        let mut got = [MaybeUninit::<f64>::uninit(); 8];
         let mut scratch = Vec::new();
         softmax_row_forward_retry_serial(spec, shape, &values, &mut got, &mut scratch).unwrap();
-        let required = softmax_row_scratch_len::<f64>(spec, shape, SoftmaxEntry::Forward, 1);
         assert!(scratch.len() >= required);
-        let mut want = [MaybeUninit::<f64>::uninit(); 4];
+        let mut want = [MaybeUninit::<f64>::uninit(); 8];
         let mut reference = vec![MaybeUninit::<f64>::uninit(); required];
         softmax_row_forward(
             spec,
@@ -740,7 +743,7 @@ mod tests {
             Exec::serial(),
         )
         .unwrap();
-        for i in 0..4 {
+        for i in 0..8 {
             // SAFETY: both calls wrote every output slot.
             let (g, w) = unsafe { (got[i].assume_init(), want[i].assume_init()) };
             assert_eq!(g.to_bits(), w.to_bits());

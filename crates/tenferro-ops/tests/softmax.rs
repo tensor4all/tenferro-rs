@@ -597,3 +597,23 @@ fn softmax_nonzero_offset_contiguous_views() {
         }
     }
 }
+
+#[test]
+fn softmax_direct_scratch_is_per_engine_under_shared_plan_cache() {
+    let plans = tenferro_core::engine::PlanCache::new(8);
+    let mut serial_e = serial().with_plan_cache(plans.clone());
+    let pool = tenferro_cpu::Pool::builder().threads(2).build().unwrap();
+    let mut parallel_e = tenferro_cpu::one_route::engine(pool).with_plan_cache(plans);
+    let values: Vec<f64> = (0..32).map(|i| (i as f64 * 0.17).sin()).collect();
+    let x = Tensor::new([2, 8, 2], &values).unwrap().into_dyn();
+    let op = Softmax::new(1, false, false);
+    let serial_out = logical::<f64>(&apply(&op, &mut serial_e, [&x]).unwrap());
+    let parallel_out = logical::<f64>(&apply(&op, &mut parallel_e, [&x]).unwrap());
+    for (i, (&s, &p)) in serial_out.iter().zip(&parallel_out).enumerate() {
+        assert_eq!(s.to_bits(), p.to_bits(), "shared cache[{i}]");
+    }
+    assert_eq!(serial_e.plan_cache().stats().cached, 0);
+    assert_eq!(parallel_e.plan_cache().stats().cached, 0);
+    assert_eq!(serial_e.lease_stats().cached, 1);
+    assert_eq!(parallel_e.lease_stats().cached, 1);
+}

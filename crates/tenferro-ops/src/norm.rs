@@ -1,7 +1,6 @@
 //! Layer normalization and RMS normalization along one axis.
 
 use std::mem::MaybeUninit;
-use std::sync::Arc;
 
 use strided_kernel::Exec;
 use strided_nn::row::{norm_row_forward, norm_row_scratch_len, NormEntry, NormRow, NormStats};
@@ -12,7 +11,7 @@ use crate::host::{
     with_host_workspace, write_contiguous_target, write_target, Arena,
 };
 use crate::softmax::{
-    axis_shape_inline, grow_row_scratch, RowScalar, RowScratch, RowScratchKey, ROW_SCRATCH_NORM,
+    axis_shape_inline, grow_row_scratch, RowScalar, RowScratchKey, ROW_SCRATCH_NORM,
 };
 use tenferro_core::{
     engine::{Execution, Workspace},
@@ -243,8 +242,7 @@ fn run_norm_direct_serial<T: RowScalar>(
         return execute_norm_row_serial(spec, axis_shape, eps, x_slice, len, target, &mut scratch);
     }
     let key = RowScratchKey::new::<T>(ROW_SCRATCH_NORM, op.center, axis_shape);
-    let (state, _) = e.plan_with_workspace(key, || Ok(Arc::new(RowScratch::<T>::new())))?;
-    let mut scratch = state.lock();
+    let mut scratch = e.lease(key, || Ok(Vec::new()))?;
     execute_norm_row_serial(spec, axis_shape, eps, x_slice, len, target, &mut scratch)
 }
 
@@ -283,9 +281,8 @@ fn run_norm_direct_parallel<T: RowScalar>(
         });
     }
     let key = RowScratchKey::new::<T>(ROW_SCRATCH_NORM, op.center, axis_shape);
-    let state = e.plan(key, || Ok(Arc::new(RowScratch::<T>::new())))?;
+    let mut scratch = e.lease(key, || Ok(Vec::new()))?;
     with_host_exec(e, |exec| {
-        let mut scratch = state.lock();
         execute_norm_row_parallel(
             spec,
             axis_shape,
@@ -328,6 +325,7 @@ fn norm_row_forward_retry_serial<T: RowScalar>(
     dest: &mut [MaybeUninit<T>],
     scratch: &mut Vec<MaybeUninit<T>>,
 ) -> Result<(), Error> {
+    let mut retried = false;
     loop {
         match norm_row_forward(
             spec,
@@ -342,10 +340,14 @@ fn norm_row_forward_retry_serial<T: RowScalar>(
             Exec::serial(),
         ) {
             Ok(()) => return Ok(()),
-            Err(NormError::ScratchTooSmall { need, .. }) => {
+            Err(error @ NormError::ScratchTooSmall { need, .. }) => {
                 let required =
                     norm_row_scratch_len::<T>(spec, axis_shape, NormEntry::Forward, 1).max(need);
+                if retried || required <= scratch.len() {
+                    return Err(map_norm_error(error));
+                }
                 grow_row_scratch(scratch, required)?;
+                retried = true;
             }
             Err(error) => return Err(map_norm_error(error)),
         }
@@ -369,6 +371,7 @@ fn execute_norm_row_parallel<T: RowScalar>(
         if dest.len() != len {
             return Err(Error::Shape);
         }
+        let mut retried = false;
         loop {
             match norm_row_forward(
                 spec,
@@ -383,7 +386,7 @@ fn execute_norm_row_parallel<T: RowScalar>(
                 exec.reborrow(),
             ) {
                 Ok(()) => return Ok(()),
-                Err(NormError::ScratchTooSmall { need, .. }) => {
+                Err(error @ NormError::ScratchTooSmall { need, .. }) => {
                     let required = norm_row_scratch_len::<T>(
                         spec,
                         axis_shape,
@@ -391,7 +394,11 @@ fn execute_norm_row_parallel<T: RowScalar>(
                         exec.budget().get(),
                     )
                     .max(need);
+                    if retried || required <= scratch.len() {
+                        return Err(map_norm_error(error));
+                    }
                     grow_row_scratch(scratch, required)?;
+                    retried = true;
                 }
                 Err(error) => return Err(map_norm_error(error)),
             }
@@ -554,19 +561,39 @@ mod tests {
 
     #[test]
     fn norm_row_retries_after_scratch_too_small() {
-        let values = [1.0_f64, -0.5, 2.0, 0.25];
+        let values = [1.0_f64, -0.5, 2.0, 0.25, 0.5, 1.5, -1.0, 3.0];
         let shape = AxisShape {
-            inner: 1,
+            inner: 2,
             axis_len: 4,
             outer: 1,
         };
         let spec = NormRow { center: true };
-        let mut got = [MaybeUninit::<f64>::uninit(); 4];
+        let required = norm_row_scratch_len::<f64>(spec, shape, NormEntry::Forward, 1);
+        assert!(required > 0);
+
+        // An empty buffer fails, so the retry helper below must grow and retry.
+        let mut raw = [MaybeUninit::<f64>::uninit(); 8];
+        let mut empty = Vec::new();
+        let error = norm_row_forward(
+            spec,
+            shape,
+            1e-5,
+            &values,
+            None,
+            None,
+            &mut raw,
+            Option::<NormStats<'_, f64>>::None,
+            &mut empty,
+            Exec::serial(),
+        )
+        .unwrap_err();
+        assert!(matches!(error, NormError::ScratchTooSmall { .. }));
+
+        let mut got = [MaybeUninit::<f64>::uninit(); 8];
         let mut scratch = Vec::new();
         norm_row_forward_retry_serial(spec, shape, 1e-5, &values, &mut got, &mut scratch).unwrap();
-        let required = norm_row_scratch_len::<f64>(spec, shape, NormEntry::Forward, 1);
         assert!(scratch.len() >= required);
-        let mut want = [MaybeUninit::<f64>::uninit(); 4];
+        let mut want = [MaybeUninit::<f64>::uninit(); 8];
         let mut reference = vec![MaybeUninit::<f64>::uninit(); required];
         norm_row_forward(
             spec,
@@ -581,7 +608,7 @@ mod tests {
             Exec::serial(),
         )
         .unwrap();
-        for i in 0..4 {
+        for i in 0..8 {
             // SAFETY: both calls wrote every output slot.
             let (g, w) = unsafe { (got[i].assume_init(), want[i].assume_init()) };
             assert_eq!(g.to_bits(), w.to_bits());
