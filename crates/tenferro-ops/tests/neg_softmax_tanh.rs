@@ -288,6 +288,48 @@ fn neg_softmax_tanh_nan_at_nonzero_index_poisons_whole_row_contiguous_and_tiled(
                 assert!((sum + 1.0).abs() < 1e-12);
             }
         }
+
+        // Tiled long row in f32 ([33, 9_003], axis=1): exceeds SHORT_ROW_BYTES
+        // (9_003 * 4 > 32 KiB) and splits across multiple tiled column blocks at 4T.
+        // Put NaN at non-zero row and non-zero axis index (i=17, j=6_000).
+        let t_rows32 = 33usize;
+        let t_n32 = 9_003usize;
+        let mut tlong_data32: Vec<f32> = (0..t_rows32 * t_n32)
+            .map(|i| ((i % 23) as f32 - 11.0) * 0.08)
+            .collect();
+        tlong_data32[17 + t_rows32 * 6_000] = f32::NAN;
+        let ttlong32 = Tensor::from_host_buffer(
+            Layout::compact(&[t_rows32, t_n32]).unwrap(),
+            tlong_data32.into(),
+        )
+        .ok()
+        .unwrap()
+        .into_dyn();
+        let gtl32 = logical::<f32>(&apply(&NegSoftmaxTanh::new(1), &mut e, [&ttlong32]).unwrap());
+        for i in 0..t_rows32 {
+            let mut sum = 0.0_f64;
+            for j in 0..t_n32 {
+                let v = gtl32[i + t_rows32 * j];
+                if i == 17 {
+                    assert!(
+                        v.is_nan(),
+                        "f32 tiled long row 17 at j={j} must be NaN (threads={threads})"
+                    );
+                } else {
+                    assert!(
+                        v.is_finite(),
+                        "f32 tiled long row {i} at j={j} must be finite (threads={threads})"
+                    );
+                    sum += f64::from(v);
+                }
+            }
+            if i != 17 {
+                assert!(
+                    (sum + 1.0).abs() < 1e-5,
+                    "f32 tiled long row {i} sum={sum} (threads={threads})"
+                );
+            }
+        }
     }
 }
 
@@ -1028,10 +1070,21 @@ fn neg_softmax_tanh_validation_empty_c64_and_symbolic_infer() {
         Err(Error::Shape)
     ));
 
-    // Conjugated real operand matches plain.
+    // Conjugated real operands (f64 and f32) match plain (`tenferro-core` clears
+    // `conj` for real dtypes); conjugated complex operands are still unsupported.
     let plain = apply(&NegSoftmaxTanh::new(1), &mut e, [&x]).unwrap();
     let conj = apply(&NegSoftmaxTanh::new(1), &mut e, [Input::from(&x).conj()]).unwrap();
     assert_eq!(logical::<f64>(&conj), logical::<f64>(&plain));
+    let x32 = Tensor::new([2, 3], &[1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0])
+        .unwrap()
+        .into_dyn();
+    let plain32 = apply(&NegSoftmaxTanh::new(1), &mut e, [&x32]).unwrap();
+    let conj32 = apply(&NegSoftmaxTanh::new(1), &mut e, [Input::from(&x32).conj()]).unwrap();
+    assert_eq!(logical::<f32>(&conj32), logical::<f32>(&plain32));
+    assert!(matches!(
+        apply(&NegSoftmaxTanh::new(0), &mut e, [Input::from(&c64).conj()]),
+        Err(Error::Unsupported)
+    ));
 
     // Symbolic shape inference (used by trace / stage 4 programs).
     let mut cx = Shapes::new();

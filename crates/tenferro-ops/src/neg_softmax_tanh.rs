@@ -11,6 +11,9 @@
 //!   three barriered passes.)
 //! - **Dtypes**: `f32` and `f64`. Other dtypes (including complex and integer
 //!   types) return [`Error::Unsupported`], matching [`crate::Softmax`].
+//!   Conjugation on real (`f32`/`f64`) operands is a no-op (`tenferro-core`
+//!   clears `conj` for real dtypes); any operand arriving at `run` with
+//!   `conj == true` is rejected with [`Error::Unsupported`].
 //! - **Any axis and input layout**: views a tensor logically as
 //!   `[inner, axis_len, outer]` where `inner = prod(shape[..axis])`,
 //!   `axis_len = shape[axis]`, and `outer = prod(shape[axis + 1..])`.
@@ -29,15 +32,20 @@
 //!     `elem_simd_math::{f32, f64}::{tanh, exp}`, matching [`crate::Map`] and
 //!     `strided-nn::row::softmax_row_forward`.
 //!   - Row sums accumulate in `f64` for both `f32` and `f64` in eight fixed
-//!     lane accumulators (contiguous) or ascending axis order (tiled).
-//!   - Epilogue negation is folded into the reciprocal scale factor
-//!     `neg_r = -(1.0 / sum')`. Flipping the sign of the multiplier is
-//!     IEEE-754 bit-identical to `-(exp(s) * (1.0 / sum'))`, which matches the
-//!     composite formula bit-for-bit only where the composite also multiplies
-//!     by `1.0 / sum'` (multiplying by the reciprocal can differ by up to 1 ulp
-//!     from direct division `exp(s) / sum'`). Parity tests verify agreement
-//!     against both the 3-op composite chain and a scalar `f64` oracle across
-//!     tested shapes and axes.
+//!     lane accumulators (contiguous) or ascending axis order (tiled), are
+//!     clamped in `f64` to `f64::from(T::MIN_POSITIVE)` (propagating `NaN`),
+//!     and remain in `f64` through the negated reciprocal `-(1.0_f64 / sum')`
+//!     before narrowing to `T` for the final elementwise multiply.
+//!   - Epilogue negation is folded into that `f64` reciprocal scale factor
+//!     `neg_r = T::narrow(-(1.0_f64 / sum'))`. Flipping the sign of the
+//!     multiplier is IEEE-754 bit-identical to `-(exp(s) * r)`, which matches
+//!     the composite formula bit-for-bit only where the composite computes the
+//!     same `r` and multiplies by it (for `f32`, keeping `sum'` in `f64`
+//!     through `1.0_f64 / sum'` avoids double rounding of the reciprocal; and
+//!     multiplying by the reciprocal can differ by up to 1 ulp from direct
+//!     division `exp(s) / sum'`). Parity tests verify agreement against both
+//!     the 3-op composite chain and a scalar `f64` oracle across tested shapes
+//!     and axes.
 //!   - Special values match `Softmax(tanh(x))`: `±inf` maps through `tanh` to
 //!     `±1.0`; any `NaN` in a row propagates through `max` and makes the entire
 //!     row `NaN` in both contiguous and tiled paths; zero-length tensors are an
@@ -89,7 +97,7 @@
 
 use std::mem::MaybeUninit;
 use std::num::NonZeroUsize;
-use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
+use std::ops::{Mul, Sub};
 
 use strided_basic::execution::{parallel_map_reduce, tree_width, KernelClass, SendPtr};
 use strided_kernel::{Exec, KernelStorageElement};
@@ -211,7 +219,13 @@ impl NegSoftmaxTanh {
         let [target] = y else {
             return Err(Error::Shape);
         };
-        let (view, _) = read(*input)?;
+        let (view, conj) = read(*input)?;
+        // `tenferro-core` clears `conj` for real dtypes (`f32`/`f64`), where
+        // conjugation is a no-op; reject any remaining `conj == true` rather
+        // than silently discarding it.
+        if conj {
+            return Err(Error::Unsupported);
+        }
         match view.dtype() {
             DType::F32 => run_chain_typed::<f32>(self.axis, view, target, exec, work),
             DType::F64 => run_chain_typed::<f64>(self.axis, view, target, exec, work),
@@ -226,16 +240,11 @@ trait ChainFloat:
     + Copy
     + Send
     + Sync
-    + Add<Output = Self>
     + Sub<Output = Self>
     + Mul<Output = Self>
-    + Div<Output = Self>
-    + Neg<Output = Self>
-    + AddAssign
     + PartialOrd
     + 'static
 {
-    const ONE: Self;
     const NEG_INFINITY: Self;
     const LOWEST: Self;
     const MIN_POSITIVE: Self;
@@ -248,7 +257,6 @@ trait ChainFloat:
 }
 
 impl ChainFloat for f32 {
-    const ONE: Self = 1.0;
     const NEG_INFINITY: Self = f32::NEG_INFINITY;
     const LOWEST: Self = f32::MIN;
     const MIN_POSITIVE: Self = f32::MIN_POSITIVE;
@@ -278,7 +286,6 @@ impl ChainFloat for f32 {
 }
 
 impl ChainFloat for f64 {
-    const ONE: Self = 1.0;
     const NEG_INFINITY: Self = f64::NEG_INFINITY;
     const LOWEST: Self = f64::MIN;
     const MIN_POSITIVE: Self = f64::MIN_POSITIVE;
@@ -849,14 +856,12 @@ fn clamp_max<T: ChainFloat>(m: T) -> T {
     nan_max(m, T::LOWEST)
 }
 
+/// Clamps an `f64`-accumulated row sum in `f64` (propagating `NaN`), computes
+/// the negated reciprocal in `f64`, and narrows to `T` once for scaling.
 #[inline(always)]
-fn clamp_sum<T: ChainFloat>(s: T) -> T {
-    nan_max(s, T::MIN_POSITIVE)
-}
-
-#[inline(always)]
-fn clamp_wide_sum<T: ChainFloat>(s: f64) -> T {
-    clamp_sum(T::narrow(s))
+fn neg_recip_wide_sum<T: ChainFloat>(s: f64) -> T {
+    let clamped = nan_max(s, T::MIN_POSITIVE.widen());
+    T::narrow(-(1.0_f64 / clamped))
 }
 
 #[inline(always)]
@@ -999,8 +1004,7 @@ fn run_contiguous_short<T: ChainFloat>(
                 }
                 let e = exp_slots(t, yg);
                 for er in e.chunks_mut(n) {
-                    let sum = clamp_wide_sum::<T>(wide_sum_8(er));
-                    let neg_r = -(T::ONE / sum);
+                    let neg_r = neg_recip_wide_sum::<T>(wide_sum_8(er));
                     scale_in_place(er, neg_r);
                 }
             }
@@ -1086,7 +1090,7 @@ fn run_contiguous_long_rows<T: ChainFloat>(
                     total += wide_sum_8(ec);
                     lo += w;
                 }
-                let neg_r = -(T::ONE / clamp_wide_sum::<T>(total));
+                let neg_r = neg_recip_wide_sum::<T>(total);
 
                 // Pass 3: scale y in place by -1 / sum'.
                 scale_in_place(yr, neg_r);
@@ -1215,7 +1219,7 @@ fn run_contiguous_long_chunks<T: ChainFloat>(
         for &part in row_cs {
             total += part;
         }
-        row_neg_r[r].write(-(T::ONE / clamp_wide_sum::<T>(total)));
+        row_neg_r[r].write(neg_recip_wide_sum::<T>(total));
     }
     // SAFETY: loop above wrote every `row_neg_r[0..outer]`.
     let row_neg_r: &[T] = unsafe { assume_init_mut(row_neg_r) };
@@ -1401,7 +1405,7 @@ fn run_tiled<T: ChainFloat>(
 
                 // Reuse `mx` to hold the per-column negative reciprocal `-(1 / sum')`.
                 for (neg_r, &a) in mx.iter_mut().zip(sm.iter()) {
-                    *neg_r = -(T::ONE / clamp_wide_sum::<T>(a));
+                    *neg_r = neg_recip_wide_sum::<T>(a);
                 }
 
                 // Pass 3: scale y in place by -1 / sum'.
@@ -1421,6 +1425,27 @@ fn run_tiled<T: ChainFloat>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neg_recip_wide_sum_keeps_f32_reciprocal_in_f64_and_propagates_nan() {
+        // Choose an f64 sum whose rounding to f32 before division differs from
+        // computing -(1.0_f64 / s) in f64 and narrowing once.
+        let s = 1.0_f64 + 0.51_f64 * 2.0_f64.powi(-23);
+        let expected = (-(1.0_f64 / s)) as f32;
+        let narrowed_first = -(1.0_f32 / (s as f32));
+        assert_ne!(expected.to_bits(), narrowed_first.to_bits());
+        assert_eq!(neg_recip_wide_sum::<f32>(s).to_bits(), expected.to_bits());
+
+        // Zero clamps to f64::from(T::MIN_POSITIVE) so f32 reciprocal stays finite.
+        let zero32 = neg_recip_wide_sum::<f32>(0.0);
+        assert!(zero32.is_finite() && zero32 < 0.0);
+        let zero64 = neg_recip_wide_sum::<f64>(0.0);
+        assert!(zero64.is_finite() && zero64 < 0.0);
+
+        // NaN propagates for both f32 and f64.
+        assert!(neg_recip_wide_sum::<f32>(f64::NAN).is_nan());
+        assert!(neg_recip_wide_sum::<f64>(f64::NAN).is_nan());
+    }
 
     #[test]
     fn row_max_propagates_nan_at_any_position() {
