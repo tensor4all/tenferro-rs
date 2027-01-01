@@ -420,6 +420,8 @@ pub(crate) struct Native {
     block: ManuallyDrop<Counted<Block>>,
     /// This handle owns a newly allocated block, not one reused from the pool.
     fresh: bool,
+    /// Logical payload bytes of the elements, without the one-byte minimum.
+    payload: usize,
 }
 
 impl Native {
@@ -444,12 +446,12 @@ impl Native {
         len: usize,
         pool: Option<&HostPool>,
     ) -> Result<HostBlock, TensorError> {
-        let bytes = Self::bytes(dtype, len)?;
+        let (bytes, payload) = Self::bytes(dtype, len)?;
         let (block, fresh) = match pool.and_then(|pool| pool.take(bytes)) {
             Some(block) => (block, false),
             None => (Self::allocate(bytes, pool)?, true),
         };
-        Ok(Self::own(block, len, fresh))
+        Ok(Self::own(block, len, fresh, payload))
     }
 
     /// [`uninit`](Self::uninit) from a pool that the caller holds exclusively.
@@ -459,27 +461,35 @@ impl Native {
         len: usize,
         pool: &mut HostPool,
     ) -> Result<HostBlock, TensorError> {
-        let bytes = Self::bytes(dtype, len)?;
+        let (bytes, payload) = Self::bytes(dtype, len)?;
         let (block, fresh) = match pool.take_mut(bytes) {
             Some(block) => (block, false),
             None => (Self::allocate(bytes, Some(pool))?, true),
         };
-        Ok(Self::own(block, len, fresh))
+        Ok(Self::own(block, len, fresh, payload))
     }
 
+    /// Returns the allocation bytes and the logical payload bytes.
     #[inline]
-    fn bytes(dtype: DType, len: usize) -> Result<usize, TensorError> {
+    fn bytes(dtype: DType, len: usize) -> Result<(usize, usize), TensorError> {
         match dtype.size().and_then(|size| size.checked_mul(len)) {
             // An empty payload still needs a non-zero allocation.
-            Some(bytes) => Ok(bytes.max(1)),
+            Some(payload) => Ok((payload.max(1), payload)),
             None => Err(TensorError::HostAllocation),
         }
     }
 
     #[inline]
-    fn own(block: Counted<Block>, len: usize, fresh: bool) -> HostBlock {
+    fn own(block: Counted<Block>, len: usize, fresh: bool, payload: usize) -> HostBlock {
         let block = ManuallyDrop::new(block);
-        HostBlock::native(Self { block, fresh }, len)
+        HostBlock::native(
+            Self {
+                block,
+                fresh,
+                payload,
+            },
+            len,
+        )
     }
 
     #[cold]
@@ -519,9 +529,10 @@ impl Native {
             return None;
         }
         self.fresh = false;
-        let bytes = self.block.layout.size();
-        // SAFETY: the block is exclusive, its allocation has exactly `bytes`
-        // bytes at `base`, and `MaybeUninit<u8>` has no validity requirement.
+        let bytes = self.payload;
+        // SAFETY: the block is exclusive, its allocation holds at least
+        // `bytes` bytes at `base`, and `MaybeUninit<u8>` has no validity
+        // requirement.
         Some(unsafe { slice::from_raw_parts_mut(self.block.base.as_ptr().cast(), bytes) })
     }
 }
@@ -531,6 +542,7 @@ impl Clone for Native {
         Self {
             block: ManuallyDrop::new(Counted::clone(&self.block)),
             fresh: self.fresh,
+            payload: self.payload,
         }
     }
 }

@@ -54,3 +54,15 @@ fn a_block_too_large_for_a_slot_displaces_none() {
     use_together(&mut small, &[32, 32]);
     assert_eq!(listed(&small), [32, 32]);
 }
+
+#[test]
+fn fresh_bytes_cover_only_the_logical_payload() {
+    let mut pool = HostPool::new(0);
+    let mut block = Native::uninit_mut(DType::F64, 3, &mut pool).unwrap();
+    assert_eq!(block.fresh_bytes_mut().unwrap().len(), 24);
+    assert!(block.fresh_bytes_mut().is_none());
+
+    // An empty payload still owns a one-byte allocation, but touches nothing.
+    let mut empty = Native::uninit_mut(DType::Bool, 0, &mut pool).unwrap();
+    assert_eq!(empty.fresh_bytes_mut().unwrap().len(), 0);
+}

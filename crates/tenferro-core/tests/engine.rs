@@ -621,3 +621,22 @@ fn byte_scratch_at_least_exposes_kept_buffer_grows_on_demand_and_tracks_usage() 
     assert_eq!(probe.seen_len.load(Ordering::Relaxed), 64);
     assert_eq!(small.usage().scratch_bytes, 64);
 }
+
+struct HostExecPanics;
+impl Device for HostExecPanics {
+    fn with_host_exec(&mut self, _: &mut dyn FnMut(strided_basic::Exec<'_>)) -> Result<(), Error> {
+        panic!("host exec panic");
+    }
+}
+
+#[test]
+fn a_panic_in_with_host_exec_breaks_the_engine() {
+    let mut engine = Engine::new(HostExecPanics).with_host_pool(HostPool::new(0));
+    let x = scalar(1.0);
+    let result = apply(&Scale::by(2), &mut engine, [&x]);
+    assert!(matches!(result, Err(Error::EngineBroken(cause)) if cause == "host exec panic"));
+    assert!(matches!(
+        apply(&Scale::by(2), &mut engine, [&x]),
+        Err(Error::EngineBroken(_))
+    ));
+}

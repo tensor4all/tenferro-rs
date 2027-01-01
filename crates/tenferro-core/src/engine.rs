@@ -438,8 +438,13 @@ pub trait Device: Any {
     ///
     /// The default runs on the calling thread. A backend that owns a pool lends
     /// its team here, as it does for kernels.
-    fn with_host_exec(&mut self, f: &mut dyn FnMut(Exec<'_>)) {
+    ///
+    /// # Errors
+    /// Returns the backend's error, such as [`Error::Lanes`] on an engine that
+    /// was kept after its lane ended.
+    fn with_host_exec(&mut self, f: &mut dyn FnMut(Exec<'_>)) -> Result<(), Error> {
         f(Exec::serial());
+        Ok(())
     }
 
     /// Runs the shared host combine kernel with a caller-supplied execution
@@ -932,10 +937,11 @@ impl Engine {
         let Some(domain) = self.target.domain else {
             let mut block = Native::uninit_mut(dtype, count, &mut self.pool)?;
             if let Some(bytes) = block.fresh_bytes_mut() {
-                let device = self.device.get_mut();
-                device.with_host_exec(&mut |mut exec| {
-                    crate::storage::first_touch::touch(bytes, &mut exec);
-                });
+                self.on_device(|device| {
+                    device.with_host_exec(&mut |mut exec| {
+                        crate::storage::first_touch::touch(bytes, &mut exec);
+                    })
+                })?;
             }
             return Ok(Storage::Host(block));
         };

@@ -11,6 +11,7 @@ use std::{
 use super::*;
 use tenferro_core::{
     op::{apply, Call, Dims, Meta, Metas, Op, Shapes, NO_INPUTS},
+    storage::HostPool,
     tensor::{DType, Tensor},
 };
 
@@ -170,6 +171,21 @@ fn a_broken_or_foreign_engine_is_reported_before_its_shares() {
     ));
 }
 
+/// Needs a fresh 1 MiB host output but no execution token of its own.
+#[derive(Debug)]
+struct Big;
+
+impl Op for Big {
+    fn infer(&self, _: &mut Shapes, _: &[Meta], outputs: &mut Metas) -> Result<(), Error> {
+        outputs.push(Meta::new(DType::F64, Dims::new(&[131_072])));
+        Ok(())
+    }
+
+    fn run(&self, _: Call<'_>) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+}
+
 /// Panics in the kernel while it holds the token of its engine.
 #[derive(Debug)]
 struct Panics;
@@ -219,10 +235,10 @@ thread_local!(static KEPT: RefCell<Vec<Engine>> = const { RefCell::new(Vec::new(
 
 #[test]
 fn an_engine_kept_after_its_lane_has_no_threads_any_more() {
-    let mut engines = vec![(serial(), vec![1])];
+    let mut engines = vec![(serial().with_host_pool(HostPool::new(0)), vec![1])];
     if !cfg!(miri) {
-        engines.push((pooled(2), vec![1, 1]));
-        engines.push((pooled(4), vec![2, 2]));
+        engines.push((pooled(2).with_host_pool(HostPool::new(0)), vec![1, 1]));
+        engines.push((pooled(4).with_host_pool(HostPool::new(0)), vec![2, 2]));
     }
     for (mut engine, shares) in engines {
         engine
@@ -240,6 +256,7 @@ fn an_engine_kept_after_its_lane_has_no_threads_any_more() {
             KEPT.with_borrow_mut(|kept| {
                 let kept = &mut kept[0];
                 assert!(matches!(width(kept), Err(Error::Lanes(_))));
+                assert!(matches!(apply(&Big, kept, NO_INPUTS), Err(Error::Lanes(_))));
                 assert!(matches!(
                     kept.with_lanes(&[1], |_, _| ()),
                     Err(Error::Lanes(_))

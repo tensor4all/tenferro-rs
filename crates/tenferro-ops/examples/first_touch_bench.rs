@@ -128,6 +128,8 @@ fn main() {
     for mib in mibs {
         let bytes = mib * 1024 * 1024;
         let (m, k, n) = dot_shape(bytes);
+        // `dot_shape` rounds `n` down, so report and count the actual output.
+        let bytes = m * n * std::mem::size_of::<f64>();
         let (lhs, rhs) = if is_dot {
             (host_tensor([m, k], 1.0), host_tensor([k, n], 1.0))
         } else {

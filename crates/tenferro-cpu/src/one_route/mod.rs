@@ -78,11 +78,11 @@ impl Device for Cpu {
         self.with_token(|exec| Cpu::combine_host(x, conj, y, mode, exec))
     }
 
-    fn with_host_exec(&mut self, f: &mut dyn FnMut(Exec<'_>)) {
-        let _ = self.with_token(|exec| {
+    fn with_host_exec(&mut self, f: &mut dyn FnMut(Exec<'_>)) -> Result<(), Error> {
+        self.with_token(|exec| {
             f(exec);
             Ok(())
-        });
+        })
     }
 }
 
