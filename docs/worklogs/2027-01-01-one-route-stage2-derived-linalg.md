@@ -24,7 +24,7 @@ Contract: [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453), sectio
 
 ## Kept as they are, for the owner to judge
 
-Both were compared with the published route, which gives the same values.
+Both were compared with the published route, which gives the same values. The owner decided (2027-01-01) that both stay as the published route has them in stage 2; a change of the algorithm would be an issue of its own later (none opened now).
 
 - A complex determinant whose magnitude overflows has a NaN in each component that is exactly zero: `diag(1e200, 1e200)` gives `inf + NaN i`.
 - The Frobenius norm and the p-norms sum powers without scaling, so `[1e200, 1e200]` has the norm infinity. The rule "scale before you multiply" of `tenferro-linalg` asks for more, but scaling is a new algorithm, which section 14 excludes from this stage.

@@ -97,12 +97,6 @@ For Cholesky the median and range are over the 38 valid launches. The two launch
 | 5 | Overhead of the ops of T4 to T8 | On the development host `neg` has 166 ns and `matmul` 339 ns (above the 60 ns limit). Older probes under load: `reduce_sum` 100, `softmax` 79, `layer_norm` 97 | Now being worked on as stage 2 continuation: the two harnesses of `tenferro-ops` on evo2 at `0edec2ca`, then the cause per part, then the repair as its own PR. The reductions, softmax and norms have no harness in the repository, nor do the ops of T5 and T8 |
 | 6 | Core and linalg rows of the frozen benchmark, which the [ledger](../design/one-route-stage2/README.md#deferred-rows-and-the-stage-that-closes-them) closes in stage 2 | No row was run on the new route, with any number of threads | With the owner (asked, not decided): either the run, or the owner's agreement to move the family to the full comparison of stage 7 |
 
-### Needs a decision of the owner
-
-| # | Row | State |
-| --- | --- | --- |
-| 11 | Values kept from the published route | `NaN` in a zero component of a complex determinant that overflows; Frobenius and p-norms without scaling ([T11](2027-01-01-one-route-stage2-derived-linalg.md#kept-as-they-are-for-the-owner-to-judge)) |
-
 ### Decided or repaired in this step
 
 | # | Row | Outcome |
@@ -114,6 +108,7 @@ For Cholesky the median and range are over the 38 valid launches. The two launch
 | 7 | Orders of `Norm` | DECIDED — the owner agreed: an order `p` is refused only if `p` or `1 / p` is zero or not finite in the real dtype; every other order is computed as before. Recorded on the stage-7 migration-guide difference list; no open point on norms |
 | 8 | `eig`, `eigvals`, `slogdet` | CLOSED by T13, PR #3524 ([work log](2027-01-01-one-route-stage2-eig-slogdet.md)) |
 | 9 | Broken link `Execution::with_exec` at `crates/tenferro-core/src/engine.rs:412` | REPAIRED in this PR by the doc-link fix at `2191d852`; removed from the open rows |
+| 11 | Values kept from the published route | DECIDED (owner, 2027-01-01): both stay as the published route has them in stage 2 — `NaN` in a zero component of a complex determinant that overflows, and Frobenius and p-norms without scaling; a change of the algorithm would be an issue of its own later (none opened now) ([T11](2027-01-01-one-route-stage2-derived-linalg.md#kept-as-they-are-for-the-owner-to-judge)) |
 
 ### Work left, with its condition
 
