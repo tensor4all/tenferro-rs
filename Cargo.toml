@@ -98,7 +98,7 @@ strided-perm = { version = "0.19.6", features = ["parallel"] }
 # `tcontract-exec` (check `cargo tree -i tcontract-exec`) keeps `Exec` one type.
 cpueinsum = { version = "0.21.0", default-features = false }
 tcontract-exec = "0.18.0"
-tlinalg = "0.17.0"
+tlinalg = "0.17.2"
 strided-basic = { version = "0.19.6", default-features = false }
 # Fused NN kernels moved out of this repository (#2272): axis-0 softmax with a
 # tensor-free contract, caller-provided scratch and the caller's `Exec` token.
@@ -177,12 +177,7 @@ inherits = "test"
 incremental = false
 strip = "symbols"
 
-# The in-place gauges and the functions of the compact Householder state
-# (tlinalg-rs#170, #171) are merged but not released: crates.io has 0.17.1
-# without them. Only the unpublished `tenferro-one-route-linalg` calls them.
-# remove when tlinalg 0.17.2 is published; never into main
 [patch.crates-io]
-tlinalg = { git = "https://github.com/tensor4all/tlinalg-rs", rev = "3c516caaf7571c7a2601cc0a971958ff5e216ce2" }
 # Stage 2 uses the checked cast table merged in tensor4all/strided-rs#655,
 # which is not yet on crates.io. Patch the registry copy for the whole
 # workspace so every strided crate resolves from the one source at the same

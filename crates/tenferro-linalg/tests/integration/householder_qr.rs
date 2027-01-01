@@ -888,3 +888,207 @@ fn truncated_svd_through_apply_q_left_matches_thin_svd_slice() {
         check_truncated_composition(&adjoint, q, p);
     }
 }
+
+/// Checks `tlinalg 0.17.2`'s `safmin` reflector lift through `tenferro-linalg`'s compact
+/// `HouseholderQr` state (`compact_factor_into`):
+/// - A `1 x 2` matrix with a subnormal head keeps exact bits instead of clearing the head to `0`.
+/// - A `2 x 1` column with a tiny-normal head below `safmin` and a subnormal tail keeps the tail
+///   contribution (`r = 1.25 * MIN_POSITIVE`, `q = [0.8, 0.6]`) instead of falling back to the
+///   identity reflector (`q = [1, 0]`, `r = MIN_POSITIVE`).
+/// - A `2 x 1` subnormal column `[tiny, tiny]` keeps a finite positive diagonal and unit `q`.
+#[test]
+fn compact_householder_qr_preserves_subnormal_and_tiny_columns() {
+    let mut backend = tenferro_cpu::CpuEngine::serial();
+    let raw = QrOptions::default();
+    let positive = QrOptions::default().gauge(QrGauge::PositiveDiagonal);
+
+    // 1 x 2 subnormal head: exact bits preserved for f64, f32, Complex64, Complex32.
+    {
+        let tiny = f64::from_bits(1);
+        let a = Tensor::from_vec_col_major(vec![1, 2], vec![tiny, 2.0]).unwrap();
+        let state = a.householder_qr(&mut backend).unwrap();
+        for options in [raw, positive] {
+            let r = state.r(options, &mut backend).unwrap();
+            let q = state.q_columns(0..1, options, &mut backend).unwrap();
+            let r = r.as_slice::<f64>().unwrap();
+            let q = q.as_slice::<f64>().unwrap();
+            assert_eq!(r[0].to_bits(), tiny.to_bits());
+            assert_eq!(r[1], 2.0);
+            assert_eq!(q, &[1.0]);
+        }
+    }
+    {
+        let tiny = f32::from_bits(1);
+        let a = Tensor::from_vec_col_major(vec![1, 2], vec![tiny, 2.0]).unwrap();
+        let state = a.householder_qr(&mut backend).unwrap();
+        for options in [raw, positive] {
+            let r = state.r(options, &mut backend).unwrap();
+            let q = state.q_columns(0..1, options, &mut backend).unwrap();
+            let r = r.as_slice::<f32>().unwrap();
+            let q = q.as_slice::<f32>().unwrap();
+            assert_eq!(r[0].to_bits(), tiny.to_bits());
+            assert_eq!(r[1], 2.0);
+            assert_eq!(q, &[1.0]);
+        }
+    }
+    {
+        let tiny = Complex64::new(f64::from_bits(1), f64::from_bits(1));
+        let a =
+            Tensor::from_vec_col_major(vec![1, 2], vec![tiny, Complex64::new(2.0, 0.0)]).unwrap();
+        let state = a.householder_qr(&mut backend).unwrap();
+        let r = state.r(raw, &mut backend).unwrap();
+        let q = state.q_columns(0..1, raw, &mut backend).unwrap();
+        let r = r.as_slice::<Complex64>().unwrap();
+        let q = q.as_slice::<Complex64>().unwrap();
+        assert_eq!(r[0].re.to_bits(), tiny.re.to_bits());
+        assert_eq!(r[0].im.to_bits(), tiny.im.to_bits());
+        assert_eq!(r[1], Complex64::new(2.0, 0.0));
+        assert_eq!(q, &[Complex64::new(1.0, 0.0)]);
+    }
+    {
+        let tiny = Complex32::new(f32::from_bits(1), f32::from_bits(1));
+        let a =
+            Tensor::from_vec_col_major(vec![1, 2], vec![tiny, Complex32::new(2.0, 0.0)]).unwrap();
+        let state = a.householder_qr(&mut backend).unwrap();
+        let r = state.r(raw, &mut backend).unwrap();
+        let q = state.q_columns(0..1, raw, &mut backend).unwrap();
+        let r = r.as_slice::<Complex32>().unwrap();
+        let q = q.as_slice::<Complex32>().unwrap();
+        assert_eq!(r[0].re.to_bits(), tiny.re.to_bits());
+        assert_eq!(r[0].im.to_bits(), tiny.im.to_bits());
+        assert_eq!(r[1], Complex32::new(2.0, 0.0));
+        assert_eq!(q, &[Complex32::new(1.0, 0.0)]);
+    }
+
+    // 2 x 1 tiny-normal head (< safmin) with subnormal tail: keeps tail contribution.
+    {
+        let a = Tensor::from_vec_col_major(
+            vec![2, 1],
+            vec![f64::MIN_POSITIVE, 0.75 * f64::MIN_POSITIVE],
+        )
+        .unwrap();
+        let state = a.householder_qr(&mut backend).unwrap();
+        let r = state.r(positive, &mut backend).unwrap();
+        let q = state.q_columns(0..1, positive, &mut backend).unwrap();
+        let r = r.as_slice::<f64>().unwrap()[0];
+        let q = q.as_slice::<f64>().unwrap();
+        let expected_r = 1.25 * f64::MIN_POSITIVE;
+        assert!(
+            (r - expected_r).abs() <= 8.0 * f64::EPSILON * expected_r,
+            "{r:e}"
+        );
+        assert!((q[0] - 0.8).abs() <= 8.0 * f64::EPSILON, "{}", q[0]);
+        assert!((q[1] - 0.6).abs() <= 8.0 * f64::EPSILON, "{}", q[1]);
+    }
+    {
+        let a = Tensor::from_vec_col_major(
+            vec![2, 1],
+            vec![f32::MIN_POSITIVE, 0.75 * f32::MIN_POSITIVE],
+        )
+        .unwrap();
+        let state = a.householder_qr(&mut backend).unwrap();
+        let r = state.r(positive, &mut backend).unwrap();
+        let q = state.q_columns(0..1, positive, &mut backend).unwrap();
+        let r = r.as_slice::<f32>().unwrap()[0];
+        let q = q.as_slice::<f32>().unwrap();
+        let expected_r = 1.25 * f32::MIN_POSITIVE;
+        assert!(
+            (r - expected_r).abs() <= 8.0 * f32::EPSILON * expected_r,
+            "{r:e}"
+        );
+        assert!((q[0] - 0.8).abs() <= 8.0 * f32::EPSILON, "{}", q[0]);
+        assert!((q[1] - 0.6).abs() <= 8.0 * f32::EPSILON, "{}", q[1]);
+    }
+    {
+        let a = Tensor::from_vec_col_major(
+            vec![2, 1],
+            vec![
+                Complex64::new(f64::MIN_POSITIVE, 0.0),
+                Complex64::new(0.75 * f64::MIN_POSITIVE, 0.0),
+            ],
+        )
+        .unwrap();
+        let state = a.householder_qr(&mut backend).unwrap();
+        let r = state.r(positive, &mut backend).unwrap();
+        let q = state.q_columns(0..1, positive, &mut backend).unwrap();
+        let r = r.as_slice::<Complex64>().unwrap()[0];
+        let q = q.as_slice::<Complex64>().unwrap();
+        let expected_r = 1.25 * f64::MIN_POSITIVE;
+        assert!(r.re.is_finite() && r.im == 0.0, "{r}");
+        assert!(
+            (r.re - expected_r).abs() <= 8.0 * f64::EPSILON * expected_r,
+            "{r}"
+        );
+        assert!(
+            (q[0] - Complex64::new(0.8, 0.0)).norm() <= 8.0 * f64::EPSILON,
+            "{}",
+            q[0]
+        );
+        assert!(
+            (q[1] - Complex64::new(0.6, 0.0)).norm() <= 8.0 * f64::EPSILON,
+            "{}",
+            q[1]
+        );
+    }
+    {
+        let a = Tensor::from_vec_col_major(
+            vec![2, 1],
+            vec![
+                Complex32::new(f32::MIN_POSITIVE, 0.0),
+                Complex32::new(0.75 * f32::MIN_POSITIVE, 0.0),
+            ],
+        )
+        .unwrap();
+        let state = a.householder_qr(&mut backend).unwrap();
+        let r = state.r(positive, &mut backend).unwrap();
+        let q = state.q_columns(0..1, positive, &mut backend).unwrap();
+        let r = r.as_slice::<Complex32>().unwrap()[0];
+        let q = q.as_slice::<Complex32>().unwrap();
+        let expected_r = 1.25 * f32::MIN_POSITIVE;
+        assert!(r.re.is_finite() && r.im == 0.0, "{r}");
+        assert!(
+            (r.re - expected_r).abs() <= 8.0 * f32::EPSILON * expected_r,
+            "{r}"
+        );
+        assert!(
+            (q[0] - Complex32::new(0.8, 0.0)).norm() <= 8.0 * f32::EPSILON,
+            "{}",
+            q[0]
+        );
+        assert!(
+            (q[1] - Complex32::new(0.6, 0.0)).norm() <= 8.0 * f32::EPSILON,
+            "{}",
+            q[1]
+        );
+    }
+
+    // 2 x 1 subnormal column [tiny, tiny]: finite positive diagonal and unit Q.
+    {
+        let tiny = f64::from_bits(1);
+        let a = Tensor::from_vec_col_major(vec![2, 1], vec![tiny, tiny]).unwrap();
+        let state = a.householder_qr(&mut backend).unwrap();
+        let r = state.r(positive, &mut backend).unwrap();
+        let q = state.q_columns(0..1, positive, &mut backend).unwrap();
+        let r = r.as_slice::<f64>().unwrap()[0];
+        let q = q.as_slice::<f64>().unwrap();
+        assert!(r.is_finite() && r > 0.0, "{r:e}");
+        assert!(
+            (q[0] * q[0] + q[1] * q[1] - 1.0).abs() <= 8.0 * f64::EPSILON,
+            "{q:?}"
+        );
+    }
+    {
+        let tiny = f32::from_bits(1);
+        let a = Tensor::from_vec_col_major(vec![2, 1], vec![tiny, tiny]).unwrap();
+        let state = a.householder_qr(&mut backend).unwrap();
+        let r = state.r(positive, &mut backend).unwrap();
+        let q = state.q_columns(0..1, positive, &mut backend).unwrap();
+        let r = r.as_slice::<f32>().unwrap()[0];
+        let q = q.as_slice::<f32>().unwrap();
+        assert!(r.is_finite() && r > 0.0, "{r:e}");
+        assert!(
+            (q[0] * q[0] + q[1] * q[1] - 1.0).abs() <= 8.0 * f32::EPSILON,
+            "{q:?}"
+        );
+    }
+}

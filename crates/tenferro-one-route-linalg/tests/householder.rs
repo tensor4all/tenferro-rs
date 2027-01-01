@@ -3,16 +3,17 @@
 mod common;
 
 use common::{
-    bits, c, dims, input, linalg_error, mats, noise, random, single, stacked, tensor, views, Mat,
-    Num, C,
+    bits, c, dims, input, linalg_error, mats, noise, random, single, stacked, tensor, values,
+    views, Mat, Num, C,
 };
+use num_complex::Complex32;
 use tenferro_core::{
     engine::Engine,
     op::{apply_outputs, Error, Input},
     tensor::Tensor,
 };
 use tenferro_cpu::one_route::serial;
-use tenferro_one_route_linalg::{HouseholderQr, LinalgError, QrGauge, Svd};
+use tenferro_one_route_linalg::{HouseholderQr, LinalgError, Qr, QrGauge, Svd};
 
 const GAUGES: [QrGauge; 2] = [QrGauge::Raw, QrGauge::PositiveDiagonal];
 
@@ -343,4 +344,160 @@ fn wrong_operands_are_refused_before_anything_runs() {
     // More columns of `q` than the product can have.
     let wide = HouseholderQr::from_factors(e, of(&[2, 3]), of(&[3, 3]));
     assert!(matches!(wide, Err(Error::Shape)));
+}
+
+fn complex_state_edge<T: Num>(diagonal: C, overflows: bool) {
+    let mut engine = serial();
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let a = tensor::<T>(&[1, 2], &[diagonal, c(2.0, 0.0)]);
+    let qr = HouseholderQr::factor(&mut engine, &a).unwrap();
+
+    // Ungauged: the finite diagonal is preserved with its exact bits (not cleared).
+    let raw_q = values(&qr.q_columns(&mut engine, 0..1, QrGauge::Raw).unwrap());
+    let raw_r = values(&qr.r(&mut engine, QrGauge::Raw).unwrap());
+    assert_eq!(raw_q, [c(1.0, 0.0)]);
+    assert_eq!(
+        bits(&qr.r(&mut engine, QrGauge::Raw).unwrap())[0],
+        bits(&a)[0]
+    );
+    assert_eq!(raw_r[1], c(2.0, 0.0));
+
+    // Positive gauge: finite unit phase even when `|diagonal|` overflows or is subnormal.
+    // Before tlinalg 0.17.2 (`3c516ca`), an overflowing complex diagonal produced `q = [0]`,
+    // `r = [0, 0]`, and `apply_q([1]) = [0]`.
+    let q = values(
+        &qr.q_columns(&mut engine, 0..1, QrGauge::PositiveDiagonal)
+            .unwrap(),
+    )[0];
+    let r = values(&qr.r(&mut engine, QrGauge::PositiveDiagonal).unwrap());
+    let one = tensor::<T>(&[1, 1], &[c(1.0, 0.0)]);
+    let applied = values(
+        &qr.apply_q(&mut engine, &one, QrGauge::PositiveDiagonal)
+            .unwrap(),
+    )[0];
+    let expected_phase = c(half, half);
+    let expected_right = c(2.0 * half, -2.0 * half);
+    assert!(q.re.is_finite() && q.im.is_finite(), "{q}");
+    assert!((q - expected_phase).norm() <= 4.0 * T::EPS, "{q}");
+    assert!((applied - q).norm() <= 4.0 * T::EPS, "{applied} vs {q}");
+    if overflows {
+        assert_eq!(r[0], c(f64::INFINITY, 0.0));
+    } else {
+        assert!(
+            r[0].re.is_finite() && r[0].re > 0.0 && r[0].im == 0.0,
+            "{}",
+            r[0]
+        );
+    }
+    assert!(r[1].re.is_finite() && r[1].im.is_finite(), "{}", r[1]);
+    assert!((r[1] - expected_right).norm() <= 8.0 * T::EPS, "{}", r[1]);
+
+    if overflows {
+        // The Householder state agrees with dense `Qr` under `PositiveDiagonal`.
+        let dense = apply_outputs(
+            &Qr {
+                gauge: QrGauge::PositiveDiagonal,
+            },
+            &mut engine,
+            [&a],
+        )
+        .unwrap();
+        let dense_q = values(&dense[0])[0];
+        let dense_r = values(&dense[1]);
+        assert!((q - dense_q).norm() <= 4.0 * T::EPS, "{q} vs {dense_q}");
+        assert_eq!(r[0], dense_r[0]);
+        assert!(
+            (r[1] - dense_r[1]).norm() <= 8.0 * T::EPS,
+            "{} vs {}",
+            r[1],
+            dense_r[1]
+        );
+    }
+}
+
+fn subnormal_and_tiny_columns<T: Num>(tiny: C, min_positive: f64) {
+    let mut engine = serial();
+
+    // A `2 x 1` column whose head and tail are subnormal keeps a nonzero diagonal and unit `q`.
+    let subnormal_col = tensor::<T>(&[2, 1], &[tiny, tiny]);
+    let qr = HouseholderQr::factor(&mut engine, &subnormal_col).unwrap();
+    let raw_r = values(&qr.r(&mut engine, QrGauge::Raw).unwrap());
+    assert!(raw_r[0].norm() > 0.0, "{}", raw_r[0]);
+    let r = values(&qr.r(&mut engine, QrGauge::PositiveDiagonal).unwrap())[0];
+    let q = values(
+        &qr.q_columns(&mut engine, 0..1, QrGauge::PositiveDiagonal)
+            .unwrap(),
+    );
+    assert!(r.re.is_finite() && r.re > 0.0 && r.im == 0.0, "{r}");
+    assert!(
+        q.iter().all(|v| v.re.is_finite() && v.im.is_finite()),
+        "{q:?}"
+    );
+    let norm_sqr: f64 = q.iter().map(|v| v.norm_sqr()).sum();
+    assert!((norm_sqr - 1.0).abs() <= 8.0 * T::EPS, "{norm_sqr}");
+
+    // A tiny-normal head below `safmin = MIN_POSITIVE / EPSILON` with a subnormal tail keeps
+    // the tail's contribution instead of falling back to the identity reflector (`q = [1, 0]`).
+    let head = c(min_positive, 0.0);
+    let tail = c(0.75 * min_positive, 0.0);
+    let expected_r = 1.25 * min_positive;
+    let tiny_normal_col = tensor::<T>(&[2, 1], &[head, tail]);
+    let qr = HouseholderQr::factor(&mut engine, &tiny_normal_col).unwrap();
+    let r = values(&qr.r(&mut engine, QrGauge::PositiveDiagonal).unwrap())[0];
+    let q = values(
+        &qr.q_columns(&mut engine, 0..1, QrGauge::PositiveDiagonal)
+            .unwrap(),
+    );
+    assert!(r.re.is_finite() && r.re > 0.0 && r.im == 0.0, "{r}");
+    assert!(
+        (r.re - expected_r).abs() <= 8.0 * T::EPS * expected_r,
+        "{r} vs {expected_r:e}"
+    );
+    assert!((q[0] - c(0.8, 0.0)).norm() <= 8.0 * T::EPS, "{}", q[0]);
+    assert!((q[1] - c(0.6, 0.0)).norm() <= 8.0 * T::EPS, "{}", q[1]);
+}
+
+#[test]
+fn the_positive_gauge_keeps_finite_unit_phases_at_overflow_and_subnormal_scales() {
+    let mut engine = serial();
+
+    // Real `1 x 2` subnormal head: preserved with exact bits (0.17.1 / `3c516ca` cleared to 0).
+    let tiny_f64 = f64::from_bits(1);
+    let a_f64 = tensor::<f64>(&[1, 2], &[c(tiny_f64, 0.0), c(2.0, 0.0)]);
+    let qr_f64 = HouseholderQr::factor(&mut engine, &a_f64).unwrap();
+    for gauge in GAUGES {
+        assert_eq!(
+            values(&qr_f64.r(&mut engine, gauge).unwrap()),
+            [c(tiny_f64, 0.0), c(2.0, 0.0)]
+        );
+        assert_eq!(
+            values(&qr_f64.q_columns(&mut engine, 0..1, gauge).unwrap()),
+            [c(1.0, 0.0)]
+        );
+    }
+    let tiny_f32 = f32::from_bits(1) as f64;
+    let a_f32 = tensor::<f32>(&[1, 2], &[c(tiny_f32, 0.0), c(2.0, 0.0)]);
+    let qr_f32 = HouseholderQr::factor(&mut engine, &a_f32).unwrap();
+    for gauge in GAUGES {
+        assert_eq!(
+            values(&qr_f32.r(&mut engine, gauge).unwrap()),
+            [c(tiny_f32, 0.0), c(2.0, 0.0)]
+        );
+        assert_eq!(
+            values(&qr_f32.q_columns(&mut engine, 0..1, gauge).unwrap()),
+            [c(1.0, 0.0)]
+        );
+    }
+
+    // Complex `1 x 2` overflowing and subnormal diagonals.
+    complex_state_edge::<C>(c(1.5e308, 1.5e308), true);
+    complex_state_edge::<C>(c(tiny_f64, tiny_f64), false);
+    complex_state_edge::<Complex32>(c(3.0e38, 3.0e38), true);
+    complex_state_edge::<Complex32>(c(tiny_f32, tiny_f32), false);
+
+    // `2 x 1` subnormal and tiny-normal-head/subnormal-tail columns (safmin lift).
+    subnormal_and_tiny_columns::<f64>(c(tiny_f64, 0.0), f64::MIN_POSITIVE);
+    subnormal_and_tiny_columns::<f32>(c(tiny_f32, 0.0), f32::MIN_POSITIVE as f64);
+    subnormal_and_tiny_columns::<C>(c(tiny_f64, tiny_f64), f64::MIN_POSITIVE);
+    subnormal_and_tiny_columns::<Complex32>(c(tiny_f32, tiny_f32), f32::MIN_POSITIVE as f64);
 }
