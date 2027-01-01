@@ -11,6 +11,15 @@ publish = false
 # until stage 7 deletes it; keep this crate's rustdoc output distinct.
 name = "tenferro_route_ops"
 
+[features]
+# Non-default dispatch-path counters for non-timed "Count before you time"
+# verification; default/timed builds leave every hot path uninstrumented.
+path-counters = []
+
+[[example]]
+name = "ops_path_counts"
+required-features = ["path-counters"]
+
 [dependencies]
 cbrng = { path = "../cbrng", version = "0.19.0" }
 cpueinsum.workspace = true

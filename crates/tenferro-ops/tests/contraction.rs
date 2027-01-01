@@ -433,6 +433,8 @@ fn contraction_dtypes_report_fresh_output_dtype() {
 #[test]
 fn matmul_compact_fast_key_matches_general_path_across_sizes_alternation_and_threads() {
     let mut e = engine();
+    let general_t_lhs = DotGeneral::new(&[0], &[0], &[], &[]);
+    let general_batched = DotGeneral::new(&[1], &[0], &[2], &[2]);
     for (m, k, n) in [
         (2, 2, 2),
         (3, 3, 3),
@@ -450,13 +452,50 @@ fn matmul_compact_fast_key_matches_general_path_across_sizes_alternation_and_thr
             .collect();
         let a = Tensor::new([m, k], &a_vals).unwrap().into_dyn();
         let b = Tensor::new([k, n], &b_vals).unwrap().into_dyn();
+
+        let stats_before = e.plan_cache().stats();
         let got_mm = apply(&MatMul, &mut e, [&a, &b]).unwrap();
-        let got_dg = apply(&matmul_config(), &mut e, [&a, &b]).unwrap();
+        let stats_after_mm = e.plan_cache().stats();
+        assert_eq!(
+            stats_after_mm.cached,
+            stats_before.cached + 1,
+            "({m},{k},{n}) compact MatMul should cache a MatMulKey"
+        );
+        assert_eq!(stats_after_mm.misses, stats_before.misses + 1);
+
+        // `DotGeneral([0], [0], [], [])` on `[&a.t(), &b]` has non-matmul axes
+        // so it always routes through `run_general_contraction` and caches a
+        // distinct `ContractionKey`.
+        let a_t = a.t();
+        let got_general = apply(&general_t_lhs, &mut e, [&a_t, &b]).unwrap();
+        let stats_after_general = e.plan_cache().stats();
+        assert_eq!(
+            stats_after_general.cached,
+            stats_before.cached + 2,
+            "({m},{k},{n}) general DotGeneral must cache a distinct ContractionKey"
+        );
+        assert_eq!(stats_after_general.misses, stats_before.misses + 2);
+
+        // Explicit size-1 batch axis also routes through `run_general_contraction`
+        // with its own `ContractionKey`.
+        let a_batched = Tensor::new([m, k, 1], &a_vals).unwrap().into_dyn();
+        let b_batched = Tensor::new([k, n, 1], &b_vals).unwrap().into_dyn();
+        let got_batched = apply(&general_batched, &mut e, [&a_batched, &b_batched]).unwrap();
+        let stats_after_batched = e.plan_cache().stats();
+        assert_eq!(
+            stats_after_batched.cached,
+            stats_before.cached + 3,
+            "({m},{k},{n}) batched DotGeneral must cache a distinct ContractionKey"
+        );
+        assert_eq!(stats_after_batched.misses, stats_before.misses + 3);
+
         let mm = logical::<f64>(&got_mm);
-        let dg = logical::<f64>(&got_dg);
+        let gen = logical::<f64>(&got_general);
+        let bat = logical::<f64>(&got_batched);
         assert_eq!(mm.len(), m * n);
-        for (i, (&x, &y)) in mm.iter().zip(&dg).enumerate() {
-            assert_eq!(x.to_bits(), y.to_bits(), "({m},{k},{n}) idx={i}");
+        for (i, ((&x, &y), &z)) in mm.iter().zip(&gen).zip(&bat).enumerate() {
+            assert_eq!(x.to_bits(), y.to_bits(), "general_t ({m},{k},{n}) idx={i}");
+            assert_eq!(x.to_bits(), z.to_bits(), "batched ({m},{k},{n}) idx={i}");
         }
         // Verify numerical values against column-major reference product.
         for col in 0..n {
@@ -468,6 +507,36 @@ fn matmul_compact_fast_key_matches_general_path_across_sizes_alternation_and_thr
                 assert!((mm[row + m * col] - acc).abs() < 1e-11);
             }
         }
+    }
+
+    // Padded non-contiguous operand under `MatMul` also routes to
+    // `run_general_contraction` with a distinct `ContractionKey`.
+    let a4_vals: Vec<f64> = (0..16).map(|i| (i as f64) * 0.5 - 1.0).collect();
+    let b4_vals: Vec<f64> = (0..16).map(|i| (i as f64) * 0.25 + 0.5).collect();
+    let a4 = Tensor::new([4, 4], &a4_vals).unwrap().into_dyn();
+    let b4 = Tensor::new([4, 4], &b4_vals).unwrap().into_dyn();
+    let mut padded_buf = Vec::with_capacity(20);
+    for col in 0..4 {
+        padded_buf.extend_from_slice(&a4_vals[col * 4..(col + 1) * 4]);
+        padded_buf.push(999.0);
+    }
+    let a4_padded =
+        Tensor::from_host_buffer(Layout::new(&[4, 4], &[1, 5], 0).unwrap(), padded_buf.into())
+            .ok()
+            .unwrap()
+            .into_dyn();
+    let mut pad_e = engine();
+    let compact_out = apply(&MatMul, &mut pad_e, [&a4, &b4]).unwrap();
+    assert_eq!(pad_e.plan_cache().stats().cached, 1);
+    let padded_out = apply(&MatMul, &mut pad_e, [&a4_padded, &b4]).unwrap();
+    assert_eq!(pad_e.plan_cache().stats().cached, 2);
+    assert_eq!(pad_e.plan_cache().stats().misses, 2);
+    for (i, (&x, y)) in logical::<f64>(&compact_out)
+        .iter()
+        .zip(logical::<f64>(&padded_out))
+        .enumerate()
+    {
+        assert_eq!(x.to_bits(), y.to_bits(), "padded 4x4 idx={i}");
     }
 
     // Alternating 2x2 and 3x2 shapes cache two compact keys and hit on repeat.

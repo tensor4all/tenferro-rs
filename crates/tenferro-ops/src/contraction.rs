@@ -622,6 +622,7 @@ fn run_contraction<O: Op>(op: &O, axes: Axes<'_>, call: Call<'_>) -> Result<(), 
         axes,
         budget,
     ) {
+        crate::path_counters::record_matmul_compact_key();
         return match dtype {
             ContractDType::F32 => run_compact_typed::<f32>(&mut e, key, lhs_view, rhs_view, target),
             ContractDType::F64 => run_compact_typed::<f64>(&mut e, key, lhs_view, rhs_view, target),
@@ -633,6 +634,7 @@ fn run_contraction<O: Op>(op: &O, axes: Axes<'_>, call: Call<'_>) -> Result<(), 
             }
         };
     }
+    crate::path_counters::record_contraction_general_key();
     run_general_contraction(
         &mut e, dtype, lhs_view, lhs_conj, rhs_view, rhs_conj, target, axes, budget,
     )

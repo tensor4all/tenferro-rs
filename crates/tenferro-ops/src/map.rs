@@ -859,8 +859,9 @@ fn integer_zero_div(op: &'static str) -> Error {
 
 /// Element count up to which contiguous equal-extent `Map` calls run a direct
 /// slice loop without building strided views or minting a 200-byte `Exec` token.
-/// Measured on Ryzen AI 9 HX 470: direct loop beats `strided_kernel` overhead
-/// through `n = 1024`, while larger, strided, broadcast, or threaded calls keep
+/// Measured on Ryzen AI 9 HX 470: the direct loop beats `strided_kernel`
+/// overhead through `n = 1024`, while larger calls (including threaded calls
+/// above `DIRECT_LIMIT`) and strided or broadcast calls stay on
 /// `strided_kernel` for runtime SIMD dispatch and multi-threaded execution.
 const DIRECT_LIMIT: usize = 1024;
 
@@ -890,6 +891,7 @@ where
     F: Fn(T) -> O + Send + Sync,
 {
     if is_direct_target(y) && is_direct_operand(input, y) {
+        crate::path_counters::record_map_direct();
         let guard = input.map()?;
         let src = guard.host::<T>()?.data();
         return write_contiguous_target::<O>(y, |dst| {
@@ -916,6 +918,7 @@ where
     O: Element + KernelStorageElement,
     F: Fn(T) -> O + Send + Sync,
 {
+    crate::path_counters::record_map_strided();
     with_host_exec(e, |exec| {
         let out_dims = Buf::from_slice(y.layout().dims());
         let guard = input.map()?;
@@ -966,6 +969,7 @@ where
     F: Fn(A, B) -> O + Send + Sync,
 {
     if is_direct_target(y) && is_direct_operand(a, y) && is_direct_operand(b, y) {
+        crate::path_counters::record_map_direct();
         let ga = a.map()?;
         let gb = b.map()?;
         let sa = ga.host::<A>()?.data();
@@ -997,6 +1001,7 @@ where
     O: Element + KernelStorageElement,
     F: Fn(A, B) -> O + Send + Sync,
 {
+    crate::path_counters::record_map_strided();
     with_host_exec(e, |exec| {
         let out_dims = Buf::from_slice(y.layout().dims());
         let ga = a.map()?;
@@ -1076,6 +1081,7 @@ where
         && is_direct_operand(b, y)
         && is_direct_operand(c, y)
     {
+        crate::path_counters::record_map_direct();
         let ga = a.map()?;
         let gb = b.map()?;
         let gc = c.map()?;
@@ -1112,6 +1118,7 @@ where
     O: Element + KernelStorageElement,
     F: Fn(A, B, C) -> O + Send + Sync,
 {
+    crate::path_counters::record_map_strided();
     with_host_exec(e, |exec| {
         let out_dims = Buf::from_slice(y.layout().dims());
         let ga = a.map()?;
@@ -1227,6 +1234,7 @@ where
     F: Fn(T) -> T + Send + Sync,
 {
     if is_direct_target(y) && is_direct_operand(input, y) {
+        crate::path_counters::record_map_direct();
         let guard = input.map()?;
         let src = guard.host::<T>()?.data();
         return write_contiguous_target::<T>(y, |dst| {
@@ -1238,6 +1246,7 @@ where
             }
         });
     }
+    crate::path_counters::record_map_strided();
     with_host_exec(e, |exec| {
         let out_dims = Buf::from_slice(y.layout().dims());
         let guard = input.map()?;
@@ -1403,7 +1412,9 @@ fn check_integer_divisor_nonzero<T: Element + KernelStorageElement + Zero + Part
     } else {
         "rem"
     };
-    if b.layout().dims().is_empty() || is_direct_operand(b, y) {
+    if b.layout().dims().is_empty()
+        || (is_direct_operand(b, y) && b.layout().span().len() <= DIRECT_LIMIT)
+    {
         let gb = b.map()?;
         let data = gb.host::<T>()?.data();
         if data.contains(&T::zero()) {
@@ -1417,17 +1428,6 @@ fn check_integer_divisor_nonzero<T: Element + KernelStorageElement + Zero + Part
         let vb = gb.host::<T>()?;
         let sb = OperandSpec::from_view(&vb, out_dims.as_slice())?;
         let sb = sb.strided_view()?;
-        let scalar_zero = if vb.dims().is_empty() {
-            StridedView::<T>::new(vb.data(), vb.dims(), vb.strides(), vb.offset())
-                .map_err(map_strided)?
-                .get(&[])
-                == T::zero()
-        } else {
-            false
-        };
-        if scalar_zero {
-            return Ok(true);
-        }
         strided_kernel::reduce(
             &sb,
             |value: T| value == T::zero(),
@@ -1692,7 +1692,9 @@ fn check_integer_exponent_nonnegative<T: Element + KernelStorageElement + PowEle
     b: View<'_>,
     y: &Target<'_>,
 ) -> Result<(), Error> {
-    if b.layout().dims().is_empty() || is_direct_operand(b, y) {
+    if b.layout().dims().is_empty()
+        || (is_direct_operand(b, y) && b.layout().span().len() <= DIRECT_LIMIT)
+    {
         let gb = b.map()?;
         let data = gb.host::<T>()?.data();
         if data.iter().any(|&v| PowElem::is_negative_exponent(v)) {
@@ -1706,18 +1708,6 @@ fn check_integer_exponent_nonnegative<T: Element + KernelStorageElement + PowEle
         let vb = gb.host::<T>()?;
         let sb = OperandSpec::from_view(&vb, out_dims.as_slice())?;
         let sb = sb.strided_view()?;
-        let scalar_negative = if vb.dims().is_empty() {
-            PowElem::is_negative_exponent(
-                StridedView::<T>::new(vb.data(), vb.dims(), vb.strides(), vb.offset())
-                    .map_err(map_strided)?
-                    .get(&[]),
-            )
-        } else {
-            false
-        };
-        if scalar_negative {
-            return Ok(true);
-        }
         strided_kernel::reduce(
             &sb,
             |value: T| PowElem::is_negative_exponent(value),

@@ -4,6 +4,7 @@ use common::{layouts, logical, padded};
 use num_complex::{Complex32, Complex64};
 use std::slice::from_mut;
 use tenferro_core::{
+    layout::Layout,
     op::{apply, run_into, run_into_with_modes, Error, Input},
     target::{Coeff, TargetMode},
     tensor::{DType, Tensor},
@@ -730,21 +731,10 @@ fn direct_and_strided_paths_are_bit_identical_on_special_floats_and_long_arrays(
         -f64::MIN_POSITIVE / 2.0,
     ];
 
-    // Small direct path (n = 8) and large strided_kernel path (n = 2048).
-    for repeat in [1usize, 256] {
-        let a_vals: Vec<f64> = specials
-            .iter()
-            .copied()
-            .cycle()
-            .take(specials.len() * repeat)
-            .collect();
-        let b_vals: Vec<f64> = rhs_specials
-            .iter()
-            .copied()
-            .cycle()
-            .take(rhs_specials.len() * repeat)
-            .collect();
-        let n = a_vals.len();
+    // Direct path (n = 8, 1024 boundary) and strided_kernel path (n = 1025 boundary, 2048).
+    for n in [8usize, 1024, 1025, 2048] {
+        let a_vals: Vec<f64> = specials.iter().copied().cycle().take(n).collect();
+        let b_vals: Vec<f64> = rhs_specials.iter().copied().cycle().take(n).collect();
         let a = Tensor::new([n], &a_vals).unwrap().into_dyn();
         let b = Tensor::new([n], &b_vals).unwrap().into_dyn();
 
@@ -777,13 +767,125 @@ fn direct_and_strided_paths_are_bit_identical_on_special_floats_and_long_arrays(
         }
     }
 
-    // Contiguous nonzero-offset sliced input and caller destination.
-    let base = Tensor::new([6], &[10.0_f64, 20.0, 30.0, 40.0, 50.0, 60.0])
-        .unwrap()
-        .into_dyn();
-    let sliced = base.slice(0, 2..6, 1).unwrap();
-    let out = apply(&Map::unary(UnaryOp::Neg), &mut e, [&sliced]).unwrap();
-    assert_eq!(logical::<f64>(&out), [-30.0, -40.0, -50.0, -60.0]);
+    // Contiguous nonzero-offset sliced input with fresh output and caller destinations
+    // (both compact and nonzero-offset contiguous).
+    let base_a = Tensor::new(
+        [6],
+        &[
+            10.0_f64,
+            20.0,
+            -0.0,
+            40.0,
+            f64::NEG_INFINITY,
+            f64::MIN_POSITIVE / 2.0,
+        ],
+    )
+    .unwrap()
+    .into_dyn();
+    let base_b = Tensor::new(
+        [6],
+        &[1.0_f64, 2.0, -0.0, -15.5, 1.0, f64::MIN_POSITIVE / 2.0],
+    )
+    .unwrap()
+    .into_dyn();
+    let sliced_a = base_a.slice(0, 2..6, 1).unwrap();
+    let sliced_b = base_b.slice(0, 2..6, 1).unwrap();
+    let expected_neg = [0.0_f64, -40.0, f64::INFINITY, -(f64::MIN_POSITIVE / 2.0)];
+    let expected_add = [-0.0_f64, 24.5, f64::NEG_INFINITY, f64::MIN_POSITIVE];
+
+    let out_neg = apply(&Map::unary(UnaryOp::Neg), &mut e, [&sliced_a]).unwrap();
+    for (i, (&got, &want)) in logical::<f64>(&out_neg)
+        .iter()
+        .zip(&expected_neg)
+        .enumerate()
+    {
+        assert_eq!(got.to_bits(), want.to_bits(), "sliced fresh neg idx={i}");
+    }
+
+    let mut compact_neg = Tensor::new([4], &[999.0_f64; 4]).unwrap().into_dyn();
+    run_into(
+        &Map::unary(UnaryOp::Neg),
+        &mut e,
+        [&sliced_a],
+        from_mut(&mut compact_neg),
+    )
+    .unwrap();
+    for (i, (&got, &want)) in logical::<f64>(&compact_neg)
+        .iter()
+        .zip(&expected_neg)
+        .enumerate()
+    {
+        assert_eq!(
+            got.to_bits(),
+            want.to_bits(),
+            "compact run_into neg idx={i}"
+        );
+    }
+
+    let mut compact_add = Tensor::new([4], &[999.0_f64; 4]).unwrap().into_dyn();
+    run_into(
+        &Map::binary(BinaryOp::Add),
+        &mut e,
+        [&sliced_a, &sliced_b],
+        from_mut(&mut compact_add),
+    )
+    .unwrap();
+    for (i, (&got, &want)) in logical::<f64>(&compact_add)
+        .iter()
+        .zip(&expected_add)
+        .enumerate()
+    {
+        assert_eq!(
+            got.to_bits(),
+            want.to_bits(),
+            "compact run_into add idx={i}"
+        );
+    }
+
+    let offset_layout = Layout::new(&[4], &[1], 2).unwrap();
+    let mut offset_neg = Tensor::from_host_buffer(
+        offset_layout.clone(),
+        vec![77.0_f64, 88.0, 1.0, 2.0, 3.0, 4.0, 99.0].into(),
+    )
+    .ok()
+    .unwrap()
+    .into_dyn();
+    run_into(
+        &Map::unary(UnaryOp::Neg),
+        &mut e,
+        [&sliced_a],
+        from_mut(&mut offset_neg),
+    )
+    .unwrap();
+    for (i, (&got, &want)) in logical::<f64>(&offset_neg)
+        .iter()
+        .zip(&expected_neg)
+        .enumerate()
+    {
+        assert_eq!(got.to_bits(), want.to_bits(), "offset run_into neg idx={i}");
+    }
+
+    let mut offset_add = Tensor::from_host_buffer(
+        offset_layout,
+        vec![77.0_f64, 88.0, 1.0, 2.0, 3.0, 4.0, 99.0].into(),
+    )
+    .ok()
+    .unwrap()
+    .into_dyn();
+    run_into(
+        &Map::binary(BinaryOp::Add),
+        &mut e,
+        [&sliced_a, &sliced_b],
+        from_mut(&mut offset_add),
+    )
+    .unwrap();
+    for (i, (&got, &want)) in logical::<f64>(&offset_add)
+        .iter()
+        .zip(&expected_add)
+        .enumerate()
+    {
+        assert_eq!(got.to_bits(), want.to_bits(), "offset run_into add idx={i}");
+    }
 
     // Broadcast empty output with a zero in a broadcast divisor is allowed.
     let empty = Tensor::new([0, 2], &[] as &[i32]).unwrap().into_dyn();
