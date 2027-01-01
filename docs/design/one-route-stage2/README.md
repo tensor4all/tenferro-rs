@@ -88,7 +88,7 @@ is added to this ledger with the same rule.
 | `cpu/fft` and `cpu/einsum` family rows | 6 | Family crates in `tenferro-sci-rs` |
 | GPU rows (not in the CPU baseline) | 5 | GPU breadth |
 
-What was still open at the end of stage 2 is in the [closing work log](../../worklogs/2027-01-01-one-route-stage2-closing.md#deferred-rows).
+What was still open at the end of stage 2 is in the [closing work log](../../worklogs/2027-01-01-one-route-stage2-closing.md#deferred-rows). The paired-harness rows frozen at the end of stage 2, including the `Eigh`, `MatMul` and conjugated `DotGeneral` families added on #3453, are in the [T14 row list](../../worklogs/2027-01-01-one-route-stage2-t14-frozen-rows.md).
 
 ### Intervening main changes since the base commit
 

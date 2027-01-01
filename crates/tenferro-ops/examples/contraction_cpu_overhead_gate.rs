@@ -14,12 +14,18 @@
 //!   median)`; otherwise the gate reports INVALID, never PASS.
 //! - Both arms take their input through `black_box`.
 //! - Gate at n = 2: median(ours - bare) <= 60 ns.
+//! - Additional rows (reported only) cover `MatMul` (400x12)(12x4) in `f64`
+//!   and `c64` with 1, 8 and 64 shapes in turn, and `DotGeneral` `A^H B` with
+//!   a conjugated `A` at A 400x12, B 400x4 and A 400x60, B 400x60 (`c64`),
+//!   each at 1, 2 and 4 threads. Their bare arm is colmat directly
+//!   (`matmul_with_conj_uninit`), with `Conj::Yes` on `A` for `A^H B`.
 
 use cpueinsum::tcontract::api::{
     DType as ContractDType, DotGeneral as ContractDotGeneral, LayoutSpec, OperandSpec, Problem,
 };
 use cpueinsum::tcontract::{FaerLimit, PlanConfig, SliceAccumulationSource};
 use cpueinsum::{BinaryPlan, Exec as ContractExec};
+use num_complex::Complex64;
 use std::{
     alloc::{GlobalAlloc, Layout as AllocLayout, System},
     hint::black_box,
@@ -27,9 +33,16 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
     time::Instant,
 };
-use tenferro_core::{op::apply, tensor::Tensor};
-use tenferro_cpu::one_route::serial;
-use tenferro_route_ops::MatMul;
+use tenferro_core::{
+    op::{apply, Input},
+    tensor::Tensor,
+};
+use tenferro_cpu::faer::{
+    linalg::matmul::matmul_with_conj_uninit, Conj, MatRef, MatUninitMut, Par,
+};
+use tenferro_cpu::one_route::{engine, serial};
+use tenferro_cpu::threadteam;
+use tenferro_route_ops::{DotGeneral, MatMul};
 
 struct CountingAlloc;
 static ALLOCS: AtomicUsize = AtomicUsize::new(0);
@@ -100,6 +113,240 @@ fn ours_call(op: &MatMul, engine: &mut tenferro_core::engine::Engine, a: &Tensor
 fn median(values: &mut [f64]) -> f64 {
     values.sort_by(|a, b| a.partial_cmp(b).unwrap());
     values[values.len() / 2]
+}
+
+fn route_engine(threads: usize) -> tenferro_core::engine::Engine {
+    if threads == 1 {
+        serial()
+    } else {
+        let pool = threadteam::Pool::builder()
+            .threads(threads)
+            .thread_name(move |i| format!("gate-route-{threads}-{i}"))
+            .build()
+            .expect("pool");
+        engine(pool)
+    }
+}
+
+fn colmat_team(threads: usize) -> Option<threadteam::Team> {
+    if threads == 1 {
+        None
+    } else {
+        let pool = threadteam::Pool::builder()
+            .threads(threads)
+            .thread_name(move |i| format!("gate-bare-{threads}-{i}"))
+            .build()
+            .expect("pool");
+        Some(pool.into_team(threads).expect("team"))
+    }
+}
+
+fn time_cycle(reps: usize, shapes: usize, f: &mut dyn FnMut(usize)) -> f64 {
+    let start = Instant::now();
+    for i in 0..reps {
+        f(i % shapes);
+    }
+    start.elapsed().as_nanos() as f64 / reps as f64
+}
+
+fn measure_dense(
+    name: &str,
+    limit: Option<f64>,
+    base_reps: usize,
+    shapes: usize,
+    ours: &mut dyn FnMut(usize),
+    bare: &mut dyn FnMut(usize),
+) -> String {
+    let reps = if shapes == 1 {
+        base_reps
+    } else {
+        shapes * ((base_reps / shapes).max(2))
+    };
+    for i in 0..(shapes * 2).max(20) {
+        ours(i % shapes);
+        bare(i % shapes);
+    }
+    let blocks = 30usize;
+    let (mut ours_v, mut bare_v, mut aa_a, mut aa_b) = (
+        Vec::with_capacity(blocks),
+        Vec::with_capacity(blocks),
+        Vec::with_capacity(blocks),
+        Vec::with_capacity(blocks),
+    );
+    for block in 0..blocks {
+        let (a, b) = if block % 2 == 0 {
+            let a = time_cycle(reps, shapes, ours);
+            (a, time_cycle(reps, shapes, bare))
+        } else {
+            let b = time_cycle(reps, shapes, bare);
+            (time_cycle(reps, shapes, ours), b)
+        };
+        let c = time_cycle(reps, shapes, bare);
+        let d = time_cycle(reps, shapes, bare);
+        println!(
+            "RAW {name} block={block} ours_ns={a:.2} bare_ns={b:.2} control_a_ns={c:.2} control_b_ns={d:.2}"
+        );
+        ours_v.push(a);
+        bare_v.push(b);
+        aa_a.push(c);
+        aa_b.push(d);
+    }
+    let mut diffs: Vec<f64> = ours_v.iter().zip(&bare_v).map(|(a, b)| a - b).collect();
+    let diff_median = median(&mut diffs);
+    let mut aa_diffs: Vec<f64> = aa_a.iter().zip(&aa_b).map(|(a, b)| (a - b).abs()).collect();
+    let aa_median_abs = median(&mut aa_diffs);
+    let mut bare_copy = bare_v.clone();
+    let bare_median = median(&mut bare_copy);
+    let mut ours_copy = ours_v.clone();
+    let ours_median = median(&mut ours_copy);
+    let validity = (bare_median * 0.10).max(5.0);
+    let valid = aa_median_abs <= validity;
+
+    let samples = 20usize;
+    ALLOCS.store(0, Ordering::Relaxed);
+    for i in 0..samples {
+        ours(i % shapes);
+    }
+    let ours_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / samples as f64;
+    ALLOCS.store(0, Ordering::Relaxed);
+    for i in 0..samples {
+        bare(i % shapes);
+    }
+    let bare_alloc = ALLOCS.load(Ordering::Relaxed) as f64 / samples as f64;
+    let gate = match limit {
+        None => "REPORT",
+        Some(_) if !valid => "INVALID",
+        Some(limit) if diff_median <= limit => "PASS",
+        Some(_) => "FAIL",
+    };
+    format!(
+        "SUMMARY {name} reps={reps} blocks={blocks} ours_median_ns={ours_median:.2} bare_median_ns={bare_median:.2} diff_median_ns={diff_median:.2} aa_median_abs_ns={aa_median_abs:.2} aa_limit_ns={validity:.2} valid={valid} ours_alloc_per_call={ours_alloc:.2} bare_alloc_per_call={bare_alloc:.2} gate={gate}"
+    )
+}
+
+macro_rules! bare_gemm {
+    ($ty:ty, $one:expr, $conj:expr, $dst_m:expr, $dst_n:expr, $lhs:expr, $rhs:expr, $token:expr) => {{
+        if let Some(token) = $token.as_mut() {
+            token
+                .team(|team| {
+                    let mut out = vec![MaybeUninit::<$ty>::uninit(); $dst_m * $dst_n];
+                    let dst = MatUninitMut::from_column_major_slice_mut(&mut out, $dst_m, $dst_n);
+                    let lhs = $lhs;
+                    let rhs = $rhs;
+                    let _ = matmul_with_conj_uninit(
+                        dst,
+                        lhs,
+                        $conj,
+                        rhs,
+                        Conj::No,
+                        $one,
+                        Par::Team(team),
+                    );
+                    black_box(out);
+                })
+                .unwrap();
+        } else {
+            let mut out = vec![MaybeUninit::<$ty>::uninit(); $dst_m * $dst_n];
+            let dst = MatUninitMut::from_column_major_slice_mut(&mut out, $dst_m, $dst_n);
+            let lhs = $lhs;
+            let rhs = $rhs;
+            let _ = matmul_with_conj_uninit(dst, lhs, $conj, rhs, Conj::No, $one, Par::Seq);
+            black_box(out);
+        }
+    }};
+}
+
+fn make_f64(rows: usize, cols: usize, salt: f64) -> (Vec<f64>, Tensor) {
+    let values: Vec<f64> = (0..rows * cols)
+        .map(|i| ((i * 7 + 3) % 13) as f64 * 0.25 + salt)
+        .collect();
+    let tensor: Tensor = Tensor::new([rows, cols], &values).unwrap().cast().unwrap();
+    (values, tensor)
+}
+
+fn make_c64(rows: usize, cols: usize, salt: f64) -> (Vec<Complex64>, Tensor) {
+    let values: Vec<Complex64> = (0..rows * cols)
+        .map(|i| {
+            Complex64::new(
+                ((i * 7 + 3) % 13) as f64 * 0.25 + salt,
+                ((i * 5 + 1) % 11) as f64 * 0.125 - 0.25,
+            )
+        })
+        .collect();
+    let tensor: Tensor = Tensor::new([rows, cols], &values).unwrap().cast().unwrap();
+    (values, tensor)
+}
+
+macro_rules! run_matmul_rows {
+    ($rows:ident, $ty:ty, $dtype:expr, $one:expr, $make:ident, $threads:expr, $engine:ident, $token:ident) => {{
+        let op = MatMul;
+        for shape_count in [1usize, 8, 64] {
+            let shapes: Vec<(Vec<$ty>, Tensor, Vec<$ty>, Tensor)> = (0..shape_count)
+                .map(|s| {
+                    let m = 400 + s;
+                    let (av, a) = $make(m, 12, 0.5 + 0.01 * s as f64);
+                    let (bv, b) = $make(12, 4, 0.75 + 0.01 * s as f64);
+                    (av, a, bv, b)
+                })
+                .collect();
+            $engine.clear_caches();
+            let mut ours = |idx: usize| {
+                let (_, a, _, b) = &shapes[idx];
+                let out = apply(&op, &mut $engine, [Input::from(a), Input::from(b)]).unwrap();
+                black_box(out);
+            };
+            let mut bare = |idx: usize| {
+                let (av, _, bv, _) = &shapes[idx];
+                let m = 400 + idx;
+                let lhs = MatRef::from_column_major_slice(black_box(av), m, 12);
+                let rhs = MatRef::from_column_major_slice(black_box(bv), 12, 4);
+                bare_gemm!($ty, $one, Conj::No, m, 4, lhs, rhs, $token);
+            };
+            $rows.push(measure_dense(
+                &format!(
+                    "matmul m=400 k=12 n=4 dtype={} shapes={} threads={}",
+                    $dtype, shape_count, $threads
+                ),
+                None,
+                100,
+                shape_count,
+                &mut ours,
+                &mut bare,
+            ));
+        }
+    }};
+}
+
+macro_rules! run_dot_rows {
+    ($rows:ident, $ty:ty, $dtype:expr, $one:expr, $make:ident, $threads:expr, $engine:ident, $token:ident) => {{
+        let op = DotGeneral::new(&[0], &[0], &[], &[]);
+        for (m, k, n) in [(400usize, 12usize, 4usize), (400, 60, 60)] {
+            let (av, a) = $make(m, k, 0.5);
+            let (bv, b) = $make(m, n, 0.75);
+            $engine.clear_caches();
+            let mut ours = |_idx: usize| {
+                let out =
+                    apply(&op, &mut $engine, [Input::from(&a).conj(), Input::from(&b)]).unwrap();
+                black_box(out);
+            };
+            let mut bare = |_idx: usize| {
+                let lhs = MatRef::from_column_major_slice(black_box(&av), m, k).transpose();
+                let rhs = MatRef::from_column_major_slice(black_box(&bv), m, n);
+                bare_gemm!($ty, $one, Conj::Yes, k, n, lhs, rhs, $token);
+            };
+            $rows.push(measure_dense(
+                &format!(
+                    "dot_general A^H B A={}x{} B={}x{} dtype={} threads={}",
+                    m, k, m, n, $dtype, $threads
+                ),
+                None,
+                100,
+                1,
+                &mut ours,
+                &mut bare,
+            ));
+        }
+    }};
 }
 
 fn main() {
@@ -205,4 +452,35 @@ fn main() {
     println!(
         "SUMMARY length={n} reps={reps} blocks={blocks} ours_median_ns={ours_median:.2} bare_median_ns={bare_median:.2} diff_median_ns={diff_median:.2} aa_median_abs_ns={aa_median_abs:.2} aa_limit_ns={validity:.2} valid={valid} ours_alloc_per_call={ours_alloc:.2} bare_alloc_per_call={bare_alloc:.2} gate={gate}"
     );
+    let mut rows = Vec::new();
+    for threads in [1usize, 2, 4] {
+        let mut engine = route_engine(threads);
+        let mut team = colmat_team(threads);
+        let mut token = team.as_mut().map(|team| team.exec_mut(threads));
+        run_matmul_rows!(rows, f64, "f64", 1.0_f64, make_f64, threads, engine, token);
+        run_matmul_rows!(
+            rows,
+            Complex64,
+            "c64",
+            Complex64::new(1.0, 0.0),
+            make_c64,
+            threads,
+            engine,
+            token
+        );
+        run_dot_rows!(
+            rows,
+            Complex64,
+            "c64",
+            Complex64::new(1.0, 0.0),
+            make_c64,
+            threads,
+            engine,
+            token
+        );
+    }
+    println!("DECISION");
+    for row in rows {
+        println!("{row}");
+    }
 }
