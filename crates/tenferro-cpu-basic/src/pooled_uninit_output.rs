@@ -218,15 +218,16 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
         let bytes = storage.as_bytes_mut();
         let len = bytes.len();
         let page = crate::buffer_pool::page_size();
+        assert!(page > 0, "OS page size must be positive");
         let base_addr = bytes.as_mut_ptr() as usize;
-        let first_page = base_addr & !(page - 1);
-        let end_addr = base_addr.saturating_add(len);
-        let last_page = end_addr.saturating_add(page - 1) & !(page - 1);
-        let pages = last_page.saturating_sub(first_page) / page;
+        let offset_in_page = base_addr % page;
+        let pages = len
+            .checked_add(offset_in_page)
+            .expect("allocation span exceeds address space")
+            .div_ceil(page);
         if pages == 0 {
             return;
         }
-        let offset_in_page = base_addr - first_page;
         #[derive(Clone, Copy)]
         struct SyncPtr(*mut MaybeUninit<u8>);
         // SAFETY: the pages are partitioned across the tasks; each task writes
@@ -248,7 +249,7 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
                     let offset = if page_index == 0 {
                         0
                     } else {
-                        page_index * page - offset_in_page
+                        page_index.checked_mul(page).expect("page offset overflow") - offset_in_page
                     };
                     // SAFETY: `offset < len` for every page in `0..pages`, and
                     // each offset belongs to exactly one task's range.
