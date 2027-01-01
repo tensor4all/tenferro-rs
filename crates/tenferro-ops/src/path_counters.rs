@@ -6,7 +6,7 @@
 #[cfg(feature = "path-counters")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Snapshot of dispatch path counts across one-route host ops.
+/// Snapshot of `Map` and contraction dispatch path counts.
 ///
 /// # Examples
 ///
@@ -27,6 +27,29 @@ pub struct PathCounts {
     pub matmul_compact_key: u64,
     /// Contraction calls dispatched through the general `ContractionKey` path.
     pub contraction_general_key: u64,
+    /// `Softmax` op/kernel entries executed on the host path.
+    pub softmax: u64,
+    /// `NegSoftmaxTanh` op/kernel entries executed through the fused native CPU kernel.
+    pub neg_softmax_tanh: u64,
+}
+
+/// Snapshot of dispatch path counts for `Reduce`, `Slice`, `Reshape`, `Softmax`,
+/// and `Norm`.
+///
+/// Kept separate from [`PathCounts`] so existing `PathCounts` struct literals
+/// and patterns remain unchanged.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_route_ops::path_counters::{ops_snapshot, reset};
+///
+/// reset();
+/// assert_eq!(ops_snapshot().reduce_cached_plan, 0);
+/// ```
+#[cfg(feature = "path-counters")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OpsPathCounts {
     /// `Reduce` calls dispatched through the compact cached `ErasedReducePlan` path.
     pub reduce_cached_plan: u64,
     /// `Reduce` calls executed on the general fallback path.
@@ -47,10 +70,6 @@ pub struct PathCounts {
     pub norm_direct: u64,
     /// `Norm` calls executed on the general fallback path (affine/strided/high-rank).
     pub norm_fallback: u64,
-    /// `Softmax` op/kernel entries executed on the host path.
-    pub softmax: u64,
-    /// `NegSoftmaxTanh` op/kernel entries executed through the fused native CPU kernel.
-    pub neg_softmax_tanh: u64,
 }
 
 #[cfg(feature = "path-counters")]
@@ -134,6 +153,26 @@ pub fn snapshot() -> PathCounts {
         map_strided: MAP_STRIDED.load(Ordering::Relaxed),
         matmul_compact_key: MATMUL_COMPACT_KEY.load(Ordering::Relaxed),
         contraction_general_key: CONTRACTION_GENERAL_KEY.load(Ordering::Relaxed),
+        softmax: SOFTMAX.load(Ordering::Relaxed),
+        neg_softmax_tanh: NEG_SOFTMAX_TANH.load(Ordering::Relaxed),
+    }
+}
+
+/// Returns a snapshot of the `Reduce`, `Slice`, `Reshape`, `Softmax`, and
+/// `Norm` dispatch path counters.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_route_ops::path_counters::{ops_snapshot, reset};
+///
+/// reset();
+/// let counts = ops_snapshot();
+/// assert_eq!(counts.slice_cached_plan, 0);
+/// ```
+#[cfg(feature = "path-counters")]
+pub fn ops_snapshot() -> OpsPathCounts {
+    OpsPathCounts {
         reduce_cached_plan: REDUCE_CACHED_PLAN.load(Ordering::Relaxed),
         reduce_fallback: REDUCE_FALLBACK.load(Ordering::Relaxed),
         slice_cached_plan: SLICE_CACHED_PLAN.load(Ordering::Relaxed),
@@ -144,8 +183,6 @@ pub fn snapshot() -> PathCounts {
         softmax_fallback: SOFTMAX_FALLBACK.load(Ordering::Relaxed),
         norm_direct: NORM_DIRECT.load(Ordering::Relaxed),
         norm_fallback: NORM_FALLBACK.load(Ordering::Relaxed),
-        softmax: SOFTMAX.load(Ordering::Relaxed),
-        neg_softmax_tanh: NEG_SOFTMAX_TANH.load(Ordering::Relaxed),
     }
 }
 

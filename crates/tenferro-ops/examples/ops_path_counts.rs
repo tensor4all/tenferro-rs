@@ -15,7 +15,7 @@
 use tenferro_core::{layout::Layout, op::apply, tensor::Tensor};
 use tenferro_cpu::one_route::serial;
 use tenferro_route_ops::{
-    path_counters::{reset, snapshot},
+    path_counters::{ops_snapshot, reset, snapshot},
     BinaryOp, DotGeneral, Map, MatMul, Norm, Reduce, ReduceKind, Reshape, Slice, Softmax, UnaryOp,
 };
 
@@ -179,7 +179,7 @@ fn count_reduce_row(
     for _ in 0..measured {
         run_once(&mut engine);
     }
-    let c = snapshot();
+    let c = ops_snapshot();
     let total_stats = engine.plan_cache().stats();
     assert_eq!(c.reduce_cached_plan + c.reduce_fallback, total);
     if expect_cached {
@@ -231,7 +231,7 @@ fn count_slice_row(
     for _ in 0..measured {
         run_once(&mut engine);
     }
-    let c = snapshot();
+    let c = ops_snapshot();
     let total_stats = engine.plan_cache().stats();
     assert_eq!(c.slice_cached_plan + c.slice_fallback, total);
     match expected_mode {
@@ -633,7 +633,7 @@ fn main() {
             calls,
             expect_fast,
             || {
-                let c = snapshot();
+                let c = ops_snapshot();
                 (c.reshape_direct, c.reshape_strided)
             },
             || {
@@ -653,7 +653,7 @@ fn main() {
             100,
             false,
             || {
-                let c = snapshot();
+                let c = ops_snapshot();
                 (c.reshape_direct, c.reshape_strided)
             },
             || {
@@ -679,7 +679,7 @@ fn main() {
             calls,
             true,
             || {
-                let c = snapshot();
+                let c = ops_snapshot();
                 (c.softmax_direct, c.softmax_fallback)
             },
             || {
@@ -698,7 +698,7 @@ fn main() {
             100,
             false,
             || {
-                let c = snapshot();
+                let c = ops_snapshot();
                 (c.softmax_direct, c.softmax_fallback)
             },
             || {
@@ -716,7 +716,7 @@ fn main() {
             100,
             false,
             || {
-                let c = snapshot();
+                let c = ops_snapshot();
                 (c.softmax_direct, c.softmax_fallback)
             },
             || {
@@ -742,7 +742,7 @@ fn main() {
             calls,
             true,
             || {
-                let c = snapshot();
+                let c = ops_snapshot();
                 (c.norm_direct, c.norm_fallback)
             },
             || {
@@ -761,7 +761,7 @@ fn main() {
             100,
             false,
             || {
-                let c = snapshot();
+                let c = ops_snapshot();
                 (c.norm_direct, c.norm_fallback)
             },
             || {
@@ -778,7 +778,7 @@ fn main() {
             100,
             false,
             || {
-                let c = snapshot();
+                let c = ops_snapshot();
                 (c.norm_direct, c.norm_fallback)
             },
             || {
