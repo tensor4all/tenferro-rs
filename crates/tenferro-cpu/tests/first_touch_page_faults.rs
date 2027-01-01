@@ -32,6 +32,12 @@ fn page_size() -> usize {
 
 #[test]
 fn fresh_large_dot_general_output_faults_about_once_per_page() {
+    // This test target contains one test, so overriding the prototype knobs is
+    // process-safe and makes the counted call independent of the caller's
+    // environment: exercise the touch path and keep the size threshold default.
+    std::env::set_var("TENFERRO_FIRST_TOUCH_MODE", "touch");
+    std::env::remove_var("TENFERRO_FIRST_TOUCH_MIN_BYTES");
+
     let (m, k, n) = (500usize, 2000usize, 16_384usize);
     let output_bytes = m * n * std::mem::size_of::<f64>();
     let pages = output_bytes.div_ceil(page_size()) as i64;
@@ -44,12 +50,10 @@ fn fresh_large_dot_general_output_faults_about_once_per_page() {
         lhs_batch_dims: [].as_slice().into(),
         rhs_batch_dims: [].as_slice().into(),
     };
-    let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(8));
-    let mut engine = if threads <= 1 {
-        CpuEngine::serial()
-    } else {
-        CpuEngine::new(Pool::builder().threads(threads).build().expect("test pool"))
-    };
+    // The touch path requires a parallel exec (budget >= 2); keep at least two
+    // threads even on a single-core host so the test always exercises it.
+    let threads = std::thread::available_parallelism().map_or(2, |count| count.get().clamp(2, 8));
+    let mut engine = CpuEngine::new(Pool::builder().threads(threads).build().expect("test pool"));
     engine.set_buffer_pool_limit_bytes(0);
 
     // Warm the plan cache and input pages outside the counted call.
