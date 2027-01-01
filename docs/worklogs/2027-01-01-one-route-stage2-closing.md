@@ -1,0 +1,111 @@
+# One route, stage 2: closing gate run and deferred rows (T12)
+
+Contract: [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453), sections 13 and 14. State: `redesign/one-route` at `0edec2ca`, with the closing evo2 run (jobs 10712/10713) and the doc-link fix at `2191d852` in this PR. No production code changes here.
+
+## Conclusions
+
+- The correctness gates pass on the development host; the one `cargo doc` link at `0edec2ca` is repaired at `2191d852` in this PR (row 9).
+- All 86 core names of the frozen inventory have an op on the new route, and the five random ops too. Of the 23 linalg names, 20 have one; `eig`, `eigvals` and `slogdet` do not (row 8, with the owner: asked, not decided).
+- On evo2 the closing run at `0edec2ca` (jobs 10712/10713, boost off, ten launches each, all valid, ns above the bare call, `0edec2ca` against `1b426e72`) read: FFT n = 4 52 (52), Cholesky n = 2 62 with range 45 to 75 (69), SVD n = 2 222 (244). The FFT at n = 4 (52 ns; 52 ns at `1b426e72`) is within the 60 ns limit; the Cholesky at n = 2 (62 ns, range 45 to 75; 69 ns at `1b426e72`) is above the 60 ns limit at this run but is accepted by the owner as within the spread of the measurement (45 to 75, limit 60) (row 2); the SVD at n = 2 (222 ns; 244 ns at `1b426e72`) is the maintainer-approved exception under section 14.4 of #3453 (200 ns stays the rule for other operations with three outputs). 222 ns is the reference for the SVD (it replaces the 232 ns at `1b426e72`), and the closing evo2 run at `0edec2ca` is the reference for later stages (not slower beyond noise).
+- The SVD at n = 2 over the 200 ns goal is DECIDED: accepted as a maintainer-approved exception under section 14.4 of #3453 with the measured number (232 ns at `1b426e72`; now 222 ns in the closing run); the 200 ns stay the rule for other operations with three outputs; no more work for the missing ns. `Det` is accepted without a condition: the det n = 256/512 cells were dropped, sizes above 64 were not compared with main, and the rough probe of #3512 saw 4 to 13 % for the exact product at n = 512.
+- **`neg` and `matmul` are far above the limit of 60 ns on the development host: 166 and 339 ns.** No row of the frozen benchmark was run on the new route. The overhead of these ops is now being worked on as stage 2 continuation: harnesses on evo2 at `0edec2ca`, cause per part, then the repair as its own PR. The frozen benchmark rows remain open with the owner (row 6, asked, not decided).
+- The owner decided the open rows as recorded below; the rows still open are in the deferred list.
+
+## Gates at `0edec2ca`
+
+Host: evo, rustc 1.99.0. Miri uses the nightly of the CI job.
+
+| Gate | Result |
+| --- | --- |
+| Tests of `tenferro-core`, `tenferro-cpu`, `tenferro-one-route-fft`, `tenferro-one-route-linalg`, `tenferro-ops`, with doctests | 1464 passed, 0 failed, 4 ignored |
+| Tests of `tenferro-linalg` against `tlinalg` 0.17.2 from the registry | 733 passed, 0 failed, 1 ignored |
+| `check-pr-fast.sh` over the difference to `main` (`39797dbbe`): formatting, doc snippets, self-test of the API registry check, engine entries, twin paths, hidden `pub`, single versions, clippy of the workspace, of the CUDA and ROCm features and of `ext/sparse` | pass |
+| One-route inventory, ISA rules, docs of public errors | pass |
+| CUDA code and tests of `tenferro-gpu` and `tenferro-one-route-fft`: check and clippy, without a device | pass |
+| Miri: `tenferro-core`; `one_route` of `tenferro-cpu` | 407 passed; 10 passed |
+| Repository rules, deterministic part | pass; warns that the three unpublished crates are missing from the first dependency diagram (known: they are in the second) |
+| `cargo doc` with `-D warnings` for the five packages and `tenferro-linalg` | **repaired in this PR**: one link at `0edec2ca` (`Execution::with_exec` at `crates/tenferro-core/src/engine.rs:412`, repaired at `2191d852`; row 9) |
+| API registry conformance on the compiled public surface (`api-snapshot.sh`) | pass |
+
+There is no instruction-count gate on this branch. Not run: coverage, the docs site, anything on a GPU.
+
+The one `cargo doc` link (`Execution::with_exec` at `crates/tenferro-core/src/engine.rs:412`) is repaired at `2191d852` in this PR.
+
+## Overhead
+
+ns above the bare call of the provider, measured on evo2 by the benchmark lead ([report on #3500](https://github.com/tensor4all/tenferro-rs/pull/3500)).
+
+| Row | `437bf944` | `1b426e72` | Limit | State |
+| --- | --- | --- | --- | --- |
+| FFT, n = 4 | 51 | 57 and 58 | 60 | met, with 2 ns to spare |
+| Cholesky, n = 2 | 96 | 51 (median of ten launches) | 60 | met in the median |
+| SVD, n = 2 | 256 | 232 (median of ten launches) | 200 | **not met**; accepted exception (row 3) |
+
+- The FFT calls nothing that changed between the two commits. The 6 ns are attributed to the placement of the code, so one binary cannot decide this row: it needs several links or launches.
+- From `1b426e72` to `0edec2ca` neither `tenferro-core` nor the FFT crate changed. For Cholesky and the SVD, the code around the kernels (`kernel.rs`, the shape rule of `Cholesky`) and the version of `tlinalg` did, so their rows were measured again in the closing run below.
+
+The closing evo2 run, jobs 10712/10713 (evo2, boost off, ten launches each, all valid, ns above the bare call, `0edec2ca` against `1b426e72`):
+
+| Row | `0edec2ca` | `1b426e72` | Limit | State |
+| --- | --- | --- | --- | --- |
+| FFT, n = 4 | 52 | 52 | 60 | met |
+| Cholesky, n = 2 | 62 (range 45 to 75) | 69 | 60 | **not met** at this run (above the 60 ns limit); accepted by the owner as within the spread of the measurement (45 to 75, limit 60) (row 2) |
+| SVD, n = 2 | 222 | 244 | 200 | not met; accepted exception under section 14.4 of #3453 (row 3) |
+
+The FFT at n = 4 (52 ns; 52 ns at `1b426e72`) is within the 60 ns limit; the Cholesky at n = 2 (62 ns, range 45 to 75; 69 ns at `1b426e72`) is above the 60 ns limit at this run but is accepted by the owner as within the spread of the measurement (45 to 75, limit 60) (row 2); the SVD at n = 2 (222 ns; 244 ns at `1b426e72`) is the maintainer-approved exception under section 14.4 of #3453 (200 ns stays the rule for other operations with three outputs). 222 ns at `0edec2ca` is the reference for the SVD (it replaces the 232 ns at `1b426e72`), and the closing evo2 run at `0edec2ca` is the reference for later stages (not slower beyond noise). The paired run read 244 ns at `1b426e72`; the earlier single-commit row above recorded 232 ns there.
+
+For orientation, the same harnesses on the development host at `0edec2ca`: one build, 40 launches in turns on one small core. The host is shared and had boost on, so this is no gate result ([samples](2027-01-01-one-route-stage2-closing-overhead-raw.txt)).
+
+| Row | Median, ns | Range, ns | Launches with an invalid control, left out | Limit |
+| --- | --- | --- | --- | --- |
+| FFT, n = 4 | 47 | 45 to 51 | 0 | 60 |
+| Cholesky, n = 2 | 47 | -565 to 82 | 2 (launches 1 and 3, invalid controls, 45.7 and 49.6 ns) | 60 |
+| SVD, n = 2 | 198 | 172 to 214 | 8 | 200 |
+| `neg`, n = 4 | **166** | 156 to 198 | 0 | 60 |
+| `matmul`, 2 x 2 | **339** | 331 to 360 | 0 | 60 |
+
+For Cholesky the median and range are over the 38 valid launches. The two launches left out (1 and 3, invalid controls 714.9 and 680.4 ns) read 45.7 and 49.6 ns. Valid launches read e.g. 50.7 ns (launch 2), -565.4 ns (launch 4), 49.6 ns (launch 5), 34.4 ns (launch 6) and 81.7 ns (launch 19). The -565.4 ns launch is valid (control 0.8 ns) because its bare reference is the outlier, 849.7 ns against 211.7 to 239.9 ns in the other launches.
+
+`neg` and `matmul` are far above the limit in every launch, with valid controls. Load does not explain that. The causes were not looked for here.
+
+## Deferred rows
+
+### Needs evo2
+
+| # | Row | What is known | Needed |
+| --- | --- | --- | --- |
+| 5 | Overhead of the ops of T4 to T8 | On the development host `neg` has 166 ns and `matmul` 339 ns (above the 60 ns limit). Older probes under load: `reduce_sum` 100, `softmax` 79, `layer_norm` 97 | Now being worked on as stage 2 continuation: the two harnesses of `tenferro-ops` on evo2 at `0edec2ca`, then the cause per part, then the repair as its own PR. The reductions, softmax and norms have no harness in the repository, nor do the ops of T5 and T8 |
+| 6 | Core and linalg rows of the frozen benchmark, which the [ledger](../design/one-route-stage2/README.md#deferred-rows-and-the-stage-that-closes-them) closes in stage 2 | No row was run on the new route, with any number of threads | With the owner (asked, not decided): either the run, or the owner's agreement to move the family to the full comparison of stage 7 |
+
+### Needs a decision of the owner
+
+| # | Row | State |
+| --- | --- | --- |
+| 8 | `eig`, `eigvals`, `slogdet` | No op and no owning step. They belong to the 23 linalg ops of stage 2, so they need a step here or a later stage. With the owner (asked, not decided) |
+| 10 | Table of old tests for T4 to T9 | Section 14, item 1 asks for a counterpart or a reason for every old numerical test. T10 and T11 have such tables; T4 to T9 describe their coverage in prose only |
+| 11 | Values kept from the published route | `NaN` in a zero component of a complex determinant that overflows; Frobenius and p-norms without scaling ([T11](2027-01-01-one-route-stage2-derived-linalg.md#kept-as-they-are-for-the-owner-to-judge)) |
+
+### Decided or repaired in this step
+
+| # | Row | Outcome |
+| --- | --- | --- |
+| 1 | FFT, n = 4; goal 60 ns | Closed by the closing evo2 run at `0edec2ca`: 52 ns (52 at `1b426e72`), within the 60 ns limit |
+| 2 | Cholesky, n = 2; goal 60 ns | DECIDED — the closing evo2 run at `0edec2ca` measured 62 ns (range 45 to 75; 69 ns at `1b426e72`) against the 60 ns limit; accepted by the owner (2027-01-01) as within the spread of the measurement (45 to 75, limit 60); no more work |
+| 3 | SVD, n = 2; goal 200 ns | DECIDED — accepted as a maintainer-approved exception under section 14.4 of #3453 with the measured number (232 ns at `1b426e72`; now 222 ns in the closing run); the 200 ns stay the rule for other operations with three outputs; no more work for the missing ns |
+| 4 | `Det` of order 2 | DECIDED — accepted without a condition. The det n = 256/512 cells were dropped; sizes above 64 were not compared with main; the rough probe of #3512 saw 4 to 13 % for the exact product at n = 512. Earlier probe under load: exact products raised it from 133 to 184 ns (`f64`, +39 %; `Complex64`, +12 %) |
+| 7 | Orders of `Norm` | DECIDED — the owner agreed: an order `p` is refused only if `p` or `1 / p` is zero or not finite in the real dtype; every other order is computed as before. Recorded on the stage-7 migration-guide difference list; no open point on norms |
+| 9 | Broken link `Execution::with_exec` at `crates/tenferro-core/src/engine.rs:412` | REPAIRED in this PR by the doc-link fix at `2191d852`; removed from the open rows |
+
+### Work left, with its condition
+
+| # | Row | Closes |
+| --- | --- | --- |
+| 12 | Six `strided-*` crates are patched to commit `05e1942e` | When a strided release has strided-rs#655; 0.19.6 is the newest and does not. Never into `main`. Until then the closing run is not one against registry versions |
+| 13 | LU that is factored once and solved with several times | Open since T9, no owning step |
+| 14 | Five allocations for each call of an op with more than four outputs | Open since T9, in the core |
+| 15 | Packed contractions allocate their workspace in each call | Open since T6 |
+| 16 | `Workspace::byte_scratch_at_least` is public | Before `tenferro-core` is published |
+
+The rows of later stages are unchanged: derivatives (3), programs and fusion (4), GPU (5), FFT and einsum families (6). They are in the [ledger](../design/one-route-stage2/README.md#deferred-rows-and-the-stage-that-closes-them) and in the work logs of each step.
+
+Closed since it was recorded: the git pin of `tlinalg`, and the gauge of the Householder state that lost a finite entry. Both came with 0.17.2 (#3514).
