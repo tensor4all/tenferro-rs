@@ -150,7 +150,7 @@ fn run_reshape_fallback(
         return Err(Error::Shape);
     }
     crate::path_counters::record_reshape_strided();
-    with_host_exec(e, |exec| dispatch_view!(view, run_reshape, target, exec))
+    with_host_exec(e, |exec| dispatch_view!(view, run_flat_copy, target, exec))
 }
 
 #[inline(never)]
@@ -174,14 +174,6 @@ fn run_reshape_contiguous<T: KernelStorageElement + Element>(
         };
         copy_into_uninit(&mut dst, &src, exec).map_err(map_strided)
     })
-}
-
-fn run_reshape<T: KernelStorageElement + Element>(
-    raw: RawStridedRef<'_, T>,
-    y: &mut Target<'_>,
-    exec: Exec<'_>,
-) -> Result<(), Error> {
-    copy_flat_into_target(raw.data(), raw.dims(), raw.strides(), raw.offset(), y, exec)
 }
 
 /// Permutes axes according to `perm`.
@@ -463,13 +455,13 @@ fn run_dim_edit<O: Op>(op: &O, call: Call<'_>, axes: &[isize], expand: bool) -> 
     };
     let prepared = prepare(&mut e, *operand)?;
     let view = prepared.view();
-    let shape = if expand {
-        expand_dims_shape(view.layout().dims(), axes)?
+    if expand {
+        let _ = expand_dims_shape(view.layout().dims(), axes)?;
     } else {
-        squeeze_shape(view.layout().dims(), axes)?
-    };
+        let _ = squeeze_shape(view.layout().dims(), axes)?;
+    }
     with_host_exec(&mut e, |exec| {
-        dispatch_view!(view, run_flat_copy, &shape, target, exec)
+        dispatch_view!(view, run_flat_copy, target, exec)
     })
 }
 
@@ -554,7 +546,6 @@ impl Op for Squeeze {
 
 fn run_flat_copy<T: KernelStorageElement + Element>(
     raw: RawStridedRef<'_, T>,
-    _shape: &[usize],
     y: &mut Target<'_>,
     exec: Exec<'_>,
 ) -> Result<(), Error> {
