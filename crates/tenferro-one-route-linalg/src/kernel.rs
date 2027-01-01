@@ -26,10 +26,14 @@ const LINE: usize = 64;
 
 /// An element type that the provider and the core both have.
 pub(crate) trait Scalar:
-    Element + cpueinsum::Scalar + tlinalg::FaerScalar<Real = Self::RealElement>
+    Element
+    + cpueinsum::Scalar
+    + tlinalg::FaerScalar<Real = Self::RealElement, Complex = Self::ComplexElement>
 {
     /// Element type of singular values, eigenvalues and parities.
     type RealElement: Element + Float;
+    /// Element type of the eigenvalues and eigenvectors of a general matrix.
+    type ComplexElement: Element + tlinalg::FaerScalar<Complex = Self::ComplexElement>;
     fn real(self) -> Self::RealElement;
     fn is_finite(self) -> bool;
     /// `|x|`, without an intermediate that leaves the range of the type.
@@ -46,10 +50,11 @@ pub(crate) trait Scalar:
 }
 
 macro_rules! scalars {
-    ($($t:ty, $real:ty, |$x:ident| $re:expr, $finite:expr, $modulus:expr, $square:expr,
+    ($($t:ty, $real:ty, $complex:ty, |$x:ident| $re:expr, $finite:expr, $modulus:expr, $square:expr,
         $imaginary:expr, |$re_part:ident, $im_part:ident| $parts:expr;)*) => {$(
         impl Scalar for $t {
             type RealElement = $real;
+            type ComplexElement = $complex;
             #[inline]
             fn real(self) -> $real {
                 let $x = self;
@@ -91,12 +96,12 @@ macro_rules! scalars {
     )*};
 }
 scalars! {
-    f32, f32, |x| x, f32::is_finite(x), x.abs(), x * x, { _ = x; None }, |re, _im| re;
-    f64, f64, |x| x, f64::is_finite(x), x.abs(), x * x, { _ = x; None }, |re, _im| re;
-    Complex32, f32, |x| x.re,
+    f32, f32, Complex32, |x| x, f32::is_finite(x), x.abs(), x * x, { _ = x; None }, |re, _im| re;
+    f64, f64, Complex64, |x| x, f64::is_finite(x), x.abs(), x * x, { _ = x; None }, |re, _im| re;
+    Complex32, f32, Complex32, |x| x.re,
         x.re.is_finite() && x.im.is_finite(), x.norm(), x.norm_sqr(),
         Some(x.im), |re, im| Complex32::new(re, im);
-    Complex64, f64, |x| x.re,
+    Complex64, f64, Complex64, |x| x.re,
         x.re.is_finite() && x.im.is_finite(), x.norm(), x.norm_sqr(),
         Some(x.im), |re, im| Complex64::new(re, im);
 }
@@ -163,6 +168,17 @@ pub(crate) fn real(dtype: DType) -> Result<DType, Error> {
     match dtype {
         DType::F32 | DType::C32 => Ok(DType::F32),
         DType::F64 | DType::C64 => Ok(DType::F64),
+        _ => Err(Error::Unsupported),
+    }
+}
+
+/// The complex dtype with the precision of `dtype`, for the dtypes this crate
+/// supports.
+#[inline]
+pub(crate) fn complex(dtype: DType) -> Result<DType, Error> {
+    match dtype {
+        DType::F32 | DType::C32 => Ok(DType::C32),
+        DType::F64 | DType::C64 => Ok(DType::C64),
         _ => Err(Error::Unsupported),
     }
 }
