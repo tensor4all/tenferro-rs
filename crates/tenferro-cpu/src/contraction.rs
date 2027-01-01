@@ -1306,6 +1306,7 @@ fn fresh<T: Scalar>(
     {
         {
             let mut output = PooledUninitOutput::<T>::new(buffers, shape)?;
+            output.touch_fresh_pages(&mut exec.token());
             #[cfg(any(test, feature = "route-report"))]
             record_dot_route(&plan);
             let result = plan.execute_uninit_slices(

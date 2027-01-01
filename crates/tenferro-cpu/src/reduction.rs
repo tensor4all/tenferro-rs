@@ -1482,7 +1482,9 @@ where
         input_view.offset(),
     )
     .map_err(|err| crate::Error::backend_source(label, err))?;
+    let mut exec = exec;
     let mut output = PooledUninitOutput::<T>::new(buffers, &output_shape)?;
+    output.touch_fresh_pages(&mut exec);
     let mut dest = ErasedRawStridedUninitMut::from_uninit_slice(
         output.as_uninit_slice_mut(),
         &output_shape,

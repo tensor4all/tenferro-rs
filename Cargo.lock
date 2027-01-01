@@ -1986,11 +1986,13 @@ name = "tenferro-cpu-basic"
 version = "0.19.1"
 dependencies = [
  "hostbuf",
+ "libc",
  "num-complex",
  "num-traits",
  "strided-basic",
  "tenferro-tensor",
  "thiserror 2.0.21",
+ "threadteam",
 ]
 
 [[package]]

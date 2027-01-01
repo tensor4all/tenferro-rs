@@ -302,9 +302,15 @@ fn optional_output<T: NormFloat>(
     buffers: &BufferPool,
     shape: &[usize],
     want: bool,
+    exec: &mut Exec<'_>,
 ) -> crate::Result<Option<PooledUninitOutput<T>>> {
-    want.then(|| PooledUninitOutput::<T>::new(buffers, shape.to_vec()))
-        .transpose()
+    let mut out = want
+        .then(|| PooledUninitOutput::<T>::new(buffers, shape.to_vec()))
+        .transpose()?;
+    if let Some(out) = out.as_mut() {
+        out.touch_fresh_pages(exec);
+    }
+    Ok(out)
 }
 
 fn uninit_ptr<T: NormFloat>(out: &mut PooledUninitOutput<T>) -> SendPtr<MaybeUninit<T>> {
@@ -580,8 +586,8 @@ fn forward_typed<T: NormFloat>(
     let stats_shape = reduced_shape(shape, axis);
     if axis_shape.axis_len == 0 || rows == 0 {
         let output = empty_tensor::<T>(buffers, shape)?;
-        let zeros = |buffers: &BufferPool| {
-            fill_pooled::<T>(buffers, &stats_shape, |out| {
+        let mut zeros = |buffers: &BufferPool| {
+            fill_pooled::<T>(buffers, &stats_shape, exec.reborrow(), |out, _exec| {
                 out.fill(MaybeUninit::new(T::ZERO));
             })
         };
@@ -602,7 +608,7 @@ fn forward_typed<T: NormFloat>(
     let b = b.as_ref().map(Compact::slice::<T>).transpose()?;
 
     let width = tree_width(&exec, KernelClass::Reduce, x.len());
-    let exec = exec.limit(width);
+    let mut exec = exec.limit(width);
     let plan = RowPlan::new::<T>(axis_shape, width.get(), exec.budget().get());
     let partials = plan.partial_sets() * plan.slot();
     // Statistics nobody reads live in scratch: `[inv; rows]`, then `[mean; rows]` when centered.
@@ -614,8 +620,8 @@ fn forward_typed<T: NormFloat>(
     let mut scratch = PooledScratch::<T>::acquire_zeroed(buffers, partials + own_stats);
     let pool = &*scratch.pool;
     let (partials, own) = scratch.buf.split_at_mut(partials);
-    let mut mean_out = optional_output::<T>(pool, &stats_shape, emit_stats && center)?;
-    let mut inv_out = optional_output::<T>(pool, &stats_shape, emit_stats)?;
+    let mut mean_out = optional_output::<T>(pool, &stats_shape, emit_stats && center, &mut exec)?;
+    let mut inv_out = optional_output::<T>(pool, &stats_shape, emit_stats, &mut exec)?;
     let own = own.as_mut_ptr().cast::<MaybeUninit<T>>();
     let inv = inv_out.as_mut().map_or(SendPtr(own), uninit_ptr);
     let mean = center.then(|| match mean_out.as_mut() {
@@ -623,7 +629,7 @@ fn forward_typed<T: NormFloat>(
         // SAFETY: without `emit_stats` a centered call owns `2 * rows` scratch slots.
         None => SendPtr(unsafe { own.add(rows) }),
     });
-    let output = fill_pooled::<T>(pool, shape, |out| {
+    let output = fill_pooled::<T>(pool, shape, exec, |out, exec| {
         let args = Forward {
             x,
             w,
@@ -1129,7 +1135,7 @@ fn vjp_input_typed<T: NormFloat>(
     };
     let sums = if mean.is_some() { 3 } else { 2 };
     let mut scratch = PooledScratch::<T>::acquire_zeroed(buffers, sums * sets * plan.slot());
-    fill_pooled::<T>(scratch.pool, &ops.shape, |out| {
+    fill_pooled::<T>(scratch.pool, &ops.shape, exec, |out, exec| {
         let args = args(out);
         if plan.by_chunk {
             vjp_input_by_chunk(args, plan, &mut scratch.buf, exec);
@@ -1698,7 +1704,7 @@ fn vjp_params_typed<T: NormFloat>(
         cells,
     };
     let width = tree_width(&exec, KernelClass::Reduce, args.x.len());
-    let exec = exec.limit(width);
+    let mut exec = exec.limit(width);
     let width = width.get();
     // Same bits either way: splitting the entries needs no partials, but only feeds `n` tasks, and
     // reads multi-slab cells with a stride.
@@ -1708,8 +1714,8 @@ fn vjp_params_typed<T: NormFloat>(
     let partials = if by_entry { 0 } else { cells.cells * stride };
     let mut partials = PooledScratch::<T>::acquire_zeroed(buffers, partials);
     let pool = &*partials.pool;
-    let mut dw = optional_output::<T>(pool, &[n], want.0)?;
-    let mut db = optional_output::<T>(pool, &[n], want.1)?;
+    let mut dw = optional_output::<T>(pool, &[n], want.0, &mut exec)?;
+    let mut db = optional_output::<T>(pool, &[n], want.1, &mut exec)?;
     let out = ParamOutputs {
         dw: dw.as_mut().map(uninit_ptr),
         db: db.as_mut().map(uninit_ptr),
