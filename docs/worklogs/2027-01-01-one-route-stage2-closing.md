@@ -54,6 +54,26 @@ The closing evo2 run, jobs 10712/10713 (evo2, boost off, ten launches each, all 
 
 The FFT at n = 4 (52 ns; 52 ns at `1b426e72`) is within the 60 ns limit; the Cholesky at n = 2 (62 ns, range 45 to 75; 69 ns at `1b426e72`) is above the 60 ns limit at this run but is accepted by the owner as within the spread of the measurement (45 to 75, limit 60) (row 2); the SVD at n = 2 (222 ns; 244 ns at `1b426e72`) is the maintainer-approved exception under section 14.4 of #3453 (200 ns stays the rule for other operations with three outputs). 222 ns at `0edec2ca` is the reference for the SVD (it replaces the 232 ns at `1b426e72`), and the closing evo2 run at `0edec2ca` is the reference for later stages (not slower beyond noise). The paired run read 244 ns at `1b426e72`; the earlier single-commit row above recorded 232 ns there.
 
+### Rows added to the end-of-stage-2 frozen list (T14)
+
+The owner's comment on #3453 of 2027-01-01 adds three row families to the gate
+harnesses and to the frozen rows at the end of stage 2. They are reported only;
+the harness rows and their baselines are in the [T14 row list](2027-01-01-one-route-stage2-t14-frozen-rows.md).
+
+| Row | Shapes and dtypes | Threads | Bare baseline | Limit |
+| --- | --- | --- | --- | --- |
+| `Eigh` | n = 10, 20, 40, 60, `f64` and `c64` | 1, 2, 4 | `tlinalg::eigh::eigh_into` with a kept workspace and a reserved `threadteam::Team` (`Exec::from_token`); at 2 and 4 threads both the kept-team-over-loop and new-token-per-call modes | — |
+| `MatMul` | `(400x12)(12x4)`, `f64` and `c64`, with 1, 8 and 64 shapes in turn (the plan cache) | 1, 2, 4 | colmat `matmul_with_conj_uninit`; at 2 and 4 threads both the kept-team-over-loop and new-token-per-call modes | — |
+| `DotGeneral` `A^H B` with a conjugated input | A 400x12, B 400x4 and A 400x60, B 400x60, `c64` | 1, 2, 4 | colmat `matmul_with_conj_uninit` with `Conj::Yes` on `A`; at 2 and 4 threads both the kept-team-over-loop and new-token-per-call modes | — |
+
+At 2 and 4 threads the three families report both baseline modes, labelled
+`baseline=team-kept` and `baseline=token-per-call`; at 1 thread they report
+`baseline=seq`. Each bare token is dropped before the route arm runs, the worker
+pools of both arms are dedicated and built once per thread count, and both
+harnesses assert that the route engine has the labelled thread count, and
+their pools use a short spin budget (1024 polls) so an idle arm parks before
+the other arm's block on the same cores.
+
 For orientation, the same harnesses on the development host at `0edec2ca`: one build, 40 launches in turns on one small core. The host is shared and had boost on, so this is no gate result ([samples](2027-01-01-one-route-stage2-closing-overhead-raw.txt)).
 
 | Row | Median, ns | Range, ns | Launches with an invalid control, left out | Limit |
