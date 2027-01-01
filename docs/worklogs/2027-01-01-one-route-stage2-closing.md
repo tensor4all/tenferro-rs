@@ -21,7 +21,7 @@ Host: evo, rustc 1.99.0. Miri uses the nightly of the CI job.
 | `check-pr-fast.sh` over the difference to `main` (`39797dbbe`): formatting, doc snippets, self-test of the API registry check, engine entries, twin paths, hidden `pub`, single versions, clippy of the workspace, of the CUDA and ROCm features and of `ext/sparse` | pass |
 | One-route inventory, ISA rules, docs of public errors | pass |
 | CUDA code and tests of `tenferro-gpu` and `tenferro-one-route-fft`: check and clippy, without a device | pass |
-| Miri: `tenferro-core`; `one_route` of `tenferro-cpu` | 270 passed; 10 passed |
+| Miri: `tenferro-core`; `one_route` of `tenferro-cpu` | 407 passed; 10 passed |
 | Repository rules, deterministic part | pass; warns that the three unpublished crates are missing from the first dependency diagram (known: they are in the second) |
 | `cargo doc` with `-D warnings` for the five packages and `tenferro-linalg` | **fails**, one link |
 | API registry conformance on the compiled public surface (`api-snapshot.sh`) | pass |
