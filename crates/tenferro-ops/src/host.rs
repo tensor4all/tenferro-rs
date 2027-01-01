@@ -269,63 +269,6 @@ pub(crate) fn col_major_strides_inline(dims: &[usize], out: &mut [isize; 8]) -> 
     dims.len()
 }
 
-/// Borrows `len` uninitialised elements of `T` directly from `Execution`'s
-/// 64-byte aligned scratch without minting a `Workspace` or `Exec` token.
-#[inline]
-pub(crate) fn exec_scratch_uninit<'a, T>(
-    len: usize,
-    e: &'a mut Execution<'_>,
-) -> Result<&'a mut [MaybeUninit<T>], Error> {
-    const { assert!(std::mem::align_of::<T>() <= 64) };
-    if len == 0 {
-        return Ok(&mut []);
-    }
-    let byte_len = len
-        .checked_mul(std::mem::size_of::<T>())
-        .ok_or(Error::Shape)?;
-    let bytes = e.byte_scratch(byte_len)?;
-    // INVARIANT: `Execution::byte_scratch` guarantees 64-byte alignment and `align_of::<T>() <= 64`.
-    debug_assert_eq!(bytes.as_ptr() as usize % std::mem::align_of::<T>(), 0);
-    // SAFETY: `bytes` is aligned for `T` and spans `len * size_of::<T>()` bytes.
-    Ok(unsafe { std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<MaybeUninit<T>>(), len) })
-}
-
-/// Borrows `len` uninitialised elements of `T` from the engine's 64-byte
-/// aligned byte scratch, or from `fallback` on a generic host device without
-/// a CPU workspace.
-#[inline]
-pub(crate) fn scratch_uninit<'a, T>(
-    len: usize,
-    work: Option<&'a mut Workspace<'_>>,
-    fallback: &'a mut Vec<u128>,
-) -> Result<&'a mut [MaybeUninit<T>], Error> {
-    const { assert!(std::mem::align_of::<T>() <= 16) };
-    if len == 0 {
-        return Ok(&mut []);
-    }
-    let byte_len = len
-        .checked_mul(std::mem::size_of::<T>())
-        .ok_or(Error::Shape)?;
-    let bytes: &'a mut [MaybeUninit<u8>] = match work {
-        Some(work) => work.byte_scratch(byte_len)?,
-        None => {
-            fallback.resize(byte_len.div_ceil(16), 0);
-            // SAFETY: `fallback` is 16-byte aligned and holds at least `byte_len` bytes.
-            unsafe {
-                std::slice::from_raw_parts_mut(
-                    fallback.as_mut_ptr().cast::<MaybeUninit<u8>>(),
-                    byte_len,
-                )
-            }
-        }
-    };
-    // INVARIANT: `Workspace::byte_scratch` is 64-byte aligned, `fallback` is
-    // 16-byte aligned, and `align_of::<T>() <= 16`.
-    debug_assert_eq!(bytes.as_ptr() as usize % std::mem::align_of::<T>(), 0);
-    // SAFETY: `bytes` is aligned for `T` and spans `len * size_of::<T>()` bytes.
-    Ok(unsafe { std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<MaybeUninit<T>>(), len) })
-}
-
 /// Runs a host kernel with the CPU token when the engine is a CPU engine, and
 /// with the serial token for a generic host device.
 pub(crate) fn with_host_exec<R>(

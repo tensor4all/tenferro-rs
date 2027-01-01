@@ -98,8 +98,10 @@ impl Op for Reshape {
         };
         let (view, conj) = read(*operand)?;
         if !conj && view.layout().is_contiguous() && target.layout().is_contiguous() {
-            let count = checked_product(view.layout().dims())?;
-            if count != checked_product(&self.shape)? {
+            // INVARIANT: the compact layout bounds the input count to `isize`,
+            // and `infer` checked the target shape product for overflow.
+            let count = view.layout().dims().iter().product::<usize>();
+            if count != self.shape.iter().product::<usize>() {
                 return Err(Error::Shape);
             }
             crate::path_counters::record_reshape_direct();
@@ -133,14 +135,14 @@ fn run_reshape_fallback(
 ) -> Result<(), Error> {
     let prepared = prepare(e, operand)?;
     let view = prepared.view();
-    let count = checked_product(view.layout().dims())?;
-    if count != checked_product(shape)? {
+    // INVARIANT: the compact layout bounds the input count to `isize`, and
+    // `infer` checked the target shape product for overflow.
+    let count = view.layout().dims().iter().product::<usize>();
+    if count != shape.iter().product::<usize>() {
         return Err(Error::Shape);
     }
     crate::path_counters::record_reshape_strided();
-    with_host_exec(e, |exec| {
-        dispatch_view!(view, run_reshape, shape, target, exec)
-    })
+    with_host_exec(e, |exec| dispatch_view!(view, run_reshape, target, exec))
 }
 
 #[inline(never)]
@@ -168,13 +170,9 @@ fn run_reshape_contiguous<T: KernelStorageElement + Element>(
 
 fn run_reshape<T: KernelStorageElement + Element>(
     raw: RawStridedRef<'_, T>,
-    shape: &[usize],
     y: &mut Target<'_>,
     exec: Exec<'_>,
 ) -> Result<(), Error> {
-    if checked_product(raw.dims())? != checked_product(shape)? {
-        return Err(Error::Shape);
-    }
     copy_flat_into_target(raw.data(), raw.dims(), raw.strides(), raw.offset(), y, exec)
 }
 
@@ -765,6 +763,32 @@ impl Hash for SliceKey {
     }
 }
 
+/// Compact `Copy` plan key for rank-1 contiguous `Slice` calls (the common rank).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SliceKey1 {
+    /// Packed dtype bits (rank is one).
+    meta: u16,
+    dim: usize,
+    start: usize,
+    limit: usize,
+    stride: usize,
+}
+
+impl SliceKey1 {
+    #[inline]
+    fn kernel_dtype(self) -> KernelDType {
+        match self.meta & 0xF {
+            0 => KernelDType::F32,
+            1 => KernelDType::F64,
+            2 => KernelDType::I32,
+            3 => KernelDType::I64,
+            4 => KernelDType::Bool,
+            5 => KernelDType::C32,
+            _ => KernelDType::C64,
+        }
+    }
+}
+
 #[inline]
 fn slice_dtype_bits(dtype: DType) -> Option<u16> {
     Some(match dtype {
@@ -804,6 +828,31 @@ fn make_compact_slice_plan(key: SliceKey) -> Result<Arc<ErasedSlicePlan>, Error>
         starts,
         limits,
         strides,
+    )
+    .map_err(map_strided)?;
+    Ok(Arc::new(plan))
+}
+
+#[cold]
+#[inline(never)]
+fn make_compact_slice_plan1(key: SliceKey1) -> Result<Arc<ErasedSlicePlan>, Error> {
+    let out_dim = (key.limit - key.start).div_ceil(key.stride);
+    let src_dims = [key.dim];
+    let src_strides = [1isize];
+    let out_dims = [out_dim];
+    let dst_strides = [1isize];
+    let starts = [key.start];
+    let limits = [key.limit];
+    let strides = [key.stride];
+    let plan = ErasedSlicePlan::compile(
+        key.kernel_dtype(),
+        &src_dims,
+        &src_strides,
+        &out_dims,
+        &dst_strides,
+        &starts,
+        &limits,
+        &strides,
     )
     .map_err(map_strided)?;
     Ok(Arc::new(plan))
@@ -881,20 +930,33 @@ impl Op for Slice {
         let (view, conj) = read(*operand)?;
         let in_dims = view.layout().dims();
         let rank = in_dims.len();
-        if self.starts.len() != rank || self.limits.len() != rank || self.strides.len() != rank {
-            return Err(Error::Shape);
-        }
+        // `infer` already checked the three config lengths, `start <= limit`,
+        // `limit <= input extent` and `stride != 0`; the run path checks the
+        // one remaining shape condition: that the output matches the target.
         if !conj && view.layout().is_contiguous() && target.layout().is_contiguous() && rank <= 8 {
             if let Some(dtype_bits) = slice_dtype_bits(view.dtype()) {
-                let mut out_dims = [0usize; 8];
-                for axis in 0..rank {
-                    let start = self.starts[axis];
-                    let limit = self.limits[axis];
-                    let stride = self.strides[axis];
-                    if start > limit || limit > in_dims[axis] || stride == 0 {
+                if rank == 1 {
+                    let start = self.starts[0];
+                    let limit = self.limits[0];
+                    let stride = self.strides[0];
+                    let out_dim = (limit - start).div_ceil(stride);
+                    if target.layout().dims() != [out_dim] {
                         return Err(Error::Shape);
                     }
-                    out_dims[axis] = (limit - start).div_ceil(stride);
+                    let key = SliceKey1 {
+                        meta: dtype_bits,
+                        dim: in_dims[0],
+                        start,
+                        limit,
+                        stride,
+                    };
+                    crate::path_counters::record_slice_cached_plan();
+                    return run_cached_slice1(&mut e, key, view, out_dim, target);
+                }
+                let mut out_dims = [0usize; 8];
+                for axis in 0..rank {
+                    out_dims[axis] =
+                        (self.limits[axis] - self.starts[axis]).div_ceil(self.strides[axis]);
                 }
                 if &out_dims[..rank] != target.layout().dims() {
                     return Err(Error::Shape);
@@ -994,6 +1056,67 @@ fn execute_slice_into_uninit<T: KernelStorageElement + Element>(
     };
     plan.execute_uninit(&mut dst, operand_ptr, exec)
         .map_err(map_strided)
+}
+
+#[inline]
+fn run_cached_slice1(
+    e: &mut Execution<'_>,
+    key: SliceKey1,
+    view: View<'_>,
+    out_dim: usize,
+    target: &mut Target<'_>,
+) -> Result<(), Error> {
+    if e.cpu().is_none_or(|cpu| cpu.threads() == 1) {
+        let (plan, _) = e.plan_with_workspace(key, || make_compact_slice_plan1(key))?;
+        return dispatch_view!(view, execute_cached_slice1, &plan, out_dim, target, None);
+    }
+    run_cached_slice1_parallel(e, key, view, out_dim, target)
+}
+
+#[inline(never)]
+fn run_cached_slice1_parallel(
+    e: &mut Execution<'_>,
+    key: SliceKey1,
+    view: View<'_>,
+    out_dim: usize,
+    target: &mut Target<'_>,
+) -> Result<(), Error> {
+    let plan = e.plan(key, || make_compact_slice_plan1(key))?;
+    with_host_exec(e, |mut exec| {
+        dispatch_view!(
+            view,
+            execute_cached_slice1,
+            &plan,
+            out_dim,
+            target,
+            Some(&mut exec)
+        )
+    })
+}
+
+#[inline(never)]
+fn execute_cached_slice1<T: KernelStorageElement + Element>(
+    raw: RawStridedRef<'_, T>,
+    plan: &ErasedSlicePlan,
+    out_dim: usize,
+    y: &mut Target<'_>,
+    exec: Option<&mut Exec<'_>>,
+) -> Result<(), Error> {
+    let src_dims = raw.dims();
+    let operand =
+        ErasedRawStridedRef::from_slice::<T>(raw.data(), src_dims, &[1isize], raw.offset())
+            .map_err(map_strided)?;
+    let operand_ptr = ErasedRawStridedPtr::from_ref(&operand);
+    try_write_contiguous_target::<T>(y, |dest| {
+        execute_slice_into_uninit::<T>(
+            plan,
+            &operand_ptr,
+            dest,
+            &[out_dim],
+            &[1isize],
+            exec,
+        )
+    })
 }
 
 #[inline(never)]
