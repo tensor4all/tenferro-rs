@@ -284,7 +284,7 @@ These numbers cover host memory only. For a device, `Cuda::stats` reports live, 
 
 The limit is 60 ns above a bare `rustfft` call with its output allocation, at n = 4, measured on evo2. The harness is `crates/tenferro-one-route-fft/examples/cpu_overhead_gate.rs`; an invalid A/A control is reported as `INVALID`. Results and the current state of the gate are in the [work log](../worklogs/2026-12-29-one-route-stage1-cpu.md).
 
-For three outputs the limit is 200 ns, above a bare `tlinalg::svd::svd_into` with its output allocations, at n = 2. The harness is `crates/tenferro-one-route-linalg/examples/cpu_overhead_gate.rs`. **This gate is not met yet**: on evo2, at `437bf944`, the SVD took 256 ns more than the bare call, and the Cholesky factorisation, with one output, 96 ns more against 60 ns. Both have become faster since and have to be measured there again; on the development host the SVD is still above its limit. The [work log](../worklogs/2026-12-31-one-route-stage2-linalg.md) has the parts.
+For three outputs the limit is 200 ns, above a bare `tlinalg::svd::svd_into` with its output allocations, at n = 2. The harness is `crates/tenferro-one-route-linalg/examples/cpu_overhead_gate.rs`. **This gate is not met yet**: on evo2, at `1b426e72`, the SVD took 232 ns more than the bare call. The Cholesky factorisation, with one output, took 51 ns more against 60 ns. The [closing work log of stage 2](../worklogs/2027-01-01-one-route-stage2-closing.md) has the rows that are still to be measured. The [work log](../worklogs/2026-12-31-one-route-stage2-linalg.md) has the parts.
 
 ## Open: CUDA
 

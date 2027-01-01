@@ -88,6 +88,8 @@ is added to this ledger with the same rule.
 | `cpu/fft` and `cpu/einsum` family rows | 6 | Family crates in `tenferro-sci-rs` |
 | GPU rows (not in the CPU baseline) | 5 | GPU breadth |
 
+What was still open at the end of stage 2 is in the [closing work log](../../worklogs/2027-01-01-one-route-stage2-closing.md#deferred-rows).
+
 ### Intervening main changes since the base commit
 
 Main commits after `99666418e` and up to the sync merge (`9dea992b5`) were
