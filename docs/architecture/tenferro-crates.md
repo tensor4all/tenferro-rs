@@ -153,9 +153,7 @@ runtime-owned execution bridge. It is not a runtime-to-CPU dependency.
 `tenferro-cpu` also has an optional dependency on `tenferro-cpu-fused`, enabled by
 its `fused` feature (default `full`), and `tenferro-gpu` one on `tenferro-core`,
 enabled by its `cuda` feature. The diagram lists production dependencies that are
-always linked: the published crates first, then the unpublished crates of the
-one-route redesign. `tenferro-one-route-fft` has an optional dependency on
-`tenferro-gpu`, enabled by its `cuda` feature:
+always linked:
 
 ```text
 tenferro-tensor           -> tenferro-tensor-core, tenferro-core-ops
@@ -185,7 +183,13 @@ tenferro-ad               -> tenferro-runtime, tenferro-internal-ops,
 tenferro-linalg           -> tenferro-runtime,
                               tenferro-tensor, tenferro-cpu
 tenferro-mpi              -> tenferro-tensor
+```
 
+That list covers the published crates. The unpublished crates of the one-route
+redesign have these dependencies, and `tenferro-one-route-fft` has an optional
+one on `tenferro-gpu`, enabled by its `cuda` feature:
+
+```text
 tenferro-one-route-fft    -> tenferro-core, tenferro-cpu
 tenferro-one-route-linalg -> tenferro-core, tenferro-cpu
 tenferro-ops              -> tenferro-core, tenferro-cpu, cbrng,

@@ -54,6 +54,7 @@ _MEMBER_CLASSES = {
     "crates/tenferro-runtime": "runtime_ad",
     "crates/tenferro-xla": "runtime_ad",
     "crates/tenferro-ad": "runtime_ad",
+    "crates/tenferro-route-ad": "runtime_ad",
     "crates/tenferro-linalg": "extension",
     "crates/tenferro-one-route-fft": "extension",
     "crates/tenferro-one-route-linalg": "extension",
