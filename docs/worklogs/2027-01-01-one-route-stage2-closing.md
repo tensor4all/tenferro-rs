@@ -70,7 +70,9 @@ At 2 and 4 threads the three families report both baseline modes, labelled
 `baseline=team-kept` and `baseline=token-per-call`; at 1 thread they report
 `baseline=seq`. Each bare token is dropped before the route arm runs, the worker
 pools of both arms are dedicated and built once per thread count, and both
-harnesses assert that the route engine has the labelled thread count.
+harnesses assert that the route engine has the labelled thread count, and
+their pools use a short spin budget (1024 polls) so an idle arm parks before
+the other arm's block on the same cores.
 
 For orientation, the same harnesses on the development host at `0edec2ca`: one build, 40 launches in turns on one small core. The host is shared and had boost on, so this is no gate result ([samples](2027-01-01-one-route-stage2-closing-overhead-raw.txt)).
 

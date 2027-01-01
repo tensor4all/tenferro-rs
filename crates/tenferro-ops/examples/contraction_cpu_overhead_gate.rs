@@ -31,7 +31,7 @@ use std::{
     hint::black_box,
     mem::MaybeUninit,
     sync::atomic::{AtomicUsize, Ordering},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use tenferro_core::{
     op::{apply, Input},
@@ -115,6 +115,12 @@ fn median(values: &mut [f64]) -> f64 {
     values[values.len() / 2]
 }
 
+/// Keeps a reserved member awake across the calls of one timed block, but lets
+/// it park before the other arm's block on the same cores: the default 300_000
+/// polls outlasts a whole block and leaves the idle arm spinning on the active
+/// arm's CPUs.
+const SPIN_POLLS: u32 = 1024;
+
 fn route_engine(threads: usize) -> tenferro_core::engine::Engine {
     let engine = if threads == 1 {
         serial()
@@ -122,6 +128,8 @@ fn route_engine(threads: usize) -> tenferro_core::engine::Engine {
         let pool = threadteam::Pool::builder()
             .threads(threads)
             .thread_name(move |i| format!("gate-route-{threads}-{i}"))
+            .acquire_timeout(Duration::from_secs(10))
+            .spin_polls(SPIN_POLLS)
             .build()
             .expect("pool");
         engine(pool)
@@ -141,6 +149,8 @@ fn colmat_team(threads: usize) -> Option<threadteam::Team> {
         let pool = threadteam::Pool::builder()
             .threads(threads)
             .thread_name(move |i| format!("gate-bare-{threads}-{i}"))
+            .acquire_timeout(Duration::from_secs(10))
+            .spin_polls(SPIN_POLLS)
             .build()
             .expect("pool");
         Some(pool.into_team(threads).expect("team"))

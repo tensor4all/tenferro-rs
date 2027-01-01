@@ -42,7 +42,9 @@ twice, once per colmat/tlinalg baseline mode, labelled `baseline=team-kept` and
 the route arm runs. The two arms use dedicated worker pools (`gate-route-*` and
 `gate-bare-*`) built once per thread count, and each harness asserts that the
 route engine has the labelled number of threads rather than accepting the
-serial fallback of `one_route::engine`.
+serial fallback of `one_route::engine`. Their pools use a short spin budget
+(1024 polls) so an idle arm parks before the other arm's block on the same
+cores instead of spinning on the active arm's CPUs.
 
 The `MatMul` rows with 8 and 64 shapes in turn cycle through `m = 400..` with
 `k = 12`, `n = 4` to exercise the engine's plan cache. The `DotGeneral` rows
