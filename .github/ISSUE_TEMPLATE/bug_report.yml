@@ -72,10 +72,34 @@ body:
       placeholder: "crates.io version, git commit, or branch"
 
   - type: textarea
+    id: provider-versions
+    attributes:
+      label: Versions of tenferro and the crates below it
+      description: |
+        Much of the work is done by provider crates, and a fix may already be in a newer one. Run this in your project, where `Cargo.lock` is, and paste the output:
+
+        ```sh
+        cargo tree -e normal --prefix none --no-dedupe -f "{p}" | grep -E "^(tenferro|tsci|cpueinsum|tcontract|t4a-|tlinalg|colmat|strided|threadteam|hostbuf)" | sort -u
+        ```
+      placeholder: |
+        colmat v0.37.1
+        cpueinsum v0.21.0
+        strided-basic v0.19.6
+        tcontract v0.23.0
+        tenferro-cpu v0.19.1
+        threadteam v0.7.6
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
     id: environment
     attributes:
       label: Environment
-      description: OS, Rust version, CUDA version, BLAS/LAPACK provider, and relevant feature flags if known.
+      description: |
+        OS, Rust version, CUDA version, BLAS/LAPACK provider, and relevant feature flags if known.
+
+        For performance, also: CPU model, number of sockets and cores (`lscpu`), number of threads, thread binding and memory policy (`numactl`, `OMP_*`, batch system), and whether one thread or several wrote the input first.
 
   - type: textarea
     id: verification

@@ -38,6 +38,14 @@ accepted issue remains the source of truth.
 
 <!-- Optional. Note expected CPU/GPU/backend/provider/dependency/AD implications if known. -->
 
+## Versions, if you describe present behavior or speed
+
+<!-- Run this in your project and paste the output:
+
+cargo tree -e normal --prefix none --no-dedupe -f "{p}" | grep -E "^(tenferro|tsci|cpueinsum|tcontract|t4a-|tlinalg|colmat|strided|threadteam|hostbuf)" | sort -u
+
+For speed, also: CPU model, sockets and cores, number of threads, thread binding, memory policy. -->
+
 ## Notes, examples, or related APIs
 
 <!-- Optional: prototype link, code sketch, math notation, links, or similar APIs from PyTorch/JAX/Julia/etc. -->
