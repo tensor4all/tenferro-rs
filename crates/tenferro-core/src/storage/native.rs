@@ -27,9 +27,14 @@ const ALL_SLOTS_BYTES: usize = SLOTS * SLOT_BYTES;
 /// A caller-owned cache of native host allocations.
 ///
 /// A dropped tensor returns its allocation here, from any thread. The pool
-/// keeps the most recent blocks up to a byte limit and reuses one for a
-/// request of at least half its size. When the last handle is dropped, idle
-/// blocks are freed, and the others as soon as their tensors are gone.
+/// keeps the most recent blocks up to a byte limit. When the last handle is
+/// dropped, idle blocks are freed, and the others as soon as their tensors are
+/// gone.
+///
+/// A block of `S` bytes serves a request of `R` bytes only if `R <= S <= 2R`.
+/// The factor is part of the contract and not an option: a small result never
+/// takes a much larger block, which stays in the pool for the next large one.
+/// An empty payload counts as a request of one byte.
 ///
 /// # Examples
 ///
@@ -386,11 +391,12 @@ struct Block {
 }
 
 impl Block {
-    /// Large enough for a request without wasting more than half.
+    /// The reuse contract with K = 2: `bytes <= size <= 2 * bytes`.
     #[inline]
     fn serves(&self, bytes: usize) -> bool {
         let size = self.layout.size();
-        size >= bytes && size / 2 <= bytes
+        // The difference cannot overflow, unlike `2 * bytes`.
+        size >= bytes && size - bytes <= bytes
     }
 }
 
