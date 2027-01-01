@@ -561,3 +561,66 @@ fn reduce_cached_plan_matches_fallback_bit_for_bit_across_edge_cases_and_threads
     let expected_sum: f64 = large_vals.iter().sum();
     assert!((logical::<f64>(&out_par)[0] - expected_sum).abs() < 1e-8);
 }
+
+#[test]
+fn reduce_nonzero_offset_contiguous_views() {
+    let mut e = engine();
+    let pool = tenferro_cpu::Pool::builder().threads(2).build().unwrap();
+    let mut par = tenferro_cpu::one_route::engine(pool);
+
+    // 1D contiguous nonzero-offset view: base [0..8], slice 2..6 -> [2, 3, 4, 5].
+    let base = Tensor::new([8], &[0.0_f64, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+        .unwrap()
+        .into_dyn();
+    let view = base.slice(0, 2..6, 1).unwrap();
+    assert!(view.layout().is_contiguous());
+    assert_eq!(view.layout().offset(), 2);
+    let compact = Tensor::new([4], &[2.0_f64, 3.0, 4.0, 5.0])
+        .unwrap()
+        .into_dyn();
+
+    assert_eq!(
+        logical::<f64>(&apply(&Reduce::new(ReduceKind::Sum, [0]), &mut e, [&view]).unwrap()),
+        [14.0]
+    );
+    for kind in [
+        ReduceKind::Sum,
+        ReduceKind::Mean,
+        ReduceKind::Max,
+        ReduceKind::Min,
+        ReduceKind::Prod,
+        ReduceKind::SumSquares,
+    ] {
+        for keepdims in [false, true] {
+            let op = Reduce::new(kind, [0]).with_keepdims(keepdims);
+            let want = logical::<f64>(&apply(&op, &mut e, [&compact]).unwrap());
+            let got = logical::<f64>(&apply(&op, &mut e, [&view]).unwrap());
+            let got_par = logical::<f64>(&apply(&op, &mut par, [&view]).unwrap());
+            assert_bits_eq(&got, &want, &format!("offset 1d {kind:?} kd={keepdims}"));
+            assert_bits_eq(
+                &got_par,
+                &want,
+                &format!("offset 1d par {kind:?} kd={keepdims}"),
+            );
+        }
+    }
+
+    // 2D contiguous nonzero-offset view: base [2, 5], slice axis 1 in 1..4 (offset 2).
+    let base2d = Tensor::new([2, 5], &(0..10).map(|i| i as f64).collect::<Vec<_>>())
+        .unwrap()
+        .into_dyn();
+    let view2d = base2d.slice(1, 1..4, 1).unwrap();
+    assert!(view2d.layout().is_contiguous());
+    assert_eq!(view2d.layout().offset(), 2);
+    let compact2d = Tensor::new([2, 3], &[2.0_f64, 3.0, 4.0, 5.0, 6.0, 7.0])
+        .unwrap()
+        .into_dyn();
+    for axes in [vec![0usize], vec![1], vec![0, 1]] {
+        let op = Reduce::new(ReduceKind::Sum, axes.clone());
+        let want = logical::<f64>(&apply(&op, &mut e, [&compact2d]).unwrap());
+        let got = logical::<f64>(&apply(&op, &mut e, [&view2d]).unwrap());
+        let got_par = logical::<f64>(&apply(&op, &mut par, [&view2d]).unwrap());
+        assert_bits_eq(&got, &want, &format!("offset 2d {axes:?}"));
+        assert_bits_eq(&got_par, &want, &format!("offset 2d par {axes:?}"));
+    }
+}

@@ -451,3 +451,118 @@ fn norm_direct_path_matches_fallback_bit_for_bit() {
     let mean: f64 = out_par.iter().sum::<f64>() / out_par.len() as f64;
     assert!(mean.abs() < 1e-11);
 }
+
+#[test]
+fn norm_nonzero_offset_contiguous_views() {
+    let mut e = engine();
+    let pool = tenferro_cpu::Pool::builder().threads(2).build().unwrap();
+    let mut par = tenferro_cpu::one_route::engine(pool);
+
+    // 1D nonzero-offset contiguous view (direct serial/parallel + affine fallback with offset weight/bias).
+    let base = Tensor::new([8], &[50.0_f64, -50.0, 1.0, -2.0, 3.0, 4.0, 60.0, -60.0])
+        .unwrap()
+        .into_dyn();
+    let view = base.slice(0, 2..6, 1).unwrap();
+    assert!(view.layout().is_contiguous());
+    assert_eq!(view.layout().offset(), 2);
+    let compact = Tensor::new([4], &[1.0_f64, -2.0, 3.0, 4.0])
+        .unwrap()
+        .into_dyn();
+
+    let w_base = Tensor::new([7], &[99.0_f64, 0.5, 1.5, -0.75, 2.0, 88.0, 77.0])
+        .unwrap()
+        .into_dyn();
+    let w_view = w_base.slice(0, 1..5, 1).unwrap();
+    assert!(w_view.layout().is_contiguous());
+    assert_eq!(w_view.layout().offset(), 1);
+    let w_compact = Tensor::new([4], &[0.5_f64, 1.5, -0.75, 2.0])
+        .unwrap()
+        .into_dyn();
+
+    let b_base = Tensor::new([7], &[-99.0_f64, -88.0, 0.25, -0.5, 1.0, 0.125, 77.0])
+        .unwrap()
+        .into_dyn();
+    let b_view = b_base.slice(0, 2..6, 1).unwrap();
+    assert!(b_view.layout().is_contiguous());
+    assert_eq!(b_view.layout().offset(), 2);
+    let b_compact = Tensor::new([4], &[0.25_f64, -0.5, 1.0, 0.125])
+        .unwrap()
+        .into_dyn();
+
+    for center in [true, false] {
+        let op = if center {
+            Norm::layer(0, 1e-5)
+        } else {
+            Norm::rms(0, 1e-5)
+        };
+        let want = logical::<f64>(&apply(&op, &mut e, [&compact]).unwrap());
+        let got = logical::<f64>(&apply(&op, &mut e, [&view]).unwrap());
+        let got_par = logical::<f64>(&apply(&op, &mut par, [&view]).unwrap());
+        for (i, (&g, &w)) in got.iter().zip(&want).enumerate() {
+            assert_eq!(g.to_bits(), w.to_bits(), "offset 1d center={center}[{i}]");
+        }
+        for (i, (&g, &w)) in got_par.iter().zip(&want).enumerate() {
+            assert_eq!(
+                g.to_bits(),
+                w.to_bits(),
+                "offset 1d par center={center}[{i}]"
+            );
+        }
+
+        let want_aff = logical::<f64>(&apply_norm(
+            &mut e,
+            op,
+            &compact,
+            Some(&w_compact),
+            Some(&b_compact),
+        ));
+        let got_aff = logical::<f64>(&apply_norm(&mut e, op, &view, Some(&w_view), Some(&b_view)));
+        for (i, (&g, &w)) in got_aff.iter().zip(&want_aff).enumerate() {
+            assert_eq!(
+                g.to_bits(),
+                w.to_bits(),
+                "offset affine center={center}[{i}]"
+            );
+        }
+    }
+
+    // 2D nonzero-offset contiguous view on both axes.
+    let base2d = Tensor::new(
+        [2, 5],
+        &[10.0_f64, 20.0, 1.0, -2.0, 3.0, 0.5, -1.0, 2.0, 30.0, 40.0],
+    )
+    .unwrap()
+    .into_dyn();
+    let view2d = base2d.slice(1, 1..4, 1).unwrap();
+    assert!(view2d.layout().is_contiguous());
+    assert_eq!(view2d.layout().offset(), 2);
+    let compact2d = Tensor::new([2, 3], &[1.0_f64, -2.0, 3.0, 0.5, -1.0, 2.0])
+        .unwrap()
+        .into_dyn();
+    for axis in [0, 1] {
+        for center in [true, false] {
+            let op = if center {
+                Norm::layer(axis, 1e-5)
+            } else {
+                Norm::rms(axis, 1e-5)
+            };
+            let want = logical::<f64>(&apply(&op, &mut e, [&compact2d]).unwrap());
+            let got = logical::<f64>(&apply(&op, &mut e, [&view2d]).unwrap());
+            let got_par = logical::<f64>(&apply(&op, &mut par, [&view2d]).unwrap());
+            for (i, (&g, &w)) in got.iter().zip(&want).enumerate() {
+                assert_eq!(
+                    g.to_bits(),
+                    w.to_bits(),
+                    "offset 2d axis={axis} center={center}[{i}]"
+                );
+            }
+            for (i, (&g, &w)) in got_par.iter().zip(&want).enumerate() {
+                assert_eq!(
+                    g.to_bits(),
+                    w.to_bits(),
+                    "offset 2d par axis={axis} center={center}[{i}]"
+                );
+            }
+        }
+    }
+}

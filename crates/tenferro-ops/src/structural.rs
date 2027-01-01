@@ -11,10 +11,10 @@ use strided_kernel::{
 };
 
 use crate::host::{
-    checked_product, col_major_strides_inline, copy_flat_into_target, copy_view_into_target,
-    erased_ref, map_strided, normalize_axis, normalize_insert_axis, normalize_permutation, prepare,
-    try_write_contiguous_target, with_host_exec, write_contiguous_target, write_target,
-    DIRECT_LIMIT,
+    checked_product, col_major_strides_inline, contiguous_slice, copy_flat_into_target,
+    copy_view_into_target, erased_ref, map_strided, normalize_axis, normalize_insert_axis,
+    normalize_permutation, prepare, try_write_contiguous_target, with_host_exec,
+    write_contiguous_target, write_target, DIRECT_LIMIT,
 };
 use tenferro_core::{
     engine::Execution,
@@ -105,7 +105,7 @@ impl Op for Reshape {
         if view.layout().is_contiguous() && target.layout().is_contiguous() && count <= DIRECT_LIMIT
         {
             crate::path_counters::record_reshape_direct();
-            return dispatch_view!(view, run_reshape_direct, target);
+            return dispatch_view!(view, run_reshape_direct, count, target);
         }
         crate::path_counters::record_reshape_strided();
         with_host_exec(&mut e, |exec| {
@@ -117,16 +117,18 @@ impl Op for Reshape {
 #[inline]
 fn run_reshape_direct<T: Element>(
     raw: RawStridedRef<'_, T>,
+    count: usize,
     y: &mut Target<'_>,
 ) -> Result<(), Error> {
-    let src = raw.data();
+    let src = contiguous_slice(&raw, count)?;
     write_contiguous_target::<T>(y, |dst| {
         // INVARIANT: both input and target are contiguous with equal element counts;
-        // `src` is a shared slice and `dst` is an exclusive `MaybeUninit<T>` slice.
-        debug_assert_eq!(dst.len(), src.len());
+        // `src` is a shared slice starting at `raw.offset()` and `dst` is an
+        // exclusive `MaybeUninit<T>` slice.
+        debug_assert_eq!(dst.len(), count);
         // SAFETY: `T: Copy`, `src` and `dst` are non-overlapping and have equal lengths.
         unsafe {
-            std::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr().cast::<T>(), src.len());
+            std::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr().cast::<T>(), count);
         }
     })
 }
@@ -876,35 +878,34 @@ impl Op for Slice {
                 }
             }
             if rank <= 8 {
-                let Some(dtype_bits) = slice_dtype_bits(view.dtype()) else {
-                    return Err(Error::Unsupported);
-                };
-                let mut out_dims = [0usize; 8];
-                for axis in 0..rank {
-                    let start = self.starts[axis];
-                    let limit = self.limits[axis];
-                    let stride = self.strides[axis];
-                    if start > limit || limit > in_dims[axis] || stride == 0 {
+                if let Some(dtype_bits) = slice_dtype_bits(view.dtype()) {
+                    let mut out_dims = [0usize; 8];
+                    for axis in 0..rank {
+                        let start = self.starts[axis];
+                        let limit = self.limits[axis];
+                        let stride = self.strides[axis];
+                        if start > limit || limit > in_dims[axis] || stride == 0 {
+                            return Err(Error::Shape);
+                        }
+                        out_dims[axis] = (limit - start).div_ceil(stride);
+                    }
+                    if &out_dims[..rank] != target.layout().dims() {
                         return Err(Error::Shape);
                     }
-                    out_dims[axis] = (limit - start).div_ceil(stride);
+                    let mut key = SliceKey {
+                        meta: (dtype_bits << 8) | (rank as u16),
+                        src_dims: [0; 8],
+                        starts: [0; 8],
+                        limits: [0; 8],
+                        strides: [0; 8],
+                    };
+                    key.src_dims[..rank].copy_from_slice(in_dims);
+                    key.starts[..rank].copy_from_slice(&self.starts);
+                    key.limits[..rank].copy_from_slice(&self.limits);
+                    key.strides[..rank].copy_from_slice(&self.strides);
+                    crate::path_counters::record_slice_cached_plan();
+                    return run_cached_slice(&mut e, key, view, &out_dims[..rank], target);
                 }
-                if &out_dims[..rank] != target.layout().dims() {
-                    return Err(Error::Shape);
-                }
-                let mut key = SliceKey {
-                    meta: (dtype_bits << 8) | (rank as u16),
-                    src_dims: [0; 8],
-                    starts: [0; 8],
-                    limits: [0; 8],
-                    strides: [0; 8],
-                };
-                key.src_dims[..rank].copy_from_slice(in_dims);
-                key.starts[..rank].copy_from_slice(&self.starts);
-                key.limits[..rank].copy_from_slice(&self.limits);
-                key.strides[..rank].copy_from_slice(&self.strides);
-                crate::path_counters::record_slice_cached_plan();
-                return run_cached_slice(&mut e, key, view, &out_dims[..rank], target);
             }
         }
         crate::path_counters::record_slice_fallback();
@@ -931,21 +932,20 @@ fn run_slice_direct_1d<T: Element>(
     out_len: usize,
     y: &mut Target<'_>,
 ) -> Result<(), Error> {
-    let src = raw.data();
+    let offset = usize::try_from(raw.offset()).map_err(|_| Error::Shape)?;
+    let src_start = offset.checked_add(start).ok_or(Error::Shape)?;
+    let src_limit = offset.checked_add(limit).ok_or(Error::Shape)?;
+    let src = raw.data().get(src_start..src_limit).ok_or(Error::Shape)?;
     write_contiguous_target::<T>(y, |dst| {
         debug_assert_eq!(dst.len(), out_len);
         if step == 1 {
-            let src_slice = &src[start..start + out_len];
-            // SAFETY: `T: Copy`, `src_slice` and `dst` are non-overlapping with length `out_len`.
+            debug_assert_eq!(src.len(), out_len);
+            // SAFETY: `T: Copy`, `src` and `dst` are non-overlapping with length `out_len`.
             unsafe {
-                std::ptr::copy_nonoverlapping(
-                    src_slice.as_ptr(),
-                    dst.as_mut_ptr().cast::<T>(),
-                    out_len,
-                );
+                std::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr().cast::<T>(), out_len);
             }
         } else {
-            for (slot, &val) in dst.iter_mut().zip(src[start..limit].iter().step_by(step)) {
+            for (slot, &val) in dst.iter_mut().zip(src.iter().step_by(step)) {
                 slot.write(val);
             }
         }
@@ -992,10 +992,14 @@ fn execute_cached_slice<T: KernelStorageElement + Element>(
     let mut dst_strides = [0isize; 8];
     col_major_strides_inline(out_dims, &mut dst_strides);
     // INVARIANT: `view.layout().is_contiguous()` guarantees `raw.data()` holds
-    // all logical elements consecutively in column-major order from index 0.
-    let operand =
-        ErasedRawStridedRef::from_slice::<T>(raw.data(), src_dims, &src_strides[..rank], 0)
-            .map_err(map_strided)?;
+    // all logical elements consecutively in column-major order from `raw.offset()`.
+    let operand = ErasedRawStridedRef::from_slice::<T>(
+        raw.data(),
+        src_dims,
+        &src_strides[..rank],
+        raw.offset(),
+    )
+    .map_err(map_strided)?;
     let operand_ptr = ErasedRawStridedPtr::from_ref(&operand);
     try_write_contiguous_target::<T>(y, |dest| {
         let mut dst = ErasedRawStridedUninitMut::from_uninit_slice::<T>(

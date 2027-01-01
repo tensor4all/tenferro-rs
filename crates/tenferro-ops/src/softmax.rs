@@ -10,9 +10,9 @@ use strided_nn::row::{
 use strided_nn::SoftmaxError;
 
 use crate::host::{
-    arena_bytes, element_count, exec_scratch_uninit, gather, gather_bool_bytes, read,
-    scratch_uninit, try_write_contiguous_target, with_host_workspace, write_contiguous_target,
-    write_target, Arena,
+    arena_bytes, contiguous_slice, element_count, exec_scratch_uninit, gather, gather_bool_bytes,
+    read, scratch_uninit, try_write_contiguous_target, with_host_workspace,
+    write_contiguous_target, write_target, Arena,
 };
 use tenferro_core::{
     engine::{Execution, Workspace},
@@ -403,9 +403,8 @@ fn run_softmax_direct_serial<T: RowScalar>(
         return write_contiguous_target::<T>(target, |_| {});
     }
     // INVARIANT: `input.layout().is_contiguous()` guarantees `view.data()` holds
-    // all `len` logical elements consecutively in column-major order from index 0.
-    let x_slice = view.data();
-    debug_assert_eq!(x_slice.len(), len);
+    // all `len` logical elements consecutively in column-major order from `view.offset()`.
+    let x_slice = contiguous_slice(&view, len)?;
     let spec = SoftmaxRow { log: op.log };
     let row_scratch_len = softmax_row_scratch_len::<T>(spec, axis_shape, SoftmaxEntry::Forward, 1);
     let row_scratch = exec_scratch_uninit::<T>(row_scratch_len, e)?;
@@ -441,8 +440,7 @@ fn run_softmax_direct_parallel<T: RowScalar>(
     if len == 0 {
         return write_contiguous_target::<T>(target, |_| {});
     }
-    let x_slice = view.data();
-    debug_assert_eq!(x_slice.len(), len);
+    let x_slice = contiguous_slice(&view, len)?;
     let spec = SoftmaxRow { log: op.log };
     let row_scratch_len =
         softmax_row_scratch_len::<T>(spec, axis_shape, SoftmaxEntry::Forward, exec.budget().get());
@@ -488,14 +486,20 @@ fn run_softmax_fallback<T: RowScalar>(
         Some(guard) => Some(guard.host::<bool>()?),
         None => None,
     };
-    let x_compact = input.layout().is_contiguous().then(|| view.data());
-    let mask_compact = match (mask, &mask_view) {
-        (Some(mask_in), Some(mv)) if mask_in.layout().is_contiguous() => Some(mv.data()),
-        _ => None,
-    };
     let mask_len = mask_view
         .as_ref()
         .map_or(0, |mv| element_count(mv.dims()).unwrap_or(0));
+    let x_compact = if input.layout().is_contiguous() {
+        Some(contiguous_slice(&view, len)?)
+    } else {
+        None
+    };
+    let mask_compact = match (mask, &mask_view) {
+        (Some(mask_in), Some(mv)) if mask_in.layout().is_contiguous() => {
+            Some(contiguous_slice(mv, mask_len)?)
+        }
+        _ => None,
+    };
     let spec = SoftmaxRow { log: op.log };
     let row_scratch_len =
         softmax_row_scratch_len::<T>(spec, axis_shape, SoftmaxEntry::Forward, exec.budget().get());

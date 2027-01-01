@@ -513,3 +513,87 @@ fn softmax_direct_path_matches_fallback_bit_for_bit() {
     let sum: f64 = out_par.iter().sum();
     assert!((sum - 1.0).abs() < 1e-12);
 }
+
+#[test]
+fn softmax_nonzero_offset_contiguous_views() {
+    let mut e = engine();
+    let pool = tenferro_cpu::Pool::builder().threads(2).build().unwrap();
+    let mut par = tenferro_cpu::one_route::engine(pool);
+
+    // 1D nonzero-offset contiguous view (direct serial/parallel + masked fallback with offset mask).
+    let base = Tensor::new([8], &[50.0_f64, -50.0, 0.25, -1.5, 2.0, 0.75, 40.0, -40.0])
+        .unwrap()
+        .into_dyn();
+    let view = base.slice(0, 2..6, 1).unwrap();
+    assert!(view.layout().is_contiguous());
+    assert_eq!(view.layout().offset(), 2);
+    let compact = Tensor::new([4], &[0.25_f64, -1.5, 2.0, 0.75])
+        .unwrap()
+        .into_dyn();
+
+    let mask_base = Tensor::new([8], &[false, false, true, false, true, true, false, false])
+        .unwrap()
+        .into_dyn();
+    let mask_view = mask_base.slice(0, 2..6, 1).unwrap();
+    assert!(mask_view.layout().is_contiguous());
+    assert_eq!(mask_view.layout().offset(), 2);
+    let mask_compact = Tensor::new([4], &[true, false, true, true])
+        .unwrap()
+        .into_dyn();
+
+    for log in [false, true] {
+        let op = Softmax::new(0, log, false);
+        let want = logical::<f64>(&apply(&op, &mut e, [&compact]).unwrap());
+        let got = logical::<f64>(&apply(&op, &mut e, [&view]).unwrap());
+        let got_par = logical::<f64>(&apply(&op, &mut par, [&view]).unwrap());
+        for (i, (&g, &w)) in got.iter().zip(&want).enumerate() {
+            assert_eq!(g.to_bits(), w.to_bits(), "offset 1d log={log}[{i}]");
+        }
+        for (i, (&g, &w)) in got_par.iter().zip(&want).enumerate() {
+            assert_eq!(g.to_bits(), w.to_bits(), "offset 1d par log={log}[{i}]");
+        }
+
+        let masked = Softmax::new(0, log, true);
+        let want_m = logical::<f64>(&apply(&masked, &mut e, [&compact, &mask_compact]).unwrap());
+        let got_m = logical::<f64>(&apply(&masked, &mut e, [&view, &mask_view]).unwrap());
+        for (i, (&g, &w)) in got_m.iter().zip(&want_m).enumerate() {
+            assert_eq!(g.to_bits(), w.to_bits(), "offset masked log={log}[{i}]");
+        }
+    }
+
+    // 2D nonzero-offset contiguous view on both axes.
+    let base2d = Tensor::new(
+        [2, 5],
+        &[10.0_f64, 20.0, 0.5, -1.0, 2.0, 1.5, -0.5, 3.0, 30.0, 40.0],
+    )
+    .unwrap()
+    .into_dyn();
+    let view2d = base2d.slice(1, 1..4, 1).unwrap();
+    assert!(view2d.layout().is_contiguous());
+    assert_eq!(view2d.layout().offset(), 2);
+    let compact2d = Tensor::new([2, 3], &[0.5_f64, -1.0, 2.0, 1.5, -0.5, 3.0])
+        .unwrap()
+        .into_dyn();
+    for axis in [0, 1] {
+        for log in [false, true] {
+            let op = Softmax::new(axis, log, false);
+            let want = logical::<f64>(&apply(&op, &mut e, [&compact2d]).unwrap());
+            let got = logical::<f64>(&apply(&op, &mut e, [&view2d]).unwrap());
+            let got_par = logical::<f64>(&apply(&op, &mut par, [&view2d]).unwrap());
+            for (i, (&g, &w)) in got.iter().zip(&want).enumerate() {
+                assert_eq!(
+                    g.to_bits(),
+                    w.to_bits(),
+                    "offset 2d axis={axis} log={log}[{i}]"
+                );
+            }
+            for (i, (&g, &w)) in got_par.iter().zip(&want).enumerate() {
+                assert_eq!(
+                    g.to_bits(),
+                    w.to_bits(),
+                    "offset 2d par axis={axis} log={log}[{i}]"
+                );
+            }
+        }
+    }
+}

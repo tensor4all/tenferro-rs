@@ -912,3 +912,72 @@ fn reshape_direct_path_matches_strided_fallback_bit_for_bit() {
         assert_f64_bits_exact(&logical::<f64>(&out), &vals, &format!("reshape par n={n}"));
     }
 }
+
+#[test]
+fn reshape_and_slice_nonzero_offset_contiguous_views() {
+    let mut e = engine();
+    let pool = tenferro_cpu::Pool::builder().threads(2).build().unwrap();
+    let mut par = tenferro_cpu::one_route::engine(pool);
+
+    // Reshape direct path: base [0..8], slice 2..6 (contiguous, offset 2, count 4) -> [2, 2].
+    let base8 = Tensor::new([8], &[0.0_f64, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+        .unwrap()
+        .into_dyn();
+    let view4 = base8.slice(0, 2..6, 1).unwrap();
+    assert!(view4.layout().is_contiguous());
+    assert_eq!(view4.layout().offset(), 2);
+    let reshaped = apply(&Reshape::new([2, 2]), &mut e, [&view4]).unwrap();
+    assert_eq!(reshaped.layout().dims(), &[2, 2]);
+    assert_eq!(logical::<f64>(&reshaped), [2.0, 3.0, 4.0, 5.0]);
+
+    // Reshape 2D nonzero-offset contiguous view and large (> DIRECT_LIMIT) view.
+    let base_2d_vals: Vec<f64> = (0..10).map(|i| i as f64).collect();
+    let base_2d = Tensor::new([2, 5], &base_2d_vals).unwrap().into_dyn();
+    let view_2d = base_2d.slice(1, 1..4, 1).unwrap();
+    assert!(view_2d.layout().is_contiguous());
+    assert_eq!(view_2d.layout().offset(), 2);
+    let reshaped_2d = apply(&Reshape::new([3, 2]), &mut e, [&view_2d]).unwrap();
+    assert_eq!(reshaped_2d.layout().dims(), &[3, 2]);
+    assert_eq!(logical::<f64>(&reshaped_2d), [2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+
+    let big_vals: Vec<f64> = (0..1200).map(|i| i as f64).collect();
+    let base_big = Tensor::new([1200], &big_vals).unwrap().into_dyn();
+    let view_big = base_big.slice(0, 50..1150, 1).unwrap();
+    assert!(view_big.layout().is_contiguous());
+    assert_eq!(view_big.layout().offset(), 50);
+    let reshaped_big = apply(&Reshape::new([10, 110]), &mut e, [&view_big]).unwrap();
+    assert_eq!(reshaped_big.layout().dims(), &[10, 110]);
+    assert_eq!(logical::<f64>(&reshaped_big), &big_vals[50..1150]);
+
+    // Slice direct 1D path (step == 1 and step > 1) on nonzero-offset contiguous view.
+    let base10 = Tensor::new([10], &(0..10).map(|i| i as f64).collect::<Vec<_>>())
+        .unwrap()
+        .into_dyn();
+    let view8 = base10.slice(0, 2..10, 1).unwrap();
+    assert!(view8.layout().is_contiguous());
+    assert_eq!(view8.layout().offset(), 2);
+    let sliced_step1 = apply(&Slice::new([1], [3], [1]), &mut e, [&view8]).unwrap();
+    assert_eq!(logical::<f64>(&sliced_step1), [3.0, 4.0]);
+    let sliced_step2 = apply(&Slice::new([1], [7], [2]), &mut e, [&view8]).unwrap();
+    assert_eq!(logical::<f64>(&sliced_step2), [3.0, 5.0, 7.0]);
+
+    // Slice cached-plan 1D path (out_len > DIRECT_LIMIT) on serial and parallel engines.
+    let op_big = Slice::new([10], [1060], [1]);
+    let sliced_big = apply(&op_big, &mut e, [&view_big]).unwrap();
+    assert_eq!(logical::<f64>(&sliced_big), &big_vals[60..1110]);
+    let sliced_big_par = apply(&op_big, &mut par, [&view_big]).unwrap();
+    assert_eq!(logical::<f64>(&sliced_big_par), &big_vals[60..1110]);
+
+    // Slice cached-plan 2D path on nonzero-offset contiguous view.
+    let base3x5 = Tensor::new([3, 5], &(0..15).map(|i| i as f64).collect::<Vec<_>>())
+        .unwrap()
+        .into_dyn();
+    let view3x3 = base3x5.slice(1, 1..4, 1).unwrap();
+    assert!(view3x3.layout().is_contiguous());
+    assert_eq!(view3x3.layout().offset(), 3);
+    let sliced_2d = apply(&Slice::new([1, 1], [3, 3], [1, 1]), &mut e, [&view3x3]).unwrap();
+    assert_eq!(sliced_2d.layout().dims(), &[2, 2]);
+    assert_eq!(logical::<f64>(&sliced_2d), [7.0, 8.0, 10.0, 11.0]);
+    let sliced_2d_par = apply(&Slice::new([1, 1], [3, 3], [1, 1]), &mut par, [&view3x3]).unwrap();
+    assert_eq!(logical::<f64>(&sliced_2d_par), [7.0, 8.0, 10.0, 11.0]);
+}

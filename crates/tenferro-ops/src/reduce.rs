@@ -642,9 +642,10 @@ fn execute_cached_reduce<T: ReduceScalar>(
     col_major_strides_inline(&kept[..kept_len], &mut kept_strides);
     let dest_total = element_count(&kept[..kept_len]).ok_or(Error::Shape)?;
     // INVARIANT: `input.layout().is_contiguous()` guarantees `raw.data()` holds
-    // all logical elements consecutively in column-major order from index 0.
-    let source = ErasedRawStridedRef::from_slice::<T>(raw.data(), dims, &src_strides[..rank], 0)
-        .map_err(map_strided)?;
+    // all logical elements consecutively in column-major order from `raw.offset()`.
+    let source =
+        ErasedRawStridedRef::from_slice::<T>(raw.data(), dims, &src_strides[..rank], raw.offset())
+            .map_err(map_strided)?;
     let source_ptr = ErasedRawStridedPtr::from_ref(&source);
     try_write_contiguous_target::<T>(y, |dest| {
         if dest.len() != dest_total {

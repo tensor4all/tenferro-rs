@@ -178,6 +178,23 @@ pub(crate) fn write_target<T: Element>(
 /// `strided_kernel` view/plan machinery and the 200-byte `Exec` token.
 pub(crate) const DIRECT_LIMIT: usize = 1024;
 
+/// Returns the contiguous logical slice of `len` elements starting at
+/// `raw.offset()` within `raw.data()`.
+///
+/// `HostGuard::host` narrows `raw.data()` to the layout's enclosing span (so
+/// `raw.offset()` is `0` for contiguous views obtained from `View::map`), and
+/// indexing through `raw.offset()` keeps slice extraction sound regardless of
+/// whether the backing buffer was narrowed.
+#[inline]
+pub(crate) fn contiguous_slice<'a, T>(
+    raw: &RawStridedRef<'a, T>,
+    len: usize,
+) -> Result<&'a [T], Error> {
+    let offset = usize::try_from(raw.offset()).map_err(|_| Error::Shape)?;
+    let end = offset.checked_add(len).ok_or(Error::Shape)?;
+    raw.data().get(offset..end).ok_or(Error::Shape)
+}
+
 /// Writes a contiguous target directly as a flat slice without copying dims or
 /// strides.
 ///
@@ -492,6 +509,21 @@ pub(crate) fn with_host_workspace<R>(
     kernel(Exec::serial(), None)
 }
 
+/// Opens a validated call and runs a host kernel with the CPU workspace.
+pub(crate) fn run_op<O: tenferro_core::op::Op>(
+    op: &O,
+    call: tenferro_core::op::Call<'_>,
+    kernel: impl FnOnce(
+        &[Operand<'_>],
+        &mut [Target<'_>],
+        Exec<'_>,
+        Option<&mut Workspace<'_>>,
+    ) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let (mut e, x, y) = call.open(op)?;
+    with_host_workspace(&mut e, |exec, work| kernel(x, y, exec, work))
+}
+
 /// A raw, aligned slice carved from one reusable workspace byte buffer.
 pub(crate) struct Arena<'a> {
     bytes: &'a mut [MaybeUninit<u8>],
@@ -554,6 +586,22 @@ pub(crate) fn element_count(dims: &[usize]) -> Option<usize> {
     }
     dims.iter()
         .try_fold(1usize, |len, &dim| len.checked_mul(dim))
+}
+
+/// A compact host slice of `view`, when its strides are canonical column-major, starting at its offset.
+pub(crate) fn compact_slice<'a, T>(view: &RawStridedRef<'a, T>) -> Option<&'a [T]> {
+    let dims = view.dims();
+    let expected = strided_kernel::col_major_strides(dims);
+    if view.strides() != expected.as_slice() {
+        return None;
+    }
+    if dims.contains(&0) {
+        return Some(&[]);
+    }
+    let len = element_count(dims)?;
+    let offset = usize::try_from(view.offset()).ok()?;
+    let end = offset.checked_add(len)?;
+    view.data().get(offset..end)
 }
 
 /// Gathers a host view into a compact column-major slot buffer.

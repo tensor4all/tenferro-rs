@@ -7,8 +7,8 @@ use strided_nn::row::{norm_row_forward, norm_row_scratch_len, NormEntry, NormRow
 use strided_nn::NormError;
 
 use crate::host::{
-    arena_bytes, exec_scratch_uninit, gather, read, scratch_uninit, try_write_contiguous_target,
-    with_host_workspace, write_contiguous_target, write_target, Arena,
+    arena_bytes, contiguous_slice, exec_scratch_uninit, gather, read, scratch_uninit,
+    try_write_contiguous_target, with_host_workspace, write_contiguous_target, write_target, Arena,
 };
 use crate::softmax::{axis_shape_inline, RowScalar};
 use tenferro_core::{
@@ -230,9 +230,8 @@ fn run_norm_direct_serial<T: RowScalar>(
         return write_contiguous_target::<T>(target, |_| {});
     }
     // INVARIANT: `input.layout().is_contiguous()` guarantees `view.data()` holds
-    // all `len` logical elements consecutively in column-major order from index 0.
-    let x_slice = view.data();
-    debug_assert_eq!(x_slice.len(), len);
+    // all `len` logical elements consecutively in column-major order from `view.offset()`.
+    let x_slice = contiguous_slice(&view, len)?;
     let spec = NormRow { center: op.center };
     let row_scratch_len = norm_row_scratch_len::<T>(spec, axis_shape, NormEntry::Forward, 1);
     let row_scratch = exec_scratch_uninit::<T>(row_scratch_len, e)?;
@@ -274,8 +273,7 @@ fn run_norm_direct_parallel<T: RowScalar>(
     if len == 0 {
         return write_contiguous_target::<T>(target, |_| {});
     }
-    let x_slice = view.data();
-    debug_assert_eq!(x_slice.len(), len);
+    let x_slice = contiguous_slice(&view, len)?;
     let spec = NormRow { center: op.center };
     let row_scratch_len =
         norm_row_scratch_len::<T>(spec, axis_shape, NormEntry::Forward, exec.budget().get());
@@ -357,13 +355,21 @@ fn run_norm_fallback<T: RowScalar>(
             return Err(Error::Shape);
         }
     }
-    let x_compact = input.layout().is_contiguous().then(|| view.data());
+    let x_compact = if input.layout().is_contiguous() {
+        Some(contiguous_slice(&view, len)?)
+    } else {
+        None
+    };
     let weight_compact = match (weight, &weight_view) {
-        (Some(w_in), Some(wv)) if w_in.layout().is_contiguous() => Some(wv.data()),
+        (Some(w_in), Some(wv)) if w_in.layout().is_contiguous() => {
+            Some(contiguous_slice(wv, axis_len)?)
+        }
         _ => None,
     };
     let bias_compact = match (bias, &bias_view) {
-        (Some(b_in), Some(bv)) if b_in.layout().is_contiguous() => Some(bv.data()),
+        (Some(b_in), Some(bv)) if b_in.layout().is_contiguous() => {
+            Some(contiguous_slice(bv, axis_len)?)
+        }
         _ => None,
     };
     let spec = NormRow { center: op.center };
