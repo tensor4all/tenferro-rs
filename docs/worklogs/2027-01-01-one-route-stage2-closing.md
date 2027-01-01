@@ -9,7 +9,7 @@ Contract: [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453), sectio
 - On evo2 the closing run at `0edec2ca` (jobs 10712/10713, boost off, ten launches each, all valid, ns above the bare call, `0edec2ca` against `1b426e72`) read: FFT n = 4 52 (52), Cholesky n = 2 62 with range 45 to 75 (69), SVD n = 2 222 (244). The FFT at n = 4 (52 ns; 52 ns at `1b426e72`) is within the 60 ns limit; the Cholesky at n = 2 (62 ns, range 45 to 75; 69 ns at `1b426e72`) is above the 60 ns limit at this run but is accepted by the owner as within the spread of the measurement (45 to 75, limit 60) (row 2); the SVD at n = 2 (222 ns; 244 ns at `1b426e72`) is the maintainer-approved exception under section 14.4 of #3453 (200 ns stays the rule for other operations with three outputs). 222 ns is the reference for the SVD (it replaces the 232 ns at `1b426e72`), and the closing evo2 run at `0edec2ca` is the reference for later stages (not slower beyond noise).
 - The SVD at n = 2 over the 200 ns goal is DECIDED: accepted as a maintainer-approved exception under section 14.4 of #3453 with the measured number (232 ns at `1b426e72`; now 222 ns in the closing run); the 200 ns stay the rule for other operations with three outputs; no more work for the missing ns. `Det` is accepted without a condition: the det n = 256/512 cells were dropped, sizes above 64 were not compared with main, and the rough probe of #3512 saw 4 to 13 % for the exact product at n = 512.
 - **`neg` and `matmul` are far above the limit of 60 ns on the development host: 166 and 339 ns.** No row of the frozen benchmark was run on the new route. The overhead of these ops is now being worked on as stage 2 continuation: harnesses on evo2 at `0edec2ca`, cause per part, then the repair as its own PR. The frozen benchmark rows remain open with the owner (row 6, asked, not decided).
-- The owner decided the open rows as recorded below; the rows still open are in the deferred list.
+- The owner decided the open rows as recorded below; no row waits for a decision of the owner, and the rows still open are in the deferred list.
 
 ## Gates at `0edec2ca`
 
@@ -97,12 +97,6 @@ For Cholesky the median and range are over the 38 valid launches. The two launch
 | 5 | Overhead of the ops of T4 to T8 | On the development host `neg` has 166 ns and `matmul` 339 ns (above the 60 ns limit). Older probes under load: `reduce_sum` 100, `softmax` 79, `layer_norm` 97 | Now being worked on as stage 2 continuation: the two harnesses of `tenferro-ops` on evo2 at `0edec2ca`, then the cause per part, then the repair as its own PR. The reductions, softmax and norms have no harness in the repository, nor do the ops of T5 and T8 |
 | 6 | Core and linalg rows of the frozen benchmark, which the [ledger](../design/one-route-stage2/README.md#deferred-rows-and-the-stage-that-closes-them) closes in stage 2 | No row was run on the new route, with any number of threads | With the owner (asked, not decided): either the run, or the owner's agreement to move the family to the full comparison of stage 7 |
 
-### Needs a decision of the owner
-
-| # | Row | State |
-| --- | --- | --- |
-| 11 | Values kept from the published route | `NaN` in a zero component of a complex determinant that overflows; Frobenius and p-norms without scaling ([T11](2027-01-01-one-route-stage2-derived-linalg.md#kept-as-they-are-for-the-owner-to-judge)) |
-
 ### Decided or repaired in this step
 
 | # | Row | Outcome |
@@ -114,6 +108,7 @@ For Cholesky the median and range are over the 38 valid launches. The two launch
 | 7 | Orders of `Norm` | DECIDED — the owner agreed: an order `p` is refused only if `p` or `1 / p` is zero or not finite in the real dtype; every other order is computed as before. Recorded on the stage-7 migration-guide difference list; no open point on norms |
 | 8 | `eig`, `eigvals`, `slogdet` | CLOSED by T13, PR #3524 ([work log](2027-01-01-one-route-stage2-eig-slogdet.md)) |
 | 9 | Broken link `Execution::with_exec` at `crates/tenferro-core/src/engine.rs:412` | REPAIRED in this PR by the doc-link fix at `2191d852`; removed from the open rows |
+| 11 | Values kept from the published route | DECIDED (owner, 2027-01-01): both stay as the published route has them in stage 2 — `NaN` in a zero component of a complex determinant that overflows, and Frobenius and p-norms without scaling; a change of the algorithm would be an issue of its own later (none opened now) ([T11](2027-01-01-one-route-stage2-derived-linalg.md#kept-as-they-are-for-the-owner-to-judge)) |
 
 ### Work left, with its condition
 
