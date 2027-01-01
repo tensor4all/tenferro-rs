@@ -177,8 +177,14 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
     /// Touch each page of a fresh large destination once, split over the
     /// workers of `exec`.
     ///
-    /// Memory returned from the pool is not touched. When the selected mode
-    /// asks for it, `madvise(MADV_HUGEPAGE)` is applied before the touch.
+    /// Memory returned from the pool is not touched. The pages are split into
+    /// contiguous ranges, one per participant (threadteam's `for_ranges`
+    /// assigns contiguous chunks), which matches how the kernels partition
+    /// their output. On a multi-node host the per-NUMA-node engines pin their
+    /// workers to one node, so first touch places each engine's output on that
+    /// node; a single engine spanning nodes places each worker's pages on the
+    /// worker's own node. When the selected mode asks for it,
+    /// `madvise(MADV_HUGEPAGE)` is applied before the touch.
     pub fn touch_fresh_pages(&mut self, exec: &mut threadteam::Exec<'_>) {
         let Some(storage) = self.storage.as_mut() else {
             return;

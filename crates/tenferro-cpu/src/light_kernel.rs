@@ -573,9 +573,8 @@ fn run_unary_analytic_inner<T: LightReadScalar>(
     let eff_offset = check_input_span(&kernel.inputs[0], src_slice.len(), base_offset)?;
 
     let (exec_bundle, buffers, _, _) = engine.parts();
-    let exec = exec_bundle.into_token();
     // SAFETY: output metadata was validated once at build time.
-    let mut exec = exec;
+    let mut exec = exec_bundle.into_token();
     let mut out = unsafe {
         PooledUninitOutput::<T>::new_prevalidated(
             buffers,
@@ -1007,9 +1006,8 @@ where
     let eff_offset = check_input_span(&kernel.inputs[0], src_slice.len(), base_offset)?;
 
     let (exec_bundle, buffers, _, _) = engine.parts();
-    let exec = exec_bundle.into_token();
     // SAFETY: output metadata was validated once at build time.
-    let mut exec = exec;
+    let mut exec = exec_bundle.into_token();
     let mut out = unsafe {
         PooledUninitOutput::<O>::new_prevalidated(
             buffers,
@@ -1741,9 +1739,8 @@ fn exec_structural_copy<T: LightReadScalar>(
     let eff_offset = check_input_span(&kernel.inputs[0], src_slice.len(), base_offset)?;
 
     let (exec_bundle, buffers, _, _) = engine.parts();
-    let exec = exec_bundle.into_token();
     // SAFETY: output metadata was validated once at build time.
-    let mut exec = exec;
+    let mut exec = exec_bundle.into_token();
     let mut out = unsafe {
         PooledUninitOutput::<T>::new_prevalidated(
             buffers,
@@ -1897,9 +1894,8 @@ fn exec_light_broadcast<T: LightReadScalar>(
     let eff_offset = check_input_span(&kernel.inputs[0], src_slice.len(), base_offset)?;
 
     let (exec_bundle, buffers, _, _) = engine.parts();
-    let exec = exec_bundle.into_token();
     // SAFETY: output metadata was validated once at build time.
-    let mut exec = exec;
+    let mut exec = exec_bundle.into_token();
     let mut out = unsafe {
         PooledUninitOutput::<T>::new_prevalidated(
             buffers,
