@@ -117,13 +117,6 @@ enum MaskMap {
 }
 
 impl MaskMap {
-    fn as_row_map(&self) -> row::Map<'_> {
-        match self {
-            Self::Linear(stride) => row::Map::Linear(*stride),
-            Self::Table(table) => row::Map::Table(table),
-        }
-    }
-
     #[inline(always)]
     fn offset(&self, idx: usize) -> usize {
         match self {
@@ -150,20 +143,6 @@ struct MaskRef<'a> {
 }
 
 impl<'a> MaskRef<'a> {
-    fn as_row_mask(&self) -> row::MaskRef<'_> {
-        // SAFETY: bool and u8 both have size and alignment 1. Every bool in
-        // this slice is initialized to 0 or 1, and the shared byte slice
-        // borrows the same storage for no longer than the borrow of self.
-        let data =
-            unsafe { std::slice::from_raw_parts(self.data.as_ptr().cast::<u8>(), self.data.len()) };
-        row::MaskRef {
-            data,
-            inner: self.inner.as_row_map(),
-            axis_stride: self.axis_stride,
-            outer: self.outer.as_row_map(),
-        }
-    }
-
     /// Build a right-aligned broadcast mask map for `x_shape` reduced along `axis`.
     fn build(x_shape: &[usize], axis: usize, mask_shape: &[usize], data: &'a [bool]) -> Self {
         let rank = x_shape.len();
