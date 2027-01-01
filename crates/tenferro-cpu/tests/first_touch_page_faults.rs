@@ -7,6 +7,10 @@
 use tenferro_cpu::{CpuEngine, Pool};
 use tenferro_tensor::{DotGeneralConfig, Tensor, TensorDot, TensorRead};
 
+// This integration test target contains one test, so the process-wide
+// RUSAGE_SELF counter has no concurrent test work in this process. The engine
+// and its workers are created and warmed before the counted call.
+
 fn ru_minflt() -> i64 {
     // SAFETY: getrusage writes the struct on success.
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
@@ -16,11 +20,21 @@ fn ru_minflt() -> i64 {
     unsafe { usage.assume_init().ru_minflt }
 }
 
+fn page_size() -> usize {
+    // SAFETY: sysconf has no preconditions.
+    let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    if size > 0 {
+        size as usize
+    } else {
+        4096
+    }
+}
+
 #[test]
 fn fresh_large_dot_general_output_faults_about_once_per_page() {
     let (m, k, n) = (500usize, 2000usize, 16_384usize);
     let output_bytes = m * n * std::mem::size_of::<f64>();
-    let pages = output_bytes.div_ceil(4096) as i64;
+    let pages = output_bytes.div_ceil(page_size()) as i64;
 
     let lhs = Tensor::from_vec_col_major(vec![m, k], vec![1.0_f64; m * k]).unwrap();
     let rhs = Tensor::from_vec_col_major(vec![k, n], vec![1.0_f64; k * n]).unwrap();
@@ -30,7 +44,12 @@ fn fresh_large_dot_general_output_faults_about_once_per_page() {
         lhs_batch_dims: [].as_slice().into(),
         rhs_batch_dims: [].as_slice().into(),
     };
-    let mut engine = CpuEngine::new(Pool::builder().threads(8).build().expect("test pool"));
+    let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(8));
+    let mut engine = if threads <= 1 {
+        CpuEngine::serial()
+    } else {
+        CpuEngine::new(Pool::builder().threads(threads).build().expect("test pool"))
+    };
     engine.set_buffer_pool_limit_bytes(0);
 
     // Warm the plan cache and input pages outside the counted call.

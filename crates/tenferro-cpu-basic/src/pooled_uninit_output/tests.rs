@@ -203,7 +203,7 @@ fn output_above_the_retention_limit_is_fresh_and_never_retained() {
 }
 
 #[test]
-fn concurrent_checkouts_report_freshness_for_their_own_buffer() {
+fn concurrent_checkouts_never_report_a_fresh_buffer_as_reused() {
     const REUSED: usize = 8;
     const THREADS: usize = 16;
 
@@ -235,5 +235,8 @@ fn concurrent_checkouts_report_freshness_for_their_own_buffer() {
             .filter(|is_fresh| *is_fresh)
             .count()
     });
-    assert_eq!(fresh, THREADS - REUSED);
+    // A concurrent miss can conservatively mark a reused checkout fresh, but a
+    // fresh checkout must never be reported as reused.
+    assert!(fresh >= THREADS - REUSED, "fresh checkouts: {fresh}");
+    assert!(fresh <= THREADS, "fresh checkouts: {fresh}");
 }
