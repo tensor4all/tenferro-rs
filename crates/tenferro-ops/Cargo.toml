@@ -27,6 +27,7 @@ elem-simd-math.workspace = true
 libm.workspace = true
 num-complex.workspace = true
 num-traits.workspace = true
+pulp.workspace = true
 strided-basic.workspace = true
 strided-kernel.workspace = true
 strided-nn.workspace = true

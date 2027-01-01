@@ -2188,6 +2188,7 @@ dependencies = [
  "libm",
  "num-complex",
  "num-traits",
+ "pulp",
  "strided-basic",
  "strided-kernel",
  "strided-nn",

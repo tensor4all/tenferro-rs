@@ -325,6 +325,7 @@ fn run_softmax_typed<T: RowScalar>(
         return Err(Error::Shape);
     }
     let len = element_count(&shape).ok_or(Error::Shape)?;
+    crate::path_counters::record_softmax();
     if len == 0 {
         return write_target::<T>(target, |_, _, _| Ok(()));
     }
