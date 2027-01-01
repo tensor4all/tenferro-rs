@@ -97,6 +97,21 @@ fn eigenpairs_satisfy_their_equation_in_every_layout() {
     all_dtypes!(eig_of_every_layout());
 }
 
+/// A rotation by 90 degrees.
+#[test]
+fn a_rotation_has_the_eigenvalues_plus_and_minus_i() {
+    fn check<T: Num>(tolerance: f64) {
+        let data = [0.0, 1.0, -1.0, 0.0];
+        let v = data.iter().map(|&x| c(x, 0.0)).collect();
+        let a = Mat { m: 2, n: 2, v };
+        let (w, v) = eig(&single::<T>(&a));
+        assert_pairs(&a, &w, &v[0], tolerance);
+        assert_same_spectrum(&w, &[c(0.0, 1.0), c(0.0, -1.0)], tolerance);
+    }
+    check::<f32>(1e-6);
+    check::<f64>(1e-14);
+}
+
 /// `1 + 2i`, `1 - 2i` from a real block, next to the eigenvalue 3.
 fn conjugate_pairs<T: Num>() {
     let real = |d: &[f64]| d.iter().map(|&x| c(x, 0.0)).collect::<Vec<_>>();
