@@ -54,3 +54,23 @@ fn a_block_too_large_for_a_slot_displaces_none() {
     use_together(&mut small, &[32, 32]);
     assert_eq!(listed(&small), [32, 32]);
 }
+
+#[test]
+fn a_block_serves_from_its_size_down_to_half_of_it() {
+    // Blocks of up to `SLOT_BYTES` wait in a slot, larger ones in the list.
+    for size in [1, 2, 7, 8, SLOT_BYTES, SLOT_BYTES + 1] {
+        let reused = |request: usize| {
+            let mut pool = HostPool::new(1 << 20);
+            use_together(&mut pool, &[size]);
+            use_together(&mut pool, &[request]);
+            pool.stats().allocations == 1
+        };
+        let least = size.div_ceil(2);
+        assert!(reused(size) && reused(least), "{size}");
+        assert!(!reused(size + 1), "{size}");
+        // An empty payload takes one byte.
+        if least > 1 {
+            assert!(!reused(least - 1), "{size}");
+        }
+    }
+}
