@@ -1,7 +1,9 @@
-use std::mem::size_of;
+use std::mem::{size_of, MaybeUninit};
 
 use super::{
-    hugepage_range, parse_default_max_retained_capacity_bytes, BufferPool, PoolScalar,
+    first_touch_min_bytes, first_touch_mode, hugepage_range, madvise_hugepage, page_size,
+    parse_default_max_retained_capacity_bytes, parse_first_touch_min_bytes, parse_first_touch_mode,
+    BufferPool, FirstTouchMode, PoolScalar, DEFAULT_FIRST_TOUCH_MIN_BYTES,
     DEFAULT_MAX_RETAINED_CAPACITY_BYTES,
 };
 use crate::PooledUninitOutput;
@@ -35,6 +37,73 @@ fn default_retention_limit_parser_rejects_non_unicode_values() {
         parse_default_max_retained_capacity_bytes(Some(std::ffi::OsString::from_vec(vec![0xff]))),
         DEFAULT_MAX_RETAINED_CAPACITY_BYTES
     );
+}
+
+#[test]
+fn first_touch_min_bytes_parser_covers_missing_invalid_zero_and_valid_values() {
+    assert_eq!(
+        parse_first_touch_min_bytes(None),
+        DEFAULT_FIRST_TOUCH_MIN_BYTES
+    );
+    assert_eq!(
+        parse_first_touch_min_bytes(Some("invalid".into())),
+        DEFAULT_FIRST_TOUCH_MIN_BYTES
+    );
+    assert_eq!(parse_first_touch_min_bytes(Some("0".into())), 0);
+    assert_eq!(parse_first_touch_min_bytes(Some("4096".into())), 4096);
+}
+
+#[cfg(unix)]
+#[test]
+fn first_touch_min_bytes_parser_rejects_non_unicode_values() {
+    use std::os::unix::ffi::OsStringExt;
+
+    assert_eq!(
+        parse_first_touch_min_bytes(Some(std::ffi::OsString::from_vec(vec![0xff]))),
+        DEFAULT_FIRST_TOUCH_MIN_BYTES
+    );
+}
+
+#[test]
+fn first_touch_mode_parser_covers_every_mode() {
+    let touch = FirstTouchMode {
+        touch: true,
+        madvise: false,
+    };
+    let touch_madvise = FirstTouchMode {
+        touch: true,
+        madvise: true,
+    };
+    let madvise = FirstTouchMode {
+        touch: false,
+        madvise: true,
+    };
+    let off = FirstTouchMode {
+        touch: false,
+        madvise: false,
+    };
+    assert_eq!(parse_first_touch_mode(None), touch);
+    assert_eq!(parse_first_touch_mode(Some("off")), off);
+    assert_eq!(parse_first_touch_mode(Some("none")), off);
+    assert_eq!(parse_first_touch_mode(Some("madvise")), madvise);
+    assert_eq!(parse_first_touch_mode(Some("touch+madvise")), touch_madvise);
+    assert_eq!(parse_first_touch_mode(Some("both")), touch_madvise);
+    assert_eq!(parse_first_touch_mode(Some("unknown")), touch);
+}
+
+#[test]
+fn first_touch_defaults_page_size_and_hugepage_advice_are_usable() {
+    assert!(first_touch_min_bytes() > 0);
+    let _mode = first_touch_mode();
+    let page = page_size();
+    assert!(page >= 4096);
+
+    let mut empty: [MaybeUninit<u8>; 0] = [];
+    madvise_hugepage(&mut empty);
+    let mut one = vec![MaybeUninit::<u8>::uninit(); 1];
+    madvise_hugepage(&mut one);
+    let mut two_pages = vec![MaybeUninit::<u8>::uninit(); 2 * page];
+    madvise_hugepage(&mut two_pages);
 }
 
 #[test]

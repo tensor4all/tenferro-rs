@@ -1,5 +1,5 @@
-use super::{checked_compact_strides, PooledUninitOutput};
-use crate::buffer_pool::{BufferPool, PoolScalar};
+use super::{checked_compact_strides, first_touch_count, PooledUninitOutput};
+use crate::buffer_pool::{BufferPool, PoolScalar, FIRST_TOUCH_MIN_DEPTH};
 
 fn recycled(pool: &mut BufferPool) -> tenferro_tensor::TypedTensor<f64> {
     let mut output = PooledUninitOutput::<f64>::new(pool, vec![4]).unwrap();
@@ -190,6 +190,7 @@ fn pooled_uninit_output_public_contract_covers_zero_length_handoff() {
 fn output_above_the_retention_limit_is_fresh_and_never_retained() {
     let pool = BufferPool::with_max_retained_capacity_bytes(8);
     let mut output = PooledUninitOutput::<f64>::new(&pool, vec![4]).unwrap();
+    assert!(output.is_fresh());
     for (index, slot) in output.as_uninit_slice_mut().iter_mut().enumerate() {
         slot.write(index as f64);
     }
@@ -200,6 +201,71 @@ fn output_above_the_retention_limit_is_fresh_and_never_retained() {
     assert_eq!(tensor.host_data().unwrap(), &[0.0, 1.0, 2.0, 3.0]);
     drop(tensor);
     assert!(pool.is_empty());
+}
+
+#[test]
+fn touch_fresh_pages_gates_fresh_size_depth_and_parallel_budget() {
+    let elements = (1024 * 1024) / std::mem::size_of::<f64>();
+    let worker_pool = threadteam::Pool::builder()
+        .threads(2)
+        .build()
+        .expect("test pool");
+    let mut parallel = threadteam::Exec::new(&worker_pool, 2).unwrap();
+    let mut serial = threadteam::Exec::serial();
+
+    // A fresh large output with depth > 64 and a parallel exec touches once.
+    let mut pool = BufferPool::new();
+    let mut output = PooledUninitOutput::<f64>::new(&pool, vec![elements]).unwrap();
+    assert!(output.is_fresh());
+    let before = first_touch_count();
+    output.touch_fresh_pages(&mut parallel, FIRST_TOUCH_MIN_DEPTH + 1);
+    assert_eq!(first_touch_count(), before + 1);
+
+    // The same fresh output is skipped when the reduction depth is at the limit.
+    let before = first_touch_count();
+    output.touch_fresh_pages(&mut parallel, FIRST_TOUCH_MIN_DEPTH);
+    assert_eq!(first_touch_count(), before);
+
+    // A serial exec (budget 1) skips the parallel pass.
+    let mut serial_output = PooledUninitOutput::<f64>::new(&pool, vec![elements]).unwrap();
+    assert!(serial_output.is_fresh());
+    let before = first_touch_count();
+    serial_output.touch_fresh_pages(&mut serial, FIRST_TOUCH_MIN_DEPTH + 1);
+    assert_eq!(first_touch_count(), before);
+    drop(serial_output);
+    drop(output);
+
+    // A block checked out from the pool is not fresh and is not touched.
+    <f64 as PoolScalar>::pool_release(&mut pool, vec![0.0; elements]);
+    let mut reused = PooledUninitOutput::<f64>::new(&pool, vec![elements]).unwrap();
+    assert!(!reused.is_fresh());
+    let before = first_touch_count();
+    reused.touch_fresh_pages(&mut parallel, FIRST_TOUCH_MIN_DEPTH + 1);
+    assert_eq!(first_touch_count(), before);
+    drop(reused);
+
+    // A fresh output below the byte threshold is not touched.
+    let small_pool = BufferPool::new();
+    let mut small = PooledUninitOutput::<f64>::new(&small_pool, vec![16]).unwrap();
+    assert!(small.is_fresh());
+    let before = first_touch_count();
+    small.touch_fresh_pages(&mut parallel, FIRST_TOUCH_MIN_DEPTH + 1);
+    assert_eq!(first_touch_count(), before);
+
+    // A zero-length fresh output is not touched.
+    let empty_pool = BufferPool::new();
+    let mut empty = PooledUninitOutput::<f64>::new(&empty_pool, vec![0]).unwrap();
+    let before = first_touch_count();
+    empty.touch_fresh_pages(&mut parallel, FIRST_TOUCH_MIN_DEPTH + 1);
+    assert_eq!(first_touch_count(), before);
+
+    // The over-cap Fresh variant is fresh and takes the touch pass.
+    let capped = BufferPool::with_max_retained_capacity_bytes(8);
+    let mut over = PooledUninitOutput::<f64>::new(&capped, vec![elements]).unwrap();
+    assert!(over.is_fresh());
+    let before = first_touch_count();
+    over.touch_fresh_pages(&mut parallel, FIRST_TOUCH_MIN_DEPTH + 1);
+    assert_eq!(first_touch_count(), before + 1);
 }
 
 #[test]

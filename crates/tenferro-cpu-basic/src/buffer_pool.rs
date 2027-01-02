@@ -48,34 +48,35 @@ pub(crate) const FIRST_TOUCH_MIN_DEPTH: usize = 64;
 const FIRST_TOUCH_MIN_BYTES_ENV: &str = "TENFERRO_FIRST_TOUCH_MIN_BYTES";
 const FIRST_TOUCH_MODE_ENV: &str = "TENFERRO_FIRST_TOUCH_MODE";
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FirstTouchMode {
     pub(crate) touch: bool,
     pub(crate) madvise: bool,
 }
 
-pub(crate) fn first_touch_min_bytes() -> usize {
-    static VALUE: OnceLock<usize> = OnceLock::new();
-    *VALUE.get_or_init(|| {
-        env::var_os(FIRST_TOUCH_MIN_BYTES_ENV)
-            .and_then(|value| value.into_string().ok())
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(DEFAULT_FIRST_TOUCH_MIN_BYTES)
-    })
+fn parse_first_touch_min_bytes(value: Option<OsString>) -> usize {
+    value
+        .and_then(|value| value.into_string().ok())
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(DEFAULT_FIRST_TOUCH_MIN_BYTES)
 }
 
-pub(crate) fn first_touch_mode() -> FirstTouchMode {
-    static VALUE: OnceLock<FirstTouchMode> = OnceLock::new();
-    *VALUE.get_or_init(|| match env::var(FIRST_TOUCH_MODE_ENV).as_deref() {
-        Ok("off") | Ok("none") => FirstTouchMode {
+pub(crate) fn first_touch_min_bytes() -> usize {
+    static VALUE: OnceLock<usize> = OnceLock::new();
+    *VALUE.get_or_init(|| parse_first_touch_min_bytes(env::var_os(FIRST_TOUCH_MIN_BYTES_ENV)))
+}
+
+fn parse_first_touch_mode(value: Option<&str>) -> FirstTouchMode {
+    match value {
+        Some("off") | Some("none") => FirstTouchMode {
             touch: false,
             madvise: false,
         },
-        Ok("madvise") => FirstTouchMode {
+        Some("madvise") => FirstTouchMode {
             touch: false,
             madvise: true,
         },
-        Ok("touch+madvise") | Ok("both") => FirstTouchMode {
+        Some("touch+madvise") | Some("both") => FirstTouchMode {
             touch: true,
             madvise: true,
         },
@@ -83,7 +84,12 @@ pub(crate) fn first_touch_mode() -> FirstTouchMode {
             touch: true,
             madvise: false,
         },
-    })
+    }
+}
+
+pub(crate) fn first_touch_mode() -> FirstTouchMode {
+    static VALUE: OnceLock<FirstTouchMode> = OnceLock::new();
+    *VALUE.get_or_init(|| parse_first_touch_mode(env::var(FIRST_TOUCH_MODE_ENV).ok().as_deref()))
 }
 
 pub(crate) fn page_size() -> usize {
