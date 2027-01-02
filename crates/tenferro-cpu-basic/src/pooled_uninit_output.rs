@@ -175,6 +175,7 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
     }
 
     /// Whether the destination storage was freshly allocated for this output.
+    #[cfg(test)]
     pub(crate) fn is_fresh(&self) -> bool {
         self.storage.as_ref().is_some_and(UninitStorage::is_fresh)
     }
