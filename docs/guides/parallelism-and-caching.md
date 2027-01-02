@@ -239,12 +239,11 @@ engine.set_buffer_pool_limit_bytes(32 * 1024 * 1024);
 
 The limit is a byte cap on recycled capacity and defaults to 100 MiB. An output
 larger than the cap cannot come back through the pool, so every call allocates a
-fresh destination and can fault on first write inside the operation (except a
-fresh large contraction output, which the parallel first-touch pass below
-pre-touches): on one x86-64 core a fresh 256 MiB `f64` destination costs roughly
-110 ms of page faults, where the same `sqrt` over a reused destination takes
-about 22 ms. Elementwise outputs are not pre-touched, so a fresh `sqrt`
-destination pays that first touch inside the operation. Size the limit to
+fresh destination and can fault on first write inside the operation; a fresh
+large contraction output is pre-touched by the parallel pass below, but
+elementwise outputs such as `sqrt` are not. On one x86-64 core a fresh 256 MiB
+`f64` destination costs roughly 110 ms of page faults, where the same `sqrt`
+over a reused destination takes about 22 ms. Size the limit to
 the outputs a run keeps cycling through, and leave it small when it only serves
 small scratch. The cap stays a bound either way; only its value is
 workload-specific, and `TENFERRO_BUFFER_POOL_MAX_RETAINED_BYTES` sets it once for
@@ -321,17 +320,17 @@ save its allocation as well.
 ## First Touch of Fresh Large Outputs
 
 A first write to a host allocation can incur a minor page fault for each page
-that is not mapped yet. For a contraction output (`DotGeneral` or `MatMul`,
-the only operations that implement the `Op::first_touch_depth` hook) that is
-at least 1 MiB and whose reduction depth, the product of the contracted
-extents, is greater than 64, tenferro runs a parallel pass on the engine's
-pool before the kernel: each worker touches a contiguous range of pages once,
-spreading those faults over the pool's threads. The pass is selected by pool
-freshness, not by OS page state: only blocks the pool allocated fresh (a pool
-miss or an allocation above the retention cap) are touched, and a block reused
-from the pool is skipped. Elementwise and other operations are not
-pre-touched, and a serial engine skips the pass as well, leaving the faults to
-the kernel's writes.
+that is not mapped yet. For an engine-allocated contraction output
+(`dot_general` or a matmul-style contraction such as `matmul`) that is at
+least 1 MiB and whose reduction depth, the product of the contracted extents,
+is greater than 64, tenferro runs a parallel pass on the engine's pool before
+the kernel: each worker touches a contiguous range of pages once, spreading
+those faults over the pool's threads. The pass is selected by pool freshness,
+not by OS page state: only blocks the pool allocated fresh (a pool miss or an
+allocation above the retention cap) are touched, and a block reused from the
+pool is skipped. Only contraction outputs are pre-touched; elementwise and
+other operations are not, and a serial engine skips the pass as well, leaving
+the faults to the kernel's writes.
 
 The one case tenferro cannot know about is an output the caller allocated and
 never wrote: when `dot_general_into` writes into caller-owned memory, tenferro
