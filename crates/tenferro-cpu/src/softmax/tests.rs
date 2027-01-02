@@ -1000,7 +1000,11 @@ fn softmax_row_short_f32_forward_is_accurate_and_thread_count_invariant() {
                 };
                 let (y1, y4) = (run(&mut serial), run(&mut pooled));
                 let y1 = y1.as_slice::<f32>().unwrap();
-                assert_eq!(y1, y4.as_slice::<f32>().unwrap(), "{case}");
+                let y4 = y4.as_slice::<f32>().unwrap();
+                assert_eq!(y1.len(), y4.len(), "{case}");
+                for (idx, (&a, &b)) in y1.iter().zip(y4).enumerate() {
+                    assert_eq!(a.to_bits(), b.to_bits(), "{case} idx={idx}");
+                }
                 let want = ref_forward_nd(&shape, axis, &x_f64, mask.map(|(_, m)| &m[..]), log);
                 let mut worst = 0.0_f64;
                 for (idx, (&g, &w)) in y1.iter().zip(&want).enumerate() {
