@@ -206,10 +206,7 @@ a scalar dependency of the stage-2 random op and needs no tensor-type port.
 
 ## Open questions for the owner
 
-- Decided: the tenferro-sci-rs children are opened in `tenferro-sci-rs`
-  (owner answered yes), with a matching branch; the bindings issue stays in
-  `tenferro-rs`.
-- One sci-rs issue with parts S6-1..S6-5, or separate issues per family group
+- One sci-rs issue with parts S6-1..S6-6, or separate issues per family group
   / tsci?
 - Should stage 6 start only after stage 5, or may CPU families and bindings
   start after stage 4 in parallel with stage 5 GPU work?

@@ -30,9 +30,8 @@ after stage 3 (decided; the owner is asked when stage 3 is near its end).
    interfaces and core/linalg AD. Stage 4 owns tracing/prepare/run, `Map`
    fusion, sub-programs/callee AD (#3345, #3456), several engines and
    checkpoint.
-4. Owner decisions: parallel stage 4/5 start is decided — allowed after stage 3,
-   with the owner asked when stage 3 is near its end; whether stage 4 is one
-   issue with parts S4-1..S4-4 (this draft, like #3519) or separate issues.
+4. Owner decision: whether stage 4 is one issue with parts S4-1..S4-4 (this
+   draft, like #3519) or separate issues.
 
 ### What and why
 
@@ -97,7 +96,7 @@ At `redesign/one-route` `e28b504c` (worklog count: ~109k lines):
 109,000). Relevant parts: `runtime/` 33,143/49, `api/` 13,323/17, `program/`
 8,095/15, `compiler/` 7,315/12, `exec/` 2,476/4, `traced/` 1,774/3, `graph/`
 1,561/6, `shape_constraint/` 1,511/3, `fusible_body` 947/2, `checkpoint`
-140/1. `tenferro-cpu-fused` 1,462/3/14. Old `tenferro-ad` sub-program AD
+685/2. `tenferro-cpu-fused` 1,462/3/14. Old `tenferro-ad` sub-program AD
 (`semantic_extension/subprogram_ad.rs`) 145 lines; old `tenferro-ad` total
 79,426/157/846 stays stage 3/7. Old `api`, extension registry/cache,
 eager/session and composite layers disappear (section 10) and are not ported.
@@ -140,8 +139,6 @@ stages 1–2 merged.
 
 ### Open questions for the owner
 
-- Stages 4 and 5 may run in parallel after stage 3 (decided; the owner is asked
-  when stage 3 is near its end). Stage 4 needs #3519 O2/O3.
 - One stage issue with parts S4-1..S4-4, or separate child issues for
   programs, fusion, and sub-programs/callee AD?
 - For #3384, if `strided-fused` constant support is not available, track the
