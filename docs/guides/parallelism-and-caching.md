@@ -330,7 +330,11 @@ not by OS page state: only blocks the pool allocated fresh (a pool miss or an
 allocation above the retention cap) are touched, and a block reused from the
 pool is skipped. Only contraction outputs are pre-touched; elementwise and
 other operations are not, and a serial engine skips the pass as well, leaving
-the faults to the kernel's writes.
+the faults to the kernel's writes. Environment overrides: `TENFERRO_FIRST_TOUCH_MODE`
+selects `off`/`none` (no touch pass), `madvise` (madvise only), or
+`touch+madvise`/`both` (madvise plus touch), and `TENFERRO_FIRST_TOUCH_MIN_BYTES`
+changes the 1 MiB size threshold; by default the pass touches without madvise
+at 1 MiB.
 
 The one case tenferro cannot know about is an output the caller allocated and
 never wrote: when `dot_general_into` writes into caller-owned memory, tenferro
