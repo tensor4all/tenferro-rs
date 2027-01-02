@@ -200,8 +200,9 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
     /// disables touching, or a serial `exec` (budget 1); with a serial budget
     /// the caller's own kernel writes fault the pages. When the touch runs,
     /// the pages are split into contiguous ranges, one per participant
-    /// (threadteam's `for_ranges` assigns contiguous chunks), which matches
-    /// how the kernels partition their output. On a multi-node host the
+    /// (threadteam's `for_ranges` assigns contiguous chunks), with a floor of
+    /// 256 KiB per task, which matches how the kernels partition their output.
+    /// On a multi-node host the
     /// per-NUMA-node engines pin their workers to one node, so first touch
     /// places each engine's output on that node; a single engine spanning
     /// nodes places each worker's pages on the worker's own node. When the

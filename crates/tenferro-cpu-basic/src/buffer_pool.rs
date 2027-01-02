@@ -415,8 +415,11 @@ macro_rules! impl_pool_scalar {
                 if len == 0 {
                     return Vec::new();
                 }
-                let _checkout = pool.state.lock_checkout();
-                match pool.state.pool.acquire_vec_filled(len, Self::pool_zero()) {
+                let acquired = {
+                    let _checkout = pool.state.lock_checkout();
+                    pool.state.pool.acquire_vec_filled(len, Self::pool_zero())
+                };
+                match acquired {
                     Ok(buffer) => buffer,
                     Err(_) => vec![Self::pool_zero(); len],
                 }
@@ -635,8 +638,11 @@ impl BufferPool {
         if cap == 0 {
             return Vec::new();
         }
-        let _checkout = self.state.lock_checkout();
-        match self.state.pool.acquire_vec::<T>(cap) {
+        let acquired = {
+            let _checkout = self.state.lock_checkout();
+            self.state.pool.acquire_vec::<T>(cap)
+        };
+        match acquired {
             Ok(buffer) => buffer,
             Err(_) => Vec::with_capacity(cap),
         }
