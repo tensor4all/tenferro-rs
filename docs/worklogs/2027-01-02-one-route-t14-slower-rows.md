@@ -44,16 +44,16 @@ Medians of five alternating launches on evo, relative to 0.19.1. evo is shared a
 - An earlier form without the 8-row limit made batched LU of 1024x2x2 16 % slower, which is why the limit exists.
 - The `tlinalg` tests pass with the patch (418 passed, 4 ignored), and formatting and clippy are clean. The tenferro tests were not run with it.
 
-The [same inputs on the new route](2027-01-02-one-route-t14-slower-rows/new-route-rows.rs), without the patch, on evo, in ms. These launches were not alternated with the 0.19.1 ones:
+The [new route on its harness inputs](2027-01-02-one-route-t14-slower-rows/new-route-rows.rs), without the patch, on evo, in ms. The harness synthesizes its own inputs, so they are not identical to T14's. The row labels below are the script's CSV labels. These launches were not alternated with the 0.19.1 ones:
 
 | Row | 0.19.1, 4T | New route, 4T | 0.19.1, 8T | New route, 8T |
 | --- | --- | --- | --- | --- |
-| `Lu` 1024 | 5.31 | 4.98 | 6.09 | 6.04 |
-| `Det` 1024 | 5.31 | 3.64 | 6.17 | 3.66 |
-| `Slogdet` 1024 | 5.33 | 3.44 | 6.14 | 3.30 |
-| `Norm` 2048 | 0.408 | 0.407 | 0.568 | 0.556 |
-| `TriangularSolve` 1024x2x2 | 0.0212 | 0.0216 | 0.0339 | 0.0332 |
-| `Cholesky` 1536 (other input values) | 7.15 | 7.18 | 6.38 | 6.44 |
+| `lu 1024x1024` | 5.31 | 4.98 | 6.09 | 6.04 |
+| `det 1024x1024` | 5.31 | 3.64 | 6.17 | 3.66 |
+| `slogdet 1024x1024` | 5.33 | 3.44 | 6.14 | 3.30 |
+| `norm_fro 2048x2048` | 0.408 | 0.407 | 0.568 | 0.556 |
+| `batched_triangular_solve 1024x2x2,rhs=1` | 0.0212 | 0.0216 | 0.0339 | 0.0332 |
+| `cholesky 1536x1536` (other input values) | 7.15 | 7.18 | 6.38 | 6.44 |
 
 ## Rows to measure again on evo2
 

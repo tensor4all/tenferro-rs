@@ -1,5 +1,5 @@
 //! The slower T14 rows on the ops of the new route: same inputs, warm-ups and sample count as
-//! benchmark_cpu_public_api (full profile). Outputs are kept until the timer has stopped.
+//! benchmark_cpu_public_api (full profile). Outputs are dropped after the timer has stopped.
 use std::time::Instant;
 use tenferro_core::{
     engine::Engine,
