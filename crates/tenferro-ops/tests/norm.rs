@@ -583,6 +583,4 @@ fn norm_direct_scratch_is_per_engine_under_shared_plan_cache() {
     }
     assert_eq!(serial_e.plan_cache().stats().cached, 0);
     assert_eq!(parallel_e.plan_cache().stats().cached, 0);
-    assert_eq!(serial_e.lease_stats().cached, 1);
-    assert_eq!(parallel_e.lease_stats().cached, 1);
 }
