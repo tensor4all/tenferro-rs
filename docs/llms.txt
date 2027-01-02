@@ -65,3 +65,4 @@ storage and provider rules for that drop-down are in
 ## Agent skills
 
 - [tenferro-compute skill](https://github.com/tensor4all/tenferro-rs/blob/main/.agents/skills/tenferro-compute/SKILL.md): Helps downstream coding agents choose API tiers, crates, extension-trait imports, performance idioms, and known pitfalls.
+- [using-tenferro skill](https://github.com/tensor4all/tensor4all-meta/blob/main/skills/using-tenferro/SKILL.md): Cross-repository skill for downstream implementation, review, debugging, or benchmarking of code consuming `tenferro-*` crates: API discovery in the resolved source, numerical validation, FFTs, peak memory, performance investigation, and CUDA ownership.
