@@ -5,21 +5,24 @@
 // `libc::getrusage` is Unix-only; on other targets this test target is empty.
 #![cfg(unix)]
 
-use std::sync::Once;
+use std::sync::{Mutex, Once};
 
 use tenferro_cpu::{CpuEngine, Pool};
 use tenferro_tensor::{DotGeneralConfig, Tensor, TensorDot, TensorElementwise, TensorRead};
 
-// The process-wide environment knobs are read once per process. Every test in
-// this target wants the same settings, so initialize them once before any
-// engine call.
+// The process-wide environment knobs are read once per process, and the
+// page-fault test reads the process-wide RUSAGE_SELF counter, so tests in this
+// target run one at a time.
+static TEST_LOCK: Mutex<()> = Mutex::new(());
 static ENV: Once = Once::new();
 
-fn prepare_env() {
+fn prepare() -> std::sync::MutexGuard<'static, ()> {
+    let guard = TEST_LOCK.lock().unwrap();
     ENV.call_once(|| {
         std::env::set_var("TENFERRO_FIRST_TOUCH_MODE", "touch");
         std::env::remove_var("TENFERRO_FIRST_TOUCH_MIN_BYTES");
     });
+    guard
 }
 
 fn ru_minflt() -> i64 {
@@ -61,7 +64,7 @@ fn dot_config() -> DotGeneralConfig {
 
 #[test]
 fn fresh_large_dot_general_output_faults_about_once_per_page() {
-    prepare_env();
+    let _guard = prepare();
 
     // Output 500 x 512 f64 = 2 MiB, reduction depth 2000 > 64.
     let (m, k, n) = (500usize, 2000usize, 512usize);
@@ -110,7 +113,7 @@ fn fresh_large_dot_general_output_faults_about_once_per_page() {
 
 #[test]
 fn elementwise_add_of_the_same_size_does_not_first_touch() {
-    prepare_env();
+    let _guard = prepare();
 
     let (rows, cols) = (500usize, 512usize);
     let output_bytes = rows * cols * std::mem::size_of::<f64>();
@@ -140,7 +143,7 @@ fn elementwise_add_of_the_same_size_does_not_first_touch() {
 
 #[test]
 fn contraction_with_depth_at_most_64_does_not_first_touch() {
-    prepare_env();
+    let _guard = prepare();
 
     // Output 500 x 512 f64 = 2 MiB, reduction depth exactly 64.
     let (m, k, n) = (500usize, 64usize, 512usize);
