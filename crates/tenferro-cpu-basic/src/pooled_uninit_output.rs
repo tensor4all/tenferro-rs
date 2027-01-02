@@ -2,6 +2,7 @@ use std::alloc::Layout;
 use std::cell::Cell;
 use std::fmt;
 use std::mem::MaybeUninit;
+use std::num::NonZeroUsize;
 
 use strided_basic::StridedViewMut;
 use tenferro_tensor::{
@@ -14,6 +15,25 @@ use crate::{Error, Result};
 
 thread_local! {
     static INJECTIVITY_VALIDATIONS: Cell<u64> = const { Cell::new(0) };
+    static FIRST_TOUCH_PASSES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Minimum bytes of pages assigned to one first-touch task.
+const FIRST_TOUCH_MIN_TASK_BYTES: usize = 256 * 1024;
+
+fn first_touch_grain(pages: usize, page: usize, budget: usize) -> NonZeroUsize {
+    let per_participant = pages.div_ceil(budget.max(1)).max(1);
+    let min_task_pages = FIRST_TOUCH_MIN_TASK_BYTES.div_ceil(page.max(1)).max(1);
+    NonZeroUsize::new(per_participant.max(min_task_pages)).expect("grain is at least one page")
+}
+
+/// Number of parallel first-touch passes started on this thread.
+///
+/// Test and benchmark instrumentation for tenferro-rs#3527; not stable API.
+#[doc(hidden)]
+#[must_use]
+pub fn first_touch_count() -> u64 {
+    FIRST_TOUCH_PASSES.with(Cell::get)
 }
 
 /// Record one destination-layout injectivity validation pass on this thread
@@ -161,6 +181,108 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
             storage: Some(storage),
             byte_len,
         })
+    }
+
+    /// Whether the destination storage was freshly allocated for this output.
+    #[cfg(test)]
+    pub(crate) fn is_fresh(&self) -> bool {
+        self.storage.as_ref().is_some_and(UninitStorage::is_fresh)
+    }
+
+    /// Touch each page of a fresh large contraction destination once, split
+    /// over the workers of `exec`.
+    ///
+    /// This pass is for contraction outputs only: `reduction_depth` is the
+    /// product of the contracted extents, and a destination at or below 64 is
+    /// skipped. Elementwise and other ops never call this method. Memory
+    /// returned from the pool is not touched, nor are destinations below
+    /// `TENFERRO_FIRST_TOUCH_MIN_BYTES` (1 MiB by default), a mode that
+    /// disables touching, or a serial `exec` (budget 1); with a serial budget
+    /// the caller's own kernel writes fault the pages. When the touch runs,
+    /// the pages are split into contiguous ranges, one per participant
+    /// (threadteam's `for_ranges` assigns contiguous chunks), with a floor of
+    /// 256 KiB per task, which matches how the kernels partition their output.
+    /// On a multi-node host the
+    /// per-NUMA-node engines pin their workers to one node, so first touch
+    /// places each engine's output on that node; a single engine spanning
+    /// nodes places each worker's pages on the worker's own node. When the
+    /// selected mode asks for it, `madvise(MADV_HUGEPAGE)` is applied before
+    /// the touch; the default mode is touch without madvise.
+    ///
+    /// Only one byte per OS page intersecting the allocation is written: that
+    /// is enough to fault the page mapping, while the kernel fills the rest.
+    /// This assumes the kernel later partitions its output across the same
+    /// participants in the same contiguous ranges as `for_ranges`; kernels
+    /// whose output partitioning differs (for example a blocked
+    /// `dot_general`) may fault some pages on another thread, so first-touch
+    /// placement is best effort for those paths.
+    #[doc(hidden)]
+    pub fn touch_fresh_pages(&mut self, exec: &mut threadteam::Exec<'_>, reduction_depth: usize) {
+        let Some(storage) = self.storage.as_mut() else {
+            return;
+        };
+        if !storage.is_fresh()
+            || self.byte_len == 0
+            || reduction_depth <= crate::buffer_pool::FIRST_TOUCH_MIN_DEPTH
+        {
+            return;
+        }
+        let min_bytes = crate::buffer_pool::first_touch_min_bytes();
+        if self.byte_len < min_bytes {
+            return;
+        }
+        if exec.budget().get() < 2 {
+            return;
+        }
+        let mode = crate::buffer_pool::first_touch_mode();
+        if mode.madvise {
+            crate::buffer_pool::madvise_hugepage(storage.as_bytes_mut());
+        }
+        if !mode.touch {
+            return;
+        }
+        let bytes = storage.as_bytes_mut();
+        let len = bytes.len();
+        let page = crate::buffer_pool::page_size();
+        assert!(page > 0, "OS page size must be positive");
+        let base_addr = bytes.as_mut_ptr() as usize;
+        let offset_in_page = base_addr % page;
+        let pages = len
+            .checked_add(offset_in_page)
+            .expect("allocation span exceeds address space")
+            .div_ceil(page);
+        if pages == 0 {
+            return;
+        }
+        #[derive(Clone, Copy)]
+        struct SyncPtr(*mut MaybeUninit<u8>);
+        // SAFETY: the pages are partitioned across the tasks; each task writes
+        // only its own page offsets.
+        unsafe impl Send for SyncPtr {}
+        unsafe impl Sync for SyncPtr {}
+        impl SyncPtr {
+            /// # Safety
+            /// `offset` must be within the allocation and unique to this task.
+            unsafe fn touch(self, offset: usize) {
+                // SAFETY: forwarded caller contract.
+                unsafe { (*self.0.add(offset)).write(0) };
+            }
+        }
+        let base = SyncPtr(bytes.as_mut_ptr());
+        FIRST_TOUCH_PASSES.with(|count| count.set(count.get() + 1));
+        let grain = first_touch_grain(pages, page, exec.budget().get());
+        exec.reborrow().for_ranges(pages, grain, move |range| {
+            for page_index in range {
+                let offset = if page_index == 0 {
+                    0
+                } else {
+                    page_index.checked_mul(page).expect("page offset overflow") - offset_in_page
+                };
+                // SAFETY: `offset < len` for every page in `0..pages`, and
+                // each offset belongs to exactly one task's range.
+                unsafe { base.touch(offset) };
+            }
+        });
     }
 
     /// Borrows the destination as `MaybeUninit` elements.

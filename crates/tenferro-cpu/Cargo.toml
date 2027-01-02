@@ -82,6 +82,9 @@ lru.workspace = true
 [dev-dependencies]
 criterion.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true
+
 [[bench]]
 name = "blas1"
 harness = false
@@ -143,6 +146,12 @@ path = "tests/prepared_dot.rs"
 name = "dot_into_allocations"
 path = "tests/dot_into_allocations.rs"
 required-features = ["dtype-c64"]
+
+# Unix-only (the file carries `#![cfg(unix)]`); Cargo has no per-target
+# `[[test]]` cfg, so non-Unix builds compile it as an empty test target.
+[[test]]
+name = "first_touch_page_faults"
+path = "tests/first_touch_page_faults.rs"
 
 [[bench]]
 name = "prepared_dot_replay"

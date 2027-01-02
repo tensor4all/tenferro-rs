@@ -35,7 +35,8 @@ pub mod buffer_pool;
 pub use buffer_pool::{BufferPool, PoolScalar};
 mod pooled_uninit_output;
 pub use pooled_uninit_output::{
-    count_injectivity_validation, injectivity_validation_count, PooledUninitOutput,
+    count_injectivity_validation, first_touch_count, injectivity_validation_count,
+    PooledUninitOutput,
 };
 
 use num_complex::{Complex32, Complex64};

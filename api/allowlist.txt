@@ -79,3 +79,10 @@ tenferro_internal_ops::ext_op::invoke_extension_subprogram_inputs
 # Owner: tenferro-gpu, tenferro-linalg. #3401 preflight of the CUDA dot destination admission
 # (including the destination-view rank limit) before the pinv SVD. See docs/design/output-modes.md.
 tenferro_gpu::cuda::structural::CudaEngine::preflight_dot_destination
+# Owner: tenferro-cpu-basic, tenferro-cpu. #3527 parallel first-touch pass for fresh large
+# contraction outputs, called by tenferro-cpu's contraction path, and its thread-local
+# test/benchmark counter consumed by the first-touch page-fault test and example.
+# See docs/design/execution-engine-provider-architecture.md (first-touch allocation within
+# the selected executor) and docs/design/api-and-convention-freeze.md.
+tenferro_cpu_basic::PooledUninitOutput::touch_fresh_pages
+tenferro_cpu_basic::first_touch_count
