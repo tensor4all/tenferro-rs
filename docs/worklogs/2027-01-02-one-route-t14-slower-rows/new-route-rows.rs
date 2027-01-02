@@ -1,5 +1,6 @@
-//! The slower T14 rows on the ops of the new route: same inputs, warm-ups and sample count as
-//! benchmark_cpu_public_api (full profile). Outputs are dropped after the timer has stopped.
+//! The slower T14 rows on the ops of the new route: same warm-ups and sample count as
+//! benchmark_cpu_public_api (full profile), but the harness synthesizes its own inputs, so they
+//! are not identical to T14's. Outputs are dropped after the timer has stopped.
 use std::time::Instant;
 use tenferro_core::{
     engine::Engine,

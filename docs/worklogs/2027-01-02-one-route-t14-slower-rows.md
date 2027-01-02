@@ -53,7 +53,7 @@ The [new route on its harness inputs](2027-01-02-one-route-t14-slower-rows/new-r
 | `slogdet 1024x1024` | 5.33 | 3.44 | 6.14 | 3.30 |
 | `norm_fro 2048x2048` | 0.408 | 0.407 | 0.568 | 0.556 |
 | `batched_triangular_solve 1024x2x2,rhs=1` | 0.0212 | 0.0216 | 0.0339 | 0.0332 |
-| `cholesky 1536x1536` (other input values) | 7.15 | 7.18 | 6.38 | 6.44 |
+| `cholesky 1536x1536` | 7.15 | 7.18 | 6.38 | 6.44 |
 
 ## Rows to measure again on evo2
 
@@ -83,7 +83,7 @@ The contract allows one merge, at the end of stage 7. Stage 1 is done and stage 
 | 4 | Remove the git pin of strided (row 12), which must not reach `main` | Possible now: strided 0.19.7 contains strided-rs#655, and `main` already uses 0.19.7. `Cargo.toml` and lock files; not built here |
 | 5 | Overhead of reductions, softmax, norms and the ops of T5 and T8 (row 5) | The harnesses for reductions, softmax, norm rows, `Reshape` and `Slice` are now in `crates/tenferro-ops/examples`; their evo2 numbers after #3539 are not recorded in the repository. The random ops of T8 have none |
 | 6 | Rows 13 to 16: factor LU once and solve many times, five allocations above four outputs, workspace of packed contractions, `Workspace::byte_scratch_at_least` | Four small items. Only the last is a condition for publishing; 13 to 15 have no owning stage |
-| 7 | Open PRs #3530 and #3541 into the branch | 996 and 517 changed lines |
+| 7 | Open PR #3530 into the branch | 996 changed lines |
 
 ### Stages 3 to 7
 
@@ -97,16 +97,16 @@ The contract allows one merge, at the end of stage 7. Stage 1 is done and stage 
 
 ### Keeping up with `main`
 
-The branch is 134 commits ahead and 22 behind. A trial merge conflicts in four files: `Cargo.toml`, two lock files and `docs/guides/parallelism-and-caching.md`. Merging `main` in at the start of each stage keeps this small.
+The branch is 150 commits ahead and 26 behind `main`. A trial merge conflicts in four files: `Cargo.toml`, two lock files and `docs/guides/parallelism-and-caching.md`. Merging `main` in at the start of each stage keeps this small.
 
 ### Proposed order
 
 1. Now, at the same time: items 1, 2, 4 and 7, and O2 of stage 3.
 2. Merge `main` into the branch after item 4, which removes part of the `Cargo.toml` conflict.
-3. Open the child issues of stages 4 to 6 while stage 3 runs. Stages 5 and 6 have the largest old code and no inventory yet.
+3. Open the child issues of stages 4 to 6 while stage 3 runs. Stages 4 and 5 may run in parallel after stage 3 (the owner is asked when stage 3 is near its end). Stages 5 and 6 have the largest old code and no inventory yet.
 
-### Questions for the owner
+### Owner answers (owner, 2027-01-02 18:45)
 
-- Row 6: run the new route now (item 2), or move the family to the comparison of stage 7? Running it now is recommended, because a slow op is cheaper to repair before rules and programs are built on it.
-- Should stages 4 and 5 run at the same time after stage 3? The contract starts each stage when the previous one has merged.
-- Is `main` to get the `tlinalg` repair as soon as it is released? It has the same slowdown.
+- Row 6: the new route runs now (item 2), not in stage 7.
+- Stages 4 and 5 may run in parallel after stage 3; the owner is asked when stage 3 is near its end.
+- `main` gets the `tlinalg` repair as soon as it is released; it has the same slowdown.
