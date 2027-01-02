@@ -1,0 +1,333 @@
+diff --git a/crates/tlinalg/src/batch.rs b/crates/tlinalg/src/batch.rs
+index 46a0e59..c6515e3 100644
+--- a/crates/tlinalg/src/batch.rs
++++ b/crates/tlinalg/src/batch.rs
+@@ -470,4 +470,8 @@ impl<U> Sink<'_, U> {
+     /// Write the next `len` elements as `value(0), ..., value(len - 1)` and return them, now
+     /// initialised, for the kernel to update in place. Panics (safely) past the chunk end.
++    ///
++    /// Always inlined: for a 2 x 2 triangular solve the call costs 7 % of the item, and whether the
++    /// optimiser inlines it on its own changes with the codegen units of the host crate.
++    #[inline(always)]
+     pub(crate) fn fill(&mut self, len: usize, mut value: impl FnMut(usize) -> U) -> &mut [U] {
+         let start = self.pos;
+diff --git a/crates/tlinalg/src/full_piv_lu.rs b/crates/tlinalg/src/full_piv_lu.rs
+index a3fe8c6..989d8b6 100644
+--- a/crates/tlinalg/src/full_piv_lu.rs
++++ b/crates/tlinalg/src/full_piv_lu.rs
+@@ -31,7 +31,9 @@ use faer::{MatMut, MatRef};
+ use strided_view::RawStridedRef;
+
+-use crate::batch::{self, fixed_out, same_batch, BatchedRef, Push, Sink, VecOut};
++use crate::batch::{self, fixed_out, same_batch, BatchedRef, Sink, VecOut};
+ use crate::scalar::ScalarEntity;
+-use crate::util::{checked_product, invalid, push_masked, push_permutation, weighted_muladds};
++use crate::util::{
++    checked_product, invalid, push_permutation, push_unit_lower, push_upper, weighted_muladds,
++};
+ use crate::workspace::{bytes, faer_req, lane_requirement, total_of, zeros};
+ use crate::{Error, FaerScalar, Op, Result};
+@@ -261,4 +263,13 @@ fn truncated_params<E: faer::traits::ComplexField>(
+ }
+
++/// The output chunks `P`, `L`, `U`, `Q` and the parity of one item.
++type FullPivSinks<'s, 'a, T> = (
++    &'s mut Sink<'a, T>,
++    &'s mut Sink<'a, T>,
++    &'s mut Sink<'a, T>,
++    &'s mut Sink<'a, T>,
++    &'s mut Sink<'a, T>,
++);
++
+ /// Write one item's factors from the factored scratch: `P (m x m)`, the unit-lower `L (m x cap)`,
+ /// the upper `U (cap x n)`, `Q (n x n)` and the parity. Columns `rank..cap` of `L` and rows
+@@ -268,11 +279,5 @@ fn truncated_params<E: faer::traits::ComplexField>(
+ #[allow(clippy::too_many_arguments)]
+ fn push_factors<T: FaerScalar>(
+-    (p, l, u, q, parity): (
+-        &mut impl Push<T>,
+-        &mut impl Push<T>,
+-        &mut impl Push<T>,
+-        &mut impl Push<T>,
+-        &mut impl Push<T>,
+-    ),
++    (p, l, u, q, parity): FullPivSinks<'_, '_, T>,
+     scratch: &FullPivScratch<'_, T::Entity>,
+     m: usize,
+@@ -285,18 +290,6 @@ fn push_factors<T: FaerScalar>(
+     push_permutation(p, scratch.row_perm_inv);
+     let lu = scratch.lu.as_ref();
+-    for col in 0..cap {
+-        for row in 0..m {
+-            l.push(if col >= rank {
+-                T::default()
+-            } else if row == col {
+-                T::parity(false)
+-            } else if row > col {
+-                T::from_entity(lu[(row, col)])
+-            } else {
+-                T::default()
+-            });
+-        }
+-    }
+-    push_masked(u, lu, cap, n, |row, col| row < rank && row <= col);
++    push_unit_lower(l, lu, cap, rank);
++    push_upper(u, lu, (cap, n), rank);
+     push_permutation(q, scratch.col_perm_inv);
+     parity.push(T::parity(!transpositions.is_multiple_of(2)));
+@@ -305,11 +298,5 @@ fn push_factors<T: FaerScalar>(
+ fn full_piv_lu_item<T: FaerScalar>(
+     mat: MatRef<'_, T::Entity>,
+-    (p, l, u, q, parity): (
+-        &mut impl Push<T>,
+-        &mut impl Push<T>,
+-        &mut impl Push<T>,
+-        &mut impl Push<T>,
+-        &mut impl Push<T>,
+-    ),
++    (p, l, u, q, parity): FullPivSinks<'_, '_, T>,
+     scratch: &mut FullPivScratch<'_, T::Entity>,
+     par: faer::Par<'_>,
+@@ -324,13 +311,13 @@ fn full_piv_lu_item<T: FaerScalar>(
+ /// capacity `cap` and the accepted rank.
+ #[allow(clippy::type_complexity)]
+-fn full_piv_lu_truncated_item<T: FaerScalar>(
++fn full_piv_lu_truncated_item<'a, T: FaerScalar>(
+     mat: MatRef<'_, T::Entity>,
+     (p, l, u, q, parity, rank_out): (
+-        &mut impl Push<T>,
+-        &mut impl Push<T>,
+-        &mut impl Push<T>,
+-        &mut impl Push<T>,
+-        &mut impl Push<T>,
+-        &mut impl Push<usize>,
++        &mut Sink<'a, T>,
++        &mut Sink<'a, T>,
++        &mut Sink<'a, T>,
++        &mut Sink<'a, T>,
++        &mut Sink<'a, T>,
++        &mut Sink<'_, usize>,
+     ),
+     scratch: &mut FullPivScratch<'_, T::Entity>,
+diff --git a/crates/tlinalg/src/lu.rs b/crates/tlinalg/src/lu.rs
+index ce2ebef..5dddc34 100644
+--- a/crates/tlinalg/src/lu.rs
++++ b/crates/tlinalg/src/lu.rs
+@@ -21,5 +21,7 @@ use strided_view::{RawStridedMut, RawStridedRef};
+ use crate::batch::{self, fixed_out, same_batch, BatchedMut, BatchedRef, VecOut};
+ use crate::scalar::ScalarEntity;
+-use crate::util::{checked_product, invalid, push_masked, push_permutation, weighted_muladds};
++use crate::util::{
++    checked_product, invalid, push_permutation, push_unit_lower, push_upper, weighted_muladds,
++};
+ use crate::workspace::{bytes, faer_req, lane_requirement, total_of, zeros};
+ use crate::{Error, FaerScalar, Op, Result};
+@@ -125,16 +127,6 @@ fn lu_item<T: FaerScalar>(
+     push_permutation(p, scratch.perm_inv);
+     let lu = scratch.lu.as_ref();
+-    for col in 0..k {
+-        for row in 0..m {
+-            l.push(if row == col {
+-                T::parity(false)
+-            } else if row > col {
+-                T::from_entity(lu[(row, col)])
+-            } else {
+-                T::default()
+-            });
+-        }
+-    }
+-    push_masked(u, lu, k, n, |row, col| row <= col);
++    push_unit_lower(l, lu, k, k);
++    push_upper(u, lu, (k, n), k);
+     parity.push(T::parity(transpositions % 2 != 0));
+ }
+diff --git a/crates/tlinalg/src/qr.rs b/crates/tlinalg/src/qr.rs
+index e906037..a1bc7a3 100644
+--- a/crates/tlinalg/src/qr.rs
++++ b/crates/tlinalg/src/qr.rs
+@@ -26,8 +26,8 @@ use faer::{MatMut, MatRef};
+ use strided_view::RawStridedRef;
+
+-use crate::batch::{self, fixed_out, BatchedRef, FixedOut, Push, Sink, Slot, VecOut};
++use crate::batch::{self, fixed_out, BatchedRef, FixedOut, Sink, Slot, VecOut};
+ use crate::estimate::{Estimate, Rates};
+ use crate::scalar::ScalarEntity;
+-use crate::util::{checked_product, invalid, push_masked, weighted_muladds};
++use crate::util::{checked_product, invalid, push_upper, weighted_muladds};
+ use crate::workspace::{bytes, faer_req, lane_requirement, total_of, zeros};
+ use crate::{FaerScalar, Op, Result};
+@@ -319,7 +319,7 @@ fn qr_req_factor<E: faer::traits::ComplexField>(
+ }
+
+-fn push_factors<T: FaerScalar>(scratch: &QrScratch<'_, T::Entity>, r: &mut impl Push<T>) {
++fn push_factors<T: FaerScalar>(scratch: &QrScratch<'_, T::Entity>, r: &mut Sink<'_, T>) {
+     let k = scratch.m.min(scratch.n);
+-    push_masked(r, scratch.work_ref(), k, scratch.n, |row, col| row <= col);
++    push_upper(r, scratch.work_ref(), (k, scratch.n), k);
+ }
+
+@@ -395,5 +395,5 @@ fn rank_revealing_qr_item<T: FaerScalar>(
+     op: Op,
+     mat: MatRef<'_, T::Entity>,
+-    (q, r, permutation): (&mut Sink<'_, T>, &mut impl Push<T>, &mut Sink<'_, i64>),
++    (q, r, permutation): (&mut Sink<'_, T>, &mut Sink<'_, T>, &mut Sink<'_, i64>),
+     scratch: &mut QrScratch<'_, T::Entity>,
+     mut par: faer::Par<'_>,
+diff --git a/crates/tlinalg/src/triangular_solve.rs b/crates/tlinalg/src/triangular_solve.rs
+index 4b092f5..43b268b 100644
+--- a/crates/tlinalg/src/triangular_solve.rs
++++ b/crates/tlinalg/src/triangular_solve.rs
+@@ -79,4 +79,5 @@ fn solve_in_place<E: faer::traits::ComplexField>(
+ /// and solved there in place. Right side: `B` is written there too and the transposed system is
+ /// solved on the region's transposed view.
++#[inline]
+ fn triangular_solve_item<T: FaerScalar>(
+     a: MatRef<'_, T::Entity>,
+diff --git a/crates/tlinalg/src/util.rs b/crates/tlinalg/src/util.rs
+index 4d0fa97..bf5c73f 100644
+--- a/crates/tlinalg/src/util.rs
++++ b/crates/tlinalg/src/util.rs
+@@ -1,7 +1,9 @@
+ //! Shared argument checks and descriptor-to-faer conversions for the per-matrix kernels.
+
++use core::ops::Range;
++
+ use faer::MatRef;
+
+-use crate::batch::Push;
++use crate::batch::{Push, Sink};
+
+ use crate::scalar::ScalarEntity;
+@@ -37,37 +39,112 @@ pub(crate) fn weighted_muladds<T: ScalarEntity>(real_muladds: f64) -> f64 {
+ }
+
+-/// Push the column-major `rows x cols` leading block of `mat`, keeping only the entries the
+-/// predicate selects and writing zero elsewhere.
+-///
+-/// One pass, by `push`: the pre-extraction code zero-initialized and then scattered, so this writes
+-/// each element once instead of twice and allocates the same single buffer.
+-pub(crate) fn push_masked<T: ScalarEntity>(
+-    out: &mut impl Push<T>,
+-    mat: MatRef<'_, T::Entity>,
+-    rows: usize,
+-    cols: usize,
+-    keep: impl Fn(usize, usize) -> bool,
++/// Below this column length the factors are written element by element: a block write costs two
++/// library calls per column, 16 % of a 2 x 2 LU.
++const BLOCK_FILL_MIN_ROWS: usize = 8;
++
++/// Push `rows x cols` elements, column-major, one by one.
++fn push_elements<T>(
++    out: &mut Sink<'_, T>,
++    (rows, cols): (usize, usize),
++    value: impl Fn(usize, usize) -> T,
+ ) {
+     for col in 0..cols {
+         for row in 0..rows {
+-            out.push(if keep(row, col) {
++            out.push(value(row, col));
++        }
++    }
++}
++
++/// Write one column of `len` elements: `column[kept]` in place, zero elsewhere.
++///
++/// The factors are written by whole columns. Per-element pushes make the speed of the fill depend
++/// on whether the optimiser keeps the sink's position in a register and splits the loop at the
++/// diagonal, which changes with the codegen units of the crate that instantiates the kernel: the
++/// same source took 10 % longer for a 1024 x 1024 LU in one host build than in another.
++fn push_column<'s, T: ScalarEntity>(
++    out: &'s mut Sink<'_, T>,
++    len: usize,
++    column: &[T::Entity],
++    kept: Range<usize>,
++) -> &'s mut [T] {
++    let region = out.fill_zeroed(len);
++    T::entity_slice_mut(&mut region[kept.clone()]).copy_from_slice(&column[kept]);
++    region
++}
++
++/// Column `col` of a column-major work matrix.
++fn work_column<'a, E>(mat: MatRef<'a, E>, col: usize) -> &'a [E] {
++    // INVARIANT: the callers pass matrices that they made with `from_column_major_slice`.
++    mat.col(col)
++        .try_as_col_major()
++        .expect("the work matrix is column major")
++        .as_slice()
++}
++
++/// Write the upper-trapezoidal `rows x cols` factor of the packed `mat`, with only the first
++/// `rank` rows kept.
++pub(crate) fn push_upper<T: ScalarEntity>(
++    out: &mut Sink<'_, T>,
++    mat: MatRef<'_, T::Entity>,
++    (rows, cols): (usize, usize),
++    rank: usize,
++) {
++    if rows < BLOCK_FILL_MIN_ROWS {
++        return push_elements(out, (rows, cols), |row, col| {
++            if row <= col && row < rank {
+                 T::from_entity(mat[(row, col)])
+             } else {
+                 T::default()
+-            });
+-        }
++            }
++        });
++    }
++    for col in 0..cols {
++        let kept = 0..rank.min(rows).min(col + 1);
++        push_column(out, rows, work_column(mat, col), kept);
+     }
+ }
+
+-/// Push the `n x n` permutation matrix with a one at `(row, perm[row])`, column-major.
++/// Write the unit-lower-trapezoidal factor of the packed `mat` with `cols` columns; the columns
++/// from `rank` on are zero.
++pub(crate) fn push_unit_lower<T: ScalarEntity>(
++    out: &mut Sink<'_, T>,
++    mat: MatRef<'_, T::Entity>,
++    cols: usize,
++    rank: usize,
++) {
++    let rows = mat.nrows();
++    if rows < BLOCK_FILL_MIN_ROWS {
++        return push_elements(out, (rows, cols), |row, col| {
++            if col >= rank || row < col {
++                T::default()
++            } else if row == col {
++                T::parity(false)
++            } else {
++                T::from_entity(mat[(row, col)])
++            }
++        });
++    }
++    for col in 0..cols.min(rank) {
++        push_column(out, rows, work_column(mat, col), col + 1..rows)[col] = T::parity(false);
++    }
++    out.fill_zeroed(rows * cols.saturating_sub(rank));
++}
++
++/// Write the `n x n` permutation matrix with a one at `(row, perm[row])`, column-major.
+ ///
+ /// `perm_inv` is the inverse permutation, so column `col` has its one in row `perm_inv[col]`.
+-pub(crate) fn push_permutation<T: ScalarEntity>(out: &mut impl Push<T>, perm_inv: &[usize]) {
++pub(crate) fn push_permutation<T: ScalarEntity>(out: &mut Sink<'_, T>, perm_inv: &[usize]) {
+     let n = perm_inv.len();
+-    let one = T::parity(false);
++    if n < BLOCK_FILL_MIN_ROWS {
++        return push_elements(out, (n, n), |row, col| {
++            if row == perm_inv[col] {
++                T::parity(false)
++            } else {
++                T::default()
++            }
++        });
++    }
+     for &one_row in perm_inv {
+-        for row in 0..n {
+-            out.push(if row == one_row { one } else { T::default() });
+-        }
++        out.fill_zeroed(n)[one_row] = T::parity(false);
+     }
+ }
