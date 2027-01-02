@@ -3,7 +3,8 @@ use tenferro_tensor::{
 };
 
 use super::{
-    is_long_contiguous_row, PooledScratch, SoftmaxFloat, LONG_ROW_CHUNK_ELEMS, SHORT_ROW_BYTES,
+    is_long_contiguous_row, uses_f32_short_axis_forward, PooledScratch, SoftmaxFloat,
+    LONG_ROW_CHUNK_ELEMS, SHORT_ROW_BYTES,
 };
 use crate::buffer_pool::{BufferPool, PoolScalar};
 use crate::test_support::cpu_engine;
@@ -687,11 +688,40 @@ fn softmax_row_handles_non_contiguous_inputs_and_masks() {
 
 #[test]
 fn softmax_row_long_row_policy_is_accurate_and_thread_count_invariant() {
-    // Verify the contiguous threshold predicate directly.
+    // Verify the contiguous and tiled routing threshold predicates directly.
     assert!(!is_long_contiguous_row::<f64>(SHORT_ROW_BYTES / 8));
     assert!(is_long_contiguous_row::<f64>(SHORT_ROW_BYTES / 8 + 1));
     assert!(!is_long_contiguous_row::<f32>(SHORT_ROW_BYTES / 4));
     assert!(is_long_contiguous_row::<f32>(SHORT_ROW_BYTES / 4 + 1));
+    let contiguous_short = AxisShape {
+        inner: 1,
+        axis_len: SHORT_ROW_BYTES / 4,
+        outer: 1,
+    };
+    let contiguous_long = AxisShape {
+        inner: 1,
+        axis_len: SHORT_ROW_BYTES / 4 + 1,
+        outer: 1,
+    };
+    let tiled_short = AxisShape {
+        inner: 2,
+        axis_len: LONG_ROW_CHUNK_ELEMS,
+        outer: 1,
+    };
+    let tiled_long = AxisShape {
+        inner: 2,
+        axis_len: LONG_ROW_CHUNK_ELEMS + 1,
+        outer: 1,
+    };
+    assert!(uses_f32_short_axis_forward(contiguous_short, false, false));
+    assert!(!uses_f32_short_axis_forward(contiguous_long, false, false));
+    assert!(uses_f32_short_axis_forward(tiled_short, false, false));
+    assert!(!uses_f32_short_axis_forward(tiled_long, false, false));
+    for shape in [contiguous_short, tiled_short] {
+        assert!(!uses_f32_short_axis_forward(shape, true, false));
+        assert!(!uses_f32_short_axis_forward(shape, false, true));
+        assert!(!uses_f32_short_axis_forward(shape, true, true));
+    }
 
     let mut serial = cpu_engine(1).unwrap();
     let mut pooled = cpu_engine(4).unwrap();
@@ -1641,45 +1671,174 @@ fn softmax_row_masked_outputs_stay_exact_when_a_retained_value_is_nonfinite() {
 }
 
 #[test]
+fn softmax_row_f32_short_axis_routing_boundary() {
+    // Pin which kernel runs across the contiguous (8192 / 8193) and tiled (16384 / 16385)
+    // boundaries of `uses_f32_short_axis_forward` (`softmax_axis_f32` vs `softmax_row_forward`).
+    let mut engine = cpu_engine(1).unwrap();
+    for (axis, boundary) in [
+        (0_usize, SHORT_ROW_BYTES / 4),
+        (1_usize, LONG_ROW_CHUNK_ELEMS),
+    ] {
+        for (axis_len, expect_short_axis) in [(boundary, true), (boundary + 1, false)] {
+            let shape = if axis == 0 {
+                vec![axis_len, 1]
+            } else {
+                vec![2, axis_len]
+            };
+            let axis_shape = AxisShape {
+                inner: if axis == 0 { 1 } else { 2 },
+                axis_len,
+                outer: 1,
+            };
+            assert_eq!(
+                uses_f32_short_axis_forward(axis_shape, false, false),
+                expect_short_axis
+            );
+            assert!(!uses_f32_short_axis_forward(axis_shape, true, false));
+            assert!(!uses_f32_short_axis_forward(axis_shape, false, true));
+
+            let n: usize = shape.iter().product();
+            let input: Vec<f32> = (0..n).map(|i| ((i % 97) as f32) * 0.05 - 2.0).collect();
+            let x = Tensor::from_vec_col_major(shape.clone(), input.clone()).unwrap();
+            let actual = engine
+                .softmax_row_read(TensorRead::from_tensor(&x), None, axis, false)
+                .unwrap()
+                .unwrap();
+            let actual = actual.as_slice::<f32>().unwrap();
+
+            let mut expected_axis = vec![std::mem::MaybeUninit::<f32>::uninit(); n];
+            let axis_scratch_len = strided_nn::softmax_axis_scratch_len::<f32>(axis_shape, 1);
+            let mut axis_scratch = vec![0.0_f32; axis_scratch_len];
+            strided_nn::softmax_axis_f32(
+                axis_shape,
+                &input,
+                &mut expected_axis,
+                &mut axis_scratch,
+                Exec::serial(),
+            )
+            .unwrap();
+
+            let mut expected_row = vec![std::mem::MaybeUninit::<f32>::uninit(); n];
+            let spec = strided_nn::row::SoftmaxRow { log: false };
+            let row_scratch_len = strided_nn::row::softmax_row_scratch_len::<f32>(
+                spec,
+                axis_shape,
+                strided_nn::row::SoftmaxEntry::Forward,
+                1,
+            );
+            let mut row_scratch = vec![std::mem::MaybeUninit::<f32>::uninit(); row_scratch_len];
+            strided_nn::row::softmax_row_forward(
+                spec,
+                axis_shape,
+                &input,
+                None,
+                &mut expected_row,
+                &mut row_scratch,
+                Exec::serial(),
+            )
+            .unwrap();
+
+            let mut kernels_differ = false;
+            for (i, ((&got, a), r)) in actual
+                .iter()
+                .zip(&expected_axis)
+                .zip(&expected_row)
+                .enumerate()
+            {
+                // SAFETY: both `strided_nn` calls succeeded and initialized every output element.
+                let a = unsafe { a.assume_init() };
+                let r = unsafe { r.assume_init() };
+                if a.to_bits() != r.to_bits() {
+                    kernels_differ = true;
+                }
+                let want = if expect_short_axis { a } else { r };
+                assert_eq!(
+                    got.to_bits(),
+                    want.to_bits(),
+                    "axis={axis} axis_len={axis_len} expect_short_axis={expect_short_axis} idx={i}"
+                );
+            }
+            assert!(
+                kernels_differ,
+                "expected softmax_axis_f32 and softmax_row_forward to be distinguishable at axis={axis} axis_len={axis_len}"
+            );
+        }
+    }
+}
+
+#[test]
 fn softmax_row_long_f32_preserves_small_terms() {
     let mut serial = cpu_engine(1).unwrap();
     let mut pooled = cpu_engine(4).unwrap();
-    for (shape, axis) in [(vec![100_001, 1], 0_usize), (vec![2, 100_001], 1_usize)] {
-        let inner: usize = shape[..axis].iter().product();
-        let len: usize = shape.iter().product();
-        let mut values = vec![-17.0_f64; len];
-        values[..inner].fill(0.0);
-        let x =
-            Tensor::from_vec_col_major(shape.clone(), values.iter().map(|&v| v as f32).collect())
-                .unwrap();
-        let mask = Tensor::from_vec_col_major(shape.clone(), vec![true; len]).unwrap();
-        for log in [false, true] {
-            for masked in [false, true] {
-                let expected = ref_forward_nd(&shape, axis, &values, None, log);
-                let m_read = masked.then(|| TensorRead::from_tensor(&mask));
-                let y1 = serial
-                    .softmax_row_read(TensorRead::from_tensor(&x), m_read.clone(), axis, log)
-                    .unwrap()
-                    .unwrap();
-                let y4 = pooled
-                    .softmax_row_read(TensorRead::from_tensor(&x), m_read, axis, log)
-                    .unwrap()
-                    .unwrap();
-                let got1 = y1.as_slice::<f32>().unwrap();
-                let got4 = y4.as_slice::<f32>().unwrap();
-                for (i, (&a, &b)) in got1.iter().zip(got4).enumerate() {
-                    assert_eq!(
-                        a.to_bits(),
-                        b.to_bits(),
-                        "shape={shape:?} axis={axis} log={log} masked={masked} idx={i}"
-                    );
-                }
-                for (i, (&actual, reference)) in got1.iter().zip(expected).enumerate() {
-                    let tolerance = 5e-7 * reference.abs().max(1.0);
-                    assert!(
-                        (f64::from(actual) - reference).abs() <= tolerance,
-                        "shape={shape:?} axis={axis} log={log} masked={masked} index {i}: {actual} != {reference}"
-                    );
+    // Provisional absolute limit for the leading (maximum) `log = true` entry in long `f32`
+    // rows: `strided_nn 0.19.7` accumulates the row sum in `f64` but narrows that sum to `f32`
+    // before `ln`, losing up to ~0.5 ULP around `sum ~= 1.0`. Observed worst absolute errors on
+    // `[100_001, 1]` (axis 0) and `[2, 100_001]` (axis 1), both unmasked and masked:
+    // - `low = -17.0`: `actual = -4.1313544e-3`, exact = `-4.1313918e-3`, worst abs err = `3.737e-8`.
+    // - `low = -30.0`: `actual = 0.0` (the `f64` sum narrows to `1.0_f32` before `ln`, so
+    //   `ln(1.0_f32) = 0.0`), exact = `-9.348078e-9`, worst abs err = `9.348e-9`.
+    // Provisional pending the owner's decision on whether `strided-rs` computes `ln` of the
+    // `f64` sum directly. Every `log = false` entry and every non-leading `log = true` entry
+    // keeps the original `2e-7 * max(|ref|, 1e-6)` limit.
+    const PROVISIONAL_LOG_LEADING_ABS_LIMIT: f64 = 5e-8;
+
+    for low in [-17.0_f64, -30.0_f64] {
+        for (shape, axis) in [(vec![100_001, 1], 0_usize), (vec![2, 100_001], 1_usize)] {
+            let inner: usize = shape[..axis].iter().product();
+            let len: usize = shape.iter().product();
+            let mut values = vec![low; len];
+            values[..inner].fill(0.0);
+            let x = Tensor::from_vec_col_major(
+                shape.clone(),
+                values.iter().map(|&v| v as f32).collect(),
+            )
+            .unwrap();
+            let mask = Tensor::from_vec_col_major(shape.clone(), vec![true; len]).unwrap();
+            for log in [false, true] {
+                for masked in [false, true] {
+                    let expected = ref_forward_nd(&shape, axis, &values, None, log);
+                    let m_read = masked.then(|| TensorRead::from_tensor(&mask));
+                    let y1 = serial
+                        .softmax_row_read(TensorRead::from_tensor(&x), m_read.clone(), axis, log)
+                        .unwrap()
+                        .unwrap();
+                    let y4 = pooled
+                        .softmax_row_read(TensorRead::from_tensor(&x), m_read, axis, log)
+                        .unwrap()
+                        .unwrap();
+                    let got1 = y1.as_slice::<f32>().unwrap();
+                    let got4 = y4.as_slice::<f32>().unwrap();
+                    for (i, (&a, &b)) in got1.iter().zip(got4).enumerate() {
+                        assert_eq!(
+                            a.to_bits(),
+                            b.to_bits(),
+                            "low={low} shape={shape:?} axis={axis} log={log} masked={masked} idx={i}"
+                        );
+                    }
+                    for (i, (&actual, reference)) in got1.iter().zip(expected).enumerate() {
+                        let abs_err = (f64::from(actual) - reference).abs();
+                        if log && i < inner {
+                            assert!(
+                                abs_err <= PROVISIONAL_LOG_LEADING_ABS_LIMIT,
+                                "low={low} shape={shape:?} axis={axis} log={log} masked={masked} \
+                                 leading index {i}: actual={actual:e} ref={reference:e} abs_err={abs_err:e}"
+                            );
+                        } else {
+                            if !log {
+                                assert!(
+                                    actual > 0.0,
+                                    "low={low} shape={shape:?} axis={axis} masked={masked} \
+                                     index {i}: expected non-zero softmax output, got {actual:e} (ref={reference:e})"
+                                );
+                            }
+                            let tolerance = 2e-7 * reference.abs().max(1e-6);
+                            assert!(
+                                abs_err <= tolerance,
+                                "low={low} shape={shape:?} axis={axis} log={log} masked={masked} \
+                                 index {i}: actual={actual:e} ref={reference:e} abs_err={abs_err:e} tol={tolerance:e}"
+                            );
+                        }
+                    }
                 }
             }
         }

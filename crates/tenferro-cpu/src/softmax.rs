@@ -221,6 +221,20 @@ trait SoftmaxFloat: Copy + Send + Sync + PoolScalar + TensorScalar + 'static {
     ) -> crate::Result<Tensor>;
 }
 
+/// Whether an `f32` forward call routes to `strided_nn::softmax_axis_f32` rather than
+/// `strided_nn::row::softmax_row_forward`.
+#[inline]
+fn uses_f32_short_axis_forward(axis_shape: AxisShape, masked: bool, log: bool) -> bool {
+    if log || masked {
+        return false;
+    }
+    if axis_shape.inner == 1 {
+        !is_long_contiguous_row::<f32>(axis_shape.axis_len)
+    } else {
+        axis_shape.axis_len <= LONG_ROW_CHUNK_ELEMS
+    }
+}
+
 impl SoftmaxFloat for f32 {
     const ZERO: Self = 0.0;
     const NEG_INF: Self = f32::NEG_INFINITY;
@@ -243,12 +257,7 @@ impl SoftmaxFloat for f32 {
         log: bool,
         exec: Exec<'_>,
     ) -> crate::Result<Tensor> {
-        let is_short = if axis_shape.inner == 1 {
-            !is_long_contiguous_row::<f32>(axis_shape.axis_len)
-        } else {
-            axis_shape.axis_len <= LONG_ROW_CHUNK_ELEMS
-        };
-        if !log && mask.is_none() && is_short {
+        if uses_f32_short_axis_forward(axis_shape, mask.is_some(), log) {
             let scratch_len = softmax_axis_scratch_len::<f32>(axis_shape, exec.budget().get());
             let mut scratch = PooledScratch::<f32>::acquire_zeroed(buffers, scratch_len);
             return try_fill_pooled(scratch.pool, shape, |out| {
