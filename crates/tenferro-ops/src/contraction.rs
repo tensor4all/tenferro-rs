@@ -237,6 +237,17 @@ fn contraction_support(target: &EngineTarget, x: &[Meta], y: &[TargetMeta<'_>]) 
     }
 }
 
+fn contraction_depth(x: &[Meta], axes: Axes<'_>) -> Option<usize> {
+    let [lhs, _rhs] = x else {
+        return None;
+    };
+    let mut depth = 1usize;
+    for &axis in axes.lhs_contracting {
+        depth = depth.saturating_mul(lhs.dims.get(axis)?.concrete()?);
+    }
+    Some(depth)
+}
+
 impl Op for DotGeneral {
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         infer_dot(cx, x, y, &self.axes())
@@ -244,6 +255,10 @@ impl Op for DotGeneral {
 
     fn support(&self, target: &EngineTarget, x: &[Meta], y: &[TargetMeta<'_>]) -> Support {
         contraction_support(target, x, y)
+    }
+
+    fn first_touch_depth(&self, x: &[Meta]) -> Option<usize> {
+        contraction_depth(x, self.axes())
     }
 
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
@@ -274,6 +289,10 @@ impl Op for MatMul {
     #[inline]
     fn support(&self, target: &EngineTarget, x: &[Meta], y: &[TargetMeta<'_>]) -> Support {
         contraction_support(target, x, y)
+    }
+
+    fn first_touch_depth(&self, x: &[Meta]) -> Option<usize> {
+        contraction_depth(x, MATMUL_AXES)
     }
 
     #[inline]

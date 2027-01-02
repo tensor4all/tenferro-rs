@@ -8,9 +8,9 @@ use std::sync::{
 
 use tenferro_core::{
     engine::{CacheUsage, Device, Engine, PlanCache},
-    op::{apply, Call, Error, Meta, Metas, Op, Operand, Shapes},
+    op::{apply, Call, Dims, Error, Meta, Metas, Op, Operand, Shapes},
     storage::HostPool,
-    tensor::{Tensor, View},
+    tensor::{DType, Tensor, View},
 };
 
 struct Host;
@@ -620,4 +620,44 @@ fn byte_scratch_at_least_exposes_kept_buffer_grows_on_demand_and_tracks_usage() 
     apply(&probe, &mut small, [&one]).unwrap();
     assert_eq!(probe.seen_len.load(Ordering::Relaxed), 64);
     assert_eq!(small.usage().scratch_bytes, 64);
+}
+
+struct HostExecPanics;
+impl Device for HostExecPanics {
+    fn with_host_exec(&mut self, _: &mut dyn FnMut(strided_basic::Exec<'_>)) -> Result<(), Error> {
+        panic!("host exec panic");
+    }
+}
+
+/// A contraction-shaped op whose fresh 1 MiB output has reduction depth 65,
+/// which is enough to ask the engine for the first-touch pass.
+#[derive(Debug)]
+struct DeepContraction;
+
+impl Op for DeepContraction {
+    fn infer(&self, _: &mut Shapes, _: &[Meta], y: &mut Metas) -> Result<(), Error> {
+        y.push(Meta::new(DType::F64, Dims::new(&[131_072])));
+        Ok(())
+    }
+
+    fn first_touch_depth(&self, _: &[Meta]) -> Option<usize> {
+        Some(65)
+    }
+
+    fn run(&self, call: Call<'_>) -> Result<(), Error> {
+        let (_, _, y) = call.open(self)?;
+        y[0].acquire_fresh::<f64>()?.fill(0.0)
+    }
+}
+
+#[test]
+fn a_panic_in_with_host_exec_breaks_the_engine() {
+    let mut engine = Engine::new(HostExecPanics).with_host_pool(HostPool::new(0));
+    let x = scalar(1.0);
+    let result = apply(&DeepContraction, &mut engine, [&x]);
+    assert!(matches!(result, Err(Error::EngineBroken(cause)) if cause == "host exec panic"));
+    assert!(matches!(
+        apply(&DeepContraction, &mut engine, [&x]),
+        Err(Error::EngineBroken(_))
+    ));
 }

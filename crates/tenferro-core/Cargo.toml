@@ -13,3 +13,6 @@ num-traits.workspace = true
 strided-basic.workspace = true
 strided-view.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true

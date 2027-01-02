@@ -1938,6 +1938,7 @@ name = "tenferro-core"
 version = "0.19.1"
 dependencies = [
  "hostbuf",
+ "libc",
  "num-complex",
  "num-traits",
  "strided-basic",
@@ -2185,6 +2186,7 @@ dependencies = [
  "cbrng",
  "cpueinsum",
  "elem-simd-math",
+ "libc",
  "libm",
  "num-complex",
  "num-traits",

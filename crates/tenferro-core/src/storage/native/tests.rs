@@ -56,6 +56,18 @@ fn a_block_too_large_for_a_slot_displaces_none() {
 }
 
 #[test]
+fn fresh_bytes_cover_only_the_logical_payload() {
+    let mut pool = HostPool::new(0);
+    let mut block = Native::uninit_mut(DType::F64, 3, &mut pool).unwrap();
+    assert_eq!(block.fresh_bytes_mut().unwrap().len(), 24);
+    assert!(block.fresh_bytes_mut().is_none());
+
+    // An empty payload still owns a one-byte allocation, but touches nothing.
+    let mut empty = Native::uninit_mut(DType::Bool, 0, &mut pool).unwrap();
+    assert_eq!(empty.fresh_bytes_mut().unwrap().len(), 0);
+}
+
+#[test]
 fn a_block_serves_from_its_size_down_to_half_of_it() {
     // Blocks of up to `SLOT_BYTES` wait in a slot, larger ones in the list.
     for size in [1, 2, 7, 8, SLOT_BYTES, SLOT_BYTES + 1] {

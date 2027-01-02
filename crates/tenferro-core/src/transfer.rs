@@ -250,7 +250,7 @@ fn arrived(
 /// A device tensor without elements.
 fn empty(dtype: DType, layout: Layout, engine: &mut Engine) -> Result<Tensor, Error> {
     let mut empty = blank(dtype, layout);
-    *empty.storage_mut() = engine.allocate(dtype, 0)?;
+    *empty.storage_mut() = engine.allocate(dtype, 0, None)?;
     // SAFETY (S6): there is no element.
     unsafe { empty.set_readable() };
     Ok(empty)

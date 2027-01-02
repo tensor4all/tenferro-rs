@@ -434,6 +434,20 @@ pub trait Device: Any {
         combine::host(x, conj, y, mode, Exec::serial())
     }
 
+    /// Lends this backend's host execution token to a core-side host helper.
+    ///
+    /// The default runs on the calling thread. A backend that owns a pool lends
+    /// its team here, as it does for kernels.
+    ///
+    /// # Errors
+    /// Returns the backend's error, such as [`Error::Lanes`] on an engine that
+    /// was kept after its lane ended.
+    #[doc(hidden)]
+    fn with_host_exec(&mut self, f: &mut dyn FnMut(Exec<'_>)) -> Result<(), Error> {
+        f(Exec::serial());
+        Ok(())
+    }
+
     /// Runs the shared host combine kernel with a caller-supplied execution
     /// token (K4), for a backend that lends its own.
     ///
@@ -919,10 +933,29 @@ impl Engine {
     }
 
     /// Uninitialised storage for `count` elements where this engine executes.
+    ///
+    /// `first_touch_depth` is the contraction reduction depth when the output
+    /// belongs to a contraction op, and `None` for every other op.
     #[inline]
-    pub(crate) fn allocate(&mut self, dtype: DType, count: usize) -> Result<Storage, Error> {
+    pub(crate) fn allocate(
+        &mut self,
+        dtype: DType,
+        count: usize,
+        first_touch_depth: Option<usize>,
+    ) -> Result<Storage, Error> {
         let Some(domain) = self.target.domain else {
-            let block = Native::uninit_mut(dtype, count, &mut self.pool)?;
+            let mut block = Native::uninit_mut(dtype, count, &mut self.pool)?;
+            if let Some(depth) = first_touch_depth {
+                if let Some(bytes) = block.fresh_bytes_mut() {
+                    if crate::storage::first_touch::eligible(bytes.len(), depth) {
+                        self.on_device(|device| {
+                            device.with_host_exec(&mut |mut exec| {
+                                crate::storage::first_touch::touch(bytes, &mut exec, depth);
+                            })
+                        })?;
+                    }
+                }
+            }
             return Ok(Storage::Host(block));
         };
         let size = dtype.size().ok_or(Error::Unsupported)?;
@@ -1156,7 +1189,7 @@ impl Execution<'_> {
         }
         // Whole elements of the largest alignment serve every element type.
         let count = bytes.div_ceil(16);
-        let storage = self.0.allocate(DType::C64, count)?;
+        let storage = self.0.allocate(DType::C64, count, None)?;
         let usage = &mut self.0.usage;
         usage.scratch_bytes = usage.scratch_bytes.max(bytes);
         Ok(DeviceScratch { storage, bytes })
@@ -1201,7 +1234,7 @@ impl Execution<'_> {
     /// }
     /// ```
     pub fn allocate(&mut self, target: &mut Target<'_>, dims: &[usize]) -> Result<(), Error> {
-        target.allocate(dims, |dtype, count| self.0.allocate(dtype, count))
+        target.allocate(dims, |dtype, count| self.0.allocate(dtype, count, None))
     }
 
     /// Creates the token for work that will fill a device target (K2). It
