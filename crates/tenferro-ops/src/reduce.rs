@@ -16,7 +16,7 @@ use crate::host::{
     try_write_contiguous_target, with_host_exec, with_host_workspace, write_target, Arena,
 };
 use tenferro_core::{
-    engine::{Execution, PlanKey, Workspace},
+    engine::{Execution, Workspace},
     op::{Call, Dim, Dims, Error, Meta, Metas, Op, Shapes},
     target::Target,
     tensor::{DType, Element, View},
@@ -187,6 +187,34 @@ impl ReduceKey {
     fn rank(self) -> usize {
         ((self.meta >> 8) & 0xF) as usize
     }
+
+    #[inline]
+    fn axes_mask(self) -> u8 {
+        (self.meta & 0xFF) as u8
+    }
+
+    #[inline]
+    fn kernel_dtype(self) -> KernelDType {
+        match (self.meta >> 16) & 0x7 {
+            0 => KernelDType::F32,
+            1 => KernelDType::F64,
+            2 => KernelDType::I32,
+            3 => KernelDType::I64,
+            4 => KernelDType::C32,
+            _ => KernelDType::C64,
+        }
+    }
+
+    #[inline]
+    fn reduce_op(self) -> ReduceOp {
+        match (self.meta >> 13) & 0x7 {
+            0 => ReduceOp::Sum,
+            1 => ReduceOp::Max,
+            2 => ReduceOp::Min,
+            3 => ReduceOp::Product,
+            _ => ReduceOp::SumSquares,
+        }
+    }
 }
 
 impl PartialEq for ReduceKey {
@@ -216,17 +244,6 @@ impl Hash for ReduceKey {
         let rank = self.rank();
         self.dims[..rank].hash(state);
     }
-}
-
-/// Compact `Copy` plan key for rank-1 contiguous reductions (the common rank).
-///
-/// The plan cache separates this key type from [`ReduceKey`]; both yield the
-/// same [`CompactReducePlan`] type.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct ReduceKey1 {
-    /// Same packing as [`ReduceKey::meta`], with `rank = 1` and `axes_mask = 1`.
-    meta: u32,
-    dim: usize,
 }
 
 #[inline]
@@ -265,51 +282,18 @@ fn kept_dims_from_mask(dims: &[usize], axes_mask: u8, kept: &mut [usize; 8]) -> 
     kept_len
 }
 
-/// Cached compact reduction plan together with the input/output geometry that
-/// used to be recomputed on every call.
-struct CompactReducePlan {
-    plan: ErasedReducePlan,
-    rank: usize,
-    src_dims: [usize; 8],
-    src_strides: [isize; 8],
-    kept: [usize; 8],
-    kept_len: usize,
-    kept_strides: [isize; 8],
-    dest_total: usize,
-}
-
 #[cold]
 #[inline(never)]
-fn make_compact_reduce_plan_parts(
-    meta: u32,
-    dims: &[usize],
-) -> Result<Arc<CompactReducePlan>, Error> {
-    let rank = dims.len();
-    let axes_mask = (meta & 0xFF) as u8;
-    let kernel_dtype = match (meta >> 16) & 0x7 {
-        0 => KernelDType::F32,
-        1 => KernelDType::F64,
-        2 => KernelDType::I32,
-        3 => KernelDType::I64,
-        4 => KernelDType::C32,
-        _ => KernelDType::C64,
-    };
-    let reduce_op = match (meta >> 13) & 0x7 {
-        0 => ReduceOp::Sum,
-        1 => ReduceOp::Max,
-        2 => ReduceOp::Min,
-        3 => ReduceOp::Product,
-        _ => ReduceOp::SumSquares,
-    };
-    let mut src_dims = [0usize; 8];
-    src_dims[..rank].copy_from_slice(dims);
+fn make_compact_reduce_plan(key: ReduceKey) -> Result<Arc<ErasedReducePlan>, Error> {
+    let rank = key.rank();
+    let dims = &key.dims[..rank];
+    let axes_mask = key.axes_mask();
     let mut src_strides = [0isize; 8];
     col_major_strides_inline(dims, &mut src_strides);
     let mut kept = [0usize; 8];
     let kept_len = kept_dims_from_mask(dims, axes_mask, &mut kept);
     let mut kept_strides = [0isize; 8];
     col_major_strides_inline(&kept[..kept_len], &mut kept_strides);
-    let dest_total = element_count(&kept[..kept_len]).ok_or(Error::Shape)?;
     let mut axes = [0usize; 8];
     let mut axes_len = 0usize;
     for axis in 0..rank {
@@ -319,8 +303,8 @@ fn make_compact_reduce_plan_parts(
         }
     }
     let plan = ErasedReducePlan::compile_axes(
-        kernel_dtype,
-        reduce_op,
+        key.kernel_dtype(),
+        key.reduce_op(),
         dims,
         &src_strides[..rank],
         &kept[..kept_len],
@@ -328,29 +312,7 @@ fn make_compact_reduce_plan_parts(
         &axes[..axes_len],
     )
     .map_err(map_strided)?;
-    Ok(Arc::new(CompactReducePlan {
-        plan,
-        rank,
-        src_dims,
-        src_strides,
-        kept,
-        kept_len,
-        kept_strides,
-        dest_total,
-    }))
-}
-
-#[cold]
-#[inline(never)]
-fn make_compact_reduce_plan(key: ReduceKey) -> Result<Arc<CompactReducePlan>, Error> {
-    let rank = key.rank();
-    make_compact_reduce_plan_parts(key.meta, &key.dims[..rank])
-}
-
-#[cold]
-#[inline(never)]
-fn make_compact_reduce_plan1(key: ReduceKey1) -> Result<Arc<CompactReducePlan>, Error> {
-    make_compact_reduce_plan_parts(key.meta, &[key.dim])
+    Ok(Arc::new(plan))
 }
 
 #[inline]
@@ -584,49 +546,11 @@ impl Op for Reduce {
             return Err(Error::Shape);
         };
         let (view, conj) = read(*operand)?;
-        let dtype = view.dtype();
-        if !dtype_supported(self.kind, dtype) {
-            return Err(Error::Unsupported);
-        }
-        if !conj
-            && view.layout().is_contiguous()
-            && target.layout().is_contiguous()
-            && view.layout().dims().len() == 1
-            && self.axes.len() == 1
-            && self.axes[0] == 0
-        {
-            let dim = view.layout().dims()[0];
-            if matches!(self.kind, ReduceKind::Max | ReduceKind::Min) && dim == 0 {
-                return Err(Error::Shape);
-            }
-            if !(matches!(self.kind, ReduceKind::Mean) && dim == 0) {
-                let Some(dtype_bits) = dtype_bits(dtype) else {
-                    return Err(Error::Unsupported);
-                };
-                let meta = (dtype_bits << 16)
-                    | (reduce_op_bits(self.kind) << 13)
-                    | (u32::from(self.keepdims) << 12)
-                    | (1u32 << 8)
-                    | 1;
-                let key = ReduceKey1 { meta, dim };
-                crate::path_counters::record_reduce_cached_plan();
-                return run_cached_reduce_key(
-                    &mut e,
-                    key,
-                    || make_compact_reduce_plan1(key),
-                    view,
-                    matches!(self.kind, ReduceKind::Mean),
-                    dim,
-                    target,
-                );
-            }
-        }
         if let Some((key, count)) = compact_reduce_key(self, &view, conj, target)? {
             crate::path_counters::record_reduce_cached_plan();
-            return run_cached_reduce_key(
+            return run_cached_reduce(
                 &mut e,
                 key,
-                || make_compact_reduce_plan(key),
                 view,
                 matches!(self.kind, ReduceKind::Mean),
                 count,
@@ -641,41 +565,40 @@ impl Op for Reduce {
 }
 
 #[inline]
-fn run_cached_reduce_key<K: PlanKey>(
+fn run_cached_reduce(
     e: &mut Execution<'_>,
-    key: K,
-    make: impl FnOnce() -> Result<Arc<CompactReducePlan>, Error>,
+    key: ReduceKey,
     view: View<'_>,
     mean: bool,
     count: usize,
     target: &mut Target<'_>,
 ) -> Result<(), Error> {
     if e.cpu().is_none_or(|cpu| cpu.threads() == 1) {
-        let (plan, _) = e.plan_with_workspace(key, make)?;
-        return dispatch_cached_reduce(&plan, view, mean, count, target, None);
+        let (plan, _) = e.plan_with_workspace(key, || make_compact_reduce_plan(key))?;
+        return dispatch_cached_reduce(&plan, key, view, mean, count, target, None);
     }
-    run_cached_reduce_parallel(e, key, make, view, mean, count, target)
+    run_cached_reduce_parallel(e, key, view, mean, count, target)
 }
 
 #[inline(never)]
-fn run_cached_reduce_parallel<K: PlanKey>(
+fn run_cached_reduce_parallel(
     e: &mut Execution<'_>,
-    key: K,
-    make: impl FnOnce() -> Result<Arc<CompactReducePlan>, Error>,
+    key: ReduceKey,
     view: View<'_>,
     mean: bool,
     count: usize,
     target: &mut Target<'_>,
 ) -> Result<(), Error> {
-    let plan = e.plan(key, make)?;
+    let plan = e.plan(key, || make_compact_reduce_plan(key))?;
     with_host_exec(e, |mut exec| {
-        dispatch_cached_reduce(&plan, view, mean, count, target, Some(&mut exec))
+        dispatch_cached_reduce(&plan, key, view, mean, count, target, Some(&mut exec))
     })
 }
 
 #[inline]
 fn dispatch_cached_reduce(
-    plan: &CompactReducePlan,
+    plan: &ErasedReducePlan,
+    key: ReduceKey,
     view: View<'_>,
     mean: bool,
     count: usize,
@@ -683,19 +606,24 @@ fn dispatch_cached_reduce(
     exec: Option<&mut Exec<'_>>,
 ) -> Result<(), Error> {
     match view.dtype() {
-        DType::F32 => execute_cached_reduce::<f32>(plan, view, mean, count, target, exec),
-        DType::F64 => execute_cached_reduce::<f64>(plan, view, mean, count, target, exec),
-        DType::I32 => execute_cached_reduce::<i32>(plan, view, mean, count, target, exec),
-        DType::I64 => execute_cached_reduce::<i64>(plan, view, mean, count, target, exec),
-        DType::C32 => execute_cached_reduce::<Complex32>(plan, view, mean, count, target, exec),
-        DType::C64 => execute_cached_reduce::<Complex64>(plan, view, mean, count, target, exec),
+        DType::F32 => execute_cached_reduce::<f32>(plan, key, view, mean, count, target, exec),
+        DType::F64 => execute_cached_reduce::<f64>(plan, key, view, mean, count, target, exec),
+        DType::I32 => execute_cached_reduce::<i32>(plan, key, view, mean, count, target, exec),
+        DType::I64 => execute_cached_reduce::<i64>(plan, key, view, mean, count, target, exec),
+        DType::C32 => {
+            execute_cached_reduce::<Complex32>(plan, key, view, mean, count, target, exec)
+        }
+        DType::C64 => {
+            execute_cached_reduce::<Complex64>(plan, key, view, mean, count, target, exec)
+        }
         _ => Err(Error::Unsupported),
     }
 }
 
 #[inline]
 fn execute_cached_reduce<T: ReduceScalar>(
-    plan: &CompactReducePlan,
+    plan: &ErasedReducePlan,
+    key: ReduceKey,
     input: View<'_>,
     mean: bool,
     count: usize,
@@ -704,24 +632,29 @@ fn execute_cached_reduce<T: ReduceScalar>(
 ) -> Result<(), Error> {
     let guard = input.map()?;
     let raw = guard.host::<T>()?;
+    let rank = key.rank();
+    let dims = &key.dims[..rank];
+    let mut src_strides = [0isize; 8];
+    col_major_strides_inline(dims, &mut src_strides);
+    let mut kept = [0usize; 8];
+    let kept_len = kept_dims_from_mask(dims, key.axes_mask(), &mut kept);
+    let mut kept_strides = [0isize; 8];
+    col_major_strides_inline(&kept[..kept_len], &mut kept_strides);
+    let dest_total = element_count(&kept[..kept_len]).ok_or(Error::Shape)?;
     // INVARIANT: `input.layout().is_contiguous()` guarantees `raw.data()` holds
     // all logical elements consecutively in column-major order from `raw.offset()`.
-    let source = ErasedRawStridedRef::from_slice::<T>(
-        raw.data(),
-        &plan.src_dims[..plan.rank],
-        &plan.src_strides[..plan.rank],
-        raw.offset(),
-    )
-    .map_err(map_strided)?;
+    let source =
+        ErasedRawStridedRef::from_slice::<T>(raw.data(), dims, &src_strides[..rank], raw.offset())
+            .map_err(map_strided)?;
     let source_ptr = ErasedRawStridedPtr::from_ref(&source);
     try_write_contiguous_target::<T>(y, |dest| {
         execute_reduce_into_uninit::<T>(
-            &plan.plan,
+            plan,
             &source_ptr,
             dest,
-            &plan.kept[..plan.kept_len],
-            &plan.kept_strides[..plan.kept_len],
-            plan.dest_total,
+            &kept[..kept_len],
+            &kept_strides[..kept_len],
+            dest_total,
             mean,
             count,
             exec,

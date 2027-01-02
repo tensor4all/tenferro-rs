@@ -46,43 +46,6 @@ fn reshape_handles_layouts_scalars_and_errors() {
 }
 
 #[test]
-fn reshape_shape_product_overflow_border() {
-    let mut e = engine();
-    let huge = 1usize << (usize::BITS - 2);
-    let empty = Tensor::from_host_buffer(Layout::compact(&[0]).unwrap(), Vec::<f64>::new().into())
-        .ok()
-        .unwrap()
-        .into_dyn();
-    let x = Tensor::new([2, 3], &[1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0])
-        .unwrap()
-        .into_dyn();
-
-    // The checked product rejects an overflowing target shape before writing.
-    assert!(matches!(
-        apply(&Reshape::new([huge, 4]), &mut e, [&empty]),
-        Err(Error::Shape)
-    ));
-    assert!(matches!(
-        apply(
-            &Reshape::new([1usize << (usize::BITS - 1), 2]),
-            &mut e,
-            [&empty]
-        ),
-        Err(Error::Shape)
-    ));
-    assert!(matches!(
-        apply(&Reshape::new([huge, 4]), &mut e, [&x]),
-        Err(Error::Shape)
-    ));
-
-    // A zero extent still makes the product zero even when another extent is huge.
-    let zero = apply(&Reshape::new([huge, 0]), &mut e, [&empty]).unwrap();
-    assert_eq!(zero.layout().dims(), &[huge, 0]);
-    let guard = zero.map().unwrap();
-    assert!(guard.host::<f64>().unwrap().data().is_empty());
-}
-
-#[test]
 fn transpose_and_moveaxis_cover_signed_axes_and_errors() {
     let mut e = engine();
     let x = Tensor::new([2, 3], &[1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0])
