@@ -193,8 +193,8 @@ pub struct BufferPool {
 
 struct SharedPool {
     pool: HostPool,
-    /// Serializes pool checkouts so the misses delta around a checkout
-    /// identifies that checkout's own hit/miss decision.
+    /// Serializes hostbuf checkouts and mutations so the misses delta around a
+    /// checkout identifies that checkout's own hit/miss decision.
     checkout_lock: Mutex<()>,
 }
 
@@ -203,6 +203,31 @@ impl SharedPool {
         self.checkout_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Check out uninitialized storage and report whether this checkout
+    /// allocated a new block (`fresh = true`) or reused a retained block.
+    ///
+    /// hostbuf 0.1.1 exposes no per-checkout reuse flag. Its only mutation of
+    /// `misses` is `State::take`, called by the `acquire_*` methods; `put`
+    /// (lease drops, donations, reclaims), `clear` and `set_byte_limit` never
+    /// touch `misses`. Every `BufferPool` checkout path that can reach `take`
+    /// holds `checkout_lock`, so the delta belongs to this checkout alone: a
+    /// miss allocated a new block and a hit reused a retained one. `fresh`
+    /// describes pool reuse, not whether the OS pages have been faulted; a
+    /// newly allocated block may reuse pages from the process allocator.
+    fn checkout_uninit<T: Copy + 'static>(
+        &self,
+        len: usize,
+        retain_single: bool,
+    ) -> Result<(UninitBuffer<T>, bool), hostbuf::Error> {
+        let _checkout = self.lock_checkout();
+        let misses_before = self.pool.stats().misses();
+        let buffer = self
+            .pool
+            .acquire_uninit_with_retention::<T>(len, retain_single)?;
+        let fresh = self.pool.stats().misses() != misses_before;
+        Ok((buffer, fresh))
     }
 }
 
@@ -374,22 +399,7 @@ macro_rules! impl_pool_scalar {
                 pool: &BufferPool,
                 len: usize,
             ) -> crate::Result<UninitStorage<Self>> {
-                // hostbuf 0.1.1 exposes no per-checkout reuse flag, so derive
-                // it from the pool's own misses counter while holding the
-                // checkout lock. Every path that can increment misses holds
-                // this lock, so the delta belongs to this checkout alone: a
-                // miss returns fresh = true and a hit returns fresh = false.
-                let checkout = {
-                    let _checkout = pool.state.lock_checkout();
-                    let misses_before = pool.state.pool.stats().misses();
-                    pool.state
-                        .pool
-                        .acquire_uninit_with_retention::<Self>(len, false)
-                        .map(|buffer| {
-                            let fresh = pool.state.pool.stats().misses() != misses_before;
-                            (buffer, fresh)
-                        })
-                };
+                let checkout = pool.state.checkout_uninit::<Self>(len, false);
                 match checkout {
                     Ok((buffer, fresh)) => Ok(UninitStorage::Pooled { buffer, fresh }),
                     Err(hostbuf::Error::LimitExceeded) => {
@@ -426,6 +436,7 @@ macro_rules! impl_pool_scalar {
             }
 
             fn pool_release(pool: &mut BufferPool, buf: Vec<Self>) {
+                let _checkout = pool.state.lock_checkout();
                 pool.state.pool.donate_with_retention(buf, false);
             }
         }
@@ -530,6 +541,7 @@ impl BufferPool {
     /// assert!(pool.is_empty());
     /// ```
     pub fn set_max_retained_capacity_bytes(&mut self, max_retained_capacity_bytes: usize) {
+        let _checkout = self.state.lock_checkout();
         self.state.pool.set_byte_limit(max_retained_capacity_bytes);
     }
 
@@ -699,6 +711,7 @@ impl BufferPool {
     /// assert!(pool.is_empty());
     /// ```
     pub fn clear(&mut self) {
+        let _checkout = self.state.lock_checkout();
         self.state.pool.clear();
     }
 
@@ -724,6 +737,7 @@ impl BufferPool {
     pub fn reclaim_buffer<T: Copy + 'static>(&mut self, buffer: HostBuffer<T>) {
         // Reject capacity-zero and capacity-one Global allocations (#2759)
         // without inspecting logical length or converting Pool/Foreign owners.
+        let _checkout = self.state.lock_checkout();
         self.state.pool.reclaim_with_retention(buffer, false);
     }
 }

@@ -283,49 +283,71 @@ fn first_touch_grain_gives_each_participant_a_contiguous_chunk() {
 
 #[test]
 fn concurrent_checkouts_and_returns_never_touch_reused_blocks() {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Barrier, Mutex};
+
     const REUSED: usize = 8;
     const THREADS: usize = 16;
+    const ROUNDS: usize = 4;
     let elements = (1024 * 1024) / std::mem::size_of::<f64>();
     let worker_pool = threadteam::Pool::builder()
         .threads(2)
         .build()
         .expect("test pool");
 
-    let pool = BufferPool::new();
+    // Unbounded retention keeps every returned block in the pool for the
+    // duration of the test, so a pointer in `ever_pooled` cannot have been
+    // freed and reallocated by the process allocator.
+    let pool = BufferPool::unbounded();
     // Check out all seed blocks before returning any, so the pool retains
     // exactly REUSED distinct allocations.
     let mut seeds: Vec<_> = (0..REUSED)
         .map(|_| PooledUninitOutput::<f64>::new(&pool, vec![elements]).unwrap())
         .collect();
-    let seeded: std::collections::HashSet<usize> = seeds
+    let seeded: HashSet<usize> = seeds
         .iter_mut()
         .map(|output| output.as_uninit_slice_mut().as_mut_ptr() as usize)
         .collect();
     assert_eq!(seeded.len(), REUSED);
     drop(seeds);
 
-    let start = std::sync::Barrier::new(THREADS);
-    let acquired = std::sync::Barrier::new(THREADS);
+    let ever_pooled = Arc::new(Mutex::new(seeded));
+    let start = Arc::new(Barrier::new(THREADS));
+    let acquired = Arc::new(Barrier::new(THREADS));
     let results = std::thread::scope(|scope| {
         let pool = &pool;
         let worker_pool = &worker_pool;
-        let seeded = &seeded;
+        let ever_pooled = &ever_pooled;
         let start = &start;
         let acquired = &acquired;
         let handles: Vec<_> = (0..THREADS)
             .map(|_| {
                 scope.spawn(move || {
                     let mut exec = threadteam::Exec::new(worker_pool, 2).unwrap();
+                    let mut records = Vec::with_capacity(ROUNDS);
                     start.wait();
-                    let mut output = PooledUninitOutput::<f64>::new(pool, vec![elements]).unwrap();
-                    let pointer = output.as_uninit_slice_mut().as_mut_ptr() as usize;
-                    let fresh = output.is_fresh();
-                    let before = first_touch_count();
-                    output.touch_fresh_pages(&mut exec, FIRST_TOUCH_MIN_DEPTH + 1);
-                    let touched = first_touch_count() - before;
-                    acquired.wait();
-                    drop(output);
-                    (pointer, fresh, touched, seeded.contains(&pointer))
+                    for round in 0..ROUNDS {
+                        let mut output =
+                            PooledUninitOutput::<f64>::new(pool, vec![elements]).unwrap();
+                        let pointer = output.as_uninit_slice_mut().as_mut_ptr() as usize;
+                        let fresh = output.is_fresh();
+                        let before = first_touch_count();
+                        output.touch_fresh_pages(&mut exec, FIRST_TOUCH_MIN_DEPTH + 1);
+                        let touched = first_touch_count() - before;
+                        let was_pooled = ever_pooled.lock().unwrap().contains(&pointer);
+                        // Insert while the block is still checked out: no other
+                        // thread can acquire this pointer until it is returned.
+                        ever_pooled.lock().unwrap().insert(pointer);
+                        if round == 0 {
+                            // Hold every first-round checkout at once while the
+                            // pool starts with REUSED blocks, then let returns
+                            // race with later rounds' checkouts.
+                            acquired.wait();
+                        }
+                        drop(output);
+                        records.push((pointer, fresh, touched, was_pooled));
+                    }
+                    records
                 })
             })
             .collect();
@@ -336,15 +358,26 @@ fn concurrent_checkouts_and_returns_never_touch_reused_blocks() {
     });
 
     let mut fresh_count = 0;
-    for (pointer, fresh, touched, was_seeded) in results {
-        if was_seeded {
-            assert!(!fresh, "reused block at {pointer:#x} reported fresh");
-            assert_eq!(touched, 0, "reused block at {pointer:#x} was first-touched");
-        } else {
-            assert!(fresh, "new allocation at {pointer:#x} reported reused");
-            assert_eq!(touched, 1, "fresh output at {pointer:#x} was not touched");
-            fresh_count += 1;
+    let mut reused_count = 0;
+    for records in results {
+        for (pointer, fresh, touched, was_pooled) in records {
+            if fresh {
+                assert!(
+                    !was_pooled,
+                    "new allocation at {pointer:#x} was reported as previously pooled"
+                );
+                assert_eq!(touched, 1, "fresh output at {pointer:#x} was not touched");
+                fresh_count += 1;
+            } else {
+                assert!(
+                    was_pooled,
+                    "reused block at {pointer:#x} was never returned to the pool"
+                );
+                assert_eq!(touched, 0, "reused block at {pointer:#x} was first-touched");
+                reused_count += 1;
+            }
         }
     }
-    assert_eq!(fresh_count, THREADS - REUSED);
+    assert!(fresh_count >= THREADS - REUSED);
+    assert!(reused_count >= REUSED);
 }

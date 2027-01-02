@@ -231,11 +231,14 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
         if self.byte_len < min_bytes {
             return;
         }
+        if exec.budget().get() < 2 {
+            return;
+        }
         let mode = crate::buffer_pool::first_touch_mode();
         if mode.madvise {
             crate::buffer_pool::madvise_hugepage(storage.as_bytes_mut());
         }
-        if !mode.touch || exec.budget().get() < 2 {
+        if !mode.touch {
             return;
         }
         let bytes = storage.as_bytes_mut();
