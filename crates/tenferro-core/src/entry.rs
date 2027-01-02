@@ -452,6 +452,7 @@ fn invoke<O: Op>(
                 }
             }
             let fresh = places.all();
+            let first_touch_depth = op.first_touch_depth(&x);
             for meta in y.iter() {
                 let mode = TargetMode::Overwrite;
                 states.push(TargetState::new(Origin::Fresh, mode, meta.extent));
@@ -464,7 +465,8 @@ fn invoke<O: Op>(
                 let external = matches!(meta.dtype, DType::External(_));
                 if output.storage().is_vacant() && !deferred && !external {
                     let count = output.layout().element_count();
-                    *output.storage_mut() = engine.allocate(meta.dtype, count)?;
+                    *output.storage_mut() =
+                        engine.allocate(meta.dtype, count, first_touch_depth)?;
                 }
                 targets.push(Target::new(output, state, meta));
             }

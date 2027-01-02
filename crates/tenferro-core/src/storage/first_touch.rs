@@ -1,6 +1,6 @@
 //! Parallel first touch of fresh host outputs.
 
-use std::{env, mem::MaybeUninit, num::NonZeroUsize, sync::OnceLock};
+use std::{cell::Cell, env, mem::MaybeUninit, num::NonZeroUsize, sync::OnceLock};
 
 use strided_basic::Exec;
 
@@ -10,6 +10,17 @@ use strided_basic::Exec;
 const DEFAULT_FIRST_TOUCH_MIN_BYTES: usize = 1024 * 1024;
 const FIRST_TOUCH_MIN_BYTES_ENV: &str = "TENFERRO_FIRST_TOUCH_MIN_BYTES";
 const FIRST_TOUCH_MODE_ENV: &str = "TENFERRO_FIRST_TOUCH_MODE";
+/// Minimum contraction reduction depth (product of contracted extents) above
+/// which first touch applies.
+const FIRST_TOUCH_MIN_DEPTH: usize = 64;
+
+thread_local! {
+    static FIRST_TOUCH_PASSES: Cell<u64> = const { Cell::new(0) };
+}
+
+pub(crate) fn touch_count() -> u64 {
+    FIRST_TOUCH_PASSES.with(Cell::get)
+}
 
 #[derive(Clone, Copy)]
 struct FirstTouchMode {
@@ -95,23 +106,40 @@ fn madvise_hugepage(bytes: &mut [MaybeUninit<u8>]) {
 #[cfg(not(target_os = "linux"))]
 fn madvise_hugepage(_bytes: &mut [MaybeUninit<u8>]) {}
 
-/// Touch each page of a fresh large host output once, split over the workers
-/// of `exec`.
+/// Whether a fresh host output of `len` bytes and contraction reduction depth
+/// `reduction_depth` should be first-touched at all.
 ///
-/// A destination below `TENFERRO_FIRST_TOUCH_MIN_BYTES` (1 MiB by default), a
-/// mode that disables touching, and a serial `exec` (budget 1) are skipped.
-/// When the touch runs, the pages are split into contiguous ranges, one per
-/// participant (threadteam's `for_ranges` assigns contiguous chunks), which
-/// matches how the kernels partition their output. On a multi-node host the
-/// per-NUMA-node engines pin their workers to one node, so first touch places
-/// each engine's output on that node; a single engine spanning nodes places
-/// each worker's pages on the worker's own node. When the selected mode asks
-/// for it, `madvise(MADV_HUGEPAGE)` is applied before the touch.
+/// This pass is for contraction outputs only. A destination at or below
+/// reduction depth 64, below `TENFERRO_FIRST_TOUCH_MIN_BYTES` (1 MiB by
+/// default), or with a mode that disables both touch and madvise is skipped.
+pub(crate) fn eligible(len: usize, reduction_depth: usize) -> bool {
+    if reduction_depth <= FIRST_TOUCH_MIN_DEPTH || len == 0 || len < first_touch_min_bytes() {
+        return false;
+    }
+    let mode = first_touch_mode();
+    mode.touch || mode.madvise
+}
+
+/// Touch each page of a fresh large contraction output once, split over the
+/// workers of `exec`.
+///
+/// `reduction_depth` is the product of the contracted extents; elementwise and
+/// other ops never call this function. A destination at or below depth 64,
+/// below `TENFERRO_FIRST_TOUCH_MIN_BYTES` (1 MiB by default), a mode that
+/// disables both touch and madvise, and a serial `exec` (budget 1) are
+/// skipped. When the touch runs, the pages are split into contiguous ranges,
+/// one per participant (threadteam's `for_ranges` assigns contiguous chunks),
+/// which matches how the kernels partition their output. On a multi-node host
+/// the per-NUMA-node engines pin their workers to one node, so first touch
+/// places each engine's output on that node; a single engine spanning nodes
+/// places each worker's pages on the worker's own node. When the selected mode
+/// asks for it, `madvise(MADV_HUGEPAGE)` is applied before the touch; the
+/// default mode is touch without madvise.
 ///
 /// Only one byte per OS page intersecting the allocation is written: that is
 /// enough to fault the page mapping, while the kernel fills the rest.
-pub(crate) fn touch(bytes: &mut [MaybeUninit<u8>], exec: &mut Exec<'_>) {
-    if bytes.is_empty() || bytes.len() < first_touch_min_bytes() {
+pub(crate) fn touch(bytes: &mut [MaybeUninit<u8>], exec: &mut Exec<'_>, reduction_depth: usize) {
+    if !eligible(bytes.len(), reduction_depth) {
         return;
     }
     let mode = first_touch_mode();
@@ -148,6 +176,7 @@ pub(crate) fn touch(bytes: &mut [MaybeUninit<u8>], exec: &mut Exec<'_>) {
         }
     }
     let base = SyncPtr(bytes.as_mut_ptr());
+    FIRST_TOUCH_PASSES.with(|count| count.set(count.get() + 1));
     exec.reborrow()
         .for_ranges(pages, NonZeroUsize::MIN, move |range| {
             for page_index in range {

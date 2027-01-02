@@ -199,6 +199,16 @@ pub trait Op: Debug + Send + Sync + 'static {
     fn aliases(&self) -> &[Alias] {
         &[]
     }
+
+    /// Reduction depth hint for fresh-output first touch.
+    ///
+    /// Only contraction ops return `Some(depth)`, the product of the contracted
+    /// extents. Every other op returns `None` and its fresh outputs are never
+    /// first-touched.
+    #[doc(hidden)]
+    fn first_touch_depth(&self, _x: &[Meta]) -> Option<usize> {
+        None
+    }
 }
 
 /// A validated operand.
