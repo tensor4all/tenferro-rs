@@ -4,9 +4,8 @@
 
 Draft files for owner review (2027-01-02). No GitHub issue or label has been
 created from this file. Two proposed child issues are shown: the families in
-`tenferro-sci-rs` and the bindings in `tenferro-rs`. The owner must decide
-whether the sci-rs children are opened in that repository or tracked by one
-tenferro-rs stage issue.
+`tenferro-sci-rs` and the bindings in `tenferro-rs`. The owner answered yes:
+the sci-rs children are opened in their own repository.
 
 ## Proposed issue A (tenferro-sci-rs)
 
@@ -207,9 +206,9 @@ a scalar dependency of the stage-2 random op and needs no tensor-type port.
 
 ## Open questions for the owner
 
-- Are the tenferro-sci-rs children opened in `tenferro-sci-rs` (as proposed
-  here), or is one stage-6 issue kept in `tenferro-rs` with a matching sci-rs
-  branch?
+- Decided: the tenferro-sci-rs children are opened in `tenferro-sci-rs`
+  (owner answered yes), with a matching branch; the bindings issue stays in
+  `tenferro-rs`.
 - One sci-rs issue with parts S6-1..S6-5, or separate issues per family group
   / tsci?
 - Should stage 6 start only after stage 5, or may CPU families and bindings

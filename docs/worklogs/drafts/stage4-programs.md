@@ -16,7 +16,7 @@ created from this file.
 Draft for owner review; `ai-ready` is not added. Stage 4 of #3453 (contract),
 following #3519 (stage 3). Starts after #3519 lands the core `Program`/`Callee`
 interfaces (O2) and tape/transforms (O3); stages 4 and 5 may run in parallel
-after stage 3 if the owner approves.
+after stage 3 (decided; the owner is asked when stage 3 is near its end).
 
 ### Blocking points
 
@@ -30,8 +30,9 @@ after stage 3 if the owner approves.
    interfaces and core/linalg AD. Stage 4 owns tracing/prepare/run, `Map`
    fusion, sub-programs/callee AD (#3345, #3456), several engines and
    checkpoint.
-4. Owner decisions: parallel stage 4/5 start; whether stage 4 is one issue with
-   parts S4-1..S4-4 (this draft, like #3519) or separate issues.
+4. Owner decisions: parallel stage 4/5 start is decided — allowed after stage 3,
+   with the owner asked when stage 3 is near its end; whether stage 4 is one
+   issue with parts S4-1..S4-4 (this draft, like #3519) or separate issues.
 
 ### What and why
 
@@ -139,8 +140,8 @@ stages 1–2 merged.
 
 ### Open questions for the owner
 
-- Should stages 4 and 5 run in parallel after stage 3? This draft assumes yes
-  per owner item 2; stage 4 needs #3519 O2/O3.
+- Stages 4 and 5 may run in parallel after stage 3 (decided; the owner is asked
+  when stage 3 is near its end). Stage 4 needs #3519 O2/O3.
 - One stage issue with parts S4-1..S4-4, or separate child issues for
   programs, fusion, and sub-programs/callee AD?
 - For #3384, if `strided-fused` constant support is not available, track the

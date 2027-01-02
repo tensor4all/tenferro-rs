@@ -13,7 +13,8 @@ label was created. Full drafts in this directory: `stage4-programs.md`,
 - **Size:** 4 PRs in one proposed tenferro-rs issue: S4-1 trace/prepare/run and
   several engines; S4-2 `Map` fusion; S4-3 sub-programs and callee AD; S4-4
   destinations coverage and stage gates.
-- **Open questions:** Run stages 4 and 5 in parallel after stage 3? One issue
+- **Decisions and open questions:** Decided: stages 4 and 5 may run in parallel
+  after stage 3; the owner is asked when stage 3 is near its end. One issue
   with parts S4-1..S4-4 or separate issues for programs, fusion, and
   sub-programs/callee AD? For #3384 (`strided-fused` constants), track the
   upstream prerequisite and leave the item open, or implement provider support
@@ -27,9 +28,10 @@ label was created. Full drafts in this directory: `stage4-programs.md`,
 - **Size:** 4 PRs in one proposed tenferro-rs issue: S5-1 CUDA core/linalg;
   S5-2 GPU AD and device tests; S5-3 ROCm and Metal; S5-4 gates, rows and
   worklog.
-- **Open questions:** Run stages 4 and 5 in parallel, and may GPU AD/device
-  tests start before stage 4's prepared/fused programs? Which #3198 DLPack
-  checklist items remain for stage 5 vs stage 6 or later? Which gates are
+- **Decisions and open questions:** Decided: stages 4 and 5 may run in parallel
+  after stage 3; the owner is asked when stage 3 is near its end. May GPU
+  AD/device tests start before stage 4's prepared/fused programs? Which #3198
+  DLPack checklist items remain for stage 5 vs stage 6 or later? Which gates are
   required on the A100, and is local evidence on evo/evo2 for ROCm and the Mac
   worker for Metal accepted? One issue with parts S5-1..S5-4 or separate issues
   per backend?

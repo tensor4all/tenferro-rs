@@ -14,8 +14,9 @@ created from this file.
 ### Status (2027-01-02, draft)
 
 Draft for owner review; `ai-ready` is not added. Stage 5 of #3453 (contract),
-following #3519 (stage 3). May run in parallel with stage 4 after stage 3 if
-the owner approves; CUDA core/linalg can start after stage 3, while GPU tests
+following #3519 (stage 3). May run in parallel with stage 4 after stage 3
+(decided; the owner is asked when stage 3 is near its end); CUDA core/linalg
+can start after stage 3, while GPU tests
 of prepared/fused programs wait for stage 4.
 
 ### Blocking points
@@ -32,8 +33,9 @@ of prepared/fused programs wait for stage 4.
 4. Evidence: CUDA must be run locally on the project's A100 host; ROCm on evo
    (gfx1150, ROCm 7.2.1) / evo2 (gfx1151, ROCm 7.2.0) and Metal on the Mac
    worker where available. No paid GPU CI.
-5. Owner decision: parallel stage 4/5 start and whether stage 5 is one issue
-   with parts S5-1..S5-4 or split by backend.
+5. Owner decisions: parallel stage 4/5 start is decided — allowed after stage 3,
+   with the owner asked when stage 3 is near its end; whether stage 5 is one
+   issue with parts S5-1..S5-4 or split by backend.
 
 ### What and why
 
@@ -119,8 +121,9 @@ programs, `Map` fusion); #2489 and #2402 (ROCm/Metal designs); #3198 (DLPack);
 
 ### Open questions for the owner
 
-- Should stages 4 and 5 run in parallel after stage 3, and may GPU AD/device
-  tests start before stage 4's prepared/fused programs land?
+- Stages 4 and 5 may run in parallel after stage 3 (decided; the owner is asked
+  when stage 3 is near its end). May GPU AD/device tests start before stage 4's
+  prepared/fused programs land?
 - Which parts of the #3198 DLPack checklist remain for stage 5 (import and
   read-only ownership, tracked-leaf retention), and which are deferred to
   stage 6 or later?
