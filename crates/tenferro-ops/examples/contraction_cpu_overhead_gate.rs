@@ -719,7 +719,6 @@ fn main() {
     let blocks = 30usize;
     let op = MatMul;
     let mut decision = Vec::new();
-    let mut bare_exec = ContractExec::serial();
 
     for (n, reps) in [(2usize, 2000usize), (4, 1000), (8, 500), (16, 200)] {
         let shape = format!("{n}x{n}");
@@ -737,6 +736,7 @@ fn main() {
             out_len,
         );
 
+        let mut bare_exec = ContractExec::serial();
         let mut engine = serial();
         let gate_limit = if n == 2 { Some(60.0) } else { None };
         decision.push(measure_row(
@@ -787,6 +787,7 @@ fn main() {
     verify_bit_parity(&op, &plan2, kernel2, (&a2_vals, &a2), (&b2_vals, &b2), 6);
 
     let alt_reps = 1000usize;
+    let mut bare_exec = ContractExec::serial();
     let mut engine = serial();
     decision.push(measure_row(
         "alt_2x2_3x2",
