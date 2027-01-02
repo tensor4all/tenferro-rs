@@ -1,4 +1,4 @@
-use super::{checked_compact_strides, first_touch_count, PooledUninitOutput};
+use super::{checked_compact_strides, first_touch_count, first_touch_grain, PooledUninitOutput};
 use crate::buffer_pool::{BufferPool, PoolScalar, FIRST_TOUCH_MIN_DEPTH};
 
 fn recycled(pool: &mut BufferPool) -> tenferro_tensor::TypedTensor<f64> {
@@ -269,40 +269,82 @@ fn touch_fresh_pages_gates_fresh_size_depth_and_parallel_budget() {
 }
 
 #[test]
-fn concurrent_checkouts_never_report_a_fresh_buffer_as_reused() {
+fn first_touch_grain_gives_each_participant_a_contiguous_chunk() {
+    let page = 4096;
+    // 16 MiB over 8 participants: one chunk per participant, well above the floor.
+    assert_eq!(first_touch_grain(4096, page, 8).get(), 512);
+    // 1 MiB over 12 participants: the 256 KiB floor limits the split.
+    assert_eq!(first_touch_grain(256, page, 12).get(), 64);
+    // Fewer pages than the floor still yields a positive grain.
+    assert_eq!(first_touch_grain(1, page, 12).get(), 64);
+    // An empty budget cannot produce a zero grain.
+    assert_eq!(first_touch_grain(256, page, 0).get(), 256);
+}
+
+#[test]
+fn concurrent_checkouts_and_returns_never_touch_reused_blocks() {
     const REUSED: usize = 8;
     const THREADS: usize = 16;
+    let elements = (1024 * 1024) / std::mem::size_of::<f64>();
+    let worker_pool = threadteam::Pool::builder()
+        .threads(2)
+        .build()
+        .expect("test pool");
 
-    let mut pool = BufferPool::new();
-    for _ in 0..REUSED {
-        <f64 as PoolScalar>::pool_release(&mut pool, vec![0.0; 4]);
-    }
+    let pool = BufferPool::new();
+    // Check out all seed blocks before returning any, so the pool retains
+    // exactly REUSED distinct allocations.
+    let mut seeds: Vec<_> = (0..REUSED)
+        .map(|_| PooledUninitOutput::<f64>::new(&pool, vec![elements]).unwrap())
+        .collect();
+    let seeded: std::collections::HashSet<usize> = seeds
+        .iter_mut()
+        .map(|output| output.as_uninit_slice_mut().as_mut_ptr() as usize)
+        .collect();
+    assert_eq!(seeded.len(), REUSED);
+    drop(seeds);
+
     let start = std::sync::Barrier::new(THREADS);
     let acquired = std::sync::Barrier::new(THREADS);
-    let fresh = std::thread::scope(|scope| {
+    let results = std::thread::scope(|scope| {
         let pool = &pool;
+        let worker_pool = &worker_pool;
+        let seeded = &seeded;
         let start = &start;
         let acquired = &acquired;
         let handles: Vec<_> = (0..THREADS)
             .map(|_| {
                 scope.spawn(move || {
+                    let mut exec = threadteam::Exec::new(worker_pool, 2).unwrap();
                     start.wait();
-                    let output = PooledUninitOutput::<f64>::new(pool, vec![4]).unwrap();
-                    let is_fresh = output.is_fresh();
+                    let mut output = PooledUninitOutput::<f64>::new(pool, vec![elements]).unwrap();
+                    let pointer = output.as_uninit_slice_mut().as_mut_ptr() as usize;
+                    let fresh = output.is_fresh();
+                    let before = first_touch_count();
+                    output.touch_fresh_pages(&mut exec, FIRST_TOUCH_MIN_DEPTH + 1);
+                    let touched = first_touch_count() - before;
                     acquired.wait();
                     drop(output);
-                    is_fresh
+                    (pointer, fresh, touched, seeded.contains(&pointer))
                 })
             })
             .collect();
         handles
             .into_iter()
             .map(|handle| handle.join().unwrap())
-            .filter(|is_fresh| *is_fresh)
-            .count()
+            .collect::<Vec<_>>()
     });
-    // A concurrent miss can conservatively mark a reused checkout fresh, but a
-    // fresh checkout must never be reported as reused.
-    assert!(fresh >= THREADS - REUSED, "fresh checkouts: {fresh}");
-    assert!(fresh <= THREADS, "fresh checkouts: {fresh}");
+
+    let mut fresh_count = 0;
+    for (pointer, fresh, touched, was_seeded) in results {
+        if was_seeded {
+            assert!(!fresh, "reused block at {pointer:#x} reported fresh");
+            assert_eq!(touched, 0, "reused block at {pointer:#x} was first-touched");
+        } else {
+            assert!(fresh, "new allocation at {pointer:#x} reported reused");
+            assert_eq!(touched, 1, "fresh output at {pointer:#x} was not touched");
+            fresh_count += 1;
+        }
+    }
+    assert_eq!(fresh_count, THREADS - REUSED);
 }

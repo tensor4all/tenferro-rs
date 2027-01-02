@@ -18,6 +18,15 @@ thread_local! {
     static FIRST_TOUCH_PASSES: Cell<u64> = const { Cell::new(0) };
 }
 
+/// Minimum bytes of pages assigned to one first-touch task.
+const FIRST_TOUCH_MIN_TASK_BYTES: usize = 256 * 1024;
+
+fn first_touch_grain(pages: usize, page: usize, budget: usize) -> NonZeroUsize {
+    let per_participant = pages.div_ceil(budget.max(1)).max(1);
+    let min_task_pages = FIRST_TOUCH_MIN_TASK_BYTES.div_ceil(page.max(1)).max(1);
+    NonZeroUsize::new(per_participant.max(min_task_pages)).expect("grain is at least one page")
+}
+
 /// Number of parallel first-touch passes started on this thread.
 ///
 /// Test and benchmark instrumentation for tenferro-rs#3527; not stable API.
@@ -257,19 +266,19 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
         }
         let base = SyncPtr(bytes.as_mut_ptr());
         FIRST_TOUCH_PASSES.with(|count| count.set(count.get() + 1));
-        exec.reborrow()
-            .for_ranges(pages, NonZeroUsize::MIN, move |range| {
-                for page_index in range {
-                    let offset = if page_index == 0 {
-                        0
-                    } else {
-                        page_index.checked_mul(page).expect("page offset overflow") - offset_in_page
-                    };
-                    // SAFETY: `offset < len` for every page in `0..pages`, and
-                    // each offset belongs to exactly one task's range.
-                    unsafe { base.touch(offset) };
-                }
-            });
+        let grain = first_touch_grain(pages, page, exec.budget().get());
+        exec.reborrow().for_ranges(pages, grain, move |range| {
+            for page_index in range {
+                let offset = if page_index == 0 {
+                    0
+                } else {
+                    page_index.checked_mul(page).expect("page offset overflow") - offset_in_page
+                };
+                // SAFETY: `offset < len` for every page in `0..pages`, and
+                // each offset belongs to exactly one task's range.
+                unsafe { base.touch(offset) };
+            }
+        });
     }
 
     /// Borrows the destination as `MaybeUninit` elements.

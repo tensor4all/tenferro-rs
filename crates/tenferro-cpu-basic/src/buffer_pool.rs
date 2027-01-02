@@ -16,7 +16,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fmt;
 use std::mem::{ManuallyDrop, MaybeUninit};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use hostbuf::{Buffer as HostBuffer, Pool as HostPool, Stats as HostPoolStats, UninitBuffer};
 use num_complex::{Complex32, Complex64};
@@ -112,6 +112,10 @@ pub(crate) fn page_size() -> usize {
     })
 }
 
+/// Linux transparent hugepage size used for `MADV_HUGEPAGE` alignment.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const HUGE_PAGE_BYTES: usize = 2 * 1024 * 1024;
+
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn hugepage_range(base: usize, len: usize, page: usize) -> Option<(usize, usize)> {
     if len == 0 || page == 0 {
@@ -125,14 +129,21 @@ pub(crate) fn hugepage_range(base: usize, len: usize, page: usize) -> Option<(us
 
 #[cfg(target_os = "linux")]
 pub(crate) fn madvise_hugepage(bytes: &mut [MaybeUninit<u8>]) {
-    let page = page_size();
+    let page = HUGE_PAGE_BYTES;
     let base = bytes.as_mut_ptr() as usize;
     let Some((start, end)) = hugepage_range(base, bytes.len(), page) else {
         return;
     };
     // SAFETY: `madvise` only advises the kernel about this mapped range, and
     // `hugepage_range` keeps the whole range inside this allocation's pages.
-    let _ = unsafe { libc::madvise(start as *mut libc::c_void, end - start, libc::MADV_HUGEPAGE) };
+    let result =
+        unsafe { libc::madvise(start as *mut libc::c_void, end - start, libc::MADV_HUGEPAGE) };
+    if result != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EINVAL) {
+            eprintln!("tenferro-cpu-basic: madvise(MADV_HUGEPAGE) failed: {error}");
+        }
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -182,6 +193,17 @@ pub struct BufferPool {
 
 struct SharedPool {
     pool: HostPool,
+    /// Serializes pool checkouts so the misses delta around a checkout
+    /// identifies that checkout's own hit/miss decision.
+    checkout_lock: Mutex<()>,
+}
+
+impl SharedPool {
+    fn lock_checkout(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.checkout_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 impl fmt::Debug for SharedPool {
@@ -352,21 +374,24 @@ macro_rules! impl_pool_scalar {
                 pool: &BufferPool,
                 len: usize,
             ) -> crate::Result<UninitStorage<Self>> {
-                // hostbuf 0.1.1 exposes no per-checkout reuse flag, so compare
-                // the shared misses counter around this checkout. A concurrent
-                // miss can make a reused checkout look fresh (a redundant but
-                // safe touch), while a fresh checkout always observes its own
-                // miss increment and is never treated as reused.
-                let misses_before = pool.state.pool.stats().misses();
-                match pool
-                    .state
-                    .pool
-                    .acquire_uninit_with_retention::<Self>(len, false)
-                {
-                    Ok(buffer) => {
-                        let fresh = pool.state.pool.stats().misses() != misses_before;
-                        Ok(UninitStorage::Pooled { buffer, fresh })
-                    }
+                // hostbuf 0.1.1 exposes no per-checkout reuse flag, so derive
+                // it from the pool's own misses counter while holding the
+                // checkout lock. Every path that can increment misses holds
+                // this lock, so the delta belongs to this checkout alone: a
+                // miss returns fresh = true and a hit returns fresh = false.
+                let checkout = {
+                    let _checkout = pool.state.lock_checkout();
+                    let misses_before = pool.state.pool.stats().misses();
+                    pool.state
+                        .pool
+                        .acquire_uninit_with_retention::<Self>(len, false)
+                        .map(|buffer| {
+                            let fresh = pool.state.pool.stats().misses() != misses_before;
+                            (buffer, fresh)
+                        })
+                };
+                match checkout {
+                    Ok((buffer, fresh)) => Ok(UninitStorage::Pooled { buffer, fresh }),
                     Err(hostbuf::Error::LimitExceeded) => {
                         let mut buffer = Vec::<MaybeUninit<Self>>::new();
                         buffer.try_reserve_exact(len).map_err(|err| {
@@ -390,6 +415,7 @@ macro_rules! impl_pool_scalar {
                 if len == 0 {
                     return Vec::new();
                 }
+                let _checkout = pool.state.lock_checkout();
                 match pool.state.pool.acquire_vec_filled(len, Self::pool_zero()) {
                     Ok(buffer) => buffer,
                     Err(_) => vec![Self::pool_zero(); len],
@@ -447,6 +473,7 @@ impl BufferPool {
         Self {
             state: Arc::new(SharedPool {
                 pool: HostPool::new(max_retained_capacity_bytes),
+                checkout_lock: Mutex::new(()),
             }),
         }
     }
@@ -608,6 +635,7 @@ impl BufferPool {
         if cap == 0 {
             return Vec::new();
         }
+        let _checkout = self.state.lock_checkout();
         match self.state.pool.acquire_vec::<T>(cap) {
             Ok(buffer) => buffer,
             Err(_) => Vec::with_capacity(cap),

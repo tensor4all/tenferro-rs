@@ -4,7 +4,7 @@ use super::{
     first_touch_min_bytes, first_touch_mode, hugepage_range, madvise_hugepage, page_size,
     parse_default_max_retained_capacity_bytes, parse_first_touch_min_bytes, parse_first_touch_mode,
     BufferPool, FirstTouchMode, PoolScalar, DEFAULT_FIRST_TOUCH_MIN_BYTES,
-    DEFAULT_MAX_RETAINED_CAPACITY_BYTES,
+    DEFAULT_MAX_RETAINED_CAPACITY_BYTES, HUGE_PAGE_BYTES,
 };
 use crate::PooledUninitOutput;
 
@@ -894,6 +894,11 @@ fn reclaim_buffer_preserves_pool_and_foreign_owners_for_short_logical_lengths() 
 
 #[test]
 fn hugepage_range_only_covers_pages_fully_inside_the_allocation() {
+    assert_eq!(HUGE_PAGE_BYTES, 2 * 1024 * 1024);
+    assert_eq!(
+        hugepage_range(0, HUGE_PAGE_BYTES, HUGE_PAGE_BYTES),
+        Some((0, HUGE_PAGE_BYTES))
+    );
     let page = 4096;
     assert_eq!(hugepage_range(0, page, page), Some((0, page)));
     assert_eq!(hugepage_range(16, 2 * page, page), Some((page, 2 * page)));
