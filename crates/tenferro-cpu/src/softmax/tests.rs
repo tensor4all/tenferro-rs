@@ -962,6 +962,229 @@ fn softmax_row_masked_f64_nan_row_restores_j0_and_other_masked_entries() {
 }
 
 #[test]
+fn softmax_row_short_f32_forward_is_accurate_and_thread_count_invariant() {
+    // Both short-row schedules delegated to `strided-nn` for `f32`: contiguous (axis 0) and
+    // tiled (axis 1), in every form, with a full mask and with masks broadcast along either axis.
+    let shape = [300, 129];
+    let n = 300 * 129;
+    let x_f64: Vec<f64> = (0..n)
+        .map(|i| ((i as f64 * 0.37).sin() * 30.0) as f32 as f64)
+        .collect();
+    let x_f32: Vec<f32> = x_f64.iter().map(|&v| v as f32).collect();
+    let xt = Tensor::from_vec_col_major(shape.to_vec(), x_f32).unwrap();
+    let masks = [vec![300, 129], vec![300, 1], vec![1, 129]].map(|m_shape| {
+        let kept: Vec<bool> = (0..m_shape.iter().product::<usize>())
+            .map(|i| i % 5 != 0)
+            .collect();
+        let full = expand_mask(&shape, &m_shape, &kept);
+        (Tensor::from_vec_col_major(m_shape, kept).unwrap(), full)
+    });
+    let mut serial = cpu_engine(1).unwrap();
+    let mut pooled = cpu_engine(4).unwrap();
+    assert_eq!(serial.num_threads(), 1);
+    assert_eq!(pooled.num_threads(), 4);
+    for axis in [0, 1] {
+        assert!(!is_long_contiguous_row::<f32>(shape[axis]) && !is_long_tiled_row(shape[axis]));
+        for log in [false, true] {
+            for mask in std::iter::once(None).chain(masks.iter().map(Some)) {
+                let case = format!(
+                    "f32 axis={axis} log={log} mask={:?}",
+                    mask.map(|(t, _)| t.shape())
+                );
+                let run = |engine: &mut crate::CpuEngine| {
+                    let mask = mask.map(|(t, _)| TensorRead::from_tensor(t));
+                    engine
+                        .softmax_row_read(TensorRead::from_tensor(&xt), mask, axis, log)
+                        .unwrap()
+                        .unwrap()
+                };
+                let (y1, y4) = (run(&mut serial), run(&mut pooled));
+                let y1 = y1.as_slice::<f32>().unwrap();
+                let y4 = y4.as_slice::<f32>().unwrap();
+                assert_eq!(y1.len(), y4.len(), "{case}");
+                for (idx, (&a, &b)) in y1.iter().zip(y4).enumerate() {
+                    assert_eq!(a.to_bits(), b.to_bits(), "{case} idx={idx}");
+                }
+                let want = ref_forward_nd(&shape, axis, &x_f64, mask.map(|(_, m)| &m[..]), log);
+                let mut worst = 0.0_f64;
+                for (idx, (&g, &w)) in y1.iter().zip(&want).enumerate() {
+                    if mask.is_some_and(|(_, m)| !m[idx]) {
+                        let expected_masked = if log { f32::NEG_INFINITY } else { 0.0_f32 };
+                        assert_eq!(
+                            g.to_bits(),
+                            expected_masked.to_bits(),
+                            "masked entry, {case}"
+                        );
+                    } else if w == 0.0 || w.is_infinite() {
+                        assert_eq!(g.to_bits(), (w as f32).to_bits(), "edge entry, {case}");
+                    } else {
+                        let scale = if log { w.abs().max(1.0) } else { w.max(1e-6) };
+                        worst = worst.max(((f64::from(g) - w) / scale).abs());
+                    }
+                }
+                assert!(worst < 2e-5, "{case}: relative error {worst:e}");
+            }
+        }
+    }
+}
+
+#[test]
+fn softmax_row_masked_f32_nan_rows_keep_masked_entries_and_other_rows() {
+    // `[2, 1, 4, 1]` gives a table map over the inner or outer group of every axis.
+    let shape = [2_usize, 3, 4, 2];
+    let n: usize = shape.iter().product();
+    let masks: [(Vec<usize>, Vec<bool>); 2] = [
+        (shape.to_vec(), (0..n).map(|i| i % 3 != 0).collect()),
+        (
+            vec![2, 1, 4, 1],
+            vec![true, false, true, true, false, true, true, false],
+        ),
+    ];
+    let mut engine = cpu_engine(1).unwrap();
+    for (m_shape, m_data) in &masks {
+        let full = expand_mask(&shape, m_shape, m_data);
+        // One kept `NaN` and one kept `+inf`: the rows through them are `NaN`, the rest are not.
+        let mut x: Vec<f32> = (0..n).map(|i| (i as f64 * 0.37).sin() as f32).collect();
+        let kept: Vec<usize> = (0..n).filter(|&i| full[i]).collect();
+        x[kept[1]] = f32::NAN;
+        x[kept[kept.len() - 2]] = f32::INFINITY;
+        let x_f64: Vec<f64> = x.iter().map(|&v| f64::from(v)).collect();
+        let xt = Tensor::from_vec_col_major(shape.to_vec(), x).unwrap();
+        let mt = Tensor::from_vec_col_major(m_shape.clone(), m_data.clone()).unwrap();
+        for axis in 0..shape.len() {
+            for log in [false, true] {
+                let y = engine
+                    .softmax_row_read(
+                        TensorRead::from_tensor(&xt),
+                        Some(TensorRead::from_tensor(&mt)),
+                        axis,
+                        log,
+                    )
+                    .unwrap()
+                    .unwrap();
+                let want = ref_forward_nd(&shape, axis, &x_f64, Some(&full), log);
+                let masked_out = if log { f32::NEG_INFINITY } else { 0.0_f32 };
+                assert!(want.iter().any(|w| w.is_nan()) && want.iter().any(|w| w.is_finite()));
+                for (i, (&g, &w)) in y.as_slice::<f32>().unwrap().iter().zip(&want).enumerate() {
+                    let case = format!("f32 m={m_shape:?} axis={axis} log={log} i={i}: {g} vs {w}");
+                    if !full[i] {
+                        assert_eq!(g.to_bits(), masked_out.to_bits(), "{case}");
+                    } else if w.is_nan() {
+                        assert!(g.is_nan(), "{case}");
+                    } else {
+                        assert!((f64::from(g) - w).abs() < 1e-5, "{case}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn softmax_row_masked_f32_nan_row_restores_j0_and_other_masked_entries() {
+    // Same backward-sweep invariant as the `f64` test, for both kept `NaN` and kept `+inf`.
+    let mut engine = cpu_engine(1).unwrap();
+    for (shape, axis) in [([4_usize, 2], 0_usize), ([2_usize, 4], 1_usize)] {
+        let inner: usize = shape[..axis].iter().product();
+        let axis_len = shape[axis];
+        let outer: usize = shape[axis + 1..].iter().product();
+        let n: usize = shape.iter().product();
+        let idx = |i: usize, j: usize, o: usize| i + inner * (j + axis_len * o);
+        let mut mask = vec![true; n];
+        mask[idx(0, 0, 0)] = false;
+        mask[idx(0, 2, 0)] = false;
+        let mt = Tensor::from_vec_col_major(shape.to_vec(), mask).unwrap();
+        for nonfinite in [f32::NAN, f32::INFINITY] {
+            let mut x = vec![0.5_f32; n];
+            x[idx(0, 1, 0)] = nonfinite;
+            let xt = Tensor::from_vec_col_major(shape.to_vec(), x).unwrap();
+            for log in [false, true] {
+                let y = engine
+                    .softmax_row_read(
+                        TensorRead::from_tensor(&xt),
+                        Some(TensorRead::from_tensor(&mt)),
+                        axis,
+                        log,
+                    )
+                    .unwrap()
+                    .unwrap();
+                let y = y.as_slice::<f32>().unwrap();
+                let masked_out = if log { f32::NEG_INFINITY } else { 0.0_f32 };
+                let case =
+                    format!("f32 shape={shape:?} axis={axis} log={log} nonfinite={nonfinite}");
+                for j in [0, 2] {
+                    assert_eq!(
+                        y[idx(0, j, 0)].to_bits(),
+                        masked_out.to_bits(),
+                        "{case} masked j={j}"
+                    );
+                }
+                for j in [1, 3] {
+                    assert!(y[idx(0, j, 0)].is_nan(), "{case} kept j={j}");
+                }
+                for o in 0..outer {
+                    for i in 0..inner {
+                        if i == 0 && o == 0 {
+                            continue;
+                        }
+                        for j in 0..axis_len {
+                            assert!(
+                                y[idx(i, j, o)].is_finite(),
+                                "{case} other row i={i} o={o} j={j}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn softmax_row_short_f32_preserves_small_terms() {
+    // Issue #3474: short contiguous (8192 <= 32 KiB) and short tiled (16384 <= LONG_ROW_CHUNK_ELEMS)
+    // `f32` forwards must accumulate the row sum in `f64` so individually small terms (-17) are
+    // not rounded away against the leading 0.0 entry.
+    let mut engine = cpu_engine(1).unwrap();
+    for (shape, axis) in [(vec![8_192, 1], 0_usize), (vec![2, 16_384], 1_usize)] {
+        assert!(if axis == 0 {
+            !is_long_contiguous_row::<f32>(shape[axis])
+        } else {
+            !is_long_tiled_row(shape[axis])
+        });
+        let inner: usize = shape[..axis].iter().product();
+        let n: usize = shape.iter().product();
+        let mut values = vec![-17.0_f64; n];
+        values[..inner].fill(0.0);
+        let x =
+            Tensor::from_vec_col_major(shape.clone(), values.iter().map(|&v| v as f32).collect())
+                .unwrap();
+        let mask = Tensor::from_vec_col_major(shape.clone(), vec![true; n]).unwrap();
+        for (log, masked) in [(true, false), (false, true), (true, true)] {
+            let expected = ref_forward_nd(&shape, axis, &values, None, log);
+            let m_read = masked.then(|| TensorRead::from_tensor(&mask));
+            let y = engine
+                .softmax_row_read(TensorRead::from_tensor(&x), m_read, axis, log)
+                .unwrap()
+                .unwrap();
+            let got = y.as_slice::<f32>().unwrap();
+            // Check the leading `0.0` entries specifically: narrowing the `f64` sum (~1.0) to `f32`
+            // before `ln`/`1/sum` has ~0.5 ULP (~6e-8) error, whereas summing in `f32` loses 4.2e-5
+            // (contiguous 8192) or rounds completely to 0 (6.8e-4 error, tiled 16384).
+            for i in 0..inner {
+                let reference = expected[i];
+                let tolerance = 5e-7;
+                assert!(
+                    (f64::from(got[i]) - reference).abs() <= tolerance,
+                    "shape={shape:?} axis={axis} log={log} masked={masked} i={i}: {} != {reference}",
+                    got[i]
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn softmax_row_short_row_forward_propagates_error_and_uses_uninit_pool_scratch() {
     // `PooledScratch::acquire_with_capacity` reuses a pooled allocation with `len == 0`
     // without zero-filling, and returns it to the pool on drop.
@@ -1012,28 +1235,30 @@ fn softmax_row_short_row_forward_propagates_error_and_uses_uninit_pool_scratch()
     }
     assert!(pool.len() >= 2);
 
-    let err_f32 = <f32 as SoftmaxFloat>::short_row_forward(
-        &mut pool,
-        &shape,
-        axis_shape,
-        &[1.0; 3],
-        None,
-        false,
-        Exec::serial(),
-    )
-    .expect_err("mismatched f32 input length must return a provider error");
-    match err_f32 {
-        Error::BackendSource { op, source } => {
-            assert_eq!(op, "softmax");
-            assert_eq!(
-                source.downcast_ref::<SoftmaxError>(),
-                Some(&SoftmaxError::ShapeMismatch {
-                    expected: 8,
-                    got: 3,
-                })
-            );
+    for log in [false, true] {
+        let err_f32 = <f32 as SoftmaxFloat>::short_row_forward(
+            &mut pool,
+            &shape,
+            axis_shape,
+            &[1.0; 3],
+            None,
+            log,
+            Exec::serial(),
+        )
+        .expect_err("mismatched f32 input length must return a provider error");
+        match err_f32 {
+            Error::BackendSource { op, source } => {
+                assert_eq!(op, "softmax");
+                assert_eq!(
+                    source.downcast_ref::<SoftmaxError>(),
+                    Some(&SoftmaxError::ShapeMismatch {
+                        expected: 8,
+                        got: 3,
+                    })
+                );
+            }
+            other => panic!("expected Error::BackendSource, got {other:?}"),
         }
-        other => panic!("expected Error::BackendSource, got {other:?}"),
     }
 }
 
