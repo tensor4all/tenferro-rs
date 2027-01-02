@@ -315,6 +315,28 @@ stays in the pool and the next large contraction reuses it (the pool's `hits`
 counter increases by one), and the same `out` can be reused between steps to
 save its allocation as well.
 
+## First Touch of Fresh Large Outputs
+
+A fresh host allocation has no physical pages mapped until it is written, so
+the first write to each page takes a minor page fault. For a contraction
+output (`dot_general` and the matmul-style operations) that is at least 1 MiB
+and whose reduction depth, the product of the contracted extents, is greater
+than 64, tenferro touches each page once in parallel on the engine's pool
+before the kernel runs, splitting the pages into contiguous ranges across the
+workers. Only fresh memory is touched: a buffer reused from the pool is
+already mapped and is skipped, and elementwise and other operations are never
+first-touched. A serial engine skips the pass as well, leaving the pages to
+the kernel's writes.
+
+The one case tenferro cannot know about is an output the caller allocated and
+never wrote: when `dot_general_into` writes into caller-owned memory, tenferro
+cannot tell whether those pages are fresh, so it does not touch them and the
+caller owns the first touch. Keep the destination buffer between calls so its
+pages stay mapped (the pattern of the `dot_general_into` example above),
+pre-touch a fresh one before the contraction, or let the engine allocate the
+output and raise the buffer-pool limit above the output size so the pooled
+allocation is reused.
+
 ## Clearing Cached Memory
 
 Clear caches when a long-running process changes workload phase, when a
