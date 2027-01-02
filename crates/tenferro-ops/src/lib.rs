@@ -95,7 +95,12 @@ mod dynamic;
 mod host;
 mod indexing;
 mod map;
+mod neg_softmax_tanh;
 mod norm;
+#[cfg(feature = "path-counters")]
+pub mod path_counters;
+#[cfg(not(feature = "path-counters"))]
+mod path_counters;
 mod random;
 mod reduce;
 mod softmax;
@@ -110,6 +115,7 @@ pub use indexing::{
     TakeBlock, TakeCols, TakeRows,
 };
 pub use map::{BinaryOp, CompareDir, FillOp, Map, MapOp, TernaryOp, UnaryOp};
+pub use neg_softmax_tanh::NegSoftmaxTanh;
 pub use norm::Norm;
 pub use random::{Random, RandomOp, RngAlgorithm};
 pub use reduce::{Reduce, ReduceKind};

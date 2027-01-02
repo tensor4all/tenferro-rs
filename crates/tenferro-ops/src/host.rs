@@ -6,7 +6,7 @@ use strided_kernel::{Exec, KernelStorageElement, RawStridedRef, StridedView, Str
 use tenferro_core::{
     engine::{Execution, Workspace},
     op::{Error, Input, Operand},
-    target::Target,
+    target::{FreshGuard, Target, WriteGuard},
     tensor::{Element, Tensor, TensorError, View},
 };
 use tenferro_cpu::one_route::CpuExt;
@@ -174,12 +174,164 @@ pub(crate) fn write_target<T: Element>(
     Ok(())
 }
 
+/// Returns the contiguous logical slice of `len` elements starting at
+/// `raw.offset()` within `raw.data()`.
+///
+/// `HostGuard::host` narrows `raw.data()` to the layout's enclosing span (so
+/// `raw.offset()` is `0` for contiguous views obtained from `View::map`), and
+/// indexing through `raw.offset()` keeps slice extraction sound regardless of
+/// whether the backing buffer was narrowed.
+#[inline]
+pub(crate) fn contiguous_slice<'a, T>(
+    raw: &RawStridedRef<'a, T>,
+    len: usize,
+) -> Result<&'a [T], Error> {
+    let offset = usize::try_from(raw.offset()).map_err(|_| Error::Shape)?;
+    let end = offset.checked_add(len).ok_or(Error::Shape)?;
+    raw.data().get(offset..end).ok_or(Error::Shape)
+}
+
+/// Writes a contiguous target directly as a flat slice without copying dims or
+/// strides.
+///
+/// The caller must ensure `y.layout().is_contiguous()` and that `write`
+/// initializes every slot of the slice it receives.
+#[inline]
+pub(crate) fn write_contiguous_target<T: Element>(
+    y: &mut Target<'_>,
+    write: impl FnOnce(&mut [MaybeUninit<T>]),
+) -> Result<(), Error> {
+    debug_assert!(y.layout().is_contiguous());
+    if y.is_fresh() {
+        let mut guard = y.acquire_fresh::<T>()?;
+        write(guard.as_mut_slice());
+        // SAFETY (K2): `write` filled every slot of the contiguous target.
+        unsafe { guard.finish() };
+    } else {
+        let mut guard = y.acquire_mut::<T>()?;
+        // SAFETY: `write` fills every slot before `guard.finish()`.
+        let values = unsafe { uninit_slice(guard.as_mut_slice()) };
+        write(values);
+        // SAFETY (K2): `write` filled every slot of the contiguous target.
+        unsafe { guard.finish() };
+    }
+    Ok(())
+}
+
+enum ContiguousGuard<'a, T: Element> {
+    Fresh(FreshGuard<'a, T>),
+    Write(WriteGuard<'a, T>),
+}
+
+/// Fallible counterpart of [`write_contiguous_target`] for kernels that return
+/// `Result<(), Error>`.
+///
+/// Uses a single call site for `write` so kernels taking a 200-byte `Exec`
+/// token do not duplicate their call frame across fresh and overwrite targets.
+///
+/// The caller must ensure `y.layout().is_contiguous()` and that `write`
+/// initializes every slot of the slice before returning `Ok(())`.
+#[inline]
+pub(crate) fn try_write_contiguous_target<T: Element>(
+    y: &mut Target<'_>,
+    write: impl FnOnce(&mut [MaybeUninit<T>]) -> Result<(), Error>,
+) -> Result<(), Error> {
+    debug_assert!(y.layout().is_contiguous());
+    let mut guard = if y.is_fresh() {
+        ContiguousGuard::Fresh(y.acquire_fresh::<T>()?)
+    } else {
+        ContiguousGuard::Write(y.acquire_mut::<T>()?)
+    };
+    let dest: &mut [MaybeUninit<T>] = match &mut guard {
+        ContiguousGuard::Fresh(guard) => guard.as_mut_slice(),
+        // SAFETY: `write` fills every slot before `guard.finish()`.
+        ContiguousGuard::Write(guard) => unsafe { uninit_slice(guard.as_mut_slice()) },
+    };
+    write(dest)?;
+    match guard {
+        // SAFETY (K2): `write` filled every slot of the contiguous target.
+        ContiguousGuard::Fresh(guard) => unsafe { guard.finish() },
+        // SAFETY (K2): `write` filled every slot of the contiguous target.
+        ContiguousGuard::Write(guard) => unsafe { guard.finish() },
+    }
+    Ok(())
+}
+
+/// Computes canonical column-major strides into a stack array for `dims.len() <= 8`.
+#[inline]
+pub(crate) fn col_major_strides_inline(dims: &[usize], out: &mut [isize; 8]) -> usize {
+    debug_assert!(dims.len() <= 8);
+    let mut step = 1isize;
+    for (slot, &dim) in out.iter_mut().zip(dims) {
+        *slot = step;
+        step = step.wrapping_mul(dim as isize);
+    }
+    dims.len()
+}
+
+/// Borrows `len` uninitialised elements of `T` directly from `Execution`'s
+/// 64-byte aligned scratch without minting a `Workspace` or `Exec` token.
+#[inline]
+pub(crate) fn exec_scratch_uninit<'a, T>(
+    len: usize,
+    e: &'a mut Execution<'_>,
+) -> Result<&'a mut [MaybeUninit<T>], Error> {
+    const { assert!(std::mem::align_of::<T>() <= 64) };
+    if len == 0 {
+        return Ok(&mut []);
+    }
+    let byte_len = len
+        .checked_mul(std::mem::size_of::<T>())
+        .ok_or(Error::Shape)?;
+    let bytes = e.byte_scratch(byte_len)?;
+    // INVARIANT: `Execution::byte_scratch` guarantees 64-byte alignment and `align_of::<T>() <= 64`.
+    debug_assert_eq!(bytes.as_ptr() as usize % std::mem::align_of::<T>(), 0);
+    // SAFETY: `bytes` is aligned for `T` and spans `len * size_of::<T>()` bytes.
+    Ok(unsafe { std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<MaybeUninit<T>>(), len) })
+}
+
+/// Borrows `len` uninitialised elements of `T` from the engine's 64-byte
+/// aligned byte scratch, or from `fallback` on a generic host device without
+/// a CPU workspace.
+#[inline]
+pub(crate) fn scratch_uninit<'a, T>(
+    len: usize,
+    work: Option<&'a mut Workspace<'_>>,
+    fallback: &'a mut Vec<u128>,
+) -> Result<&'a mut [MaybeUninit<T>], Error> {
+    const { assert!(std::mem::align_of::<T>() <= 16) };
+    if len == 0 {
+        return Ok(&mut []);
+    }
+    let byte_len = len
+        .checked_mul(std::mem::size_of::<T>())
+        .ok_or(Error::Shape)?;
+    let bytes: &'a mut [MaybeUninit<u8>] = match work {
+        Some(work) => work.byte_scratch(byte_len)?,
+        None => {
+            fallback.resize(byte_len.div_ceil(16), 0);
+            // SAFETY: `fallback` is 16-byte aligned and holds at least `byte_len` bytes.
+            unsafe {
+                std::slice::from_raw_parts_mut(
+                    fallback.as_mut_ptr().cast::<MaybeUninit<u8>>(),
+                    byte_len,
+                )
+            }
+        }
+    };
+    // INVARIANT: `Workspace::byte_scratch` is 64-byte aligned, `fallback` is
+    // 16-byte aligned, and `align_of::<T>() <= 16`.
+    debug_assert_eq!(bytes.as_ptr() as usize % std::mem::align_of::<T>(), 0);
+    // SAFETY: `bytes` is aligned for `T` and spans `len * size_of::<T>()` bytes.
+    Ok(unsafe { std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<MaybeUninit<T>>(), len) })
+}
+
 /// Runs a host kernel with the CPU token when the engine is a CPU engine, and
 /// with the serial token for a generic host device.
-pub(crate) fn with_host_exec(
+pub(crate) fn with_host_exec<R>(
     e: &mut Execution<'_>,
-    kernel: impl FnOnce(Exec<'_>) -> Result<(), Error>,
-) -> Result<(), Error> {
+    kernel: impl FnOnce(Exec<'_>) -> Result<R, Error>,
+) -> Result<R, Error> {
     if e.cpu().is_some() {
         return e.with_exec(|exec, _| kernel(exec));
     }
@@ -203,6 +355,7 @@ impl Prepared<'_> {
 }
 
 /// Extracts a readable operand, materialising its conjugate for complex dtypes.
+#[inline]
 pub(crate) fn prepare<'a>(
     e: &mut Execution<'_>,
     operand: Operand<'a>,
@@ -298,6 +451,17 @@ pub(crate) fn copy_flat_into_target<T: KernelStorageElement + Element>(
     if !y.layout().is_compact() {
         return Err(Error::Layout);
     }
+    if dims.len() <= 8 {
+        let mut dst_strides = [0isize; 8];
+        let rank = col_major_strides_inline(dims, &mut dst_strides);
+        return try_write_contiguous_target::<T>(y, |dest| {
+            let mut dst =
+                StridedViewMut::<MaybeUninit<T>>::new(dest, dims, &dst_strides[..rank], 0)
+                    .map_err(map_strided)?;
+            let src = StridedView::<T>::new(data, dims, strides, offset).map_err(map_strided)?;
+            strided_kernel::copy_into_uninit(&mut dst, &src, exec).map_err(map_strided)
+        });
+    }
     let dst_strides = strided_kernel::col_major_strides(dims);
     write_target::<T>(y, |dest, _, _| {
         let mut dst = StridedViewMut::<MaybeUninit<T>>::new(dest, dims, &dst_strides, 0)
@@ -331,6 +495,7 @@ pub(crate) fn copy_view_into_target<T: KernelStorageElement + Element>(
 
 /// Runs a host kernel with the CPU token and its reusable scratch, or with the
 /// serial token and no workspace for a generic host device.
+#[inline]
 pub(crate) fn with_host_workspace<R>(
     e: &mut Execution<'_>,
     kernel: impl FnOnce(Exec<'_>, Option<&mut Workspace<'_>>) -> Result<R, Error>,

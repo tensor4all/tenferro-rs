@@ -5,10 +5,10 @@ Contract: [#3453](https://github.com/tensor4all/tenferro-rs/issues/3453), sectio
 ## Conclusions
 
 - The correctness gates pass on the development host; the one `cargo doc` link at `0edec2ca` is repaired at `2191d852` in this PR (row 9).
-- All 86 core names of the frozen inventory have an op on the new route, and the five random ops too. Of the 23 linalg names, 20 have one; `eig`, `eigvals` and `slogdet` do not (row 8, with the owner: asked, not decided).
+- All 86 core names of the frozen inventory have an op on the new route, and the five random ops too. All 23 linalg names have one: T13 added `eig`, `eigvals` and `slogdet` after the closing run ([T13, PR #3524](2027-01-01-one-route-stage2-eig-slogdet.md)).
 - On evo2 the closing run at `0edec2ca` (jobs 10712/10713, boost off, ten launches each, all valid, ns above the bare call, `0edec2ca` against `1b426e72`) read: FFT n = 4 52 (52), Cholesky n = 2 62 with range 45 to 75 (69), SVD n = 2 222 (244). The FFT at n = 4 (52 ns; 52 ns at `1b426e72`) is within the 60 ns limit; the Cholesky at n = 2 (62 ns, range 45 to 75; 69 ns at `1b426e72`) is above the 60 ns limit at this run but is accepted by the owner as within the spread of the measurement (45 to 75, limit 60) (row 2); the SVD at n = 2 (222 ns; 244 ns at `1b426e72`) is the maintainer-approved exception under section 14.4 of #3453 (200 ns stays the rule for other operations with three outputs). 222 ns is the reference for the SVD (it replaces the 232 ns at `1b426e72`), and the closing evo2 run at `0edec2ca` is the reference for later stages (not slower beyond noise).
 - The SVD at n = 2 over the 200 ns goal is DECIDED: accepted as a maintainer-approved exception under section 14.4 of #3453 with the measured number (232 ns at `1b426e72`; now 222 ns in the closing run); the 200 ns stay the rule for other operations with three outputs; no more work for the missing ns. `Det` is accepted without a condition: the det n = 256/512 cells were dropped, sizes above 64 were not compared with main, and the rough probe of #3512 saw 4 to 13 % for the exact product at n = 512.
-- **`neg` and `matmul` are far above the limit of 60 ns on the development host: 166 and 339 ns.** No row of the frozen benchmark was run on the new route. The overhead of these ops is now being worked on as stage 2 continuation: harnesses on evo2 at `0edec2ca`, cause per part, then the repair as its own PR. The frozen benchmark rows remain open with the owner (row 6, asked, not decided).
+- **The T12 overhead repair, PR #3523, is merged into `redesign/one-route` (merge commit `b1d778f6a`; branch head `1ea475cd`; evo2 rows 10826/10827).** `neg` passes the 60 ns limit at n = 4 (185 -> 9 ns); n = 64 (200 -> 8 ns) and n = 1024 (555 -> 87 ns) are report-only rows (no gate limit) and are reported as improved, with long arrays as fast as the plain loop or faster. `matmul` 2 x 2 is 387 -> 101 ns and does not pass the 60 ns limit yet: it is the ONE OPEN ROW of T12 (the M3 part, which needs the uninitialised output of tcontract-rs#301 in 0.24.1). `(400x12)(12x4)` at 1 thread is f64 659 -> 339 ns and c64 595 -> 278 ns; no row is slower. The frozen benchmark rows remain open with the owner (row 6, asked, not decided).
 - The owner decided the open rows as recorded below; the rows still open are in the deferred list.
 
 ## Gates at `0edec2ca`
@@ -54,6 +54,26 @@ The closing evo2 run, jobs 10712/10713 (evo2, boost off, ten launches each, all 
 
 The FFT at n = 4 (52 ns; 52 ns at `1b426e72`) is within the 60 ns limit; the Cholesky at n = 2 (62 ns, range 45 to 75; 69 ns at `1b426e72`) is above the 60 ns limit at this run but is accepted by the owner as within the spread of the measurement (45 to 75, limit 60) (row 2); the SVD at n = 2 (222 ns; 244 ns at `1b426e72`) is the maintainer-approved exception under section 14.4 of #3453 (200 ns stays the rule for other operations with three outputs). 222 ns at `0edec2ca` is the reference for the SVD (it replaces the 232 ns at `1b426e72`), and the closing evo2 run at `0edec2ca` is the reference for later stages (not slower beyond noise). The paired run read 244 ns at `1b426e72`; the earlier single-commit row above recorded 232 ns there.
 
+### Rows added to the end-of-stage-2 frozen list (T14)
+
+The owner's comment on #3453 of 2027-01-01 adds three row families to the gate
+harnesses and to the frozen rows at the end of stage 2. They are reported only;
+the harness rows and their baselines are in the [T14 row list](2027-01-01-one-route-stage2-t14-frozen-rows.md).
+
+| Row | Shapes and dtypes | Threads | Bare baseline | Limit |
+| --- | --- | --- | --- | --- |
+| `Eigh` | n = 10, 20, 40, 60, `f64` and `c64` | 1, 2, 4 | `tlinalg::eigh::eigh_into` with a kept workspace and a reserved `threadteam::Team` (`Exec::from_token`); at 2 and 4 threads both the kept-team-over-loop and new-token-per-call modes | — |
+| `MatMul` | `(400x12)(12x4)`, `f64` and `c64`, with 1, 8 and 64 shapes in turn (the plan cache) | 1, 2, 4 | colmat `matmul_with_conj_uninit`; at 2 and 4 threads both the kept-team-over-loop and new-token-per-call modes | — |
+| `DotGeneral` `A^H B` with a conjugated input | A 400x12, B 400x4 and A 400x60, B 400x60, `c64` | 1, 2, 4 | colmat `matmul_with_conj_uninit` with `Conj::Yes` on `A`; at 2 and 4 threads both the kept-team-over-loop and new-token-per-call modes | — |
+
+At 2 and 4 threads the three families report both baseline modes, labelled
+`baseline=team-kept` and `baseline=token-per-call`; at 1 thread they report
+`baseline=seq`. Each bare token is dropped before the route arm runs, the worker
+pools of both arms are dedicated and built once per thread count, and both
+harnesses assert that the route engine has the labelled thread count, and
+their pools use a short spin budget (1024 polls) so an idle arm parks before
+the other arm's block on the same cores.
+
 For orientation, the same harnesses on the development host at `0edec2ca`: one build, 40 launches in turns on one small core. The host is shared and had boost on, so this is no gate result ([samples](2027-01-01-one-route-stage2-closing-overhead-raw.txt)).
 
 | Row | Median, ns | Range, ns | Launches with an invalid control, left out | Limit |
@@ -68,22 +88,29 @@ For Cholesky the median and range are over the 38 valid launches. The two launch
 
 `neg` and `matmul` are far above the limit in every launch, with valid controls. Load does not explain that. The causes were not looked for here.
 
+### T12 result: PR #3523 (evo2 rows 10826/10827)
+
+PR #3523 is merged into `redesign/one-route` (merge commit `b1d778f6a`; branch head `1ea475cd`). The evo2 rows 10826/10827 (ns above the bare call):
+
+| Row | Before | After | Limit | State |
+| --- | --- | --- | --- | --- |
+| `neg`, n = 4 | 185 | 9 | 60 | met |
+| `neg`, n = 64 | 200 | 8 | — | reported |
+| `neg`, n = 1024 | 555 | 87 | — | reported |
+| `matmul`, 2 x 2 | 387 | 101 | 60 | **not met**; the ONE OPEN ROW of T12 (M3) |
+| `matmul`, `(400x12)(12x4)`, f64, 1 thread | 659 | 339 | — | no row slower |
+| `matmul`, `(400x12)(12x4)`, c64, 1 thread | 595 | 278 | — | no row slower |
+
+The `neg` n = 4 row passes the 60 ns limit; `neg` at n = 64 (200 -> 8 ns) and n = 1024 (555 -> 87 ns) are report-only rows (no gate limit) and are reported as improved; long arrays are as fast as the plain loop or faster. `matmul` 2 x 2 does not pass the 60 ns limit yet and is the ONE OPEN ROW of T12: it is the M3 part, which needs the uninitialised output of tcontract-rs#301 in 0.24.1. `(400x12)(12x4)` at 1 thread is f64 659 -> 339 ns and c64 595 -> 278 ns; no row is slower.
+
 ## Deferred rows
 
 ### Needs evo2
 
 | # | Row | What is known | Needed |
 | --- | --- | --- | --- |
-| 5 | Overhead of the ops of T4 to T8 | On the development host `neg` has 166 ns and `matmul` 339 ns (above the 60 ns limit). Older probes under load: `reduce_sum` 100, `softmax` 79, `layer_norm` 97 | Now being worked on as stage 2 continuation: the two harnesses of `tenferro-ops` on evo2 at `0edec2ca`, then the cause per part, then the repair as its own PR. The reductions, softmax and norms have no harness in the repository, nor do the ops of T5 and T8 |
+| 5 | Overhead of the ops of T4 to T8 | PR #3523 (evo2 rows 10826/10827): `neg` passes the 60 ns limit at n = 4 (185 -> 9 ns), and the report-only rows improved at n = 64 (200 -> 8 ns) and n = 1024 (555 -> 87 ns); `matmul` 2 x 2 is 387 -> 101 ns and does not pass the limit yet; `(400x12)(12x4)` at 1 thread f64 659 -> 339 ns, c64 595 -> 278 ns; no row slower. Older probes under load: `reduce_sum` 100, `softmax` 79, `layer_norm` 97 | `matmul` 2 x 2 is the ONE OPEN ROW of T12 (the M3 part, which needs the uninitialised output of tcontract-rs#301 in 0.24.1). The reductions, softmax and norms have no harness in the repository, nor do the ops of T5 and T8 |
 | 6 | Core and linalg rows of the frozen benchmark, which the [ledger](../design/one-route-stage2/README.md#deferred-rows-and-the-stage-that-closes-them) closes in stage 2 | No row was run on the new route, with any number of threads | With the owner (asked, not decided): either the run, or the owner's agreement to move the family to the full comparison of stage 7 |
-
-### Needs a decision of the owner
-
-| # | Row | State |
-| --- | --- | --- |
-| 8 | `eig`, `eigvals`, `slogdet` | No op and no owning step. They belong to the 23 linalg ops of stage 2, so they need a step here or a later stage. With the owner (asked, not decided) |
-| 10 | Table of old tests for T4 to T9 | Section 14, item 1 asks for a counterpart or a reason for every old numerical test. T10 and T11 have such tables; T4 to T9 describe their coverage in prose only |
-| 11 | Values kept from the published route | `NaN` in a zero component of a complex determinant that overflows; Frobenius and p-norms without scaling ([T11](2027-01-01-one-route-stage2-derived-linalg.md#kept-as-they-are-for-the-owner-to-judge)) |
 
 ### Decided or repaired in this step
 
@@ -94,12 +121,15 @@ For Cholesky the median and range are over the 38 valid launches. The two launch
 | 3 | SVD, n = 2; goal 200 ns | DECIDED — accepted as a maintainer-approved exception under section 14.4 of #3453 with the measured number (232 ns at `1b426e72`; now 222 ns in the closing run); the 200 ns stay the rule for other operations with three outputs; no more work for the missing ns |
 | 4 | `Det` of order 2 | DECIDED — accepted without a condition. The det n = 256/512 cells were dropped; sizes above 64 were not compared with main; the rough probe of #3512 saw 4 to 13 % for the exact product at n = 512. Earlier probe under load: exact products raised it from 133 to 184 ns (`f64`, +39 %; `Complex64`, +12 %) |
 | 7 | Orders of `Norm` | DECIDED — the owner agreed: an order `p` is refused only if `p` or `1 / p` is zero or not finite in the real dtype; every other order is computed as before. Recorded on the stage-7 migration-guide difference list; no open point on norms |
+| 8 | `eig`, `eigvals`, `slogdet` | CLOSED by T13, PR #3524 ([work log](2027-01-01-one-route-stage2-eig-slogdet.md)) |
 | 9 | Broken link `Execution::with_exec` at `crates/tenferro-core/src/engine.rs:412` | REPAIRED in this PR by the doc-link fix at `2191d852`; removed from the open rows |
+| 11 | Values kept from the published route | DECIDED (owner, 2027-01-01): both stay as the published route has them in stage 2 — `NaN` in a zero component of a complex determinant that overflows, and Frobenius and p-norms without scaling; a change of the algorithm would be an issue of its own later (none opened now) ([T11](2027-01-01-one-route-stage2-derived-linalg.md#kept-as-they-are-for-the-owner-to-judge)) |
 
 ### Work left, with its condition
 
 | # | Row | Closes |
 | --- | --- | --- |
+| 10 | Table of old tests for T4 to T9 | ADDED in this PR: the "Where the old tests went" tables are in the [T4](2026-12-31-one-route-stage2-t4-elementwise.md#where-the-old-tests-went), [T5](2026-12-31-one-route-stage2-t5-structural-indexing.md#where-the-old-tests-went), [T6](2026-12-31-one-route-stage2-t6-contractions.md#where-the-old-tests-went), [T7](2026-12-31-one-route-stage2-t7-reductions-softmax-norm.md#where-the-old-tests-went), [T8](2026-12-31-one-route-stage2-t8-random.md#where-the-old-tests-went) and [T9](2026-12-31-one-route-stage2-linalg.md#where-the-old-tests-went) work logs. Documentation work required by section 14, item 1 of #3453, not an owner decision: a counterpart or a reason for every old numerical test |
 | 12 | Six `strided-*` crates are patched to commit `05e1942e` | When a strided release has strided-rs#655; 0.19.6 is the newest and does not. Never into `main`. Until then the closing run is not one against registry versions |
 | 13 | LU that is factored once and solved with several times | Open since T9, no owning step |
 | 14 | Five allocations for each call of an op with more than four outputs | Open since T9, in the core |

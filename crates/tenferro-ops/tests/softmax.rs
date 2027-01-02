@@ -410,3 +410,190 @@ fn softmax_stages_and_combines_without_writing_on_error() {
     ));
     assert_eq!(logical::<f64>(&dest), combined);
 }
+
+#[test]
+fn softmax_direct_path_matches_fallback_bit_for_bit() {
+    let mut e = engine();
+    let custom_nan = f64::from_bits(0x7ff8_0000_0000_0123);
+    let cases_1d: &[(&str, &[f64])] = &[
+        ("empty", &[]),
+        ("len1_zero", &[0.0]),
+        ("len1_neg_zero", &[-0.0]),
+        ("len1_nan", &[custom_nan]),
+        ("signed_zeros", &[-0.0, 0.0, -0.0, 0.0]),
+        ("nan_mixed", &[1.0, custom_nan, -2.0, 0.5]),
+        ("neg_inf_mix", &[0.0, f64::NEG_INFINITY, -0.0, 1.0]),
+        ("subnormals", &[f64::MIN_POSITIVE / 2.0, -0.0, 0.0, 1e-300]),
+    ];
+
+    for &(name, vals) in cases_1d {
+        let compact = Tensor::new([vals.len()], vals).unwrap().into_dyn();
+        let mut buf = Vec::with_capacity(vals.len() * 2);
+        for &v in vals {
+            buf.push(v);
+            buf.push(999.0);
+        }
+        let strided = Tensor::from_host_buffer(
+            tenferro_core::layout::Layout::new(&[vals.len()], &[2], 0).unwrap(),
+            buf.into(),
+        )
+        .ok()
+        .unwrap()
+        .into_dyn();
+        for log in [false, true] {
+            let op = Softmax::new(0, log, false);
+            let got = logical::<f64>(&apply(&op, &mut e, [&compact]).unwrap());
+            let want = logical::<f64>(&apply(&op, &mut e, [&strided]).unwrap());
+            assert_eq!(got.len(), want.len());
+            for (i, (&g, &w)) in got.iter().zip(&want).enumerate() {
+                assert_eq!(
+                    g.to_bits(),
+                    w.to_bits(),
+                    "{name} log={log}[{i}]: {g} vs {w}"
+                );
+            }
+        }
+    }
+
+    // f32 bit-identity + nonzero-offset contiguous sliced input + run_into + multi-threaded.
+    let vals32 = [-0.0_f32, 0.0, 1.0, f32::NAN, -3.5, 2.25];
+    let x32 = Tensor::new([6], &vals32).unwrap().into_dyn();
+    let mut buf32 = Vec::with_capacity(12);
+    for &v in &vals32 {
+        buf32.push(v);
+        buf32.push(99.0);
+    }
+    let s32 = Tensor::from_host_buffer(
+        tenferro_core::layout::Layout::new(&[6], &[2], 0).unwrap(),
+        buf32.into(),
+    )
+    .ok()
+    .unwrap()
+    .into_dyn();
+    for log in [false, true] {
+        let op = Softmax::new(0, log, false);
+        let g = logical::<f32>(&apply(&op, &mut e, [&x32]).unwrap());
+        let w = logical::<f32>(&apply(&op, &mut e, [&s32]).unwrap());
+        for (i, (&gv, &wv)) in g.iter().zip(&w).enumerate() {
+            assert_eq!(gv.to_bits(), wv.to_bits(), "f32 log={log}[{i}]");
+        }
+    }
+
+    let base = Tensor::new([6], &[99.0_f64, -0.0, 0.5, -1.5, 2.0, 88.0])
+        .unwrap()
+        .into_dyn();
+    let sliced = base.slice(0, 1..5, 1).unwrap();
+    let expected = logical::<f64>(
+        &apply(
+            &Softmax::plain(0),
+            &mut e,
+            [&Tensor::new([4], &[-0.0_f64, 0.5, -1.5, 2.0])
+                .unwrap()
+                .into_dyn()],
+        )
+        .unwrap(),
+    );
+    let mut dst = Tensor::new([4], &[0.0_f64; 4]).unwrap().into_dyn();
+    run_into(
+        &Softmax::plain(0),
+        &mut e,
+        [&sliced],
+        std::slice::from_mut(&mut dst),
+    )
+    .unwrap();
+    for (i, (&g, &w)) in logical::<f64>(&dst).iter().zip(&expected).enumerate() {
+        assert_eq!(g.to_bits(), w.to_bits(), "softmax sliced run_into[{i}]");
+    }
+
+    let pool = tenferro_cpu::Pool::builder().threads(2).build().unwrap();
+    let mut par = tenferro_cpu::one_route::engine(pool);
+    let large_vals: Vec<f64> = (0..2048).map(|i| (i as f64 * 0.13).sin()).collect();
+    let large = Tensor::new([2048], &large_vals).unwrap().into_dyn();
+    let out_par = logical::<f64>(&apply(&Softmax::plain(0), &mut par, [&large]).unwrap());
+    let sum: f64 = out_par.iter().sum();
+    assert!((sum - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn softmax_nonzero_offset_contiguous_views() {
+    let mut e = engine();
+    let pool = tenferro_cpu::Pool::builder().threads(2).build().unwrap();
+    let mut par = tenferro_cpu::one_route::engine(pool);
+
+    // 1D nonzero-offset contiguous view (direct serial/parallel + masked fallback with offset mask).
+    let base = Tensor::new([8], &[50.0_f64, -50.0, 0.25, -1.5, 2.0, 0.75, 40.0, -40.0])
+        .unwrap()
+        .into_dyn();
+    let view = base.slice(0, 2..6, 1).unwrap();
+    assert!(view.layout().is_contiguous());
+    assert_eq!(view.layout().offset(), 2);
+    let compact = Tensor::new([4], &[0.25_f64, -1.5, 2.0, 0.75])
+        .unwrap()
+        .into_dyn();
+
+    let mask_base = Tensor::new([8], &[false, false, true, false, true, true, false, false])
+        .unwrap()
+        .into_dyn();
+    let mask_view = mask_base.slice(0, 2..6, 1).unwrap();
+    assert!(mask_view.layout().is_contiguous());
+    assert_eq!(mask_view.layout().offset(), 2);
+    let mask_compact = Tensor::new([4], &[true, false, true, true])
+        .unwrap()
+        .into_dyn();
+
+    for log in [false, true] {
+        let op = Softmax::new(0, log, false);
+        let want = logical::<f64>(&apply(&op, &mut e, [&compact]).unwrap());
+        let got = logical::<f64>(&apply(&op, &mut e, [&view]).unwrap());
+        let got_par = logical::<f64>(&apply(&op, &mut par, [&view]).unwrap());
+        for (i, (&g, &w)) in got.iter().zip(&want).enumerate() {
+            assert_eq!(g.to_bits(), w.to_bits(), "offset 1d log={log}[{i}]");
+        }
+        for (i, (&g, &w)) in got_par.iter().zip(&want).enumerate() {
+            assert_eq!(g.to_bits(), w.to_bits(), "offset 1d par log={log}[{i}]");
+        }
+
+        let masked = Softmax::new(0, log, true);
+        let want_m = logical::<f64>(&apply(&masked, &mut e, [&compact, &mask_compact]).unwrap());
+        let got_m = logical::<f64>(&apply(&masked, &mut e, [&view, &mask_view]).unwrap());
+        for (i, (&g, &w)) in got_m.iter().zip(&want_m).enumerate() {
+            assert_eq!(g.to_bits(), w.to_bits(), "offset masked log={log}[{i}]");
+        }
+    }
+
+    // 2D nonzero-offset contiguous view on both axes.
+    let base2d = Tensor::new(
+        [2, 5],
+        &[10.0_f64, 20.0, 0.5, -1.0, 2.0, 1.5, -0.5, 3.0, 30.0, 40.0],
+    )
+    .unwrap()
+    .into_dyn();
+    let view2d = base2d.slice(1, 1..4, 1).unwrap();
+    assert!(view2d.layout().is_contiguous());
+    assert_eq!(view2d.layout().offset(), 2);
+    let compact2d = Tensor::new([2, 3], &[0.5_f64, -1.0, 2.0, 1.5, -0.5, 3.0])
+        .unwrap()
+        .into_dyn();
+    for axis in [0, 1] {
+        for log in [false, true] {
+            let op = Softmax::new(axis, log, false);
+            let want = logical::<f64>(&apply(&op, &mut e, [&compact2d]).unwrap());
+            let got = logical::<f64>(&apply(&op, &mut e, [&view2d]).unwrap());
+            let got_par = logical::<f64>(&apply(&op, &mut par, [&view2d]).unwrap());
+            for (i, (&g, &w)) in got.iter().zip(&want).enumerate() {
+                assert_eq!(
+                    g.to_bits(),
+                    w.to_bits(),
+                    "offset 2d axis={axis} log={log}[{i}]"
+                );
+            }
+            for (i, (&g, &w)) in got_par.iter().zip(&want).enumerate() {
+                assert_eq!(
+                    g.to_bits(),
+                    w.to_bits(),
+                    "offset 2d par axis={axis} log={log}[{i}]"
+                );
+            }
+        }
+    }
+}

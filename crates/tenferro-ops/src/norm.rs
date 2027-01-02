@@ -3,21 +3,21 @@
 use std::mem::MaybeUninit;
 
 use strided_kernel::Exec;
-use strided_nn::row::{
-    norm_row_forward, norm_row_scratch_len, AxisShape, NormEntry, NormRow, NormStats,
-};
+use strided_nn::row::{norm_row_forward, norm_row_scratch_len, NormEntry, NormRow, NormStats};
 use strided_nn::NormError;
 
 use crate::host::{
-    arena_bytes, compact_slice, element_count, gather, read, run_op, write_target, Arena,
+    arena_bytes, contiguous_slice, exec_scratch_uninit, gather, read, scratch_uninit,
+    try_write_contiguous_target, with_host_workspace, write_contiguous_target, write_target, Arena,
 };
-use crate::softmax::RowScalar;
+use crate::softmax::{axis_shape_inline, RowScalar};
 use tenferro_core::{
-    engine::Workspace,
-    op::{Call, Error, Meta, Metas, Op, Operand, Shapes},
+    engine::{Execution, Workspace},
+    op::{Call, Error, Meta, Metas, Op, Shapes},
     target::Target,
     tensor::{DType, View},
 };
+use tenferro_cpu::one_route::CpuExt;
 
 /// Layer normalization (`center = true`) or RMS normalization along one axis.
 ///
@@ -121,6 +121,7 @@ fn map_norm_error(error: NormError) -> Error {
 }
 
 impl Op for Norm {
+    #[inline]
     fn infer(&self, cx: &mut Shapes, x: &[Meta], y: &mut Metas) -> Result<(), Error> {
         let arity = 1 + usize::from(self.weight) + usize::from(self.bias);
         if x.len() != arity {
@@ -136,41 +137,31 @@ impl Op for Norm {
         if !self.eps.is_finite() || self.eps < 0.0 {
             return Err(Error::Unsupported);
         }
-        let extent = input.dims[self.axis];
-        let mut index = 1;
-        for present in [self.weight, self.bias] {
-            if !present {
-                continue;
+        if self.weight || self.bias {
+            let extent = input.dims[self.axis];
+            let mut index = 1;
+            for present in [self.weight, self.bias] {
+                if !present {
+                    continue;
+                }
+                let param = &x[index];
+                if param.dtype != input.dtype {
+                    return Err(Error::Unsupported);
+                }
+                if param.dims.len() != 1 {
+                    return Err(Error::Shape);
+                }
+                cx.same(param.dims[0], extent)?;
+                index += 1;
             }
-            let param = &x[index];
-            if param.dtype != input.dtype {
-                return Err(Error::Unsupported);
-            }
-            if param.dims.len() != 1 {
-                return Err(Error::Shape);
-            }
-            cx.same(param.dims[0], extent)?;
-            index += 1;
         }
         y.push(Meta::new(input.dtype, input.dims.clone()));
         Ok(())
     }
 
+    #[inline]
     fn run(&self, call: Call<'_>) -> Result<(), Error> {
-        run_op(self, call, |x, y, exec, work| {
-            self.run_norm(x, y, exec, work)
-        })
-    }
-}
-
-impl Norm {
-    fn run_norm(
-        &self,
-        x: &[Operand<'_>],
-        y: &mut [Target<'_>],
-        exec: Exec<'_>,
-        work: Option<&mut Workspace<'_>>,
-    ) -> Result<(), Error> {
+        let (mut e, x, y) = call.open(self)?;
         let arity = 1 + usize::from(self.weight) + usize::from(self.bias);
         if x.len() != arity {
             return Err(Error::Shape);
@@ -179,6 +170,26 @@ impl Norm {
             return Err(Error::Shape);
         };
         let (view, _) = read(x[0])?;
+        if !self.weight
+            && !self.bias
+            && view.layout().is_contiguous()
+            && target.layout().is_contiguous()
+            && view.layout().dims().len() <= 8
+        {
+            crate::path_counters::record_norm_direct();
+            if e.cpu().is_none_or(|cpu| cpu.threads() == 1) {
+                return match view.dtype() {
+                    DType::F32 => run_norm_direct_serial::<f32>(self, view, target, &mut e),
+                    DType::F64 => run_norm_direct_serial::<f64>(self, view, target, &mut e),
+                    _ => Err(Error::Unsupported),
+                };
+            }
+            return with_host_workspace(&mut e, |exec, work| match view.dtype() {
+                DType::F32 => run_norm_direct_parallel::<f32>(self, view, target, exec, work),
+                DType::F64 => run_norm_direct_parallel::<f64>(self, view, target, exec, work),
+                _ => Err(Error::Unsupported),
+            });
+        }
         let mut index = 1;
         let weight = if self.weight {
             let (view, _) = read(x[index])?;
@@ -193,15 +204,104 @@ impl Norm {
         } else {
             None
         };
-        match view.dtype() {
-            DType::F32 => run_norm_typed::<f32>(self, view, weight, bias, target, exec, work),
-            DType::F64 => run_norm_typed::<f64>(self, view, weight, bias, target, exec, work),
+        crate::path_counters::record_norm_fallback();
+        with_host_workspace(&mut e, |exec, work| match view.dtype() {
+            DType::F32 => run_norm_fallback::<f32>(self, view, weight, bias, target, exec, work),
+            DType::F64 => run_norm_fallback::<f64>(self, view, weight, bias, target, exec, work),
             _ => Err(Error::Unsupported),
-        }
+        })
     }
 }
 
-fn run_norm_typed<T: RowScalar>(
+#[inline]
+fn run_norm_direct_serial<T: RowScalar>(
+    op: &Norm,
+    input: View<'_>,
+    target: &mut Target<'_>,
+    e: &mut Execution<'_>,
+) -> Result<(), Error> {
+    if !op.eps.is_finite() || op.eps < 0.0 {
+        return Err(Error::Unsupported);
+    }
+    let input_guard = input.map()?;
+    let view = input_guard.host::<T>()?;
+    let (axis_shape, len) = axis_shape_inline(view.dims(), op.axis)?;
+    if len == 0 {
+        return write_contiguous_target::<T>(target, |_| {});
+    }
+    // INVARIANT: `input.layout().is_contiguous()` guarantees `view.data()` holds
+    // all `len` logical elements consecutively in column-major order from `view.offset()`.
+    let x_slice = contiguous_slice(&view, len)?;
+    let spec = NormRow { center: op.center };
+    let row_scratch_len = norm_row_scratch_len::<T>(spec, axis_shape, NormEntry::Forward, 1);
+    let row_scratch = exec_scratch_uninit::<T>(row_scratch_len, e)?;
+    let eps = T::from_f64(op.eps);
+    try_write_contiguous_target::<T>(target, |dest| {
+        if dest.len() != len {
+            return Err(Error::Shape);
+        }
+        norm_row_forward(
+            spec,
+            axis_shape,
+            eps,
+            x_slice,
+            None,
+            None,
+            dest,
+            Option::<NormStats<'_, T>>::None,
+            row_scratch,
+            Exec::serial(),
+        )
+        .map_err(map_norm_error)
+    })
+}
+
+#[inline(never)]
+fn run_norm_direct_parallel<T: RowScalar>(
+    op: &Norm,
+    input: View<'_>,
+    target: &mut Target<'_>,
+    exec: Exec<'_>,
+    work: Option<&mut Workspace<'_>>,
+) -> Result<(), Error> {
+    if !op.eps.is_finite() || op.eps < 0.0 {
+        return Err(Error::Unsupported);
+    }
+    let input_guard = input.map()?;
+    let view = input_guard.host::<T>()?;
+    let (axis_shape, len) = axis_shape_inline(view.dims(), op.axis)?;
+    if len == 0 {
+        return write_contiguous_target::<T>(target, |_| {});
+    }
+    let x_slice = contiguous_slice(&view, len)?;
+    let spec = NormRow { center: op.center };
+    let row_scratch_len =
+        norm_row_scratch_len::<T>(spec, axis_shape, NormEntry::Forward, exec.budget().get());
+    let mut owned = Vec::<u128>::new();
+    let row_scratch = scratch_uninit::<T>(row_scratch_len, work, &mut owned)?;
+    let eps = T::from_f64(op.eps);
+    try_write_contiguous_target::<T>(target, |dest| {
+        if dest.len() != len {
+            return Err(Error::Shape);
+        }
+        norm_row_forward(
+            spec,
+            axis_shape,
+            eps,
+            x_slice,
+            None,
+            None,
+            dest,
+            Option::<NormStats<'_, T>>::None,
+            row_scratch,
+            exec,
+        )
+        .map_err(map_norm_error)
+    })
+}
+
+#[inline(never)]
+fn run_norm_fallback<T: RowScalar>(
     op: &Norm,
     input: View<'_>,
     weight: Option<View<'_>>,
@@ -210,25 +310,16 @@ fn run_norm_typed<T: RowScalar>(
     mut exec: Exec<'_>,
     work: Option<&mut Workspace<'_>>,
 ) -> Result<(), Error> {
-    let input_guard = input.map()?;
-    let view = input_guard.host::<T>()?;
-    let shape = view.dims().to_vec();
-    if op.axis >= shape.len() {
-        return Err(Error::Shape);
-    }
     if !op.eps.is_finite() || op.eps < 0.0 {
         return Err(Error::Unsupported);
     }
-    let axis_len = shape[op.axis];
-    let len = element_count(&shape).ok_or(Error::Shape)?;
+    let input_guard = input.map()?;
+    let view = input_guard.host::<T>()?;
+    let (axis_shape, len) = axis_shape_inline(view.dims(), op.axis)?;
+    let axis_len = axis_shape.axis_len;
     if len == 0 {
         return write_target::<T>(target, |_, _, _| Ok(()));
     }
-    let axis_shape = AxisShape {
-        inner: shape[..op.axis].iter().product(),
-        axis_len,
-        outer: shape[op.axis + 1..].iter().product(),
-    };
 
     let weight_guard = match weight {
         Some(weight) => {
@@ -264,9 +355,23 @@ fn run_norm_typed<T: RowScalar>(
             return Err(Error::Shape);
         }
     }
-    let x_compact = compact_slice(&view);
-    let weight_compact = weight_view.as_ref().and_then(compact_slice);
-    let bias_compact = bias_view.as_ref().and_then(compact_slice);
+    let x_compact = if input.layout().is_contiguous() {
+        Some(contiguous_slice(&view, len)?)
+    } else {
+        None
+    };
+    let weight_compact = match (weight, &weight_view) {
+        (Some(w_in), Some(wv)) if w_in.layout().is_contiguous() => {
+            Some(contiguous_slice(wv, axis_len)?)
+        }
+        _ => None,
+    };
+    let bias_compact = match (bias, &bias_view) {
+        (Some(b_in), Some(bv)) if b_in.layout().is_contiguous() => {
+            Some(contiguous_slice(bv, axis_len)?)
+        }
+        _ => None,
+    };
     let spec = NormRow { center: op.center };
     let row_scratch_len =
         norm_row_scratch_len::<T>(spec, axis_shape, NormEntry::Forward, exec.budget().get());
