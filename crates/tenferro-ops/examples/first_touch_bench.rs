@@ -56,8 +56,24 @@ fn engine(threads: usize, fresh: bool) -> Engine {
 fn dot_shape(bytes: usize) -> (usize, usize, usize) {
     let m = 500usize;
     let k = 2000usize;
-    let n = (bytes / (m * std::mem::size_of::<f64>())).max(1);
+    let n = bytes.div_ceil(m * std::mem::size_of::<f64>()).max(1);
     (m, k, n)
+}
+
+#[cfg(target_os = "linux")]
+fn page_size() -> usize {
+    // SAFETY: sysconf has no preconditions.
+    let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    if size > 0 {
+        size as usize
+    } else {
+        4096
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn page_size() -> usize {
+    4096
 }
 
 fn host_tensor(dims: [usize; 2], value: f64) -> Tensor {
@@ -110,9 +126,9 @@ fn main() {
         .get(4)
         .map(|s| s.split(',').filter_map(|v| v.parse().ok()).collect())
         .unwrap_or_else(|| vec![1, 4, 16, 64, 256, 1024]);
-    let reps: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(3);
+    let reps: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(3).max(1);
     let fresh = output_mode != "kept";
-    let page = 4096usize;
+    let page = page_size();
 
     let mode = std::env::var("TENFERRO_FIRST_TOUCH_MODE").unwrap_or_else(|_| "default".into());
     let min_bytes =
@@ -128,7 +144,7 @@ fn main() {
     for mib in mibs {
         let bytes = mib * 1024 * 1024;
         let (m, k, n) = dot_shape(bytes);
-        // `dot_shape` rounds `n` down, so report and count the actual output.
+        // `dot_shape` rounds `n` up, so report and count the actual output.
         let bytes = m * n * std::mem::size_of::<f64>();
         let (lhs, rhs) = if is_dot {
             (host_tensor([m, k], 1.0), host_tensor([k, n], 1.0))

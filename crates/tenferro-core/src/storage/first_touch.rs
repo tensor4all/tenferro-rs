@@ -28,6 +28,8 @@ struct FirstTouchMode {
     madvise: bool,
 }
 
+// Both environment knobs are read once per process on first use and latched
+// in a `OnceLock`; later in-process changes are ignored.
 fn first_touch_min_bytes() -> usize {
     static VALUE: OnceLock<usize> = OnceLock::new();
     *VALUE.get_or_init(|| {
@@ -85,6 +87,7 @@ fn hugepage_range(base: usize, len: usize, page: usize) -> Option<(usize, usize)
     if len == 0 || page == 0 {
         return None;
     }
+    debug_assert!(page.is_power_of_two(), "page size must be a power of two");
     let end = base.checked_add(len)?;
     let start = base.checked_add(page - 1)? & !(page - 1);
     let aligned_end = end & !(page - 1);
@@ -125,9 +128,10 @@ pub(crate) fn eligible(len: usize, reduction_depth: usize) -> bool {
 ///
 /// `reduction_depth` is the product of the contracted extents; elementwise and
 /// other ops never call this function. A destination at or below depth 64,
-/// below `TENFERRO_FIRST_TOUCH_MIN_BYTES` (1 MiB by default), a mode that
-/// disables both touch and madvise, and a serial `exec` (budget 1) are
-/// skipped. When the touch runs, the pages are split into contiguous ranges,
+/// below `TENFERRO_FIRST_TOUCH_MIN_BYTES` (1 MiB by default), or a mode that
+/// disables both touch and madvise is skipped. A serial `exec` (budget 1)
+/// skips only the touch loop; `madvise(MADV_HUGEPAGE)` still runs when the
+/// selected mode asks for it. When the touch runs, the pages are split into contiguous ranges,
 /// one per participant (threadteam's `for_ranges` assigns contiguous chunks),
 /// which matches how the kernels partition their output. On a multi-node host
 /// the per-NUMA-node engines pin their workers to one node, so first touch

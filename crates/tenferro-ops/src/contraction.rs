@@ -243,7 +243,7 @@ fn contraction_depth(x: &[Meta], axes: Axes<'_>) -> Option<usize> {
     };
     let mut depth = 1usize;
     for &axis in axes.lhs_contracting {
-        depth = depth.saturating_mul(lhs.dims[axis].concrete()?);
+        depth = depth.saturating_mul(lhs.dims.get(axis)?.concrete()?);
     }
     Some(depth)
 }

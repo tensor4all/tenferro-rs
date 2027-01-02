@@ -181,6 +181,10 @@ impl Op for Big {
         Ok(())
     }
 
+    fn first_touch_depth(&self, _: &[Meta]) -> Option<usize> {
+        Some(65)
+    }
+
     fn run(&self, _: Call<'_>) -> Result<(), Error> {
         Err(Error::Unsupported)
     }

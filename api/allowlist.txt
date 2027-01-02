@@ -79,3 +79,10 @@ tenferro_internal_ops::ext_op::invoke_extension_subprogram_inputs
 # Owner: tenferro-gpu, tenferro-linalg. #3401 preflight of the CUDA dot destination admission
 # (including the destination-view rank limit) before the pinv SVD. See docs/design/output-modes.md.
 tenferro_gpu::cuda::structural::CudaEngine::preflight_dot_destination
+# Owner: tenferro-core, tenferro-cpu. #3527 parallel first touch of fresh large contraction
+# outputs: the contraction depth hint, the engine host-exec hook that lends the backend's
+# execution token, and the thread-local test/benchmark pass counter. See
+# docs/design/api-and-convention-freeze.md.
+tenferro_core::op::Op::first_touch_depth
+tenferro_core::engine::Device::with_host_exec
+tenferro_core::storage::first_touch_count

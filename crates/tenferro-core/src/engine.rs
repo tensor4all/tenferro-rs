@@ -442,6 +442,7 @@ pub trait Device: Any {
     /// # Errors
     /// Returns the backend's error, such as [`Error::Lanes`] on an engine that
     /// was kept after its lane ended.
+    #[doc(hidden)]
     fn with_host_exec(&mut self, f: &mut dyn FnMut(Exec<'_>)) -> Result<(), Error> {
         f(Exec::serial());
         Ok(())
