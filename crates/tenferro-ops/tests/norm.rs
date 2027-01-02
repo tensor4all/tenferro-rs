@@ -7,7 +7,7 @@ use tenferro_core::{
     target::{Coeff, TargetMode},
     tensor::Tensor,
 };
-use tenferro_cpu::one_route::serial;
+use tenferro_cpu::one_route::{serial, CpuEngineExt};
 use tenferro_route_ops::Norm;
 
 fn engine() -> tenferro_core::engine::Engine {
@@ -564,6 +564,25 @@ fn norm_nonzero_offset_contiguous_views() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn norm_direct_parallel_long_contiguous_row_allocates_split_scratch() {
+    let n = 262_144;
+    let values: Vec<f64> = (0..n).map(|i| (i as f64 * 0.013).sin() + 0.25).collect();
+    let x = Tensor::new([n], &values).unwrap().into_dyn();
+    assert!(x.layout().is_contiguous());
+    assert_eq!(x.layout().dims(), &[n]);
+    let mut serial_e = serial();
+    let pool = tenferro_cpu::Pool::builder().threads(2).build().unwrap();
+    let mut parallel_e = tenferro_cpu::one_route::engine(pool);
+    assert!(parallel_e.threads() > 1, "expected the multi-thread engine");
+    let op = Norm::layer(0, 1e-5);
+    let serial_out = logical::<f64>(&apply(&op, &mut serial_e, [&x]).unwrap());
+    let parallel_out = logical::<f64>(&apply(&op, &mut parallel_e, [&x]).unwrap());
+    for (i, (&s, &p)) in serial_out.iter().zip(&parallel_out).enumerate() {
+        assert_eq!(s.to_bits(), p.to_bits(), "long contiguous row[{i}]");
     }
 }
 

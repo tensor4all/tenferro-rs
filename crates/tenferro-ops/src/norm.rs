@@ -233,12 +233,7 @@ fn run_norm_direct_serial<T: RowScalar>(
     // all `len` logical elements consecutively in column-major order from `view.offset()`.
     let x_slice = contiguous_slice(&view, len)?;
     let spec = NormRow { center: op.center };
-    // Contiguous rows (`inner == 1`) need no kernel scratch.
-    let row_scratch_len = if axis_shape.inner == 1 {
-        0
-    } else {
-        norm_row_scratch_len::<T>(spec, axis_shape, NormEntry::Forward, 1)
-    };
+    let row_scratch_len = norm_row_scratch_len::<T>(spec, axis_shape, NormEntry::Forward, 1);
     let row_scratch = exec_scratch_uninit::<T>(row_scratch_len, e)?;
     let eps = T::from_f64(op.eps);
     try_write_contiguous_target::<T>(target, |dest| {
@@ -280,12 +275,8 @@ fn run_norm_direct_parallel<T: RowScalar>(
     }
     let x_slice = contiguous_slice(&view, len)?;
     let spec = NormRow { center: op.center };
-    // Contiguous rows (`inner == 1`) need no kernel scratch.
-    let row_scratch_len = if axis_shape.inner == 1 {
-        0
-    } else {
-        norm_row_scratch_len::<T>(spec, axis_shape, NormEntry::Forward, exec.budget().get())
-    };
+    let row_scratch_len =
+        norm_row_scratch_len::<T>(spec, axis_shape, NormEntry::Forward, exec.budget().get());
     let mut owned = Vec::<u128>::new();
     let row_scratch = scratch_uninit::<T>(row_scratch_len, work, &mut owned)?;
     let eps = T::from_f64(op.eps);
