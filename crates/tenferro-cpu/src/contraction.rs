@@ -1305,8 +1305,14 @@ fn fresh<T: Scalar>(
     let plan = plans.binary_plan::<T>(slot, key, config)?;
     {
         {
+            let reduction_depth = config
+                .lhs_contracting_dims
+                .iter()
+                .fold(1usize, |depth, &axis| {
+                    depth.saturating_mul(lhs.shape()[axis])
+                });
             let mut output = PooledUninitOutput::<T>::new(buffers, shape)?;
-            output.touch_fresh_pages(&mut exec.token());
+            output.touch_fresh_pages(&mut exec.token(), reduction_depth);
             #[cfg(any(test, feature = "route-report"))]
             record_dot_route(&plan);
             let result = plan.execute_uninit_slices(

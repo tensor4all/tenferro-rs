@@ -42,6 +42,9 @@ static DEFAULT_MAX_RETAINED_CAPACITY_FROM_ENV: OnceLock<usize> = OnceLock::new()
 ///
 /// Prototype measurement knob: override with `TENFERRO_FIRST_TOUCH_MIN_BYTES`.
 const DEFAULT_FIRST_TOUCH_MIN_BYTES: usize = 1024 * 1024;
+/// Minimum contraction reduction depth (product of contracted extents) above
+/// which first touch applies.
+pub(crate) const FIRST_TOUCH_MIN_DEPTH: usize = 64;
 const FIRST_TOUCH_MIN_BYTES_ENV: &str = "TENFERRO_FIRST_TOUCH_MIN_BYTES";
 const FIRST_TOUCH_MODE_ENV: &str = "TENFERRO_FIRST_TOUCH_MODE";
 

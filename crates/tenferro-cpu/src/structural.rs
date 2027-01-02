@@ -385,9 +385,7 @@ where
         view.offset(),
     )
     .map_err(|err| crate::Error::backend_source(op, err))?;
-    let mut exec = exec;
     let mut out = PooledUninitOutput::<T>::new(buffers, view.shape())?;
-    out.touch_fresh_pages(&mut exec);
     // INVARIANT: `copy_into_uninit` is the full-overwrite entry: it selects the
     // blocked permutation copy on native floats in a sequential context and
     // the element-wise map elsewhere, so the destination is written completely
@@ -708,9 +706,7 @@ where
     S: Copy + Send + Sync + TensorScalar,
     T: Copy + Clone + PoolScalar + TensorScalar,
 {
-    let mut exec = exec;
     let mut out = PooledUninitOutput::<T>::new(buffers, src.dims())?;
-    out.touch_fresh_pages(&mut exec);
     map_into(
         &mut out.as_uninit_view_mut()?,
         src,
@@ -1643,9 +1639,7 @@ where
         .permute(perm)
         .map_err(|err| crate::Error::backend_source("transpose", err))?;
     checked_shape_product("transpose", "output shape", permuted.dims())?;
-    let mut exec = exec;
     let mut out = PooledUninitOutput::<T>::new(buffers, permuted.dims())?;
-    out.touch_fresh_pages(&mut exec);
     // INVARIANT: `copy_into_uninit` fully overwrites the destination and selects
     // the blocked permutation engine for a sequential native-float copy.
     copy_into_uninit(&mut out.as_uninit_view_mut()?, &permuted, exec)
@@ -1710,9 +1704,7 @@ where
     }
 
     let src = typed_view_from_view("reshape", view)?;
-    let mut exec = exec;
     let mut out = PooledUninitOutput::<T>::new(buffers, shape)?;
-    out.touch_fresh_pages(&mut exec);
     let copy_strides = col_major_strides(view.shape());
     let mut copy_target = strided_kernel::StridedViewMut::new(
         out.as_uninit_slice_mut(),
@@ -1807,9 +1799,7 @@ where
         .broadcast(shape)
         .map_err(|err| crate::Error::backend_source("broadcast_in_dim", err))?;
     checked_shape_product("broadcast_in_dim", "output shape", shape)?;
-    let mut exec = exec;
     let mut out = PooledUninitOutput::<T>::new(buffers, shape)?;
-    out.touch_fresh_pages(&mut exec);
     map_into(
         &mut out.as_uninit_view_mut()?,
         &broadcast,
@@ -1915,9 +1905,7 @@ where
 
     let src = host_view("extract_diagonal", tensor)?;
     let diag = extract_diagonal_view(&src, tensor.shape().len(), axis_a, axis_b)?;
-    let mut exec = exec;
     let mut out = PooledUninitOutput::<T>::new(buffers, diag.dims())?;
-    out.touch_fresh_pages(&mut exec);
     // INVARIANT: `copy_into_uninit` fully overwrites the destination and routes a
     // native-float strided copy to the permutation engine, serial or parallel.
     copy_into_uninit(&mut out.as_uninit_view_mut()?, &diag, exec)
@@ -2078,9 +2066,7 @@ where
     validate_axes_distinct("extract_diagonal", axis_a, axis_b)?;
     let src = read_host_view("extract_diagonal", view)?;
     let diag = extract_diagonal_view(&src, view.shape().len(), axis_a, axis_b)?;
-    let mut exec = exec;
     let mut out = PooledUninitOutput::<T>::new(buffers, diag.dims())?;
-    out.touch_fresh_pages(&mut exec);
     copy_into_uninit(&mut out.as_uninit_view_mut()?, &diag, exec)
         .map_err(|err| crate::Error::backend_source("extract_diagonal", err))?;
     // SAFETY: the successful diagonal copy writes every logical destination element.
@@ -2103,9 +2089,7 @@ where
     let mut out_shape: Vec<usize> = shape.to_vec();
     out_shape.insert(axis_b, shape[axis_a]);
     checked_shape_product("embed_diagonal", "output shape", &out_shape)?;
-    let mut exec = exec;
     let mut out = PooledUninitOutput::<T>::new(buffers, out_shape)?;
-    out.touch_fresh_pages(&mut exec);
     strided_kernel::embed_diagonal_view_into_uninit(
         out.as_uninit_slice_mut(),
         src,
@@ -2252,9 +2236,7 @@ where
     if shape.contains(&0) {
         return TypedTensor::<T>::from_vec_col_major(shape.to_vec(), Vec::new());
     }
-    let mut exec = exec;
     let mut out = PooledUninitOutput::<T>::new(buffers, shape)?;
-    out.touch_fresh_pages(&mut exec);
     strided_kernel::triangular_mask_view_into_uninit(
         out.as_uninit_slice_mut(),
         src,

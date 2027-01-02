@@ -458,7 +458,7 @@ pub(crate) fn materialize_tensor_read(
     exec: Exec<'_>,
 ) -> crate::Result<Tensor> {
     match input {
-        TensorRead::Tensor(tensor) => clone_host_tensor_read(buffers, op, tensor, exec),
+        TensorRead::Tensor(tensor) => clone_host_tensor_read(buffers, op, tensor),
         TensorRead::View(view) => materialize_tensor_view(buffers, op, view, exec),
     }
 }
@@ -722,7 +722,6 @@ fn clone_host_tensor_read(
     buffers: &mut BufferPool,
     op: &'static str,
     tensor: &Tensor,
-    mut exec: Exec<'_>,
 ) -> crate::Result<Tensor> {
     macro_rules! clone_host {
         ($variant:ident, $tensor:expr) => {{
@@ -730,7 +729,6 @@ fn clone_host_tensor_read(
             let src = typed_host_data(op, $tensor)?;
             let mut out =
                 PooledUninitOutput::<preset_scalar!($variant)>::new(buffers, $tensor.shape())?;
-            out.touch_fresh_pages(&mut exec);
             let dst = out.as_uninit_slice_mut();
             if src.len() != dst.len() {
                 return Err(Error::validation(

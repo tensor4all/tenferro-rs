@@ -408,7 +408,7 @@ fn execute_erased_fused_plan<T>(
     input_ptrs: &[ErasedRawStridedPtr<'_>],
     shape: &[usize],
     plan: &ElementwiseFusionPlan,
-    mut exec: Exec<'_>,
+    exec: Exec<'_>,
 ) -> crate::Result<Vec<Tensor>>
 where
     T: Clone + PoolScalar + KernelStorageElement,
@@ -421,9 +421,6 @@ where
         .iter()
         .map(|_| PooledUninitOutput::<T>::new(buffers, shape))
         .collect::<crate::Result<Vec<_>>>()?;
-    for output in &mut outputs {
-        output.touch_fresh_pages(&mut exec);
-    }
     // Each destination descriptor borrows its pooled output mutably for the
     // exclusive lifetime of `dests`; the fused plan overwrites every reachable
     // element before `assume_init_recycled` exposes typed storage.
