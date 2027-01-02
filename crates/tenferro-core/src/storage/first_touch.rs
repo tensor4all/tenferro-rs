@@ -22,10 +22,31 @@ pub(crate) fn touch_count() -> u64 {
     FIRST_TOUCH_PASSES.with(Cell::get)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FirstTouchMode {
     touch: bool,
     madvise: bool,
+}
+
+fn parse_first_touch_mode(value: Option<&str>) -> FirstTouchMode {
+    match value {
+        Some("off") | Some("none") => FirstTouchMode {
+            touch: false,
+            madvise: false,
+        },
+        Some("madvise") => FirstTouchMode {
+            touch: false,
+            madvise: true,
+        },
+        Some("touch+madvise") | Some("both") => FirstTouchMode {
+            touch: true,
+            madvise: true,
+        },
+        _ => FirstTouchMode {
+            touch: true,
+            madvise: false,
+        },
+    }
 }
 
 // Both environment knobs are read once per process on first use and latched
@@ -42,24 +63,7 @@ fn first_touch_min_bytes() -> usize {
 
 fn first_touch_mode() -> FirstTouchMode {
     static VALUE: OnceLock<FirstTouchMode> = OnceLock::new();
-    *VALUE.get_or_init(|| match env::var(FIRST_TOUCH_MODE_ENV).as_deref() {
-        Ok("off") | Ok("none") => FirstTouchMode {
-            touch: false,
-            madvise: false,
-        },
-        Ok("madvise") => FirstTouchMode {
-            touch: false,
-            madvise: true,
-        },
-        Ok("touch+madvise") | Ok("both") => FirstTouchMode {
-            touch: true,
-            madvise: true,
-        },
-        _ => FirstTouchMode {
-            touch: true,
-            madvise: false,
-        },
-    })
+    *VALUE.get_or_init(|| parse_first_touch_mode(env::var(FIRST_TOUCH_MODE_ENV).ok().as_deref()))
 }
 
 fn page_size() -> usize {
@@ -162,9 +166,6 @@ pub(crate) fn touch(bytes: &mut [MaybeUninit<u8>], exec: &mut Exec<'_>, reductio
         .checked_add(offset_in_page)
         .expect("allocation span exceeds address space")
         .div_ceil(page);
-    if pages == 0 {
-        return;
-    }
     #[derive(Clone, Copy)]
     struct SyncPtr(*mut MaybeUninit<u8>);
     // SAFETY: the pages are partitioned across the tasks; each task writes
@@ -201,10 +202,80 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parse_first_touch_mode_maps_every_selector() {
+        let off = FirstTouchMode {
+            touch: false,
+            madvise: false,
+        };
+        let madvise = FirstTouchMode {
+            touch: false,
+            madvise: true,
+        };
+        let both = FirstTouchMode {
+            touch: true,
+            madvise: true,
+        };
+        let touch = FirstTouchMode {
+            touch: true,
+            madvise: false,
+        };
+        assert_eq!(parse_first_touch_mode(Some("off")), off);
+        assert_eq!(parse_first_touch_mode(Some("none")), off);
+        assert_eq!(parse_first_touch_mode(Some("madvise")), madvise);
+        assert_eq!(parse_first_touch_mode(Some("touch+madvise")), both);
+        assert_eq!(parse_first_touch_mode(Some("both")), both);
+        assert_eq!(parse_first_touch_mode(None), touch);
+        assert_eq!(parse_first_touch_mode(Some("")), touch);
+        assert_eq!(parse_first_touch_mode(Some("touch")), touch);
+        assert_eq!(parse_first_touch_mode(Some("TOUCH")), touch);
+        assert_eq!(parse_first_touch_mode(Some("madvise+touch")), touch);
+    }
+
+    #[test]
     fn hugepage_range_is_page_aligned_and_inside_the_allocation() {
         assert_eq!(hugepage_range(4096, 8192, 4096), Some((4096, 12288)));
         assert_eq!(hugepage_range(4097, 8192, 4096), Some((8192, 12288)));
         assert_eq!(hugepage_range(4096, 4096, 4096), Some((4096, 8192)));
         assert_eq!(hugepage_range(1, 4096, 4096), None);
+        assert_eq!(hugepage_range(4096, 0, 4096), None);
+        assert_eq!(hugepage_range(4096, 8192, 0), None);
+    }
+
+    #[cfg(all(target_os = "linux", not(miri)))]
+    #[test]
+    fn madvise_hugepage_handles_empty_small_and_large_allocations() {
+        let mut empty: [MaybeUninit<u8>; 0] = [];
+        madvise_hugepage(&mut empty);
+
+        let mut small = vec![MaybeUninit::<u8>::uninit(); 16];
+        madvise_hugepage(&mut small);
+
+        let page = page_size();
+        let mut bytes = vec![MaybeUninit::<u8>::uninit(); 4 * page];
+        let last = bytes.len() - 1;
+        bytes[0].write(7);
+        bytes[last].write(11);
+        madvise_hugepage(&mut bytes);
+        // SAFETY: both slots were initialized above.
+        assert_eq!(unsafe { bytes[0].assume_init() }, 7);
+        // SAFETY: this slot was initialized above.
+        assert_eq!(unsafe { bytes[last].assume_init() }, 11);
+    }
+
+    #[test]
+    fn touch_skips_ineligible_destinations() {
+        let mut bytes = vec![MaybeUninit::<u8>::uninit(); 16];
+        let before = touch_count();
+        touch(&mut bytes, &mut Exec::serial(), FIRST_TOUCH_MIN_DEPTH);
+        touch(&mut [], &mut Exec::serial(), FIRST_TOUCH_MIN_DEPTH + 1);
+        assert_eq!(touch_count(), before);
+    }
+
+    #[test]
+    fn serial_touch_does_not_run_the_touch_loop() {
+        let mut bytes = vec![MaybeUninit::<u8>::uninit(); DEFAULT_FIRST_TOUCH_MIN_BYTES];
+        let before = touch_count();
+        touch(&mut bytes, &mut Exec::serial(), FIRST_TOUCH_MIN_DEPTH + 1);
+        assert_eq!(touch_count(), before);
     }
 }

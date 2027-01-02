@@ -547,7 +547,7 @@ impl Clone for Native {
     fn clone(&self) -> Self {
         Self {
             block: ManuallyDrop::new(Counted::clone(&self.block)),
-            fresh: self.fresh,
+            fresh: false,
             payload: self.payload,
         }
     }
