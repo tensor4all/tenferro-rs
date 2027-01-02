@@ -1,6 +1,9 @@
 mod common;
 
+use std::mem::size_of;
+
 use common::{logical, padded};
+use strided_nn::row::{norm_row_scratch_len, AxisShape, NormEntry, NormRow};
 use tenferro_core::{
     layout::Layout,
     op::{apply, run_into, run_into_with_modes, Error},
@@ -584,6 +587,21 @@ fn norm_direct_parallel_long_contiguous_row_allocates_split_scratch() {
     for (i, (&s, &p)) in serial_out.iter().zip(&parallel_out).enumerate() {
         assert_eq!(s.to_bits(), p.to_bits(), "long contiguous row[{i}]");
     }
+    let expected_scratch_bytes = norm_row_scratch_len::<f64>(
+        NormRow { center: true },
+        AxisShape {
+            inner: 1,
+            axis_len: n,
+            outer: 1,
+        },
+        NormEntry::Forward,
+        parallel_e.threads(),
+    ) * size_of::<f64>();
+    assert_eq!(
+        parallel_e.usage().scratch_bytes,
+        expected_scratch_bytes,
+        "long contiguous row split scratch bytes"
+    );
 }
 
 #[test]
